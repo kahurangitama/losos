@@ -1,0 +1,16 @@
+[package]
+name = "app-calculator"
+version.workspace = true
+edition.workspace = true
+description = "Calculator app: 4-function, fixed-point decimal (4 places), immediate execution"
+
+[dependencies]
+sc-sdk.workspace = true
+
+[features]
+device = []
+
+[[bin]]
+name = "calculator"
+path = "src/bin/calculator.rs"
+required-features = ["device"]

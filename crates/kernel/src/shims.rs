@@ -1,0 +1,91 @@
+//! `extern "C"` System API entry points. Generic over the hardware so only the drivers
+//! the board actually uses are monomorphised into the firmware.
+use crate::System;
+use core::ffi::c_void;
+use sc_abi::{Event, ScreenInfo, SysApi, ABI_VERSION, EV_NONE};
+use sc_hal::{Display, Keypad, Platform, Storage};
+
+type Sys<D, K, S, P> = System<D, K, S, P>;
+
+/// SAFETY (all shims): `ctx` is the `*mut System` set by `make_api`, valid for the whole app
+/// run; the core is single-threaded and no other `&mut System` is live while the app runs.
+unsafe fn sys<'a, D, K, S, P>(ctx: *mut c_void) -> &'a mut Sys<D, K, S, P> {
+    &mut *(ctx as *mut Sys<D, K, S, P>)
+}
+
+impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
+    pub(crate) fn make_api(&mut self) -> SysApi {
+        SysApi {
+            abi_version: ABI_VERSION,
+            size: core::mem::size_of::<SysApi>() as u16,
+            ctx: self as *mut Self as *mut c_void,
+            log: log::<D, K, S, P>,
+            screen_info: screen_info::<D, K, S, P>,
+            fill_rect: fill_rect::<D, K, S, P>,
+            draw_text: draw_text::<D, K, S, P>,
+            poll_event: poll_event::<D, K, S, P>,
+            millis: millis::<D, K, S, P>,
+            file_read: file_read::<D, K, S, P>,
+        }
+    }
+}
+
+extern "C" fn log<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, m: *const u8, len: usize) {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let b = unsafe { core::slice::from_raw_parts(m, len) };
+    s.platform.log(core::str::from_utf8(b).unwrap_or("<bad utf8>"));
+}
+
+extern "C" fn screen_info<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, out: *mut ScreenInfo) {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    unsafe {
+        *out = ScreenInfo {
+            width: s.display.width(),
+            height: s.display.height(),
+            font_w: sc_gfx::FONT_W as u8,
+            font_h: sc_gfx::FONT_H as u8,
+        }
+    };
+}
+
+extern "C" fn fill_rect<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, x: u16, y: u16, w: u16, h: u16, c: u16) {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    sc_gfx::fill_rect(&mut s.display, x, y, w, h, c);
+}
+
+extern "C" fn draw_text<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, x: u16, y: u16, t: *const u8, len: usize, fg: u16, bg: u16) {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let b = unsafe { core::slice::from_raw_parts(t, len) };
+    sc_gfx::draw_text(&mut s.display, x, y, b, fg, bg);
+}
+
+extern "C" fn poll_event<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, ev: *mut Event, timeout_ms: u32) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    match s.next_event(timeout_ms) {
+        Some(e) => {
+            unsafe { *ev = e };
+            1
+        }
+        None => {
+            unsafe { *ev = Event { kind: EV_NONE, key: 0, arg: 0 } };
+            0
+        }
+    }
+}
+
+extern "C" fn millis<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) -> u32 {
+    unsafe { sys::<D, K, S, P>(ctx) }.platform.millis()
+}
+
+extern "C" fn file_read<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, path: *const u8, plen: usize, off: u32, buf: *mut u8, blen: usize) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let Ok(path) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(path, plen) }) else { return -1 };
+    if path.contains("..") || !path.starts_with('/') {
+        return -1;
+    }
+    let buf = unsafe { core::slice::from_raw_parts_mut(buf, blen) };
+    match s.storage.read(path, off, buf) {
+        Ok(n) => n as i32,
+        Err(_) => -1,
+    }
+}

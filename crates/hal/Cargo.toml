@@ -1,0 +1,8 @@
+[package]
+name = "sc-hal"
+version.workspace = true
+edition.workspace = true
+description = "Hardware abstraction traits. Drivers implement these; the kernel consumes them."
+
+[dependencies]
+sc-abi.workspace = true

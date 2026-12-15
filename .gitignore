@@ -1,0 +1,5 @@
+target/
+out/
+sdcard/
+devices/e281/src/pinmap.rs
+.DS_Store

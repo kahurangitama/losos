@@ -1,0 +1,8 @@
+[package]
+name = "drv-lcd-gc9307"
+version.workspace = true
+edition.workspace = true
+description = "GalaxyCore GC9307 240x320 panel: id, timings, init sequences (no pixel path; the SoC DMA moves the framebuffer)"
+
+[dependencies]
+sc-hal.workspace = true

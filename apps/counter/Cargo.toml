@@ -1,0 +1,17 @@
+[package]
+name = "app-counter"
+version.workspace = true
+edition.workspace = true
+description = "Example app: up/down counter. Built as rlib (simulator) and as a staticlib-linked .app on target."
+
+[dependencies]
+sc-sdk.workspace = true
+
+[features]
+# Enables the device `.app` binary (built only for thumbv5te-none-eabi, see Makefile `app`).
+device = []
+
+[[bin]]
+name = "counter"
+path = "src/bin/counter.rs"
+required-features = ["device"]

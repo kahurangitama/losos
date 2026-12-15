@@ -1,0 +1,371 @@
+//! SC6531E peripheral drivers: platform services, keypad, SD host.
+//!
+//! Register facts come from the `sc6531efm` emulator (which boots the real vendor firmware) and
+//! from the hardware-proven fpdoom project (Unlicense), whose init sequences are mirrored here.
+//!
+//! | block            | address      | used for |
+//! |------------------|--------------|----------|
+//! | keypad           | 0x8700_0000  | event slots, matrix idx = col*5+row |
+//! | system timer     | 0x8100_3000  | +0x0c: free-running 1 ms counter |
+//! | SD host (SDHCI)  | 0x2070_0000  | SDIO0, standard layout + SPRD clock/reset bits |
+//! | UART0            | 0x8300_0000  | debug TX |
+//! | EIC (analog die) | 0x8200_1200  | bit 1 = power key (the red/END key) |
+use crate::hw::*;
+use sc_hal::{BlockDevice, Error, KeyEvent, Keypad, Platform};
+
+const UART0_TX: usize = 0x8300_0000;
+
+pub use crate::hw::{delay_ms, millis};
+
+pub struct Sc6531ePlatform;
+impl Platform for Sc6531ePlatform {
+    fn millis(&self) -> u32 {
+        millis()
+    }
+    /// Busy-waits on the 1 ms counter. (No IRQ wiring yet, so WFI would never wake.)
+    fn idle(&mut self, max_ms: u32) {
+        delay_ms(max_ms.max(1));
+    }
+    fn log(&mut self, msg: &str) {
+        for b in msg.bytes().chain(core::iter::once(b'\n')) {
+            wr(UART0_TX, b as u32);
+        }
+    }
+    fn sync_code(&mut self, start: *const u8, len: usize) {
+        crate::cpu::sync_code(start, len)
+    }
+}
+
+// ---------------------------------------------------------------- keypad
+
+const KPD: usize = 0x8700_0000;
+const KPD_CTRL: usize = KPD;
+const KPD_INT_EN: usize = KPD + 0x04;
+const KPD_RAW: usize = KPD + 0x08; // bit s: slot s pressed, bit 4+s: slot s released
+const KPD_CLR: usize = KPD + 0x10;
+const KPD_POLARITY: usize = KPD + 0x18;
+const KPD_DEBOUNCE: usize = KPD + 0x1c;
+const KPD_CLKDIV: usize = KPD + 0x28;
+const KPD_STATUS: usize = KPD + 0x2c; // byte s: (col | row << 4) of the key in slot s
+
+const EIC_DBNC_DATA: u32 = 0x8200_1200;
+
+/// SC6531E keypad controller: up to 4 simultaneous keys reported through event slots, plus the
+/// power key (read through the analog-die EIC), reported as `END`.
+pub struct SprdKeypad {
+    /// matrix index (col*5+row) -> `sc_abi::key::*` (0 = unmapped)
+    map: &'static [u16],
+    slot_key: [u16; 4],
+    /// event snapshot being drained (bit i<4: press of slot i, i>=4: release of slot i-4)
+    pending: u8,
+    status: u32,
+    pwr_prev: bool,
+    end_key: u16,
+}
+
+impl SprdKeypad {
+    /// `row_mask`/`col_mask`: matrix lines wired on this board (union over mapped keys).
+    /// `end_key`: key code reported for the power button.
+    pub fn new(map: &'static [u16], row_mask: u32, col_mask: u32, end_key: u16) -> Self {
+        apb_power_on(0x80040);
+        wr(KPD_CLR, 0xfff);
+        wr(KPD_CLKDIV, 1);
+        wr(KPD_DEBOUNCE, 16);
+        wr(KPD_INT_EN, 0xfff);
+        wr(KPD_POLARITY, 0xffff);
+        let mut ctrl = rd(KPD_CTRL);
+        ctrl |= 1; // enable
+        ctrl &= !2; // no sleep
+        ctrl |= 4; // long-key
+        ctrl &= !0x00ff_ff00;
+        ctrl |= row_mask << 16 | col_mask << 8;
+        wr(KPD_CTRL, ctrl);
+        // power-key sensing through the analog-die external interrupt controller
+        adi_write_or(0x8200_1410, 8);
+        adi_write_or(0x8200_1408, 8);
+        adi_write_or(0x8200_1204, 1 << 1);
+        // The key may still be held from the boot press: remember it so only real edges count.
+        let pwr_prev = Self::power_key();
+        Self { map, slot_key: [0; 4], pending: 0, status: 0, pwr_prev, end_key }
+    }
+
+    fn power_key() -> bool {
+        adi_read(EIC_DBNC_DATA) >> 1 & 1 != 0
+    }
+
+    fn lookup(&self, status: u32, slot: usize) -> u16 {
+        // Status byte: bits 2:0 = column, bits 6:4 = row. Bit 7 (and bit 3) are flags that real silicon
+        // sets (observed on the E281: without this mask every key came out +8): mask them off like
+        // the hardware-proven fpdoom does, `(s & 0x70) >> 1 | (s & 7)`.
+        let st = status >> (8 * slot);
+        let idx = (st & 7) as usize * 5 + (st >> 4 & 7) as usize;
+        self.map.get(idx).copied().unwrap_or(0)
+    }
+}
+
+impl Keypad for SprdKeypad {
+    fn poll(&mut self) -> Option<KeyEvent> {
+        if self.pending == 0 {
+            let raw = rd(KPD_RAW) & 0xff;
+            if raw != 0 {
+                let status = rd(KPD_STATUS);
+                wr(KPD_CLR, 0xfff);
+                if status & 8 == 0 {
+                    self.pending = raw as u8;
+                    self.status = status;
+                }
+            }
+        }
+        while self.pending != 0 {
+            let i = self.pending.trailing_zeros() as usize;
+            self.pending &= !(1 << i);
+            let s = i & 3;
+            if i < 4 {
+                let key = self.lookup(self.status, s);
+                self.slot_key[s] = key;
+                if key != 0 {
+                    return Some(KeyEvent { key, pressed: true });
+                }
+            } else {
+                let mut key = core::mem::take(&mut self.slot_key[s]);
+                if key == 0 {
+                    key = self.lookup(self.status, s);
+                }
+                if key != 0 {
+                    return Some(KeyEvent { key, pressed: false });
+                }
+            }
+        }
+        let now = Self::power_key();
+        if now != self.pwr_prev {
+            self.pwr_prev = now;
+            return Some(KeyEvent { key: self.end_key, pressed: now });
+        }
+        None
+    }
+}
+
+// ---------------------------------------------------------------- SD card (SDIO0, PIO)
+
+const SD: usize = 0x2070_0000;
+const SD_BLK: usize = SD + 0x04;
+const SD_ARG: usize = SD + 0x08;
+const SD_CMD: usize = SD + 0x0c; // 32-bit write: cmd reg << 16 | transfer mode
+const SD_RESP: usize = SD + 0x10;
+const SD_DATA: usize = SD + 0x20;
+const SD_STATE: usize = SD + 0x24;
+const SD_CTRL1: usize = SD + 0x28;
+const SD_CTRL2: usize = SD + 0x2c; // clock / reset / timeout control
+const SD_INT: usize = SD + 0x30;
+const SD_INT_EN: usize = SD + 0x34;
+
+const INT_CMD_DONE: u32 = 1 << 0;
+const INT_XFER_DONE: u32 = 1 << 1;
+const INT_BUF_RD: u32 = 1 << 5;
+const INT_ERR: u32 = 1 << 15;
+const INT_ALL: u32 = 0x11ff_01ff;
+
+// command register flags (bits 16.. of the command word)
+const R_NONE: u32 = 0;
+const R_136: u32 = 0x09;
+const R_48: u32 = 0x1A;
+const R_48_NOCRC: u32 = 0x02;
+const R_48_BUSY: u32 = 0x1B;
+const DATA: u32 = 1 << 5;
+
+pub struct SdCard {
+    ready: bool,
+    sdhc: bool,
+}
+
+fn sw_reset_all() {
+    set(SD_CTRL2, 1 << 24);
+    spin_until(|| rd(SD_CTRL2) & (1 << 24) == 0);
+}
+
+fn intclk_on() {
+    set(SD_CTRL2, 1);
+    spin_until(|| rd(SD_CTRL2) & 2 != 0);
+}
+
+fn spin_until(mut f: impl FnMut() -> bool) -> bool {
+    for _ in 0..1_000_000 {
+        if f() {
+            return true;
+        }
+    }
+    false
+}
+
+impl SdCard {
+    /// Power up and reset the SDIO0 block, route its pins and start the identification clock.
+    /// Card initialisation itself is deferred to the first read.
+    pub fn new() -> Self {
+        wr(0x2050_1080, 0x200); // SDIO0 power/clock enable
+        ahb_reset(0x100);
+        delay_ms(1);
+        clr(0x2050_00b0, 3); // slot 0
+        wr(0x8d20_0044, (rd(0x8d20_0044) & !7) | 2); // SDIO0 clock source: 48 MHz
+        sw_reset_all();
+        intclk_on();
+        sw_reset_all();
+        ahb_reset(0x100);
+        clr(SD_CTRL1, 0x22); // 1-bit bus
+        clr(SD_CTRL1, 4); // no high-speed
+        for a in (0x8c00_009cusize..=0x8c00_00b0).step_by(4) {
+            wr(a, (rd(a) & !0xc0) | 0x80); // SD pin function
+        }
+        delay_ms(1);
+        adi_write(0x8200_1460, adi_read(0x8200_1460) & !1); // SD LDO on
+        wr(SD_CTRL2, (rd(SD_CTRL2) & !(0xff << 8)) | 0x40 << 8); // ~400 kHz identification clock
+        intclk_on();
+        set(SD_CTRL2, 4); // SD clock on
+        spin_until(|| rd(SD_CTRL2) & 2 != 0);
+        delay_ms(350); // card power-up
+        let t = rd(SD_INT_EN);
+        wr(SD_INT_EN, t & !(1 << 20));
+        wr(SD_CTRL2, (rd(SD_CTRL2) & !(15 << 16)) | 14 << 16); // data timeout
+        wr(SD_INT_EN, t);
+        SdCard { ready: false, sdhc: false }
+    }
+
+    /// Run one command. Returns (interrupt status, response word 0).
+    fn cmd(idx: u32, arg: u32, flags: u32, trmode: u32) -> (u32, u32) {
+        set(SD_CTRL2, 4);
+        spin_until(|| rd(SD_CTRL2) & 2 != 0);
+        clr(SD_INT_EN, INT_ALL);
+        wr(SD_INT, INT_ALL);
+        set(SD_INT_EN, INT_ALL & !(1 << 3));
+        wr(SD_ARG, arg);
+        wr(SD_CMD, ((idx << 8 | flags) << 16) | trmode);
+        let t = millis();
+        let mut st;
+        loop {
+            st = rd(SD_INT);
+            if st & (INT_CMD_DONE | INT_ERR) != 0 || millis().wrapping_sub(t) > 1000 {
+                break;
+            }
+        }
+        set(SD_CTRL2, 3 << 25); // reset DAT + CMD lines
+        spin_until(|| rd(SD_CTRL2) & (3 << 25) == 0);
+        let resp = rd(SD_RESP);
+        clr(SD_CTRL2, 4); // SD clock off between commands
+        (st, resp)
+    }
+
+    fn ok(r: (u32, u32)) -> Result<u32, Error> {
+        if r.0 & INT_ERR == 0 && r.0 & INT_CMD_DONE != 0 {
+            Ok(r.1)
+        } else {
+            Err(Error::Io)
+        }
+    }
+
+    fn init(&mut self) -> Result<(), Error> {
+        Self::cmd(0, 0, R_NONE, 0);
+        // CMD8: card may be slow to wake up; retry while it times out (up to 0.5 s)
+        let t = millis();
+        let mut v2 = false;
+        loop {
+            let r = Self::cmd(8, 0x1AA, R_48, 0);
+            if r.0 & INT_ERR == 0 && r.0 & INT_CMD_DONE != 0 {
+                v2 = r.1 == 0x1AA;
+                break;
+            }
+            if millis().wrapping_sub(t) > 500 {
+                break; // v1 card or no card; ACMD41 below decides
+            }
+            delay_ms(20);
+        }
+        let t = millis();
+        let ocr = loop {
+            let r55 = Self::cmd(55, 0, R_48, 0);
+            let mut limit = 500;
+            if r55.0 & INT_CMD_DONE != 0 && r55.0 & INT_ERR == 0 {
+                let r = Self::cmd(41, 0xff_8000 | (v2 as u32) << 30, R_48_NOCRC, 0);
+                if r.0 & INT_CMD_DONE != 0 && r.0 & INT_ERR == 0 {
+                    if r.1 & (1 << 31) != 0 {
+                        break r.1;
+                    }
+                    limit = 5000; // slow card: still powering up
+                }
+            }
+            if millis().wrapping_sub(t) > limit {
+                return Err(Error::Io); // no card, or it never became ready
+            }
+            delay_ms(20);
+        };
+        self.sdhc = ocr & (1 << 30) != 0;
+        Self::ok(Self::cmd(2, 0, R_136, 0))?; // CID
+        let rca = Self::ok(Self::cmd(3, 0, R_48, 0))? >> 16;
+        Self::ok(Self::cmd(9, rca << 16, R_136, 0))?; // CSD (not parsed)
+        // 48 MHz / 2 for transfers (clock is off between commands, so the divider can change)
+        wr(SD_CTRL2, (rd(SD_CTRL2) & !(0xff << 8)) | 1 << 8);
+        Self::ok(Self::cmd(7, rca << 16, R_48_BUSY, 0))?;
+        Self::ok(Self::cmd(16, 512, R_48, 0))?;
+        self.ready = true;
+        Ok(())
+    }
+
+    fn wait_buf_ready() -> Result<(), Error> {
+        let t = millis();
+        loop {
+            let st = rd(SD_INT);
+            if st & INT_ERR != 0 {
+                return Err(Error::Io);
+            }
+            // SPRD real silicon: state bit 11; standard SDHCI status (and the emulator): INT_BUF_RD
+            if rd(SD_STATE) & (1 << 11) != 0 || st & INT_BUF_RD != 0 {
+                return Ok(());
+            }
+            if millis().wrapping_sub(t) > 1000 {
+                return Err(Error::Io);
+            }
+        }
+    }
+}
+
+impl BlockDevice for SdCard {
+    fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), Error> {
+        if !self.ready {
+            self.init()?;
+        }
+        wr(SD_BLK, 1 << 16 | 7 << 12 | 512);
+        let arg = if self.sdhc { lba } else { lba * 512 };
+        // CMD17, PIO. Do not use `cmd()`: the data must be drained before the line reset.
+        set(SD_CTRL2, 4);
+        spin_until(|| rd(SD_CTRL2) & 2 != 0);
+        clr(SD_INT_EN, INT_ALL);
+        wr(SD_INT, INT_ALL);
+        set(SD_INT_EN, INT_ALL & !(1 << 3));
+        wr(SD_ARG, arg);
+        wr(SD_CMD, ((17 << 8 | R_48 | DATA) << 16) | 1 << 4);
+        let mut res = Ok(());
+        for i in 0..128 {
+            if let Err(e) = Self::wait_buf_ready() {
+                res = Err(e);
+                break;
+            }
+            buf[i * 4..i * 4 + 4].copy_from_slice(&rd(SD_DATA).to_le_bytes());
+        }
+        if res.is_ok() {
+            let t = millis();
+            while rd(SD_INT) & (INT_XFER_DONE | INT_ERR) == 0 {
+                if millis().wrapping_sub(t) > 1000 {
+                    res = Err(Error::Io);
+                    break;
+                }
+            }
+            if rd(SD_INT) & INT_ERR != 0 {
+                res = Err(Error::Io);
+            }
+        }
+        set(SD_CTRL2, 3 << 25);
+        spin_until(|| rd(SD_CTRL2) & (3 << 25) == 0);
+        clr(SD_CTRL2, 4);
+        if res.is_err() {
+            self.ready = false; // re-run identification next time
+        }
+        res
+    }
+}

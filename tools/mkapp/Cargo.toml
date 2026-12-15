@@ -1,0 +1,12 @@
+[package]
+name = "mkapp"
+version.workspace = true
+edition.workspace = true
+description = "Host tool: package an app into a .app file"
+
+[dependencies]
+sc-abi.workspace = true
+
+[dev-dependencies]
+sc-fat = { path = "../../crates/fat" }
+sc-hal.workspace = true

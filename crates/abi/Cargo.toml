@@ -1,0 +1,5 @@
+[package]
+name = "sc-abi"
+version.workspace = true
+edition.workspace = true
+description = "Stable ABI shared by the OS and .app binaries: app header, System API table, events, keys"

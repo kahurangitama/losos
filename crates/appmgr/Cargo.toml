@@ -1,0 +1,10 @@
+[package]
+name = "sc-appmgr"
+version.workspace = true
+edition.workspace = true
+description = "Application manager: scans /apps on the SD card, registers apps, launches them"
+
+[dependencies]
+sc-abi.workspace = true
+sc-hal.workspace = true
+sc-kernel.workspace = true

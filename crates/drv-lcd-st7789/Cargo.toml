@@ -1,0 +1,8 @@
+[package]
+name = "drv-lcd-st7789"
+version.workspace = true
+edition.workspace = true
+description = "st7789 LCD controller driver over sc_hal::LcdBus"
+
+[dependencies]
+sc-hal.workspace = true

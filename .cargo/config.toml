@@ -1,0 +1,2 @@
+[target.thumbv5te-none-eabi]
+rustflags = ["-C", "target-cpu=arm926ej-s"]

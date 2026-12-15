@@ -1,0 +1,16 @@
+[package]
+name = "app-calendar"
+version.workspace = true
+edition.workspace = true
+description = "Calendar app: month grid, day cursor, month/year navigation"
+
+[dependencies]
+sc-sdk.workspace = true
+
+[features]
+device = []
+
+[[bin]]
+name = "calendar"
+path = "src/bin/calendar.rs"
+required-features = ["device"]

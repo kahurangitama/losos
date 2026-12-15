@@ -1,0 +1,8 @@
+[package]
+name = "sc-fat"
+version.workspace = true
+edition.workspace = true
+description = "Minimal read-only FAT32 (8.3 names) on top of sc_hal::BlockDevice"
+
+[dependencies]
+sc-hal.workspace = true

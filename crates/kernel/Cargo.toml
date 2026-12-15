@@ -1,0 +1,10 @@
+[package]
+name = "sc-kernel"
+version.workspace = true
+edition.workspace = true
+description = "Core: system object, event pump, app memory arena, .app loader, System API shims"
+
+[dependencies]
+sc-abi.workspace = true
+sc-hal.workspace = true
+sc-gfx.workspace = true

@@ -1,0 +1,8 @@
+[package]
+name = "sc-sdk"
+version.workspace = true
+edition.workspace = true
+description = "Safe wrapper over the System API for writing .app applications"
+
+[dependencies]
+sc-abi.workspace = true

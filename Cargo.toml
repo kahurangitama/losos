@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/abi", "crates/sdk", "crates/hal", "crates/fat", "crates/gfx", "crates/kernel", "crates/appmgr", "crates/ui",
+  "crates/soc-sc6531e",
+  "crates/drv-lcd-st7789", "crates/drv-lcd-gc9307",
+  "devices/sim", "devices/e281",
+  "apps/counter", "apps/keys", "apps/calendar", "apps/calculator",
+  "tools/mkapp",
+]
+# Firmware crates cross-compile; host tools/tests use the host target.
+default-members = ["crates/fat", "crates/abi", "crates/sdk", "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "crates/hal", "crates/gfx", "crates/kernel", "crates/appmgr", "crates/ui", "devices/sim", "tools/mkapp"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+
+[workspace.dependencies]
+sc-abi = { path = "crates/abi" }
+sc-sdk = { path = "crates/sdk" }
+sc-hal = { path = "crates/hal" }
+sc-fat = { path = "crates/fat" }
+sc-gfx = { path = "crates/gfx" }
+sc-kernel = { path = "crates/kernel" }
+sc-appmgr = { path = "crates/appmgr" }
+sc-ui = { path = "crates/ui" }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+debug = false
+strip = false

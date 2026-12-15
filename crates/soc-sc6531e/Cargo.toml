@@ -1,0 +1,10 @@
+[package]
+name = "soc-sc6531e"
+version.workspace = true
+edition.workspace = true
+description = "Spreadtrum SC6531E (ARM926EJ-S) support: boot, linker script, CPU/cache ops, peripheral stubs"
+build = "build.rs"
+
+[dependencies]
+sc-abi.workspace = true
+sc-hal.workspace = true

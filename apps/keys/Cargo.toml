@@ -1,0 +1,16 @@
+[package]
+name = "app-keys"
+version.workspace = true
+edition.workspace = true
+description = "Example app: shows the name of the last key pressed and an event counter (uses a pointer table + .bss, so the .app carries relocations)"
+
+[dependencies]
+sc-sdk.workspace = true
+
+[features]
+device = []
+
+[[bin]]
+name = "keys"
+path = "src/bin/keys.rs"
+required-features = ["device"]

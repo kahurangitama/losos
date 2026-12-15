@@ -1,0 +1,103 @@
+//! Hardware abstraction traits. No implementations of real hardware live here.
+#![no_std]
+
+use sc_abi::{AppHeader, SysApi};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    NotFound,
+    Io,
+    Unsupported,
+}
+
+/// Pixel sink for an LCD. RGB565, no framebuffer required (saves RAM).
+pub trait Display {
+    fn width(&self) -> u16;
+    fn height(&self) -> u16;
+    /// Set the inclusive write window; subsequent pixels fill it row-major.
+    fn set_window(&mut self, x0: u16, y0: u16, x1: u16, y1: u16);
+    fn write_pixels(&mut self, px: &[u16]);
+    fn set_backlight(&mut self, level: u8);
+    /// Present pending drawing. Immediate-mode displays (and the simulator) need nothing here;
+    /// framebuffer-backed displays DMA the frame to the panel.
+    fn flush(&mut self) {}
+
+    /// Fill the current window with `count` pixels of one colour.
+    fn fill(&mut self, color: u16, mut count: u32) {
+        let buf = [color; 64];
+        while count > 0 {
+            let n = count.min(buf.len() as u32) as usize;
+            self.write_pixels(&buf[..n]);
+            count -= n as u32;
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KeyEvent {
+    /// One of `sc_abi::key::*`
+    pub key: u16,
+    pub pressed: bool,
+}
+
+pub trait Keypad {
+    /// Non-blocking; returns the next debounced key transition, if any.
+    fn poll(&mut self) -> Option<KeyEvent>;
+}
+
+/// Read-only view of the SD card filesystem (the OS never writes apps).
+pub trait Storage {
+    /// Call `f(name, size)` for each regular file in `dir`.
+    fn list(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32)) -> Result<(), Error>;
+    fn read(&mut self, path: &str, offset: u32, buf: &mut [u8]) -> Result<usize, Error>;
+}
+
+/// Command/data bus an LCD controller is attached to (SPI, 8080 parallel, SoC LCM block...).
+/// Panel drivers are written against this so they work on any SoC bus. Pixels do not travel
+/// through here: the SoC's display DMA moves the framebuffer.
+pub trait LcdBus {
+    fn write_cmd(&mut self, cmd: u8);
+    fn write_data(&mut self, data: &[u8]);
+    /// Send `cmd`, then read `n` (1..=4) bytes of response, first byte most significant.
+    fn read(&mut self, cmd: u8, n: u8) -> u32;
+    fn delay_ms(&mut self, ms: u32);
+}
+
+/// Panel read/write cycle timings in nanoseconds (from the controller datasheet).
+#[derive(Clone, Copy)]
+pub struct McuTiming {
+    pub rcss: u16,
+    pub rlpw: u16,
+    pub rhpw: u16,
+    pub wcss: u16,
+    pub wlpw: u16,
+    pub whpw: u16,
+}
+
+/// 512-byte-sector block device (SD card).
+pub trait BlockDevice {
+    fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), Error>;
+}
+
+/// Misc CPU / board services.
+pub trait Platform {
+    fn millis(&self) -> u32;
+    /// Sleep the core until an interrupt or `max_ms` elapses.
+    fn idle(&mut self, max_ms: u32);
+    fn log(&mut self, msg: &str);
+    /// Make freshly written code visible to the instruction stream (ARM926: clean D-cache, invalidate I-cache).
+    fn sync_code(&mut self, _start: *const u8, _len: usize) {}
+    /// Transfer control to a loaded app. Default: jump to `base + entry_offset`.
+    ///
+    /// # Safety
+    /// `base` must point to a fully relocated, synced image for `hdr`.
+    /// Deliberately has no `self`: the app re-enters the OS through `api.ctx`, so no
+    /// `&mut` borrow of the platform may be live across the call.
+    unsafe fn call_app(base: *mut u8, hdr: &AppHeader, api: *const SysApi) -> i32
+    where
+        Self: Sized,
+    {
+        let f: sc_abi::AppEntry = core::mem::transmute(base as usize + hdr.entry_offset as usize);
+        f(api)
+    }
+}
