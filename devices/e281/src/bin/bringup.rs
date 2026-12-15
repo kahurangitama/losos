@@ -90,6 +90,27 @@ fn line_hex<D: Display>(l: &mut Lines, d: &mut D, label: &[u8], v: u32, fg: u16)
     l.put(d, &b[..label.len() + 8], fg);
 }
 
+static mut PROBE: [u32; 16384] = [1; 16384]; // 64 KB
+
+/// (ms to read 64 KB x 16, ms to copy 32 KB x 32) from PSRAM.
+fn mem_probe() -> (u32, u32) {
+    let buf = unsafe { &mut *core::ptr::addr_of_mut!(PROBE) };
+    let t = hw::millis();
+    let mut acc = 0u32;
+    for _ in 0..16 {
+        for i in 0..buf.len() {
+            acc = acc.wrapping_add(unsafe { core::ptr::read_volatile(&buf[i]) });
+        }
+    }
+    let r = hw::millis().wrapping_sub(t) + (acc & 0);
+    let t = hw::millis();
+    for _ in 0..32 {
+        let (a, b) = buf.split_at_mut(8192);
+        b.copy_from_slice(core::hint::black_box(a));
+    }
+    (r, hw::millis().wrapping_sub(t))
+}
+
 #[no_mangle]
 pub extern "C" fn __main() -> ! {
     blinks(1);
@@ -158,6 +179,16 @@ pub extern "C" fn __main() -> ! {
         }
         Err(_) => l.put(&mut lcd, b"SD read: FAILED", bad),
     }
+
+    // Memory probe before/after enabling the MMU + data cache.
+    let (r0, c0) = mem_probe();
+    unsafe { soc_sc6531e::cpu::enable_caches() };
+    let (r1, c1) = mem_probe();
+    l.put(&mut lcd, b"RAM ms off->on: read / copy", dim);
+    line_hex(&mut l, &mut lcd, b"read off ", r0, ok);
+    line_hex(&mut l, &mut lcd, b"read on  ", r1, ok);
+    line_hex(&mut l, &mut lcd, b"copy off ", c0, ok);
+    line_hex(&mut l, &mut lcd, b"copy on  ", c1, ok);
 
     // Performance probe (latency tuning): CPU clock select, ALU loop, framebuffer fill, panel DMA.
     line_hex(&mut l, &mut lcd, b"clk sel   ", hw::rd(0x8b00_004c), dim);

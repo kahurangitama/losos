@@ -61,7 +61,7 @@ check(near(m(120, 120), MENU_BG), "menu: background drawn")
 check(count(m, (255, 255, 255), 90, 20, 160, 70) > 50, "menu: second app (icon + label) present")
 check(count(m, (255, 255, 255), 170, 20, 240, 70) > 50, "menu: third app present")
 
-# 2. Right,Right,OK launches Counter (menu order: Calculator, Calendar, Counter, Keys) from SD, three Up presses -> app screen drawn by the app via the System API
+# 2. Right,Right,OK launches Counter (menu order: Calculator, Calendar, Counter, Files, Keys, NES) from SD, three Up presses -> app screen drawn by the app via the System API
 a = run("counter", "9:3000000:100000,9:3500000:100000,8:4000000:100000,7:5000000:100000,7:5500000:100000,7:6000000:100000", 7_000_000)
 check(near(a(200, 150), BLACK), "counter: app screen (black background) shown")
 check(count(a, AMBER, 8, 40, 40, 50) > 10, "counter: orange counter value drawn")
@@ -70,8 +70,8 @@ check(count(a, AMBER, 8, 40, 40, 50) > 10, "counter: orange counter value drawn"
 b = run("end", "9:3000000:100000,9:3500000:100000,8:4000000:100000,7:5000000:100000,30:6000000:100000", 8_000_000)
 check(near(b(120, 120), MENU_BG) and near(b(190, 22), AMBER), "end: back in the menu (Counter still selected)")
 
-# 4. Down + OK launches the relocated app (pointer table + .bss), keys '4' then '0'
-c = run("keys", "15:4000000:100000,8:5000000:100000,2:6000000:100000,19:6500000:100000", 8_000_000)
+# 4. Down + Right + OK launches the relocated app (pointer table + .bss), keys '4' then '0'
+c = run("keys", "15:3500000:100000,9:4200000:100000,8:5000000:100000,2:6000000:100000,19:6500000:100000", 8_000_000)
 check(near(c(200, 150), GREEN_BG), "keys: relocated app launched")
 check(count(c, AMBER, 88, 32, 100, 42) > 5, "keys: last key name drawn via relocated pointer")
 check(count(c, AMBER, 72, 48, 90, 58) > 5, "keys: event counter drawn (.bss zeroed and updated)")

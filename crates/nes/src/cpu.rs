@@ -9,9 +9,7 @@ impl Nes {
         self.sp = 0xfd;
         self.nz = (1) as u16;
         self.c = 0;
-        self.v = 0;
-        self.d = 0;
-        self.i = 1;
+        self.pf = 0x04;
         self.nmi_pending = false;
         self.irq_line = false;
         self.pc = self.read16(0xfffc);
@@ -78,38 +76,12 @@ impl Nes {
     }
 
     #[inline(always)]
-    fn fetch(&mut self) -> u8 {
-        let v = self.cpu_read(self.pc);
-        self.pc = self.pc.wrapping_add(1);
-        v
-    }
-
-    #[inline(always)]
-    fn fetch16(&mut self) -> u16 {
-        let lo = self.fetch() as u16;
-        let hi = self.fetch() as u16;
-        lo | hi << 8
-    }
-
-    #[inline(always)]
-    fn push(&mut self, v: u8) {
-        self.ram[0x100 + self.sp as usize] = v;
-        self.sp = self.sp.wrapping_sub(1);
-    }
-
-    #[inline(always)]
-    fn pull(&mut self) -> u8 {
-        self.sp = self.sp.wrapping_add(1);
-        self.ram[0x100 + self.sp as usize]
-    }
-
-    #[inline(always)]
     fn zero(&self) -> bool {
         self.nz == 0 || self.nz & 0x100 != 0
     }
 
     fn get_p(&self, b: u8) -> u8 {
-        (self.nz as u8 & 0x80) | self.v << 6 | 0x20 | b | self.d << 3 | self.i << 2 | (self.zero() as u8) << 1 | self.c
+        (self.nz as u8 & 0x80) | self.pf | 0x20 | b | (self.zero() as u8) << 1 | self.c
     }
 
     pub(crate) fn get_p_pub(&self) -> u8 {
@@ -118,111 +90,203 @@ impl Nes {
 
     fn set_p(&mut self, p: u8) {
         self.nz = if p & 2 != 0 { 0x100 | (p & 0x80) as u16 } else { ((p & 0x80) | (p & 0x80 == 0) as u8) as u16 };
-        self.v = (p >> 6) & 1;
-        self.d = (p >> 3) & 1;
-        self.i = (p >> 2) & 1;
+        self.pf = p & 0x4c;
         self.c = p & 1;
     }
 
+    /// Interrupt entry; kept out of line so the interpreter loop does not carry the P-register packing.
+    #[inline(never)]
     fn interrupt(&mut self, vec: u16, b: u8) {
         let pc = self.pc;
-        self.push((pc >> 8) as u8);
-        self.push(pc as u8);
+        self.ram[0x100 + self.sp as usize] = (pc >> 8) as u8;
+        self.ram[0x100 + self.sp.wrapping_sub(1) as usize] = pc as u8;
         let p = self.get_p(b);
-        self.push(p);
-        self.i = 1;
-        self.pc = self.read16(vec);
-    }
-
-    #[inline(always)]
-    fn adc(&mut self, m: u8) {
-        let a = self.a;
-        let sum = a as u16 + m as u16 + self.c as u16;
-        let r = sum as u8;
-        self.v = (((a ^ r) & (m ^ r)) >> 7) & 1;
-        self.c = (sum >> 8) as u8;
-        self.a = r;
-        self.nz = (r) as u16;
-    }
-
-    #[inline(always)]
-    fn cmp(&mut self, r: u8, m: u8) {
-        self.c = (r >= m) as u8;
-        self.nz = (r.wrapping_sub(m)) as u16;
-    }
-
-    #[inline(always)]
-    fn asl(&mut self, v: u8) -> u8 {
-        self.c = v >> 7;
-        let r = v << 1;
-        self.nz = r as u16;
-        r
-    }
-    #[inline(always)]
-    fn lsr(&mut self, v: u8) -> u8 {
-        self.c = v & 1;
-        let r = v >> 1;
-        self.nz = r as u16;
-        r
-    }
-    #[inline(always)]
-    fn rol(&mut self, v: u8) -> u8 {
-        let r = v << 1 | self.c;
-        self.c = v >> 7;
-        self.nz = (r) as u16;
-        r
-    }
-    #[inline(always)]
-    fn ror(&mut self, v: u8) -> u8 {
-        let r = v >> 1 | self.c << 7;
-        self.c = v & 1;
-        self.nz = (r) as u16;
-        r
-    }
-
-    /// Effective address for the `bbb` field of the cc=01 group (and the unofficial cc=11 group).
-    /// Returns (address, extra cycle on page cross). `yidx` selects zp,Y / abs,Y in the x-indexed slots.
-    #[inline(always)]
-    fn ea(&mut self, bbb: u8, yidx: bool) -> (u16, i32) {
-        match bbb {
-            0 => {
-                let z = self.fetch().wrapping_add(self.x);
-                let lo = self.ram[z as usize] as u16;
-                let hi = self.ram[z.wrapping_add(1) as usize] as u16;
-                (lo | hi << 8, 0)
-            }
-            1 => (self.fetch() as u16, 0),
-            2 => {
-                let a = self.pc;
-                self.pc = a.wrapping_add(1);
-                (a, 0)
-            }
-            3 => (self.fetch16(), 0),
-            4 => {
-                let z = self.fetch();
-                let lo = self.cpu_read(z as u16) as u16;
-                let hi = self.cpu_read(z.wrapping_add(1) as u16) as u16;
-                let base = lo | hi << 8;
-                let a = base.wrapping_add(self.y as u16);
-                (a, ((a ^ base) >> 8 != 0) as i32)
-            }
-            5 => {
-                let z = self.fetch();
-                let idx = if yidx { self.y } else { self.x };
-                (z.wrapping_add(idx) as u16, 0)
-            }
-            6 | _ => {
-                let base = self.fetch16();
-                let idx = if bbb == 6 || yidx { self.y } else { self.x };
-                let a = base.wrapping_add(idx as u16);
-                (a, ((a ^ base) >> 8 != 0) as i32)
-            }
-        }
+        self.ram[0x100 + self.sp.wrapping_sub(2) as usize] = p;
+        self.sp = self.sp.wrapping_sub(3);
+        self.pf |= 0x04;
+        let lo = self.cpu_read(vec) as u16;
+        let hi = self.cpu_read(vec + 1) as u16;
+        self.pc = lo | hi << 8;
     }
 
     /// Run until the cycle budget is used up. Returns the (non-positive) remainder, i.e. the overshoot.
+    ///
+    /// The registers live in locals for the duration of the call (memory/PPU accessors never look at them),
+    /// which keeps the hot path out of the struct.
+    #[allow(unused_assignments)]
     pub(crate) fn run_cpu(&mut self, mut budget: i32) -> i32 {
         const BASE: [u8; 8] = [6, 3, 2, 4, 5, 4, 4, 4]; // cc=01 read timing per bbb
+        let mut pc = self.pc;
+        let mut a = self.a;
+        let mut x = self.x;
+        let mut y = self.y;
+        let mut sp = self.sp;
+        let mut nz = self.nz; // N = bit 7, Z = (nz == 0 || bit 8)
+        let mut cf = self.c;
+        let mut pf = self.pf; // V, D, I
+
+        macro_rules! fetch {
+            () => {{
+                let v = self.cpu_read(pc);
+                pc = pc.wrapping_add(1);
+                v
+            }};
+        }
+        macro_rules! fetch16 {
+            () => {{
+                let lo = fetch!() as u16;
+                let hi = fetch!() as u16;
+                lo | hi << 8
+            }};
+        }
+        macro_rules! push {
+            ($v:expr) => {{
+                let v: u8 = $v;
+                self.ram[0x100 + sp as usize] = v;
+                sp = sp.wrapping_sub(1);
+            }};
+        }
+        macro_rules! pull {
+            () => {{
+                sp = sp.wrapping_add(1);
+                self.ram[0x100 + sp as usize]
+            }};
+        }
+        macro_rules! zero {
+            () => {
+                (nz == 0 || nz & 0x100 != 0)
+            };
+        }
+        // Rare operations (interrupts, PHP, PLP, RTI) go through the out-of-line methods on `self`.
+        macro_rules! store {
+            () => {{
+                self.pc = pc;
+                self.sp = sp;
+                self.nz = nz;
+                self.c = cf;
+                self.pf = pf;
+            }};
+        }
+        macro_rules! load {
+            () => {{
+                pc = self.pc;
+                sp = self.sp;
+                nz = self.nz;
+                cf = self.c;
+                pf = self.pf;
+            }};
+        }
+        macro_rules! interrupt {
+            ($vec:expr, $b:expr) => {{
+                store!();
+                self.interrupt($vec, $b);
+                load!();
+            }};
+        }
+        macro_rules! set_p {
+            ($p:expr) => {{
+                let p: u8 = $p;
+                self.set_p(p);
+                nz = self.nz;
+                pf = self.pf;
+                cf = self.c;
+            }};
+        }
+        macro_rules! adc {
+            ($m:expr) => {{
+                let m: u8 = $m;
+                let sum = a as u16 + m as u16 + cf as u16;
+                let r = sum as u8;
+                pf = (pf & !0x40) | (((a ^ r) & (m ^ r) & 0x80) >> 1);
+                cf = (sum >> 8) as u8;
+                a = r;
+                nz = r as u16;
+            }};
+        }
+        macro_rules! cmp {
+            ($r:expr, $m:expr) => {{
+                let (r, m): (u8, u8) = ($r, $m);
+                cf = (r >= m) as u8;
+                nz = r.wrapping_sub(m) as u16;
+            }};
+        }
+        macro_rules! asl {
+            ($v:expr) => {{
+                let v: u8 = $v;
+                cf = v >> 7;
+                let r = v << 1;
+                nz = r as u16;
+                r
+            }};
+        }
+        macro_rules! lsr {
+            ($v:expr) => {{
+                let v: u8 = $v;
+                cf = v & 1;
+                let r = v >> 1;
+                nz = r as u16;
+                r
+            }};
+        }
+        macro_rules! rol {
+            ($v:expr) => {{
+                let v: u8 = $v;
+                let r = v << 1 | cf;
+                cf = v >> 7;
+                nz = r as u16;
+                r
+            }};
+        }
+        macro_rules! ror {
+            ($v:expr) => {{
+                let v: u8 = $v;
+                let r = v >> 1 | cf << 7;
+                cf = v & 1;
+                nz = r as u16;
+                r
+            }};
+        }
+        // Effective address for the `bbb` field; returns (address, extra cycle on page cross).
+        macro_rules! ea {
+            ($bbb:expr, $yidx:expr) => {{
+                let bbb: u8 = $bbb;
+                match bbb {
+                    0 => {
+                        let z = fetch!().wrapping_add(x);
+                        let lo = self.ram[z as usize] as u16;
+                        let hi = self.ram[z.wrapping_add(1) as usize] as u16;
+                        (lo | hi << 8, 0i32)
+                    }
+                    1 => (fetch!() as u16, 0i32),
+                    2 => {
+                        let p = pc;
+                        pc = p.wrapping_add(1);
+                        (p, 0i32)
+                    }
+                    3 => (fetch16!(), 0i32),
+                    4 => {
+                        let z = fetch!();
+                        let lo = self.cpu_read(z as u16) as u16;
+                        let hi = self.cpu_read(z.wrapping_add(1) as u16) as u16;
+                        let base = lo | hi << 8;
+                        let ad = base.wrapping_add(y as u16);
+                        (ad, ((ad ^ base) >> 8 != 0) as i32)
+                    }
+                    5 => {
+                        let z = fetch!();
+                        let idx = if $yidx { y } else { x };
+                        (z.wrapping_add(idx) as u16, 0i32)
+                    }
+                    _ => {
+                        let base = fetch16!();
+                        let idx = if bbb == 6 || $yidx { y } else { x };
+                        let ad = base.wrapping_add(idx as u16);
+                        (ad, ((ad ^ base) >> 8 != 0) as i32)
+                    }
+                }
+            }};
+        }
+
         while budget > 0 {
             if self.stall > 0 {
                 budget -= self.stall;
@@ -231,169 +295,167 @@ impl Nes {
             }
             if self.nmi_pending {
                 self.nmi_pending = false;
-                self.interrupt(0xfffa, 0);
+                interrupt!(0xfffa, 0);
                 budget -= 7;
                 continue;
             }
-            if self.irq_line && self.i == 0 {
-                self.interrupt(0xfffe, 0);
+            if self.irq_line && pf & 0x04 == 0 {
+                interrupt!(0xfffe, 0);
                 budget -= 7;
                 continue;
             }
-            let op = self.fetch();
+            let op = fetch!();
             let mut cyc = 2i32;
             let aaa = op >> 5;
             let bbb = (op >> 2) & 7;
             match op {
                 // ---- control flow / implied ----
                 0x00 => {
-                    self.pc = self.pc.wrapping_add(1);
-                    self.interrupt(0xfffe, 0x10);
+                    pc = pc.wrapping_add(1);
+                    interrupt!(0xfffe, 0x10);
                     cyc = 7;
                 }
                 0x20 => {
-                    let t = self.fetch16();
-                    let ret = self.pc.wrapping_sub(1);
-                    self.push((ret >> 8) as u8);
-                    self.push(ret as u8);
-                    self.pc = t;
+                    let t = fetch16!();
+                    let ret = pc.wrapping_sub(1);
+                    push!((ret >> 8) as u8);
+                    push!(ret as u8);
+                    pc = t;
                     cyc = 6;
                 }
                 0x40 => {
-                    let p = self.pull();
-                    self.set_p(p);
-                    let lo = self.pull() as u16;
-                    let hi = self.pull() as u16;
-                    self.pc = lo | hi << 8;
+                    let p = pull!();
+                    set_p!(p);
+                    let lo = pull!() as u16;
+                    let hi = pull!() as u16;
+                    pc = lo | hi << 8;
                     cyc = 6;
                 }
                 0x60 => {
-                    let lo = self.pull() as u16;
-                    let hi = self.pull() as u16;
-                    self.pc = (lo | hi << 8).wrapping_add(1);
+                    let lo = pull!() as u16;
+                    let hi = pull!() as u16;
+                    pc = (lo | hi << 8).wrapping_add(1);
                     cyc = 6;
                 }
                 0x4c => {
-                    self.pc = self.fetch16();
+                    pc = fetch16!();
                     cyc = 3;
                 }
                 0x6c => {
-                    let p = self.fetch16();
+                    let p = fetch16!();
                     let lo = self.cpu_read(p) as u16;
                     let hi = self.cpu_read((p & 0xff00) | (p.wrapping_add(1) & 0xff)) as u16;
-                    self.pc = lo | hi << 8;
+                    pc = lo | hi << 8;
                     cyc = 5;
                 }
                 0x08 => {
+                    store!();
                     let p = self.get_p(0x10);
-                    self.push(p);
+                    push!(p);
                     cyc = 3;
                 }
                 0x28 => {
-                    let p = self.pull();
-                    self.set_p(p);
+                    let p = pull!();
+                    set_p!(p);
                     cyc = 4;
                 }
                 0x48 => {
-                    let a = self.a;
-                    self.push(a);
+                    push!(a);
                     cyc = 3;
                 }
                 0x68 => {
-                    let a = self.pull();
-                    self.a = a;
-                    self.nz = (a) as u16;
+                    a = pull!();
+                    nz = a as u16;
                     cyc = 4;
                 }
                 0x88 => {
-                    self.y = self.y.wrapping_sub(1);
-                    self.nz = (self.y) as u16;
+                    y = y.wrapping_sub(1);
+                    nz = y as u16;
                 }
                 0xa8 => {
-                    self.y = self.a;
-                    self.nz = (self.a) as u16;
+                    y = a;
+                    nz = a as u16;
                 }
                 0xc8 => {
-                    self.y = self.y.wrapping_add(1);
-                    self.nz = (self.y) as u16;
+                    y = y.wrapping_add(1);
+                    nz = y as u16;
                 }
                 0xe8 => {
-                    self.x = self.x.wrapping_add(1);
-                    self.nz = (self.x) as u16;
+                    x = x.wrapping_add(1);
+                    nz = x as u16;
                 }
                 0x8a => {
-                    self.a = self.x;
-                    self.nz = (self.x) as u16;
+                    a = x;
+                    nz = x as u16;
                 }
                 0x98 => {
-                    self.a = self.y;
-                    self.nz = (self.y) as u16;
+                    a = y;
+                    nz = y as u16;
                 }
                 0xaa => {
-                    self.x = self.a;
-                    self.nz = (self.a) as u16;
+                    x = a;
+                    nz = a as u16;
                 }
                 0xba => {
-                    self.x = self.sp;
-                    self.nz = (self.sp) as u16;
+                    x = sp;
+                    nz = sp as u16;
                 }
                 0xca => {
-                    self.x = self.x.wrapping_sub(1);
-                    self.nz = (self.x) as u16;
+                    x = x.wrapping_sub(1);
+                    nz = x as u16;
                 }
-                0x9a => self.sp = self.x,
-                0x18 => self.c = 0,
-                0x38 => self.c = 1,
-                0x58 => self.i = 0,
-                0x78 => self.i = 1,
-                0xb8 => self.v = 0,
-                0xd8 => self.d = 0,
-                0xf8 => self.d = 1,
+                0x9a => sp = x,
+                0x18 => cf = 0,
+                0x38 => cf = 1,
+                0x58 => pf &= !0x04,
+                0x78 => pf |= 0x04,
+                0xb8 => pf &= !0x40,
+                0xd8 => pf &= !0x08,
+                0xf8 => pf |= 0x08,
                 0xea | 0x1a | 0x3a | 0x5a | 0x7a | 0xda | 0xfa => {}
                 // ---- branches ----
                 0x10 | 0x30 | 0x50 | 0x70 | 0x90 | 0xb0 | 0xd0 | 0xf0 => {
-                    let off = self.fetch() as i8;
+                    let off = fetch!() as i8;
                     let flag = match aaa >> 1 {
-                        0 => self.nz & 0x80 != 0,
-                        1 => self.v != 0,
-                        2 => self.c != 0,
-                        _ => self.zero(),
+                        0 => nz & 0x80 != 0,
+                        1 => pf & 0x40 != 0,
+                        2 => cf != 0,
+                        _ => zero!(),
                     };
                     if flag == (aaa & 1 != 0) {
-                        let old = self.pc;
-                        self.pc = old.wrapping_add(off as u16);
-                        cyc = 3 + ((old ^ self.pc) >> 8 != 0) as i32;
+                        let old = pc;
+                        pc = old.wrapping_add(off as u16);
+                        cyc = 3 + ((old ^ pc) >> 8 != 0) as i32;
                     }
                 }
                 // ---- unofficial NOPs with operands ----
                 0x80 | 0x82 | 0x89 | 0xc2 | 0xe2 => {
-                    self.pc = self.pc.wrapping_add(1);
+                    pc = pc.wrapping_add(1);
                 }
                 0x04 | 0x44 | 0x64 => {
-                    self.pc = self.pc.wrapping_add(1);
+                    pc = pc.wrapping_add(1);
                     cyc = 3;
                 }
                 0x0c => {
-                    self.pc = self.pc.wrapping_add(2);
+                    pc = pc.wrapping_add(2);
                     cyc = 4;
                 }
                 0x14 | 0x34 | 0x54 | 0x74 | 0xd4 | 0xf4 => {
-                    self.pc = self.pc.wrapping_add(1);
+                    pc = pc.wrapping_add(1);
                     cyc = 4;
                 }
                 0x1c | 0x3c | 0x5c | 0x7c | 0xdc | 0xfc => {
-                    let (_, pen) = self.ea(7, false);
+                    let (_, pen) = ea!(7, false);
                     cyc = 4 + pen;
                 }
                 0xeb => {
-                    let m = self.fetch();
-                    self.adc(!m);
+                    let m = fetch!();
+                    adc!(!m);
                 }
                 // ---- cc = 01: ALU group ----
                 _ if op & 3 == 1 => {
-                    let (addr, pen) = self.ea(bbb, false);
+                    let (addr, pen) = ea!(bbb, false);
                     if aaa == 4 {
-                        let a = self.a;
                         self.cpu_write(addr, a);
                         cyc = match bbb {
                             0 | 4 => 6,
@@ -405,27 +467,24 @@ impl Nes {
                         let m = self.cpu_read(addr);
                         match aaa {
                             0 => {
-                                self.a |= m;
-                                self.nz = (self.a) as u16;
+                                a |= m;
+                                nz = a as u16;
                             }
                             1 => {
-                                self.a &= m;
-                                self.nz = (self.a) as u16;
+                                a &= m;
+                                nz = a as u16;
                             }
                             2 => {
-                                self.a ^= m;
-                                self.nz = (self.a) as u16;
+                                a ^= m;
+                                nz = a as u16;
                             }
-                            3 => self.adc(m),
+                            3 => adc!(m),
                             5 => {
-                                self.a = m;
-                                self.nz = (m) as u16;
+                                a = m;
+                                nz = m as u16;
                             }
-                            6 => {
-                                let a = self.a;
-                                self.cmp(a, m);
-                            }
-                            _ => self.adc(!m),
+                            6 => cmp!(a, m),
+                            _ => adc!(!m),
                         }
                         cyc = BASE[bbb as usize] as i32 + pen;
                     }
@@ -434,25 +493,23 @@ impl Nes {
                 _ if op & 3 == 2 => {
                     let acc = bbb == 2;
                     if acc && aaa < 4 {
-                        let a = self.a;
-                        self.a = match aaa {
-                            0 => self.asl(a),
-                            1 => self.rol(a),
-                            2 => self.lsr(a),
-                            _ => self.ror(a),
+                        a = match aaa {
+                            0 => asl!(a),
+                            1 => rol!(a),
+                            2 => lsr!(a),
+                            _ => ror!(a),
                         };
                     } else if aaa == 4 {
                         // STX
-                        let (addr, _) = self.ea(if bbb == 5 { 5 } else { bbb }, true);
-                        let x = self.x;
+                        let (addr, _) = ea!(bbb, true);
                         self.cpu_write(addr, x);
                         cyc = if bbb == 1 { 3 } else { 4 };
                     } else if aaa == 5 {
                         // LDX
-                        let (addr, pen) = if bbb == 0 { self.ea(2, false) } else { self.ea(bbb, true) };
+                        let (addr, pen) = if bbb == 0 { ea!(2, false) } else { ea!(bbb, true) };
                         let m = self.cpu_read(addr);
-                        self.x = m;
-                        self.nz = (m) as u16;
+                        x = m;
+                        nz = m as u16;
                         cyc = match bbb {
                             0 => 2,
                             1 => 3,
@@ -460,21 +517,21 @@ impl Nes {
                         };
                     } else {
                         // read-modify-write
-                        let (addr, _) = self.ea(bbb, false);
+                        let (addr, _) = ea!(bbb, false);
                         let m = self.cpu_read(addr);
                         let r = match aaa {
-                            0 => self.asl(m),
-                            1 => self.rol(m),
-                            2 => self.lsr(m),
-                            3 => self.ror(m),
+                            0 => asl!(m),
+                            1 => rol!(m),
+                            2 => lsr!(m),
+                            3 => ror!(m),
                             6 => {
                                 let r = m.wrapping_sub(1);
-                                self.nz = (r) as u16;
+                                nz = r as u16;
                                 r
                             }
                             _ => {
                                 let r = m.wrapping_add(1);
-                                self.nz = (r) as u16;
+                                nz = r as u16;
                                 r
                             }
                         };
@@ -488,16 +545,15 @@ impl Nes {
                 }
                 // ---- cc = 00: BIT, STY, LDY, CPY, CPX ----
                 _ if op & 3 == 0 => {
-                    let (addr, pen) = self.ea(if bbb == 0 { 2 } else { bbb }, false);
+                    let (addr, pen) = ea!(if bbb == 0 { 2 } else { bbb }, false);
                     match aaa {
                         1 => {
                             let m = self.cpu_read(addr);
-                            self.v = (m >> 6) & 1;
-                            self.nz = if self.a & m == 0 { 0x100 | (m & 0x80) as u16 } else { ((m & 0x80) | 1) as u16 };
+                            pf = (pf & !0x40) | (m & 0x40);
+                            nz = if a & m == 0 { 0x100 | (m & 0x80) as u16 } else { ((m & 0x80) | 1) as u16 };
                             cyc = if bbb == 1 { 3 } else { 4 };
                         }
                         4 => {
-                            let y = self.y;
                             self.cpu_write(addr, y);
                             cyc = if bbb == 1 { 3 } else { 4 };
                         }
@@ -505,17 +561,11 @@ impl Nes {
                             let m = self.cpu_read(addr);
                             match aaa {
                                 5 => {
-                                    self.y = m;
-                                    self.nz = (m) as u16;
+                                    y = m;
+                                    nz = m as u16;
                                 }
-                                6 => {
-                                    let y = self.y;
-                                    self.cmp(y, m);
-                                }
-                                _ => {
-                                    let x = self.x;
-                                    self.cmp(x, m);
-                                }
+                                6 => cmp!(y, m),
+                                _ => cmp!(x, m),
                             }
                             cyc = match bbb {
                                 0 => 2,
@@ -528,14 +578,13 @@ impl Nes {
                 // ---- cc = 11: unofficial combined ops ----
                 _ => {
                     let yi = aaa == 4 || aaa == 5;
-                    let (addr, pen) = self.ea(bbb, yi);
+                    let (addr, pen) = ea!(bbb, yi);
                     if bbb == 2 {
                         // immediate forms (ANC, ALR, ...): treat as 2-byte NOP
                     } else {
                         match aaa {
                             4 => {
-                                let v = self.a & self.x;
-                                self.cpu_write(addr, v);
+                                self.cpu_write(addr, a & x);
                                 cyc = match bbb {
                                     0 => 6,
                                     1 => 3,
@@ -544,48 +593,47 @@ impl Nes {
                             }
                             5 => {
                                 let m = self.cpu_read(addr);
-                                self.a = m;
-                                self.x = m;
-                                self.nz = (m) as u16;
+                                a = m;
+                                x = m;
+                                nz = m as u16;
                                 cyc = BASE[bbb as usize] as i32 + pen;
                             }
                             _ => {
                                 let m = self.cpu_read(addr);
                                 let r = match aaa {
                                     0 => {
-                                        let r = self.asl(m);
-                                        self.a |= r;
+                                        let r = asl!(m);
+                                        a |= r;
                                         r
                                     }
                                     1 => {
-                                        let r = self.rol(m);
-                                        self.a &= r;
+                                        let r = rol!(m);
+                                        a &= r;
                                         r
                                     }
                                     2 => {
-                                        let r = self.lsr(m);
-                                        self.a ^= r;
+                                        let r = lsr!(m);
+                                        a ^= r;
                                         r
                                     }
                                     3 => {
-                                        let r = self.ror(m);
-                                        self.adc(r);
+                                        let r = ror!(m);
+                                        adc!(r);
                                         r
                                     }
                                     6 => {
                                         let r = m.wrapping_sub(1);
-                                        let a = self.a;
-                                        self.cmp(a, r);
+                                        cmp!(a, r);
                                         r
                                     }
                                     _ => {
                                         let r = m.wrapping_add(1);
-                                        self.adc(!r);
+                                        adc!(!r);
                                         r
                                     }
                                 };
                                 if aaa < 3 {
-                                    self.nz = (self.a) as u16;
+                                    nz = a as u16;
                                 }
                                 self.cpu_write(addr, r);
                                 cyc = match bbb {
@@ -601,6 +649,14 @@ impl Nes {
             }
             budget -= cyc;
         }
+        self.pc = pc;
+        self.a = a;
+        self.x = x;
+        self.y = y;
+        self.sp = sp;
+        self.nz = nz;
+        self.c = cf;
+        self.pf = pf;
         budget
     }
 }

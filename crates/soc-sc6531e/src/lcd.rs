@@ -242,7 +242,7 @@ impl Display for LcdcDisplay {
             // copy whole row spans instead of single pixels
             let span = ((x1 - self.cx) as usize + 1).min(px.len());
             let at = self.cy as usize * self.w as usize + self.cx as usize;
-            self.fb[at..at + span].copy_from_slice(&px[..span]);
+            crate::cpu::copy_u16(&mut self.fb[at..at + span], &px[..span]);
             px = &px[span..];
             self.advance(span as u16, x0, x1);
         }
@@ -275,6 +275,8 @@ impl Display for LcdcDisplay {
         lcm.set_mode(1);
         lcm.send(0, 0x2c);
         lcm.set_mode(0x28);
+        // the DMA reads RAM directly: push CPU-cached pixels out first
+        crate::cpu::clean_dcache(self.fb.as_ptr() as *const u8, self.fb.len() * 2);
         set(LCDC + 0x110, 1); // irq enable (frame done)
         set(LCDC, 8); // start refresh
         self.busy = true;

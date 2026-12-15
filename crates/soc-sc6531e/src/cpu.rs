@@ -30,10 +30,60 @@ sc_sync_code:
     mcr p15, 0, r2, c7, c10, 4     @ drain write buffer
     mcr p15, 0, r2, c7, c5, 0      @ invalidate I-cache
     bx lr
+
+    @ void sc_copy32(void *dst, const void *src, size_t blocks): copy blocks * 32 bytes (both 4-byte aligned)
+    .global sc_copy32
+    .type sc_copy32, %function
+sc_copy32:
+    push {{r4-r10}}
+1:  subs r2, r2, #1
+    bcc 2f
+    ldmia r1!, {{r3-r10}}
+    stmia r0!, {{r3-r10}}
+    b 1b
+2:  pop {{r4-r10}}
+    bx lr
+
+    @ void sc_clean_dcache(const void *start, size_t len): write dirty lines back (before a DMA reads them)
+    .global sc_clean_dcache
+    .type sc_clean_dcache, %function
+sc_clean_dcache:
+    add r1, r0, r1
+    bic r0, r0, #31
+1:  cmp r0, r1
+    bcs 2f
+    mcr p15, 0, r0, c7, c10, 1     @ clean D line by MVA
+    add r0, r0, #32
+    b 1b
+2:  mov r2, #0
+    mcr p15, 0, r2, c7, c10, 4     @ drain write buffer
+    bx lr
+
+    @ void sc_mmu_on(uint32_t *ttb): invalidate D-cache + TLB, load the table, enable MMU + D-cache
+    .global sc_mmu_on
+    .type sc_mmu_on, %function
+sc_mmu_on:
+    mov r1, #0
+    mcr p15, 0, r1, c7, c6, 0      @ invalidate D-cache (it has never been on, nothing to lose)
+    mcr p15, 0, r1, c7, c10, 4     @ drain write buffer
+    mcr p15, 0, r1, c8, c7, 0      @ invalidate TLBs
+    mcr p15, 0, r0, c2, c0, 0      @ translation table base
+    mov r1, #1
+    mcr p15, 0, r1, c3, c0, 0      @ domain 0 = client
+    mrc p15, 0, r1, c1, c0, 0
+    orr r1, r1, #5                 @ M (MMU) | C (D-cache)
+    mcr p15, 0, r1, c1, c0, 0
+    nop
+    nop
+    nop
+    bx lr
 "#
 );
 
 extern "C" {
+    fn sc_copy32(dst: *mut u8, src: *const u8, blocks: usize);
+    fn sc_clean_dcache(start: *const u8, len: usize);
+    fn sc_mmu_on(ttb: *const u32);
     fn sc_wfi();
     fn sc_sync_code(start: *const u8, len: usize);
 }
@@ -46,4 +96,56 @@ pub fn sync_code(start: *const u8, len: usize) {
 /// Halt the core until an interrupt.
 pub fn wait_for_interrupt() {
     unsafe { sc_wfi() }
+}
+
+/// Write back dirty D-cache lines covering `[start, start+len)` (needed before a DMA engine reads RAM).
+/// Harmless when the D-cache is off.
+pub fn clean_dcache(start: *const u8, len: usize) {
+    unsafe { sc_clean_dcache(start, len) }
+}
+
+#[repr(C, align(16384))]
+struct Ttb([u32; 4096]);
+static mut TTB: Ttb = Ttb([0; 4096]);
+
+/// Identity-map the address space and turn on the MMU and the data cache.
+///
+/// * `0x00000000..0x00400000` flash (execute in place): cacheable, write-through.
+/// * `0x04000000..0x04400000` PSRAM: cacheable, write-back.
+/// * everything else (peripherals, LCM windows, USB...): uncached, unbuffered.
+///
+/// Only DMA masters need care: the LCD controller reads the framebuffer, so the display driver cleans it
+/// (`clean_dcache`) before starting a transfer. Everything else is PIO.
+///
+/// # Safety
+/// Call once, early, from SVC mode with the D-cache and MMU off.
+pub unsafe fn enable_caches() {
+    let ttb = &mut *core::ptr::addr_of_mut!(TTB);
+    for (i, e) in ttb.0.iter_mut().enumerate() {
+        let base = (i as u32) << 20;
+        // section | bit 4 (ARMv5 SBO) | AP = 0b11 (full access), domain 0
+        let mut d = base | 0xc12;
+        if i < 4 {
+            d |= 0x8; // C
+        } else if (0x40..0x44).contains(&i) {
+            d |= 0xc; // C + B
+        }
+        *e = d;
+    }
+    sc_mmu_on(ttb.0.as_ptr());
+}
+
+/// Copy `src` into `dst` (same length). Uses burst loads/stores for the 4-byte aligned bulk, which
+/// is several times faster than the generic memcpy on this core.
+pub fn copy_u16(dst: &mut [u16], src: &[u16]) {
+    assert_eq!(dst.len(), src.len());
+    let bytes = dst.len() * 2;
+    let blocks = bytes / 32;
+    if blocks > 0 && (dst.as_ptr() as usize | src.as_ptr() as usize) & 3 == 0 {
+        unsafe { sc_copy32(dst.as_mut_ptr() as *mut u8, src.as_ptr() as *const u8, blocks) };
+        let done = blocks * 16;
+        dst[done..].copy_from_slice(&src[done..]);
+    } else {
+        dst.copy_from_slice(src);
+    }
 }

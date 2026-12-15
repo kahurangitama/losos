@@ -10,6 +10,8 @@ sc-nes = { path = "../../crates/nes" }
 
 [features]
 device = []
+# profiling build: no frame pacing, no frame skipping
+bench = []
 
 [[bin]]
 name = "nes"

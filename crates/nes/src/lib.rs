@@ -42,9 +42,8 @@ pub struct Nes {
     /// Last ALU result: N = bit 7, Z = (nz == 0 || bit 8 set; bit 8 is only used by BIT / PLP).
     pub(crate) nz: u16,
     pub(crate) c: u8,
-    pub(crate) v: u8,
-    pub(crate) d: u8,
-    pub(crate) i: u8,
+    /// V (0x40), D (0x08), I (0x04) in their P-register positions.
+    pub(crate) pf: u8,
     pub(crate) nmi_pending: bool,
     pub(crate) irq_line: bool,
     pub(crate) ram: [u8; 0x800],
@@ -76,7 +75,13 @@ pub struct Nes {
     pub(crate) nt_map: [u16; 4],
     pub(crate) palette: [u8; 32],
     pub(crate) oam: [u8; 256],
-    pub(crate) line: [u8; 272], // background palette indices of the line (bit 7: opaque), before fine-x shift
+    /// Background line as RGB565 pairs (272 px), before the fine-x shift; `opq[t]` = opaque-pixel mask of tile t.
+    pub(crate) lbuf: [u32; 136],
+    pub(crate) opq: [u8; 34],
+    /// Colour caches (rebuilt when the palette or the grayscale bit changes).
+    pub(crate) pr: [u16; 32],
+    pub(crate) pair: [u32; 64],
+    pub(crate) pal_dirty: bool,
     pub(crate) sprite0_hit_x: i16,
     pub(crate) scanline: u16,
 
@@ -109,6 +114,7 @@ impl Nes {
         n.pal_timing = info.pal;
         n.mapper = cart::Mapper::new(&info);
         n.colors = ppu::build_palette();
+        n.pal_dirty = true;
         n.cart_reset(&info);
         n.cpu_reset();
         Ok(n)

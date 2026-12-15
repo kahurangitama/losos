@@ -24,6 +24,7 @@ Status legend: [ ] open, [~] partly done, [x] done.
 ## NES emulator app (v1 done, emulator-verified; not yet tried on the phone)
 Done: own no-heap core (`crates/nes`: 6502 + scanline PPU, mappers 0/1/2/3/4/7/11/66, PAL/NTSC pacing from the header), app `apps/nes`
 (ROM list from `/roms/*.NES`, loader with progress, frame skip, FPS readout, key map in `apps/nes/src/lib.rs`).
+- [x] Speed pass 1 (emulator-measured): renderer writes RGB565 directly via lookup tables, 6502 registers live in locals, burst `ldm/stm` blit; 4.7M -> ~1.9M ARM instructions per frame. D-cache + MMU enabled in `e281` (feature `no-dcache` turns it off); bringup prints before/after RAM timings.
 - [ ] **Measure speed on the phone** (the on-screen fps readout under the picture). If < 50 fps: enable MMU + D-cache (phase 2, see Speed headroom), then profile the CPU loop / bg renderer.
 - [ ] Audio: no APU at all; needs an audio HAL (SC6531E DAC/I2S path unexplored) + APU core.
 - [ ] Save RAM persistence (needs FAT write); battery-backed games lose saves on exit.
@@ -31,3 +32,13 @@ Done: own no-heap core (`crates/nes`: 6502 + scanline PPU, mappers 0/1/2/3/4/7/1
 - [ ] Accuracy: sprite-0 hit/NMI timing is line-granular; mid-line scroll tricks, 8-sprite overflow bug, emphasis bits, DMC DMA stalls not modelled.
 - [ ] More mappers (MMC2/MMC5/VRC, 9, 10, 19, 23/25, 69...). ROM size cap 640 KB (arena is 1 MiB).
 - [ ] Save states, pause menu, scaling/cropping options.
+
+## File browser + USB mass storage
+Done: `apps/files` (read-only: folders first, sizes, hex viewer; `dir_list` System API call appended to the ABI) and `crates/usb-msc`
+(controller-independent device logic: descriptors, control requests, Bulk-Only Transport, SCSI READ/WRITE/INQUIRY/CAPACITY/SENSE; host-tested).
+Still missing for "PC manages the SD card over USB" - none of this can be verified in the emulator (no USB model, SDHCI model is read-only):
+- [ ] **SD block write** in `soc-sc6531e` (CMD24/CMD25 PIO) + `BlockDevice::write_block`. Risk: a bug corrupts the card - test with a spare/backed-up card first.
+- [ ] **USB device driver** (`soc-sc6531e`): enable USB block/PHY/LDO and clocks, bus reset/enumeration with the endpoint-0 registers (datasheet 6.1; `~/gigos/doc_sc6531e/SC6531E.txt` line ~23693; fpdoom `usbio.c` shows the FIFO/endpoint sequences used after the ROM bootloader already enumerated), bulk IN/OUT via FIFO (EP3 IN / EP2 OUT as in fpdoom), VBUS detect interrupt (INTC line 37 USBD).
+- [ ] USB mode in the OS: when VBUS is present offer "USB storage" (apps closed, card handed to the host, FAT cache invalidated on exit).
+- [ ] A `usbtest` bring-up binary first: print USB register/interrupt state on screen when the cable is plugged, to learn what the controller does before writing the full driver.
+- [ ] File browser write operations (delete/rename/mkdir) need FAT write support.

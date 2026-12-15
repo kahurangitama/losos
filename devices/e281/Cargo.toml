@@ -25,3 +25,5 @@ sc-gfx.workspace = true
 [features]
 # Emulator-only: alias matrix idx 30 to END (the emulator cannot toggle the power key).
 emu-end = []
+# leave the data cache off (debugging)
+no-dcache = []

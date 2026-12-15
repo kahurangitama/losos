@@ -30,6 +30,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-files"
+version = "0.1.0"
+dependencies = [
+ "sc-sdk",
+]
+
+[[package]]
 name = "app-keys"
 version = "0.1.0"
 dependencies = [
@@ -241,6 +248,10 @@ dependencies = [
  "sc-hal",
  "sc-kernel",
 ]
+
+[[package]]
+name = "sc-usb-msc"
+version = "0.1.0"
 
 [[package]]
 name = "simd-adler32"

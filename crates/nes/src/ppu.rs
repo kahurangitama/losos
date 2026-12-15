@@ -9,6 +9,40 @@ const PALETTE_RGB: [u32; 64] = [
     0xFFFEFF, 0xC0DFFF, 0xD3D2FF, 0xE8C8FF, 0xFBC2FF, 0xFEC4EA, 0xFECCC5, 0xF7D8A5, 0xE4E594, 0xCFEF96, 0xBDF4AB, 0xB3F3CC, 0xB5EBF2, 0xB8B8B8, 0x000000, 0x000000,
 ];
 
+const fn spread() -> [u16; 256] {
+    let mut t = [0u16; 256];
+    let mut b = 0;
+    while b < 256 {
+        let mut k = 0;
+        let mut v = 0u16;
+        while k < 8 {
+            v |= (((b >> k) & 1) as u16) << (2 * k);
+            k += 1;
+        }
+        t[b] = v;
+        b += 1;
+    }
+    t
+}
+static SPREAD: [u16; 256] = spread();
+
+/// Copy 240 RGB565 pixels; `dst` is 4-byte aligned, `src` may be 2 mod 4.
+unsafe fn copy_row(dst: *mut u16, src: *const u16) {
+    if src as usize & 2 == 0 {
+        let (d, s) = (dst as *mut u32, src as *const u32);
+        for i in 0..120 {
+            *d.add(i) = *s.add(i);
+        }
+    } else {
+        // shift-merge: output word i = high half of src word i | low half of src word i+1
+        let s = (src as *const u16).sub(1) as *const u32;
+        let d = dst as *mut u32;
+        for i in 0..120 {
+            *d.add(i) = (*s.add(i) >> 16) | (*s.add(i + 1) << 16);
+        }
+    }
+}
+
 pub(crate) fn build_palette() -> [u16; 64] {
     let mut c = [0u16; 64];
     for (i, &rgb) in PALETTE_RGB.iter().enumerate() {
@@ -46,6 +80,7 @@ impl Nes {
             self.vram[i] = v;
         } else {
             self.palette[pal_index(a)] = v & 0x3f;
+            self.pal_dirty = true;
         }
     }
 
@@ -85,7 +120,12 @@ impl Nes {
                     self.nmi_pending = true;
                 }
             }
-            1 => self.mask = val,
+            1 => {
+                if (self.mask ^ val) & 1 != 0 {
+                    self.pal_dirty = true;
+                }
+                self.mask = val;
+            }
             3 => self.oam_addr = val,
             4 => {
                 self.oam[self.oam_addr as usize] = val;
@@ -118,30 +158,51 @@ impl Nes {
         }
     }
 
-    /// Render the background of the current line into `self.line` from `v_addr`.
-    fn render_bg(&mut self) {
+    /// Rebuild the colour caches from the palette RAM.
+    fn rebuild_colors(&mut self) {
+        let gray = if self.mask & 1 != 0 { 0x30 } else { 0x3f };
+        for i in 0..32usize {
+            let idx = if i < 16 && i & 3 == 0 { 0 } else { i };
+            self.pr[i] = self.colors[(self.palette[idx] & gray) as usize];
+        }
+        for pal in 0..4usize {
+            for n in 0..16usize {
+                let (a, b) = (self.pr[pal * 4 + (n >> 2)], self.pr[pal * 4 + (n & 3)]);
+                self.pair[pal * 16 + n] = a as u32 | (b as u32) << 16;
+            }
+        }
+        self.pal_dirty = false;
+    }
+
+    /// Background of the current line: colours into `lbuf` (tiles 1..=31) when `colors`, opaque masks into `opq`.
+    fn render_bg(&mut self, colors: bool, with_tile0: bool) {
         let v = self.v_addr;
         let fine_y = (v >> 12) & 7;
         let cy = (v >> 5) & 31;
         let nt_v = (v >> 11) & 1;
         let base = if self.ctrl & 0x10 != 0 { 0x1000u16 } else { 0 };
-        for t in 0..33u16 {
+        let first = if with_tile0 { 0 } else { 1 };
+        for t in first..32u16 {
             let cx0 = (v & 31) + t;
             let nt_h = ((v >> 10) & 1) ^ ((cx0 >> 5) & 1);
             let cx = cx0 & 31;
             let nt = self.nt_map[(nt_v << 1 | nt_h) as usize] as usize;
             let tile = self.vram[nt + (cy * 32 + cx) as usize] as u16;
-            let attr = self.vram[nt + 0x3c0 + ((cy >> 2) * 8 + (cx >> 2)) as usize];
-            let pal = (attr >> (((cy & 2) << 1) | (cx & 2))) & 3;
             let addr = base + tile * 16 + fine_y;
-            let lo = self.chr_read(addr);
-            let hi = self.chr_read(addr + 8);
-            let o = (t * 8) as usize;
-            let pb = pal << 2;
-            for i in 0..8u8 {
-                let sh = 7 - i;
-                let px = ((lo >> sh) & 1) | (((hi >> sh) & 1) << 1);
-                self.line[o + i as usize] = if px == 0 { 0 } else { 0x80 | pb | px };
+            let bank = self.chr[((addr >> 10) & 7) as usize];
+            let off = (addr & 0x3ff) as usize;
+            let (lo, hi) = unsafe { (*bank.add(off), *bank.add(off + 8)) };
+            self.opq[t as usize] = lo | hi;
+            if colors && t != 0 {
+                let attr = self.vram[nt + 0x3c0 + ((cy >> 2) * 8 + (cx >> 2)) as usize];
+                let pal = ((attr >> (((cy & 2) << 1) | (cx & 2))) & 3) as usize;
+                let sp = SPREAD[lo as usize] as u32 | (SPREAD[hi as usize] as u32) << 1;
+                let pr = &self.pair[pal * 16..pal * 16 + 16];
+                let o = t as usize * 4;
+                self.lbuf[o] = pr[(sp >> 12) as usize];
+                self.lbuf[o + 1] = pr[((sp >> 8) & 15) as usize];
+                self.lbuf[o + 2] = pr[((sp >> 4) & 15) as usize];
+                self.lbuf[o + 3] = pr[(sp & 15) as usize];
             }
         }
     }
@@ -157,10 +218,13 @@ impl Nes {
     fn render_line(&mut self, y: u16, draw: bool) {
         let rendering = self.mask & 0x18 != 0;
         self.sprite0_hit_x = -1;
+        if self.pal_dirty {
+            self.rebuild_colors();
+        }
+        let o = y as usize * SCREEN_W;
         if !rendering {
             if draw {
-                let c = self.colors[(self.palette[0] & 0x3f) as usize];
-                let o = y as usize * SCREEN_W;
+                let c = self.pr[0];
                 self.fb[o..o + SCREEN_W].fill(c);
             }
             return;
@@ -171,95 +235,95 @@ impl Nes {
         if !draw && !s0 {
             return;
         }
+        let fx = self.fine_x as usize;
         if bg_on {
-            self.render_bg();
-        }
-        // sprites
-        let mut spr = [0u8; 256];
-        if spr_on {
-            let tall = self.ctrl & 0x20 != 0;
-            let h: u16 = if tall { 16 } else { 8 };
-            let mut count = 0;
-            for i in 0..64usize {
-                let sy = self.oam[i * 4] as u16 + 1;
-                if y < sy || y >= sy + h {
-                    continue;
-                }
-                count += 1;
-                if count > 8 {
-                    self.status |= 0x20;
-                    break;
-                }
-                let mut tile = self.oam[i * 4 + 1] as u16;
-                let at = self.oam[i * 4 + 2];
-                let sx = self.oam[i * 4 + 3] as usize;
-                let mut row = y - sy;
-                if at & 0x80 != 0 {
-                    row = h - 1 - row;
-                }
-                let (tbl, trow);
-                if tall {
-                    tbl = (tile & 1) * 0x1000;
-                    tile &= 0xfe;
-                    if row >= 8 {
-                        tile += 1;
-                        trow = row - 8;
-                    } else {
-                        trow = row;
-                    }
-                } else {
-                    tbl = if self.ctrl & 8 != 0 { 0x1000 } else { 0 };
-                    trow = row;
-                }
-                let addr = tbl + tile * 16 + trow;
-                let lo = self.chr_read(addr);
-                let hi = self.chr_read(addr + 8);
-                let pb = 0x10 | ((at & 3) << 2);
-                let flag = 0x80 | (at & 0x20) << 1; // bit 6 = behind background
-                for px in 0..8usize {
-                    let x = sx + px;
-                    if x >= 256 {
-                        break;
-                    }
-                    let sh = if at & 0x40 != 0 { px } else { 7 - px } as u8;
-                    let p = ((lo >> sh) & 1) | (((hi >> sh) & 1) << 1);
-                    if p == 0 || spr[x] != 0 {
-                        continue;
-                    }
-                    spr[x] = flag | pb | p;
-                    if i == 0 && s0 && self.sprite0_hit_x < 0 {
-                        let left_ok = x >= 8 || self.mask & 6 == 6;
-                        if left_ok && x != 255 && self.line[self.fine_x as usize + x] & 0x80 != 0 {
-                            self.sprite0_hit_x = x as i16;
-                        }
-                    }
-                }
+            self.render_bg(draw, s0);
+            if draw {
+                // 240 px starting at lbuf[8 + fx]
+                let src = unsafe { (self.lbuf.as_ptr() as *const u16).add(8 + fx) };
+                let dst = unsafe { self.fb.as_mut_ptr().add(o) };
+                unsafe { copy_row(dst, src) };
+            }
+        } else {
+            self.opq = [0; 34];
+            if draw {
+                let c = self.pr[0];
+                self.fb[o..o + SCREEN_W].fill(c);
             }
         }
-        if !draw {
+        if !spr_on {
             return;
         }
-        let left_bg = self.mask & 2 != 0;
-        let left_spr = self.mask & 4 != 0;
-        let gray = if self.mask & 1 != 0 { 0x30 } else { 0x3f };
-        let fx = self.fine_x as usize;
-        let o = y as usize * SCREEN_W;
-        let backdrop = self.palette[0] & gray;
-        for sx in 8..248usize {
-            let mut idx = backdrop;
-            let mut bg_opaque = false;
-            if bg_on && (sx >= 8 || left_bg) {
-                let b = self.line[fx + sx];
-                if b & 0x80 != 0 {
-                    bg_opaque = true;
-                    idx = self.palette[(b & 0x1f) as usize] & gray;
+        // ---- sprites ----
+        let tall = self.ctrl & 0x20 != 0;
+        let h: u16 = if tall { 16 } else { 8 };
+        let mut claimed = [0u32; 8];
+        let mut count = 0;
+        for i in 0..64usize {
+            let sy = self.oam[i * 4] as u16 + 1;
+            if y < sy || y >= sy + h {
+                continue;
+            }
+            count += 1;
+            if count > 8 {
+                self.status |= 0x20;
+                break;
+            }
+            let mut tile = self.oam[i * 4 + 1] as u16;
+            let at = self.oam[i * 4 + 2];
+            let sx = self.oam[i * 4 + 3] as usize;
+            let mut row = y - sy;
+            if at & 0x80 != 0 {
+                row = h - 1 - row;
+            }
+            let (tbl, trow);
+            if tall {
+                tbl = (tile & 1) * 0x1000;
+                tile &= 0xfe;
+                if row >= 8 {
+                    tile += 1;
+                    trow = row - 8;
+                } else {
+                    trow = row;
+                }
+            } else {
+                tbl = if self.ctrl & 8 != 0 { 0x1000 } else { 0 };
+                trow = row;
+            }
+            let addr = tbl + tile * 16 + trow;
+            let lo = self.chr_read(addr);
+            let hi = self.chr_read(addr + 8);
+            if lo | hi == 0 {
+                continue;
+            }
+            let pb = 16 + ((at & 3) << 2) as usize;
+            let behind = at & 0x20 != 0;
+            let hflip = at & 0x40 != 0;
+            for px in 0..8usize {
+                let x = sx + px;
+                if x >= 256 {
+                    break;
+                }
+                let sh = if hflip { px } else { 7 - px } as u8;
+                let p = (((lo >> sh) & 1) | (((hi >> sh) & 1) << 1)) as usize;
+                if p == 0 {
+                    continue;
+                }
+                let (w, bit) = (x >> 5, 1u32 << (x & 31));
+                if claimed[w] & bit != 0 {
+                    continue;
+                }
+                claimed[w] |= bit;
+                let bx = x + fx;
+                let bg_opaque = self.opq[bx >> 3] & (0x80 >> (bx & 7)) != 0;
+                // sprite 0 hit uses the pixel's position in the (unshifted) screen: background pixel at x is lbuf[x + fx]
+                if i == 0 && s0 && self.sprite0_hit_x < 0 && x != 255 && (x >= 8 || self.mask & 6 == 6) && bg_opaque {
+                    self.sprite0_hit_x = x as i16;
+                }
+                if draw && (8..248).contains(&x) && !(behind && bg_opaque) {
+                    self.fb[o + x - 8] = self.pr[pb + p];
                 }
             }
-            let s = spr[sx];
-            if s != 0 && (sx >= 8 || left_spr) && (s & 0x40 == 0 || !bg_opaque) {
-                idx = self.palette[(s & 0x1f) as usize] & gray;
-            }
-            self.fb[o + sx - 8] = self.colors[idx as usize];
         }
     }
 

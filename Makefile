@@ -24,13 +24,14 @@ EMU         ?= $(HOME)/sc6531efm/target/release/sc6531efm
 KEYS        ?= 8:60000000:300000,15:62000000:300000,8:64000000:300000
 STOP_US     ?= 70000000
 BRINGUP_STOP_US ?= 120000000
-APPS         = calculator calendar counter keys
+APPS         = calculator calendar counter keys files
 FAST_APPS    = nes
 APP_NAME_calculator = Calculator
 APP_NAME_calendar = Calendar
 APP_NAME_counter = Counter
 APP_NAME_keys    = Keys
 APP_NAME_nes     = NES
+APP_NAME_files   = Files
 
 .PHONY: test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot emu-test
 test:
@@ -60,10 +61,11 @@ apps:
 	$(CARGO) run -q -p mkapp -- elf --name "$(APP_NAME_calendar)" --icon apps/calendar/icon.txt out/apps/calendar.elf -o out/apps/calendar.app
 	$(CARGO) run -q -p mkapp -- elf --name "$(APP_NAME_counter)" --icon apps/counter/icon.txt out/apps/counter.elf -o out/apps/counter.app
 	$(CARGO) run -q -p mkapp -- elf --name "$(APP_NAME_keys)" --icon apps/keys/icon.txt out/apps/keys.elf -o out/apps/keys.app
+	$(CARGO) run -q -p mkapp -- elf --name "$(APP_NAME_files)" --icon apps/files/icon.txt out/apps/files.elf -o out/apps/files.app
 	$(CARGO) run -q -p mkapp -- elf --name "$(APP_NAME_nes)" --icon apps/nes/icon.txt out/apps/nes.elf -o out/apps/nes.app
 
 sdimg: apps
-	$(CARGO) run -q -p mkapp -- image -o out/sd.img out/apps/calc.app out/apps/calendar.app out/apps/counter.app out/apps/keys.app out/apps/nes.app $(foreach r,$(ROMS),--rom $(r))
+	$(CARGO) run -q -p mkapp -- image -o out/sd.img out/apps/calc.app out/apps/calendar.app out/apps/counter.app out/apps/keys.app out/apps/files.app out/apps/nes.app $(foreach r,$(ROMS),--rom $(r))
 
 pinmap: devices/e281/src/pinmap.rs
 devices/e281/src/pinmap.rs:

@@ -1,0 +1,16 @@
+[package]
+name = "app-files"
+version.workspace = true
+edition.workspace = true
+description = "File browser: folders, sizes and a hex viewer for the SD card"
+
+[dependencies]
+sc-sdk.workspace = true
+
+[features]
+device = []
+
+[[bin]]
+name = "files"
+path = "src/bin/files.rs"
+required-features = ["device"]

@@ -58,6 +58,11 @@ fn blink_forever(n: u32) -> ! {
 
 #[no_mangle]
 pub extern "C" fn __main() -> ! {
+    // MMU + data cache: the NES app and everything else is several times faster with cached RAM.
+    #[cfg(not(feature = "no-dcache"))]
+    unsafe {
+        soc::cpu::enable_caches()
+    };
     hw::apply_pinmap(&pinmap::PINMAP);
 
     let mut lcm = Lcm::new(0);

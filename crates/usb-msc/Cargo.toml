@@ -1,0 +1,5 @@
+[package]
+name = "sc-usb-msc"
+version.workspace = true
+edition.workspace = true
+description = "USB mass-storage device logic (control requests, Bulk-Only Transport, SCSI) independent of the USB controller"

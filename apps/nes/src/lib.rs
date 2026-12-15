@@ -174,6 +174,7 @@ fn play(sys: &Sys, rom_len: usize) -> Result<bool, RomError> {
     let mut held: u32 = 0;
     let mut skipped = 0u32;
     let (mut fps_t, mut fps_n) = (sys.millis(), 0u32);
+    let (mut emu_ms, mut blit_ms) = (0u32, 0u32);
     let ys = sys.screen().height.saturating_sub(24);
 
     loop {
@@ -200,11 +201,15 @@ fn play(sys: &Sys, rom_len: usize) -> Result<bool, RomError> {
 
         let now = now_us(sys);
         let lag = now.saturating_sub(next);
-        let render = lag < frame_us * 2 || skipped >= 3;
+        let render = cfg!(feature = "bench") || lag < frame_us * 2 || skipped >= 3;
+        let t0 = sys.millis();
         nes.run_frame(render);
+        let t1 = sys.millis();
+        emu_ms += t1.wrapping_sub(t0);
         if render {
             skipped = 0;
             sys.blit(0, VIEW_Y, SCREEN_W as u16, SCREEN_H as u16, &nes.fb);
+            blit_ms += sys.millis().wrapping_sub(t1);
             fps_n += 1;
         } else {
             skipped += 1;
@@ -217,17 +222,40 @@ fn play(sys: &Sys, rom_len: usize) -> Result<bool, RomError> {
         // frames per second readout under the picture
         let t = sys.millis();
         if t.wrapping_sub(fps_t) >= 1000 {
+            let el = t.wrapping_sub(fps_t);
+            let n = fps_n.max(1);
             let mut b = [0u8; 10];
-            let s = fmt_u32(fps_n * 1000 / t.wrapping_sub(fps_t), &mut b);
-            sys.fill_rect(0, ys, 80, 16, BG);
-            sys.text(8, ys, s, DIM, BG);
-            sys.text(8 + s.len() as u16 * 8, ys, " fps", DIM, BG);
+            sys.fill_rect(0, ys, 240, 16, BG);
+            let mut x = 8;
+            let s = fmt_u32(fps_n * 1000 / el, &mut b);
+            sys.text(x, ys, s, DIM, BG);
+            x += s.len() as u16 * 8;
+            sys.text(x, ys, "fps e", DIM, BG);
+            x += 5 * 8;
+            let s = fmt_u32(emu_ms / n, &mut b);
+            sys.text(x, ys, s, DIM, BG);
+            x += s.len() as u16 * 8;
+            sys.text(x, ys, " b", DIM, BG);
+            x += 16;
+            let s = fmt_u32(blit_ms / n, &mut b);
+            sys.text(x, ys, s, DIM, BG);
+            emu_ms = 0;
+            blit_ms = 0;
             fps_t = t;
             fps_n = 0;
+            if cfg!(feature = "bench") {
+                // total frames / elapsed ms since the game started (for instruction-count measurements)
+                let (mut b1, mut b2) = ([0u8; 10], [0u8; 10]);
+                let f = fmt_u32(nes.frame_count(), &mut b1);
+                sys.fill_rect(150, ys, 90, 16, BG);
+                sys.text(150, ys, f, DIM, BG);
+                let ms = fmt_u32(t.wrapping_sub(start), &mut b2);
+                sys.text(150 + (f.len() as u16 + 1) * 8, ys, ms, DIM, BG);
+            }
         }
         // wait out the rest of the frame (keys still handled at the top of the loop)
         let now = now_us(sys);
-        if next > now {
+        if next > now && !cfg!(feature = "bench") {
             let wait = ((next - now) / 1000) as u32;
             if wait > 0 {
                 if let Some(e) = sys.poll_event(wait) {
