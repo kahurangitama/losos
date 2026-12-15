@@ -1,0 +1,17 @@
+[package]
+name = "app-nes"
+version.workspace = true
+edition.workspace = true
+description = "NES emulator app: picks a .nes ROM from /roms and runs it (no audio yet)"
+
+[dependencies]
+sc-sdk.workspace = true
+sc-nes = { path = "../../crates/nes" }
+
+[features]
+device = []
+
+[[bin]]
+name = "nes"
+path = "src/bin/nes.rs"
+required-features = ["device"]

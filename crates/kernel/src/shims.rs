@@ -26,6 +26,9 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             poll_event: poll_event::<D, K, S, P>,
             millis: millis::<D, K, S, P>,
             file_read: file_read::<D, K, S, P>,
+            blit: blit::<D, K, S, P>,
+            dir_entry: dir_entry::<D, K, S, P>,
+            dir_list: dir_list::<D, K, S, P>,
         }
     }
 }
@@ -87,5 +90,108 @@ extern "C" fn file_read<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mu
     match s.storage.read(path, off, buf) {
         Ok(n) => n as i32,
         Err(_) => -1,
+    }
+}
+
+extern "C" fn blit<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, x: u16, y: u16, w: u16, h: u16, px: *const u16) {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let (dw, dh) = (s.display.width(), s.display.height());
+    if px.is_null() || w == 0 || h == 0 || x >= dw || y >= dh {
+        return;
+    }
+    let (cw, ch) = (w.min(dw - x), h.min(dh - y));
+    if cw == w {
+        // fully inside horizontally: one window, one pixel stream
+        s.display.set_window(x, y, x + cw - 1, y + ch - 1);
+        s.display.write_pixels(unsafe { core::slice::from_raw_parts(px, w as usize * ch as usize) });
+    } else {
+        for row in 0..ch {
+            s.display.set_window(x, y + row, x + cw - 1, y + row);
+            s.display.write_pixels(unsafe { core::slice::from_raw_parts(px.add(row as usize * w as usize), cw as usize) });
+        }
+    }
+}
+
+extern "C" fn dir_entry<D: Display, K: Keypad, S: Storage, P: Platform>(
+    ctx: *mut c_void,
+    dir: *const u8,
+    dlen: usize,
+    index: u32,
+    name: *mut u8,
+    ncap: usize,
+    size: *mut u32,
+) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let Ok(dir) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(dir, dlen) }) else { return -1 };
+    if dir.contains("..") || !dir.starts_with('/') {
+        return -1;
+    }
+    let mut n = 0u32;
+    let mut found: i32 = -1;
+    let r = s.storage.list(dir, &mut |fname, fsize| {
+        if found >= 0 {
+            return;
+        }
+        if n == index {
+            let b = fname.as_bytes();
+            let l = b.len().min(ncap);
+            unsafe {
+                core::ptr::copy_nonoverlapping(b.as_ptr(), name, l);
+                if !size.is_null() {
+                    *size = fsize;
+                }
+            }
+            found = l as i32;
+        }
+        n += 1;
+    });
+    if r.is_err() {
+        -1
+    } else {
+        found
+    }
+}
+
+extern "C" fn dir_list<D: Display, K: Keypad, S: Storage, P: Platform>(
+    ctx: *mut c_void,
+    dir: *const u8,
+    dlen: usize,
+    index: u32,
+    name: *mut u8,
+    ncap: usize,
+    size: *mut u32,
+    flags: *mut u32,
+) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let Ok(dir) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(dir, dlen) }) else { return -1 };
+    if dir.contains("..") || !dir.starts_with('/') {
+        return -1;
+    }
+    let mut n = 0u32;
+    let mut found: i32 = -1;
+    let r = s.storage.list_ex(dir, &mut |fname, fsize, is_dir| {
+        if found >= 0 {
+            return;
+        }
+        if n == index {
+            let b = fname.as_bytes();
+            let l = b.len().min(ncap);
+            unsafe {
+                core::ptr::copy_nonoverlapping(b.as_ptr(), name, l);
+                if !size.is_null() {
+                    *size = fsize;
+                }
+                if !flags.is_null() {
+                    *flags = is_dir as u32;
+                }
+            }
+            found = l as i32;
+        }
+        n += 1;
+    });
+    if r.is_err() {
+        -1
+    } else {
+        found
     }
 }

@@ -1,0 +1,5 @@
+[package]
+name = "sc-nes"
+version.workspace = true
+edition.workspace = true
+description = "NES emulator core: 6502 + scanline PPU + common mappers. no_std, no heap."

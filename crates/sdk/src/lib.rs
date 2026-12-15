@@ -47,6 +47,38 @@ impl<'a> Sys<'a> {
         (self.0.millis)(self.0.ctx)
     }
 
+    /// True if the OS provides the calls appended after `file_read` (`blit`, `dir_entry`).
+    pub fn has_extended_api(&self) -> bool {
+        self.0.size as usize >= core::mem::size_of::<SysApi>()
+    }
+
+    /// Copy an RGB565 image to the screen (clipped). No-op if the OS lacks the call.
+    pub fn blit(&self, x: u16, y: u16, w: u16, h: u16, px: &[u16]) {
+        if self.has_extended_api() && px.len() >= w as usize * h as usize {
+            (self.0.blit)(self.0.ctx, x, y, w, h, px.as_ptr());
+        }
+    }
+
+    /// Name and size of the `index`-th regular file in `dir`. The name is copied into `name`.
+    pub fn dir_entry(&self, dir: &str, index: u32, name: &mut [u8]) -> Option<(usize, u32)> {
+        if !self.has_extended_api() {
+            return None;
+        }
+        let mut size = 0u32;
+        let n = (self.0.dir_entry)(self.0.ctx, dir.as_ptr(), dir.len(), index, name.as_mut_ptr(), name.len(), &mut size);
+        (n >= 0).then_some((n as usize, size))
+    }
+
+    /// `index`-th entry of `dir` (files and sub-directories): (name length, size, is_dir).
+    pub fn dir_list(&self, dir: &str, index: u32, name: &mut [u8]) -> Option<(usize, u32, bool)> {
+        if !self.has_extended_api() {
+            return None;
+        }
+        let (mut size, mut flags) = (0u32, 0u32);
+        let n = (self.0.dir_list)(self.0.ctx, dir.as_ptr(), dir.len(), index, name.as_mut_ptr(), name.len(), &mut size, &mut flags);
+        (n >= 0).then_some((n as usize, size, flags & 1 != 0))
+    }
+
     pub fn read_file(&self, path: &str, offset: u32, buf: &mut [u8]) -> Option<usize> {
         let n = (self.0.file_read)(self.0.ctx, path.as_ptr(), path.len(), offset, buf.as_mut_ptr(), buf.len());
         (n >= 0).then_some(n as usize)

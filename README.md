@@ -50,7 +50,7 @@ on the phone End is the power key, read through the analog-die EIC).
 | `devices/<name>` | One firmware per phone: `Cargo.toml` deps = drivers linked, `memory.x` = memory map, `main.rs` = wiring + keymap |
 | `devices/e281` | Ergo E281 (GC9307 panel; ST7789 also accepted, which is what the emulator reports): `e281` (the OS) and `bringup` (staged hardware test) binaries; `src/pinmap.rs` is generated from your dump |
 | `devices/sim` | Host simulator device |
-| `apps/*` | Example apps (`calculator`, `calendar`, `counter`, `keys`); each is a lib (logic) + device-only bin |
+| `apps/*` | Example apps (`calculator`, `calendar`, `counter`, `keys`, `nes`); each is a lib (logic) + device-only bin |
 | `tools/mkapp` | `elf`→`.app`, FAT32 `image`, `flash` patcher, `pinmap` extractor, `plan` (flash diff), `sim` apps |
 
 Device specificity: a firmware links only the crates in its `Cargo.toml`; kernel/UI are generic
@@ -71,3 +71,11 @@ arena at load, then the CP15 I/D caches are synced.
 - `SysApi` is minimal (log, screen, rect, text, events, millis, file read). No telephony, SMS,
   audio, camera, power management, file write; those are future append-only API + HAL/driver work.
 - The Calendar has no RTC (starts on a fixed date).
+
+## NES app
+
+`apps/nes` runs iNES ROMs from `/roms` on the SD card (8.3 file names, e.g. `GAME.NES`; mappers 0, 1, 2, 3, 4, 7, 11, 66; ROM up to 640 KB; no audio).
+The emulator itself is `crates/nes` (`sc-nes`, `no_std`, no heap, own implementation). It is built in ARM state at `opt-level=3` (`make apps`, profile `fast`).
+Controls: arrows or 2/4/6/8 = d-pad, OK / 5 / 3 = A, 0 / 1 = B, Soft-L / 9 = Start, Soft-R / 7 = Select, `*` or End = back to the list.
+Put test ROMs in an image with `make sdimg ROMS="/path/a.nes=GAME1.NES /path/b.nes=GAME2.NES"`. ROMs are never committed.
+Host check: `cargo run -p sc-nes --release --example dump -- game.nes out/frame 300 300 08:100:5` writes PPM frames (buttons as `mask_hex:start_frame:frames`).

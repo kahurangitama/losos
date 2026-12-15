@@ -17,16 +17,20 @@
 CARGO      ?= cargo
 TARGET      = thumbv5te-none-eabi
 BUILD_STD   = -Z build-std=core -Z build-std-features=compiler-builtins-mem
+# ROMS: space-separated list of file=NAME.NES (8.3) to put in /roms on the test SD image (your own dumps).
+ROMS        ?=
 STOCK_FLASH ?= $(HOME)/gigos/flash.bin
 EMU         ?= $(HOME)/sc6531efm/target/release/sc6531efm
 KEYS        ?= 8:60000000:300000,15:62000000:300000,8:64000000:300000
 STOP_US     ?= 70000000
 BRINGUP_STOP_US ?= 120000000
 APPS         = calculator calendar counter keys
+FAST_APPS    = nes
 APP_NAME_calculator = Calculator
 APP_NAME_calendar = Calendar
 APP_NAME_counter = Counter
 APP_NAME_keys    = Keys
+APP_NAME_nes     = NES
 
 .PHONY: test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot emu-test
 test:
@@ -44,6 +48,11 @@ apps:
 	  RUSTFLAGS="-C target-cpu=arm926ej-s -C relocation-model=pic" $(CARGO) build -p app-$$a --features device --bin $$a \
 	    --release --target $(TARGET) $(BUILD_STD) --target-dir target/app || exit 1; \
 	done
+	for a in $(FAST_APPS); do \
+	  RUSTFLAGS="-C target-cpu=arm926ej-s -C relocation-model=pic -C target-feature=-thumb-mode" $(CARGO) build -p app-$$a --features device --bin $$a \
+	    --profile fast --target $(TARGET) $(BUILD_STD) --target-dir target/appfast || exit 1; \
+	  cp target/appfast/$(TARGET)/fast/$$a out/apps/$$a.elf; \
+	done
 	for a in $(APPS); do \
 	  cp target/app/$(TARGET)/release/$$a out/apps/$$a.elf; \
 	done
@@ -51,9 +60,10 @@ apps:
 	$(CARGO) run -q -p mkapp -- elf --name "$(APP_NAME_calendar)" --icon apps/calendar/icon.txt out/apps/calendar.elf -o out/apps/calendar.app
 	$(CARGO) run -q -p mkapp -- elf --name "$(APP_NAME_counter)" --icon apps/counter/icon.txt out/apps/counter.elf -o out/apps/counter.app
 	$(CARGO) run -q -p mkapp -- elf --name "$(APP_NAME_keys)" --icon apps/keys/icon.txt out/apps/keys.elf -o out/apps/keys.app
+	$(CARGO) run -q -p mkapp -- elf --name "$(APP_NAME_nes)" --icon apps/nes/icon.txt out/apps/nes.elf -o out/apps/nes.app
 
 sdimg: apps
-	$(CARGO) run -q -p mkapp -- image -o out/sd.img out/apps/calc.app out/apps/calendar.app out/apps/counter.app out/apps/keys.app
+	$(CARGO) run -q -p mkapp -- image -o out/sd.img out/apps/calc.app out/apps/calendar.app out/apps/counter.app out/apps/keys.app out/apps/nes.app $(foreach r,$(ROMS),--rom $(r))
 
 pinmap: devices/e281/src/pinmap.rs
 devices/e281/src/pinmap.rs:

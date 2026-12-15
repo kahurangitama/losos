@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
-  "crates/abi", "crates/sdk", "crates/hal", "crates/fat", "crates/gfx", "crates/kernel", "crates/appmgr", "crates/ui",
+  "crates/abi", "crates/sdk", "crates/nes", "apps/nes", "crates/hal", "crates/fat", "crates/gfx", "crates/kernel", "crates/appmgr", "crates/ui",
   "crates/soc-sc6531e",
   "crates/drv-lcd-st7789", "crates/drv-lcd-gc9307",
   "devices/sim", "devices/e281",
@@ -9,7 +9,7 @@ members = [
   "tools/mkapp",
 ]
 # Firmware crates cross-compile; host tools/tests use the host target.
-default-members = ["crates/fat", "crates/abi", "crates/sdk", "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "crates/hal", "crates/gfx", "crates/kernel", "crates/appmgr", "crates/ui", "devices/sim", "tools/mkapp"]
+default-members = ["crates/fat", "crates/nes", "apps/nes", "crates/abi", "crates/sdk", "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "crates/hal", "crates/gfx", "crates/kernel", "crates/appmgr", "crates/ui", "devices/sim", "tools/mkapp"]
 
 [workspace.package]
 edition = "2021"
@@ -31,3 +31,8 @@ lto = "fat"
 codegen-units = 1
 debug = false
 strip = false
+
+# Speed-critical apps (the NES core) are built for speed, not size.
+[profile.fast]
+inherits = "release"
+opt-level = 3

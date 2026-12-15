@@ -154,29 +154,38 @@ fn to_83(s: &str) -> Option<[u8; 11]> {
 
 impl<B: BlockDevice> Storage for Fat<B> {
     fn list(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32)) -> Result<(), Error> {
+        self.list_ex(dir, &mut |n, s, d| {
+            if !d {
+                f(n, s)
+            }
+        })
+    }
+
+    fn list_ex(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, bool)) -> Result<(), Error> {
         let (cl, _, is_dir) = self.lookup(dir)?;
         if !is_dir {
             return Err(Error::NotFound);
         }
         self.walk_dir(cl, &mut |n, d, _, size| {
-            if !d {
-                let mut buf = [0u8; 12];
-                let mut len = 0;
-                for &c in n[..8].iter().take_while(|&&c| c != b' ') {
+            if d && (n[0] == b'.') {
+                return false; // "." and ".."
+            }
+            let mut buf = [0u8; 12];
+            let mut len = 0;
+            for &c in n[..8].iter().take_while(|&&c| c != b' ') {
+                buf[len] = c;
+                len += 1;
+            }
+            if n[8] != b' ' {
+                buf[len] = b'.';
+                len += 1;
+                for &c in n[8..].iter().take_while(|&&c| c != b' ') {
                     buf[len] = c;
                     len += 1;
                 }
-                if n[8] != b' ' {
-                    buf[len] = b'.';
-                    len += 1;
-                    for &c in n[8..].iter().take_while(|&&c| c != b' ') {
-                        buf[len] = c;
-                        len += 1;
-                    }
-                }
-                if let Ok(s) = core::str::from_utf8(&buf[..len]) {
-                    f(s, size);
-                }
+            }
+            if let Ok(s) = core::str::from_utf8(&buf[..len]) {
+                f(s, size, d);
             }
             false
         })

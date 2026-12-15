@@ -50,6 +50,10 @@ pub trait Storage {
     /// Call `f(name, size)` for each regular file in `dir`.
     fn list(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32)) -> Result<(), Error>;
     fn read(&mut self, path: &str, offset: u32, buf: &mut [u8]) -> Result<usize, Error>;
+    /// Like `list` but also reports sub-directories: `f(name, size, is_dir)`.
+    fn list_ex(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, bool)) -> Result<(), Error> {
+        self.list(dir, &mut |n, s| f(n, s, false))
+    }
 }
 
 /// Command/data bus an LCD controller is attached to (SPI, 8080 parallel, SoC LCM block...).

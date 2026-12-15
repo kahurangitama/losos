@@ -65,6 +65,16 @@ pub struct SysApi {
     pub millis: extern "C" fn(ctx: *mut c_void) -> u32,
     /// Read from a file (UTF-8 path, not NUL-terminated). Returns bytes read or <0 on error.
     pub file_read: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize, offset: u32, buf: *mut u8, buf_len: usize) -> i32,
+
+    // ---- appended in the same ABI version: apps must check `size` before using these ----
+    /// Copy an RGB565 image (row-major, `w*h` pixels) to the screen at (x, y). Clipped to the screen.
+    pub blit: extern "C" fn(ctx: *mut c_void, x: u16, y: u16, w: u16, h: u16, px: *const u16),
+    /// Enumerate regular files in a directory: copies the name of entry `index` into `name`
+    /// (up to `name_cap` bytes, no NUL) and stores its size in `*size`. Returns the name length,
+    /// or <0 if `index` is past the end / the directory does not exist.
+    pub dir_entry: extern "C" fn(ctx: *mut c_void, dir: *const u8, dir_len: usize, index: u32, name: *mut u8, name_cap: usize, size: *mut u32) -> i32,
+    /// Like `dir_entry` but includes sub-directories and reports a type: `*flags` bit 0 = directory.
+    pub dir_list: extern "C" fn(ctx: *mut c_void, dir: *const u8, dir_len: usize, index: u32, name: *mut u8, name_cap: usize, size: *mut u32, flags: *mut u32) -> i32,
 }
 
 /// Signature of an app entry point. Return value is the exit code.
