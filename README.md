@@ -1,7 +1,7 @@
 # SC6531E feature-phone OS (Rust)
 
 Small, `no_std`, no-heap, device-specific firmware for Spreadtrum SC6531E (ARM926EJ-S) phones.
-The OS ships no user applications: apps are separate `.app` files on a FAT32 SD card (`/apps`).
+The OS ships no user applications: apps are separate `.sexy` files on a FAT32 SD card (`/apps`).
 
 **Status: v0.2 boots and runs apps in the `sc6531efm` emulator** (see "Run it"). The drivers now use the real-silicon
 sequences (pin-mux, LCM+LCDC, ADI backlight, keypad/EIC, SDIO0) taken from the hardware-proven fpdoom project,
@@ -22,7 +22,7 @@ make emu-bringup  # staged bring-up firmware in the emulator -> out/bringup.png
 make plan         # which flash sectors change vs your stock dump (flashes nothing)
 ```
 
-What `make emu` builds: `out/e281.bin` (the OS, ~16 KB of code), `out/apps/*.app`, `out/sd.img`
+What `make emu` builds: `out/e281.bin` (the OS, ~16 KB of code), `out/apps/*.sexy`, `out/sd.img`
 (FAT32 with `/apps`), and `out/flash_e281.bin` = your stock dump with our firmware at flash
 0x100000 and the vendor's final `b 0x564` at 0x90c14 (C runtime/RTOS start) redirected to it. The
 vendor `ps` still does its hardware init first (clock, PSRAM controller, ADI); then our OS takes over. **This overwrites the
@@ -37,7 +37,8 @@ on the phone End is the power key, read through the analog-die EIC).
 
 | Path | Role |
 |---|---|
-| `crates/abi` | Stable OS↔app ABI: `.app` header, `SysApi` table, events, key codes |
+| `crates/assets` | Embedded default wallpaper + default icon (converted at build time from `assets/`) |
+| `crates/abi` | Stable OS↔app ABI: SEXY header, `SysApi` table, events, key codes |
 | `crates/sdk` | Safe app-side wrapper over `SysApi` (apps depend on this only) |
 | `crates/hal` | Traits only: `Display`, `Keypad`, `Storage`, `BlockDevice`, `LcdBus`, `Platform` |
 | `crates/kernel` | `System`, event pump, app arena + loader/relocator, `SysApi` shims |
@@ -51,7 +52,7 @@ on the phone End is the power key, read through the analog-die EIC).
 | `devices/e281` | Ergo E281 (GC9307 panel; ST7789 also accepted, which is what the emulator reports): `e281` (the OS) and `bringup` (staged hardware test) binaries; `src/pinmap.rs` is generated from your dump |
 | `devices/sim` | Host simulator device |
 | `apps/*` | Example apps (`calculator`, `calendar`, `counter`, `keys`, `files`, `nes`); each is a lib (logic) + device-only bin |
-| `tools/mkapp` | `elf`→`.app`, FAT32 `image`, `flash` patcher, `pinmap` extractor, `plan` (flash diff), `sim` apps |
+| `tools/mkapp` | `elf`→`.sexy`, FAT32 `image`, `flash` patcher, `pinmap` extractor, `plan` (flash diff), `sim` apps |
 
 Device specificity: a firmware links only the crates in its `Cargo.toml`; kernel/UI are generic
 over the HAL traits. A new phone = new `devices/<name>` (+ a `drv-*` crate for new hardware).

@@ -9,6 +9,9 @@ pub use loader::LoadError;
 use sc_abi::{key, Event, EV_KEY_DOWN, EV_KEY_UP, EV_QUIT};
 use sc_hal::{Display, Keypad, Platform, Storage};
 
+/// Longest intent URI (bytes, excluding the NUL).
+pub const MAX_URI: usize = 256;
+
 /// Keypad scan period while waiting for events.
 const POLL_MS: u32 = 4;
 

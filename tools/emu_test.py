@@ -56,8 +56,8 @@ def check(cond, msg):
 
 # 1. boot: menu with both apps discovered on the SD card, first one selected
 m = run("menu", "", 3_000_000)
-check(near(m(30, 22), AMBER), "menu: first app cell is selected (amber)")
-check(near(m(120, 120), MENU_BG), "menu: background drawn")
+check(near(m(5, 20), AMBER), "menu: first app cell is selected (amber frame)")
+check(not near(m(120, 200), MENU_BG) and not near(m(120, 200), BLACK), "menu: wallpaper drawn below the grid")
 check(count(m, (255, 255, 255), 90, 20, 160, 70) > 50, "menu: second app (icon + label) present")
 check(count(m, (255, 255, 255), 170, 20, 240, 70) > 50, "menu: third app present")
 
@@ -68,7 +68,7 @@ check(count(a, AMBER, 8, 40, 40, 50) > 10, "counter: orange counter value drawn"
 
 # 3. End leaves the app and redraws the menu
 b = run("end", "9:3000000:100000,9:3500000:100000,8:4000000:100000,7:5000000:100000,30:6000000:100000", 8_000_000)
-check(near(b(120, 120), MENU_BG) and near(b(190, 22), AMBER), "end: back in the menu (Counter still selected)")
+check(not near(b(120, 200), BLACK) and near(b(165, 20), AMBER), "end: back in the menu (Counter still selected)")
 
 # 4. Down + Right + OK launches the relocated app (pointer table + .bss), keys '4' then '0'
 c = run("keys", "15:3500000:100000,9:4200000:100000,8:5000000:100000,2:6000000:100000,19:6500000:100000", 8_000_000)

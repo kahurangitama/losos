@@ -48,7 +48,7 @@ Tell me which of A/B/C looks right (bars red, green, blue, white; no noise or wr
 power-key bit. Press every key and compare `status` with `KEYMAP` in `devices/e281/src/main.rs`
 (`status` byte: low nibble = column, high nibble = row, matrix index = column*5 + row).
 
-Only when all of that is right: `make flash` (the OS) with `out/sd.img` contents on a FAT32 card (`/apps/*.app`).
+Only when all of that is right: `make flash` (the OS) with `out/sd.img` contents on a FAT32 card (`/apps/*.sexy`).
 
 ## Unverified assumptions
 

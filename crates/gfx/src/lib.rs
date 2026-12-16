@@ -29,6 +29,11 @@ pub fn fill_rect<D: Display>(d: &mut D, x: u16, y: u16, w: u16, h: u16, c: u16) 
     }
 }
 
+/// 8x8 glyph rows for `ch` (non-ASCII shows `?`); bit `n` of a row is column `n` (bit 0 = leftmost).
+pub fn glyph(ch: u8) -> [u8; 8] {
+    font8x8::legacy::BASIC_LEGACY[if ch < 128 { ch } else { b'?' } as usize]
+}
+
 pub fn draw_char<D: Display>(d: &mut D, x: u16, y: u16, ch: u8, fg: u16, bg: u16) {
     let ch = if ch < 128 { ch } else { b'?' };
     let glyph = &font8x8::legacy::BASIC_LEGACY[ch as usize];

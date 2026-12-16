@@ -1,9 +1,9 @@
 use std::{env, fs, process::exit};
 
 const USAGE: &str = "usage:
-  mkapp sim   --name N --icon icon.txt --index I -o out.app
-  mkapp elf   --name N --icon icon.txt app.elf   -o out.app
-  mkapp image -o sd.img  a.app b.app ... [--rom f.nes[=NAME.NES]]  (FAT32 image with /apps/* and /roms/*)
+  mkapp sim   --meta apps/X/metadata.json --index I -o out.sexy
+  mkapp elf   --meta apps/X/metadata.json app.elf -o out.sexy
+  mkapp image -o sd.img  a.sexy b.sexy ... [--rom f.nes[=NAME.NES]]  (FAT32 image with /apps/* and /roms/*)
   mkapp pinmap --orig flash.bin -o pinmap.rs
   mkapp plan --orig stock.bin --new patched.bin -o outdir   (range files + checklist; flashes nothing)
   mkapp flash --orig flash.bin --fw fw.bin [--at 0x100000] -o out.bin";
@@ -19,19 +19,22 @@ fn main() {
     let Some(mode) = args.first() else { die(USAGE) };
     let Some(out) = get("-o") else { die(USAGE) };
     let read = |p: &str| fs::read(p).unwrap_or_else(|e| die(&format!("{p}: {e}")));
-    let icon = || {
-        let p = get("--icon").unwrap_or_else(|| die(USAGE));
-        mkapp::parse_icon(&String::from_utf8_lossy(&read(&p))).unwrap_or_else(|e| die(&e))
-    };
-    let name = || get("--name").unwrap_or_else(|| die(USAGE));
+    let spec = || mkapp::AppSpec::load(std::path::Path::new(&get("--meta").unwrap_or_else(|| die(USAGE)))).unwrap_or_else(|e| die(&e));
     let bytes = match mode.as_str() {
         "sim" => {
             let idx = get("--index").and_then(|s| s.parse().ok()).unwrap_or_else(|| die(USAGE));
-            mkapp::sim_app(&name(), icon(), idx)
+            mkapp::sim_app(&spec(), idx)
         }
         "elf" => {
             let elf = args.iter().rev().find(|a| a.ends_with(".elf")).unwrap_or_else(|| die(USAGE));
-            mkapp::elf_app(&name(), icon(), &read(elf))
+            let spec = spec();
+            mkapp::elf_app(&spec, &read(elf)).map(|(b, r)| {
+                eprintln!(
+                    "{}: code {} data {} bss {} relocs {} resources {} total {} bytes; RAM for image {}; arch ARMv5TE, format v1, PIE (loader relocates)",
+                    spec.id, r.code, r.data, r.bss, r.relocs, r.resources, r.total, r.ram
+                );
+                b
+            })
         }
         "image" => {
             // mkapp image -o sd.img a.app b.app --rom game.nes=GAME.NES ...

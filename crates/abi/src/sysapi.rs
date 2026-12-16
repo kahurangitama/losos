@@ -78,4 +78,6 @@ pub struct SysApi {
 }
 
 /// Signature of an app entry point. Return value is the exit code.
-pub type AppEntry = extern "C" fn(api: *const SysApi) -> i32;
+/// `launch_uri` is a NUL-terminated intent URI (`""` when started from the menu). Apps written against the
+/// one-argument form keep working: the extra register is ignored under the C ABI.
+pub type AppEntry = extern "C" fn(api: *const SysApi, launch_uri: *const u8) -> i32;

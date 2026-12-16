@@ -10,3 +10,4 @@ sc-hal.workspace = true
 sc-gfx.workspace = true
 sc-kernel.workspace = true
 sc-appmgr.workspace = true
+sc-assets.workspace = true

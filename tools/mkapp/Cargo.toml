@@ -2,10 +2,12 @@
 name = "mkapp"
 version.workspace = true
 edition.workspace = true
-description = "Host tool: package an app into a .app file"
+description = "Host tool: package an app into a .sexy file"
 
 [dependencies]
-sc-abi.workspace = true
+png = "0.17"
+serde_json = "1"
+sc-abi = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 sc-fat = { path = "../../crates/fat" }

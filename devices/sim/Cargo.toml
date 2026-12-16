@@ -17,4 +17,5 @@ app-counter = { path = "../../apps/counter" }
 png = "0.17"
 
 [dev-dependencies]
+sc-assets.workspace = true
 mkapp = { path = "../../tools/mkapp" }

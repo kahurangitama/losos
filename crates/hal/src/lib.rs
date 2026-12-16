@@ -1,7 +1,7 @@
 //! Hardware abstraction traits. No implementations of real hardware live here.
 #![no_std]
 
-use sc_abi::{AppHeader, SysApi};
+use sc_abi::{Header, SysApi};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -94,14 +94,14 @@ pub trait Platform {
     /// Transfer control to a loaded app. Default: jump to `base + entry_offset`.
     ///
     /// # Safety
-    /// `base` must point to a fully relocated, synced image for `hdr`.
+    /// `base` must point to a fully relocated, synced image for `hdr`; `uri` is NUL-terminated.
     /// Deliberately has no `self`: the app re-enters the OS through `api.ctx`, so no
     /// `&mut` borrow of the platform may be live across the call.
-    unsafe fn call_app(base: *mut u8, hdr: &AppHeader, api: *const SysApi) -> i32
+    unsafe fn call_app(base: *mut u8, hdr: &Header, api: *const SysApi, uri: *const u8) -> i32
     where
         Self: Sized,
     {
         let f: sc_abi::AppEntry = core::mem::transmute(base as usize + hdr.entry_offset as usize);
-        f(api)
+        f(api, uri)
     }
 }

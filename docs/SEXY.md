@@ -1,0 +1,135 @@
+# SEXY v1 — Simple Enough eXecutable for You (draft 2)
+
+Status: DRAFT, supersedes the SCAP `.app` format (`crates/abi/src/header.rs`) once implemented.
+Extension `.sexy`, directory `/apps/*.sexy`. Little-endian, fixed-width fields. Target ARM926EJ-S (ARMv5TE, Thumb-1 + ARM, soft float).
+Non-goals for v1: dynamic linking, relocations, signatures, compression, multitasking, sandboxing (apps are trusted native code).
+
+## 1. Package layout
+
+    [0, 32)               Header
+    [32, 32+M)            Metadata            (M = metadata_size, first u16 of the metadata)
+    [E, E+C+D)            Executable: code then data, linked PIE at address 0 (E = 32+M)
+    [R, R+4*N)            Relocation table: N u32 offsets into the executable; loader adds the load base
+    [S, total)            Resources           (present iff flags bit 0)
+
+All sections are implied by sizes; there are no section offsets. `total_size` MUST equal the file size.
+
+## 2. Header (32 bytes) - implemented in `crates/abi/src/header.rs`
+
+| Off | Size | Field |
+|-----|------|-------|
+| 0  | 4 | magic `SEXY` |
+| 4  | 1 | format version = 1. Version 1 == System API v1 (no separate API version field; an API break bumps this) |
+| 5  | 1 | flags: bit0 resources present; bit7 simulator-native (host simulator only); others MUST be 0 |
+| 6  | 2 | header_size = 32 |
+| 8  | 4 | total_size (== file size) |
+| 12 | 4 | entry_offset: relative to start of executable, inside code; bit 0 set = Thumb |
+| 16 | 4 | code_size (multiple of 4) |
+| 20 | 4 | data_size (initialized data, multiple of 4) |
+| 24 | 4 | bss_size |
+| 28 | 4 | reloc_count |
+
+Loader validation, before any RAM is touched: magic, version, header_size, flags, `total_size == file size`
+(probed with two 1-byte reads), code/data multiples of 4, entry inside code, checked arithmetic for all section
+offsets, sections fit `total_size`, resources flag agrees with the layout (no hidden trailing bytes), metadata valid,
+`code+data+bss <= arena`. Each relocation offset is checked while applying (4-aligned, inside the image).
+
+## 3. Metadata
+
+    u16 metadata_size     (includes these 7 bytes; <= 512)
+    u8  id_len            (1..=47)
+    u8  name_len          (1..=47)
+    u8  vendor_len        (0..=47)
+    u8  scheme_count      (0..=8)
+    u8  flags             (MUST be 0)
+    id, name, vendor      UTF-8, not NUL-terminated
+    scheme_count * { u8 len (1..=16); lowercase ASCII bytes }   // intent schemes this app handles
+
+- id charset `[a-z0-9._-]`. Scheme charset `[a-z0-9+.-]`. Name/vendor: no control characters.
+- Duplicate id across files: first file in directory order wins, the rest are rejected.
+- Intent priority: if several apps claim a scheme, the lexicographically smallest app id wins.
+
+## 4. Executable and memory
+
+Executable = code then data, copied to the start of the app arena, then relocated in place. BSS follows data
+(zeroed by the loader), then heap, then stack (sizes are OS policy). Apps are linked `-pie` at address 0; only
+`R_ARM_RELATIVE` relocations are accepted (decision: relocations kept, no fixed load address).
+After copying the loader MUST clean the D-cache and invalidate the I-cache over the image before jumping.
+Toolchain: `-march=armv5te`, soft-float, Thumb optional per function (Thumb-1 only), AAPCS, no libc (compiler builtins linked statically).
+
+## 5. Entry, lifecycle, System API
+
+    int app_main(const SysApi *api, const char *launch_uri);   // uri = NUL-terminated, "" when launched from the menu
+
+Model: the app owns its main loop and blocks in `api->poll_event(ev, timeout_ms)` (already the SCAP ABI).
+Exit = return from `app_main`; the return value is the exit code. The OS sends `EV_QUIT` (End key / low memory / a
+pending intent); the app should return promptly. Cooperative only: a hung app cannot be killed until a watchdog exists (todo).
+
+Why this model (vs. OS callbacks): no second entry point or header field, the app keeps state in plain locals, the OS can
+idle the CPU inside `poll_event`, and the existing apps already work this way. Cost: a misbehaving app can starve the OS.
+
+`SysApi` keeps the current shape: `{ abi_version, size, ctx, fns... }`, `ctx` first argument of every call, append-only,
+callers check `size` before using later entries. Additions needed for this spec: `intent_open`, `resource_read`
+(`id, offset, buf, len`), `resource_size(id)`. `intent_open(uri)` returns an error code, or does not return control to
+the caller's logic on success (the OS queues the target, sends EV_QUIT to the caller, and launches the target after
+the caller returns). An app opening an intent that resolves to itself gets `ERR_SELF`. Pointers are never shared between apps.
+
+## 6. Resources (optional)
+
+Directory header `{u16 count; u16 entry_size = 12}`, then entries `{u16 id; u8 type; u8 flags = 0; u32 offset; u32 size}`,
+offsets relative to the start of the resource section, ids unique and sorted ascending (binary search). Types: 1 bitmap,
+2 audio, 3 font, 4 binary, 5 text. Each entry must lie within the section; the directory is validated on first access.
+Reserved id `0xFFFF` = icon, type 1 (bitmap): exactly 32x32 RGB565 little-endian (2048 bytes), read by the launcher
+on demand (not cached) without loading code. Colour key `0xF81F` = transparent; opaque pixels never use it.
+An app without an icon resource shows only its name in the launcher.
+A package with no resources at all has flag bit 0 clear and no resource section.
+
+## 7. Intents
+
+URI = `scheme ":" action ["?" key=value {"&" key=value}]`. Scheme and action are case-insensitive and normalised to
+lowercase; keys and values are case-sensitive and percent-decoded after splitting. Max URI length 256 bytes.
+Malformed URI (bad `%XX`, empty scheme, over length, control chars) => `ERR_BAD_URI`; no handler => `ERR_NO_HANDLER`.
+The target reads the URI via the `launch_uri` argument.
+
+## 8. Discovery and loading
+
+Discovery: for each `/apps/*.sexy` read header + metadata (+ icon if flagged), validate, register {file, id, name, icon,
+schemes}; never load code. Loading follows section 2's validation, allocates, copies, zeroes BSS, syncs caches, calls `app_main`.
+States: NOT_LOADED -> LOADING -> RUNNING -> EXITING -> NOT_LOADED.
+
+## 9. sexy-pack (host tool, replaces `tools/mkapp`)
+
+Input: PIE ELF + the app's `apps/<app>/metadata.json`.
+Rejects any relocation sections, unaligned sizes or entry outside code. Prints: code/data/bss/resource/total sizes,
+required RAM, arch, format version, load address. Re-parses its own output with the loader's validator.
+
+### metadata.json
+
+    {
+      "id": "com.sc6531e.calculator",   // required
+      "name": "Calculator",             // required
+      "vendor": "sc6531e",              // optional
+      "schemes": ["calc"],              // optional, intent schemes handled
+      "icon": "icon.png",               // optional, 32x32 PNG, alpha < 128 = transparent
+      "resources": [ { "id": 1, "type": "binary", "file": "data.bin" } ]   // optional; types bitmap|audio|font|binary|text
+    }
+
+Unknown keys are errors (typo protection). Relative paths are relative to the JSON file. Usage:
+`mkapp elf --meta apps/calculator/metadata.json calculator.elf -o calculator.sexy`.
+
+## 9a. File names on the card
+
+The device FAT reader sees 8.3 aliases only, where `name.sexy` is `NAME.SEX`; the scanner accepts both `.sexy` and
+`.sex`. `mkapp image` stores `x.sexy` as `X.SEX` (base truncated to 8 characters).
+
+## 10. Status and open items
+
+Implemented: header/metadata/resource-directory parsing and validation (+ unit tests), loader, appmgr scanning
+(`/apps/*.sexy`, duplicate ids, icon resource), `metadata.json` per app, 32x32 RGB565 icons, `mkapp` packaging with self-check and size report, `launch_uri` passed
+as the second entry argument (empty for menu launches), simulator end-to-end tests.
+
+Not yet implemented:
+1. `intent_open`, intent resolution via metadata schemes, resource System API calls, `launch_uri` helper in `sc-sdk`.
+2. Renaming `mkapp` to `sexy-pack`.
+3. Emulator run (`make emu-test`) of the new packages: needs the sc6531efm checkout; only host tests + `make apps` were run.
+4. Optional CRC32 (SD cards do corrupt data).

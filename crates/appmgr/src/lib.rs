@@ -1,10 +1,14 @@
 #![no_std]
 
-use sc_abi::{AppHeader, HEADER_SIZE, ICON_BYTES, NAME_LEN};
+use sc_abi::{find_resource, meta_size, Header, Meta, HEADER_SIZE, ICON_BYTES, ICON_RES_ID, META_MAX, STR_MAX};
 use sc_hal::{Display, Keypad, Platform, Storage};
 use sc_kernel::{LoadError, System};
 
 pub const APPS_DIR: &str = "/apps";
+pub const APP_EXT: &str = ".sexy";
+/// The FAT reader only sees 8.3 aliases, under which `name.sexy` is `NAME.SEX`.
+pub const APP_EXT_SHORT: &str = ".sex";
+const NAME_LEN: usize = STR_MAX;
 pub const MAX_APPS: usize = 32;
 const MAX_FILE: usize = 32;
 const PATH_CAP: usize = APPS_DIR.len() + 1 + MAX_FILE;
@@ -48,23 +52,70 @@ impl FileName {
 #[derive(Clone, Copy)]
 pub struct AppInfo {
     pub name: [u8; NAME_LEN],
-    pub icon: [u8; ICON_BYTES],
+    /// Absolute file offset of the icon pixels (`ICON_BYTES` of RGB565), 0 = the app ships no icon.
+    icon_off: u32,
+    id: [u8; NAME_LEN],
+    id_len: u8,
     file: FileName,
 }
 
 impl AppInfo {
-    const EMPTY: Self = Self { name: [0; NAME_LEN], icon: [0; ICON_BYTES], file: FileName::EMPTY };
+    const EMPTY: Self = Self { name: [0; NAME_LEN], icon_off: 0, id: [0; NAME_LEN], id_len: 0, file: FileName::EMPTY };
 
     pub fn name(&self) -> &str {
         let end = self.name.iter().position(|&c| c == 0).unwrap_or(NAME_LEN);
         core::str::from_utf8(&self.name[..end]).unwrap_or("?")
     }
+
+    /// Unique application id (reverse-DNS style).
+    pub fn id(&self) -> &str {
+        core::str::from_utf8(&self.id[..self.id_len as usize]).unwrap_or("?")
+    }
+}
+
+/// Read and fully validate the header, metadata and icon of one package.
+fn read_info<S: Storage>(st: &mut S, f: &FileName, file_size: u32) -> Option<AppInfo> {
+    let mut pb = [0u8; PATH_CAP];
+    let path = f.path(&mut pb);
+    let mut hb = [0u8; HEADER_SIZE];
+    if st.read(path, 0, &mut hb) != Ok(HEADER_SIZE) {
+        return None;
+    }
+    let hdr = Header::parse(&hb, file_size).ok()?;
+    let mut mb = [0u8; 2];
+    if st.read(path, HEADER_SIZE as u32, &mut mb) != Ok(2) {
+        return None;
+    }
+    let msize = meta_size(mb).ok()?;
+    let mut meta = [0u8; META_MAX];
+    let meta = &mut meta[..msize as usize];
+    if st.read(path, HEADER_SIZE as u32, meta) != Ok(meta.len()) {
+        return None;
+    }
+    let m = Meta::parse(meta).ok()?;
+    let lay = hdr.layout(msize).ok()?;
+    let mut info = AppInfo::EMPTY;
+    info.file = *f;
+    info.name[..m.name.len()].copy_from_slice(m.name.as_bytes());
+    info.id[..m.id.len()].copy_from_slice(m.id.as_bytes());
+    info.id_len = m.id.len() as u8;
+    if hdr.has_resources() {
+        let section = lay.res_off;
+        let found = find_resource(hdr.total_size - section, ICON_RES_ID, |o, b| st.read(path, section + o, b) == Ok(b.len())).ok()?;
+        if let Some((off, size)) = found {
+            if size as usize != ICON_BYTES {
+                return None;
+            }
+            info.icon_off = section + off;
+        }
+    }
+    Some(info)
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScanReport {
     pub registered: usize,
-    /// `.app` files with unreadable/incompatible headers.
+    /// `.sexy` files with unreadable/incompatible headers.
     pub rejected: usize,
     /// Files beyond `MAX_APPS`, or with names too long.
     pub dropped: usize,
@@ -90,40 +141,45 @@ impl AppManager {
         self.len = 0;
 
         // Pass 1: collect candidate names (the listing callback can't re-enter storage).
-        let mut files = [FileName::EMPTY; MAX_APPS];
+        let mut files = [(FileName::EMPTY, 0u32); MAX_APPS];
         let mut n = 0;
-        let _ = st.list(APPS_DIR, &mut |name, _size| {
-            if !ends_with_ci(name, ".app") {
+        let _ = st.list(APPS_DIR, &mut |name, size| {
+            if !ends_with_ci(name, APP_EXT) && !ends_with_ci(name, APP_EXT_SHORT) {
                 return;
             }
             match FileName::new(name) {
                 Some(f) if n < MAX_APPS => {
-                    files[n] = f;
+                    files[n] = (f, size);
                     n += 1;
                 }
                 _ => rep.dropped += 1,
             }
         });
 
-        // Pass 2: read and validate each header.
-        for f in &files[..n] {
-            let mut hb = [0u8; HEADER_SIZE];
-            let mut pb = [0u8; PATH_CAP];
-            let hdr = match st.read(f.path(&mut pb), 0, &mut hb) {
-                Ok(k) if k == HEADER_SIZE => AppHeader::parse(&hb).ok(),
-                _ => None,
-            };
-            match hdr {
-                Some(h) => {
-                    self.apps[self.len] = AppInfo { name: h.name, icon: h.icon, file: *f };
+        // Pass 2: read and validate each package. Duplicate ids: first file in directory order wins.
+        for (f, size) in &files[..n] {
+            match read_info(st, f, *size) {
+                Some(info) if !self.apps[..self.len].iter().any(|a| a.id() == info.id()) => {
+                    self.apps[self.len] = info;
                     self.len += 1;
                     rep.registered += 1;
                 }
-                None => rep.rejected += 1,
+                _ => rep.rejected += 1,
             }
         }
         self.apps[..self.len].sort_unstable_by(|a, b| a.name().cmp(b.name()));
         rep
+    }
+
+    /// Read the icon of app `index` into `buf`. Returns false (buffer untouched) if the app has no
+    /// icon or the read fails; the caller then shows the OS default icon.
+    pub fn read_icon<S: Storage>(&self, st: &mut S, index: usize, buf: &mut [u8; ICON_BYTES]) -> bool {
+        let Some(app) = self.apps().get(index) else { return false };
+        if app.icon_off == 0 {
+            return false;
+        }
+        let mut pb = [0u8; PATH_CAP];
+        st.read(app.file.path(&mut pb), app.icon_off, buf) == Ok(ICON_BYTES)
     }
 
     pub fn launch<D: Display, K: Keypad, S: Storage, P: Platform>(
@@ -131,9 +187,19 @@ impl AppManager {
         sys: &mut System<D, K, S, P>,
         index: usize,
     ) -> Result<i32, LoadError> {
+        self.launch_with(sys, index, "")
+    }
+
+    /// Launch with an intent URI delivered to the app's entry point.
+    pub fn launch_with<D: Display, K: Keypad, S: Storage, P: Platform>(
+        &self,
+        sys: &mut System<D, K, S, P>,
+        index: usize,
+        uri: &str,
+    ) -> Result<i32, LoadError> {
         let app = self.apps().get(index).ok_or(LoadError::Io)?;
         let mut pb = [0u8; PATH_CAP];
-        sys.run_app(app.file.path(&mut pb))
+        sys.run_app(app.file.path(&mut pb), uri)
     }
 }
 

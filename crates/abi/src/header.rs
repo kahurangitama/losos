@@ -1,41 +1,57 @@
-//! `.app` file layout (all little-endian):
+//! SEXY package format (`/apps/*.sexy`), all little-endian. See `docs/SEXY.md`.
 //!
 //! ```text
-//! [0..128)   AppHeader
-//! [128..)    image (image_size bytes): code+data, linked at address 0
-//!            then reloc table: reloc_count * u32 offsets into the image; the loader
-//!            adds the load base to the u32 word at each offset.
+//! [0, 32)                 Header
+//! [32, 32+M)              Metadata (M = metadata_size)
+//! [E, E+C+D)              Executable: code then initialized data, linked at address 0 (PIE)
+//! [R, R+4*reloc_count)    Relocation table: u32 offsets (into the executable) of words to which the
+//!                         loader adds the load base
+//! [S, total_size)         Resources (iff FLAG_RESOURCES)
 //! ```
-//! `mem_size >= image_size`; the tail is zero-filled (.bss) by the loader.
+//! BSS is not stored; the loader zero-fills `bss_size` bytes after the data.
 
-pub const HEADER_SIZE: usize = 128;
-pub const NAME_LEN: usize = 24;
-pub const ICON_SIZE: usize = 24; // 24x24, 1 bit per pixel, row-major, MSB first
-pub const ICON_BYTES: usize = ICON_SIZE * ICON_SIZE / 8;
-const MAGIC: [u8; 4] = *b"SCAP";
+pub const HEADER_SIZE: usize = 32;
+pub const FORMAT_VERSION: u8 = 1;
+const MAGIC: [u8; 4] = *b"SEXY";
 
-/// Header flag: image is a host-native app (simulator only; `entry_offset` is a table index).
-pub const FLAG_SIM_NATIVE: u32 = 1;
+/// Header flag: a resource section follows the relocation table.
+pub const FLAG_RESOURCES: u8 = 1;
+/// Simulator-only flag (never valid on a device build of the loader's callers that run ARM images):
+/// no executable, `entry_offset` indexes a host-native app table.
+pub const FLAG_SIM_NATIVE: u8 = 0x80;
+const KNOWN_FLAGS: u8 = FLAG_RESOURCES | FLAG_SIM_NATIVE;
+
+pub const META_FIXED: usize = 7;
+pub const META_MAX: usize = 512;
+pub const STR_MAX: usize = 47;
+pub const MAX_SCHEMES: usize = 8;
+pub const SCHEME_MAX: usize = 16;
+
+pub const ICON_SIZE: usize = 32; // 32x32, RGB565 little-endian, row-major
+pub const ICON_BYTES: usize = ICON_SIZE * ICON_SIZE * 2;
+/// Transparent colour key inside icons (opaque pixels never use it).
+pub const ICON_KEY: u16 = 0xF81F;
+/// Reserved resource id of the application icon (type `RES_BITMAP`, `ICON_BYTES` long).
+pub const ICON_RES_ID: u16 = 0xFFFF;
+
+pub const RES_BITMAP: u8 = 1;
+pub const RES_AUDIO: u8 = 2;
+pub const RES_FONT: u8 = 3;
+pub const RES_BINARY: u8 = 4;
+pub const RES_TEXT: u8 = 5;
+pub const RES_DIR_HEADER: usize = 4;
+pub const RES_ENTRY_SIZE: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeaderError {
     TooShort,
     BadMagic,
     BadVersion,
+    BadFlags,
+    /// Sizes inconsistent / overflow / sections do not fit `total_size`.
     BadLayout,
-}
-
-#[derive(Clone, Copy)]
-pub struct AppHeader {
-    pub abi_version: u16,
-    pub flags: u32,
-    pub image_size: u32,
-    pub mem_size: u32,
-    /// Offset of entry point inside the image. Bit 0 set => Thumb.
-    pub entry_offset: u32,
-    pub reloc_count: u32,
-    pub name: [u8; NAME_LEN], // NUL padded UTF-8
-    pub icon: [u8; ICON_BYTES],
+    BadMeta,
+    BadResources,
 }
 
 fn u16le(b: &[u8], o: usize) -> u16 {
@@ -45,62 +61,443 @@ fn u32le(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
 }
 
-impl AppHeader {
-    pub fn parse(b: &[u8]) -> Result<Self, HeaderError> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Header {
+    pub flags: u8,
+    pub total_size: u32,
+    /// Relative to the executable; bit 0 set => Thumb. In `FLAG_SIM_NATIVE` apps: table index.
+    pub entry_offset: u32,
+    pub code_size: u32,
+    pub data_size: u32,
+    pub bss_size: u32,
+    pub reloc_count: u32,
+}
+
+/// Absolute file offsets of every section, produced by [`Header::layout`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub exec_off: u32,
+    /// `code_size + data_size`.
+    pub image_size: u32,
+    pub reloc_off: u32,
+    /// Start of the resource section (== `total_size` if there is none).
+    pub res_off: u32,
+}
+
+impl Header {
+    /// Parse and validate the fixed header. `file_size` is the real length of the file.
+    pub fn parse(b: &[u8], file_size: u32) -> Result<Self, HeaderError> {
         if b.len() < HEADER_SIZE {
             return Err(HeaderError::TooShort);
         }
         if b[0..4] != MAGIC {
             return Err(HeaderError::BadMagic);
         }
-        let abi_version = u16le(b, 4);
-        if abi_version != crate::ABI_VERSION {
+        if b[4] != FORMAT_VERSION {
             return Err(HeaderError::BadVersion);
+        }
+        let flags = b[5];
+        if flags & !KNOWN_FLAGS != 0 {
+            return Err(HeaderError::BadFlags);
         }
         if u16le(b, 6) as usize != HEADER_SIZE {
             return Err(HeaderError::BadLayout);
         }
-        let h = AppHeader {
-            abi_version,
-            flags: u32le(b, 8),
-            image_size: u32le(b, 12),
-            mem_size: u32le(b, 16),
-            entry_offset: u32le(b, 20),
-            reloc_count: u32le(b, 24),
-            name: b[32..32 + NAME_LEN].try_into().unwrap(),
-            icon: b[56..56 + ICON_BYTES].try_into().unwrap(),
+        let h = Header {
+            flags,
+            total_size: u32le(b, 8),
+            entry_offset: u32le(b, 12),
+            code_size: u32le(b, 16),
+            data_size: u32le(b, 20),
+            bss_size: u32le(b, 24),
+            reloc_count: u32le(b, 28),
         };
-        let sim = h.flags & FLAG_SIM_NATIVE != 0;
-        if h.mem_size < h.image_size
-            || h.image_size % 4 != 0
-            || (!sim && (h.entry_offset & !1) >= h.image_size)
-        {
+        if h.total_size != file_size || (h.total_size as usize) < HEADER_SIZE + META_FIXED {
+            return Err(HeaderError::BadLayout);
+        }
+        if h.code_size % 4 != 0 || h.data_size % 4 != 0 {
+            return Err(HeaderError::BadLayout);
+        }
+        if !h.is_sim() && (h.code_size == 0 || (h.entry_offset & !1) >= h.code_size) {
             return Err(HeaderError::BadLayout);
         }
         Ok(h)
     }
 
+    pub fn is_sim(&self) -> bool {
+        self.flags & FLAG_SIM_NATIVE != 0
+    }
+
+    pub fn has_resources(&self) -> bool {
+        self.flags & FLAG_RESOURCES != 0
+    }
+
+    /// Resolve section offsets once the metadata size is known; everything checked for overflow.
+    pub fn layout(&self, metadata_size: u32) -> Result<Layout, HeaderError> {
+        let bad = HeaderError::BadLayout;
+        let exec_off = (HEADER_SIZE as u32).checked_add(metadata_size).ok_or(bad)?;
+        let image_size = self.code_size.checked_add(self.data_size).ok_or(bad)?;
+        let reloc_off = exec_off.checked_add(image_size).ok_or(bad)?;
+        let res_off = self.reloc_count.checked_mul(4).and_then(|r| reloc_off.checked_add(r)).ok_or(bad)?;
+        if res_off > self.total_size {
+            return Err(bad);
+        }
+        // The resources flag must agree with the layout: no hidden trailing bytes.
+        let has_bytes = res_off < self.total_size;
+        if self.has_resources() != has_bytes || (has_bytes && (self.total_size - res_off) < RES_DIR_HEADER as u32) {
+            return Err(bad);
+        }
+        Ok(Layout { exec_off, image_size, reloc_off, res_off })
+    }
+
+    /// Bytes of RAM needed for the executable + BSS (BSS rounded up to a word).
+    pub fn mem_size(&self) -> Option<u32> {
+        let image = self.code_size.checked_add(self.data_size)?;
+        image.checked_add(self.bss_size.checked_add(3)? & !3)
+    }
+
     pub fn write(&self, out: &mut [u8; HEADER_SIZE]) {
         out.fill(0);
         out[0..4].copy_from_slice(&MAGIC);
-        out[4..6].copy_from_slice(&self.abi_version.to_le_bytes());
+        out[4] = FORMAT_VERSION;
+        out[5] = self.flags;
         out[6..8].copy_from_slice(&(HEADER_SIZE as u16).to_le_bytes());
-        out[8..12].copy_from_slice(&self.flags.to_le_bytes());
-        out[12..16].copy_from_slice(&self.image_size.to_le_bytes());
-        out[16..20].copy_from_slice(&self.mem_size.to_le_bytes());
-        out[20..24].copy_from_slice(&self.entry_offset.to_le_bytes());
-        out[24..28].copy_from_slice(&self.reloc_count.to_le_bytes());
-        out[32..32 + NAME_LEN].copy_from_slice(&self.name);
-        out[56..56 + ICON_BYTES].copy_from_slice(&self.icon);
+        out[8..12].copy_from_slice(&self.total_size.to_le_bytes());
+        out[12..16].copy_from_slice(&self.entry_offset.to_le_bytes());
+        out[16..20].copy_from_slice(&self.code_size.to_le_bytes());
+        out[20..24].copy_from_slice(&self.data_size.to_le_bytes());
+        out[24..28].copy_from_slice(&self.bss_size.to_le_bytes());
+        out[28..32].copy_from_slice(&self.reloc_count.to_le_bytes());
+    }
+}
+
+/// Parsed metadata, borrowing the raw bytes.
+///
+/// ```text
+/// u16 metadata_size (incl. these 7 bytes, <= 512) | u8 id_len | u8 name_len | u8 vendor_len
+/// | u8 scheme_count | u8 flags (0) | id | name | vendor | scheme_count * { u8 len; bytes }
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct Meta<'a> {
+    pub size: u16,
+    pub id: &'a str,
+    pub name: &'a str,
+    pub vendor: &'a str,
+    pub scheme_count: u8,
+    schemes: &'a [u8],
+}
+
+fn id_char_ok(c: u8) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')
+}
+fn scheme_char_ok(c: u8) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'+' | b'.' | b'-')
+}
+
+/// Total metadata size announced by its first two bytes.
+pub fn meta_size(first2: [u8; 2]) -> Result<u32, HeaderError> {
+    let n = u16::from_le_bytes(first2) as usize;
+    if !(META_FIXED..=META_MAX).contains(&n) {
+        return Err(HeaderError::BadMeta);
+    }
+    Ok(n as u32)
+}
+
+impl<'a> Meta<'a> {
+    /// `b` must be exactly the metadata section.
+    pub fn parse(b: &'a [u8]) -> Result<Self, HeaderError> {
+        let bad = HeaderError::BadMeta;
+        if b.len() < META_FIXED || meta_size([b[0], b[1]])? as usize != b.len() || b[6] != 0 {
+            return Err(bad);
+        }
+        let (il, nl, vl, sc) = (b[2] as usize, b[3] as usize, b[4] as usize, b[5]);
+        if il == 0 || il > STR_MAX || nl == 0 || nl > STR_MAX || vl > STR_MAX || sc as usize > MAX_SCHEMES {
+            return Err(bad);
+        }
+        let end_strs = META_FIXED + il + nl + vl;
+        if end_strs > b.len() {
+            return Err(bad);
+        }
+        let id_b = &b[META_FIXED..META_FIXED + il];
+        if !id_b.iter().all(|&c| id_char_ok(c)) {
+            return Err(bad);
+        }
+        let s = |r: &'a [u8]| core::str::from_utf8(r).map_err(|_| bad);
+        let name = s(&b[META_FIXED + il..META_FIXED + il + nl])?;
+        let vendor = s(&b[META_FIXED + il + nl..end_strs])?;
+        if name.chars().any(|c| c.is_control()) || vendor.chars().any(|c| c.is_control()) {
+            return Err(bad);
+        }
+        let meta = Meta { size: b.len() as u16, id: s(id_b)?, name, vendor, scheme_count: sc, schemes: &b[end_strs..] };
+        // Walk the scheme list: it must fill the rest of the section exactly.
+        let mut n = 0usize;
+        let mut rest = meta.schemes;
+        while let Some((&l, tail)) = rest.split_first() {
+            let l = l as usize;
+            if l == 0 || l > SCHEME_MAX || l > tail.len() || !tail[..l].iter().all(|&c| scheme_char_ok(c)) {
+                return Err(bad);
+            }
+            rest = &tail[l..];
+            n += 1;
+        }
+        if n != sc as usize {
+            return Err(bad);
+        }
+        Ok(meta)
     }
 
-    pub fn name_str(&self) -> &str {
-        let end = self.name.iter().position(|&c| c == 0).unwrap_or(NAME_LEN);
-        core::str::from_utf8(&self.name[..end]).unwrap_or("?")
+    /// Handled intent schemes (lowercase ASCII).
+    pub fn schemes(&self) -> Schemes<'a> {
+        Schemes(self.schemes)
     }
 
-    /// Total file length implied by the header.
-    pub fn file_size(&self) -> u32 {
-        HEADER_SIZE as u32 + self.image_size + self.reloc_count * 4
+    /// Serialize into `out` (cleared first). Fails if anything exceeds the format limits.
+    #[cfg(any(feature = "std", test))]
+    pub fn build(id: &str, name: &str, vendor: &str, schemes: &[&str]) -> Result<std::vec::Vec<u8>, HeaderError> {
+        let mut v = std::vec![0u8; 2];
+        v.extend_from_slice(&[id.len() as u8, name.len() as u8, vendor.len() as u8, schemes.len() as u8, 0]);
+        v.extend_from_slice(id.as_bytes());
+        v.extend_from_slice(name.as_bytes());
+        v.extend_from_slice(vendor.as_bytes());
+        for s in schemes {
+            v.push(s.len() as u8);
+            v.extend_from_slice(s.as_bytes());
+        }
+        if v.len() > META_MAX {
+            return Err(HeaderError::BadMeta);
+        }
+        let n = (v.len() as u16).to_le_bytes();
+        v[0..2].copy_from_slice(&n);
+        // Lengths were truncated into u8 above: the round trip catches over-long strings.
+        if id.len() > STR_MAX || name.len() > STR_MAX || vendor.len() > STR_MAX {
+            return Err(HeaderError::BadMeta);
+        }
+        Meta::parse(&v)?;
+        Ok(v)
+    }
+}
+
+pub struct Schemes<'a>(&'a [u8]);
+
+impl<'a> Iterator for Schemes<'a> {
+    type Item = &'a str;
+    fn next(&mut self) -> Option<&'a str> {
+        let (&l, tail) = self.0.split_first()?;
+        let (s, rest) = tail.split_at(l as usize);
+        self.0 = rest;
+        core::str::from_utf8(s).ok()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Resources
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResEntry {
+    pub id: u16,
+    pub kind: u8,
+    pub offset: u32,
+    pub size: u32,
+}
+
+impl ResEntry {
+    /// Parse one 12-byte directory entry; `section_len` is the size of the resource section.
+    pub fn parse(b: &[u8; RES_ENTRY_SIZE], section_len: u32) -> Result<Self, HeaderError> {
+        let e = ResEntry { id: u16le(b, 0), kind: b[2], offset: u32le(b, 4), size: u32le(b, 8) };
+        let end = e.offset.checked_add(e.size).ok_or(HeaderError::BadResources)?;
+        if b[3] != 0 || !(RES_BITMAP..=RES_TEXT).contains(&e.kind) || end > section_len {
+            return Err(HeaderError::BadResources);
+        }
+        Ok(e)
+    }
+}
+
+/// Find resource `id` in the section of length `section_len`. `read(off, buf)` reads section bytes
+/// (returns false on I/O error). Directory entries are sorted by id (checked while searching).
+/// Returns (offset, size) relative to the section start.
+pub fn find_resource(section_len: u32, id: u16, mut read: impl FnMut(u32, &mut [u8]) -> bool) -> Result<Option<(u32, u32)>, HeaderError> {
+    let mut dh = [0u8; RES_DIR_HEADER];
+    if section_len < RES_DIR_HEADER as u32 || !read(0, &mut dh) {
+        return Err(HeaderError::BadResources);
+    }
+    let (count, esize) = (u16le(&dh, 0) as u32, u16le(&dh, 2) as usize);
+    let dir_end = count.checked_mul(RES_ENTRY_SIZE as u32).and_then(|x| x.checked_add(RES_DIR_HEADER as u32));
+    if esize != RES_ENTRY_SIZE || dir_end.map_or(true, |e| e > section_len) {
+        return Err(HeaderError::BadResources);
+    }
+    let (mut lo, mut hi) = (0u32, count);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let mut eb = [0u8; RES_ENTRY_SIZE];
+        if !read(RES_DIR_HEADER as u32 + mid * RES_ENTRY_SIZE as u32, &mut eb) {
+            return Err(HeaderError::BadResources);
+        }
+        let e = ResEntry::parse(&eb, section_len)?;
+        if e.offset < dir_end.unwrap() {
+            return Err(HeaderError::BadResources);
+        }
+        match e.id.cmp(&id) {
+            core::cmp::Ordering::Equal => return Ok(Some((e.offset, e.size))),
+            core::cmp::Ordering::Less => lo = mid + 1,
+            core::cmp::Ordering::Greater => hi = mid,
+        }
+    }
+    Ok(None)
+}
+
+/// Build a resource section from `(id, kind, data)`; ids must be unique.
+#[cfg(any(feature = "std", test))]
+pub fn build_resources(items: &[(u16, u8, &[u8])]) -> Result<std::vec::Vec<u8>, HeaderError> {
+    let mut items: std::vec::Vec<_> = items.to_vec();
+    items.sort_by_key(|i| i.0);
+    if items.windows(2).any(|w| w[0].0 == w[1].0) || items.len() > u16::MAX as usize {
+        return Err(HeaderError::BadResources);
+    }
+    let mut out = std::vec::Vec::new();
+    out.extend_from_slice(&(items.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(RES_ENTRY_SIZE as u16).to_le_bytes());
+    let mut off = (RES_DIR_HEADER + items.len() * RES_ENTRY_SIZE) as u32;
+    for (id, kind, data) in &items {
+        out.extend_from_slice(&id.to_le_bytes());
+        out.push(*kind);
+        out.push(0);
+        out.extend_from_slice(&off.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        off += data.len() as u32;
+    }
+    for (_, _, data) in &items {
+        out.extend_from_slice(data);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hdr() -> Header {
+        Header { flags: 0, total_size: 0, entry_offset: 1, code_size: 16, data_size: 8, bss_size: 5, reloc_count: 2 }
+    }
+
+    /// A complete valid package: header + meta + 24 exec + 2 relocs (+ optional resources).
+    fn package(res: Option<&[u8]>) -> std::vec::Vec<u8> {
+        let meta = Meta::build("com.x.app", "App", "X", &["sms", "tel"]).unwrap();
+        let mut h = hdr();
+        h.flags = if res.is_some() { FLAG_RESOURCES } else { 0 };
+        let res = res.unwrap_or(&[]);
+        h.total_size = (HEADER_SIZE + meta.len() + 24 + 8 + res.len()) as u32;
+        let mut hb = [0u8; HEADER_SIZE];
+        h.write(&mut hb);
+        let mut p = hb.to_vec();
+        p.extend_from_slice(&meta);
+        p.extend_from_slice(&[0xEE; 24]);
+        p.extend_from_slice(&[0, 0, 0, 0, 4, 0, 0, 0]);
+        p.extend_from_slice(res);
+        p
+    }
+
+    #[test]
+    fn header_roundtrip_and_layout() {
+        let p = package(None);
+        let h = Header::parse(&p, p.len() as u32).unwrap();
+        let m = Meta::parse(&p[HEADER_SIZE..HEADER_SIZE + meta_size([p[32], p[33]]).unwrap() as usize]).unwrap();
+        assert_eq!((m.id, m.name, m.vendor), ("com.x.app", "App", "X"));
+        assert_eq!(m.schemes().collect::<std::vec::Vec<_>>(), ["sms", "tel"]);
+        let l = h.layout(m.size as u32).unwrap();
+        assert_eq!(l.exec_off as usize, HEADER_SIZE + m.size as usize);
+        assert_eq!(l.res_off, h.total_size);
+        assert_eq!(h.mem_size(), Some(24 + 8));
+    }
+
+    #[test]
+    fn rejects_malformed_headers() {
+        let p = package(None);
+        let n = p.len() as u32;
+        let mut bad = p.clone();
+        bad[0] = b'X';
+        assert_eq!(Header::parse(&bad, n), Err(HeaderError::BadMagic));
+        let mut bad = p.clone();
+        bad[4] = 2;
+        assert_eq!(Header::parse(&bad, n), Err(HeaderError::BadVersion));
+        let mut bad = p.clone();
+        bad[5] = 2; // reserved flag
+        assert_eq!(Header::parse(&bad, n), Err(HeaderError::BadFlags));
+        let mut bad = p.clone();
+        bad[6] = 28;
+        assert_eq!(Header::parse(&bad, n), Err(HeaderError::BadLayout));
+        assert_eq!(Header::parse(&p, n + 1), Err(HeaderError::BadLayout)); // total != file size
+        assert_eq!(Header::parse(&p[..20], n), Err(HeaderError::TooShort));
+        let mut bad = p.clone();
+        bad[12..16].copy_from_slice(&16u32.to_le_bytes()); // entry == code_size: outside code
+        assert_eq!(Header::parse(&bad, n), Err(HeaderError::BadLayout));
+        let mut bad = p.clone();
+        bad[16..20].copy_from_slice(&0xFFFF_FFFCu32.to_le_bytes()); // code_size overflow
+        let h = Header::parse(&bad, n);
+        assert!(h.is_err() || h.unwrap().layout(40).is_err());
+    }
+
+    #[test]
+    fn layout_rejects_overflow_and_mismatches() {
+        let p = package(None);
+        let h = Header::parse(&p, p.len() as u32).unwrap();
+        assert!(Header { reloc_count: u32::MAX, ..h }.layout(40).is_err());
+        assert!(Header { data_size: u32::MAX - 3, ..h }.layout(40).is_err());
+        assert!(h.layout(u32::MAX).is_err());
+        assert!(Header { flags: FLAG_RESOURCES, ..h }.layout(meta_size([p[32], p[33]]).unwrap()).is_err());
+        assert!(Header { total_size: h.total_size + 8, ..h }.layout(meta_size([p[32], p[33]]).unwrap()).is_err());
+    }
+
+    #[test]
+    fn metadata_validation() {
+        assert!(Meta::build("com.x", "A", "", &[]).is_ok());
+        assert!(Meta::build("Com.X", "A", "", &[]).is_err()); // uppercase id
+        assert!(Meta::build("", "A", "", &[]).is_err());
+        assert!(Meta::build("a", &"n".repeat(48), "", &[]).is_err());
+        assert!(Meta::build("a", "A", "", &["Sms"]).is_err());
+        assert!(Meta::build("a", "A", "", &["a", "b", "c", "d", "e", "f", "g", "h", "i"]).is_err());
+        let mut m = Meta::build("a", "A", "V", &["sms"]).unwrap();
+        m.push(0); // trailing junk / size mismatch
+        assert!(Meta::parse(&m).is_err());
+        let mut m = Meta::build("a", "A", "V", &["sms"]).unwrap();
+        m[6] = 1; // metadata flags must be zero
+        assert!(Meta::parse(&m).is_err());
+        let mut m = Meta::build("a", "A", "V", &["sms"]).unwrap();
+        m[5] = 2; // scheme count disagrees with the data
+        assert!(Meta::parse(&m).is_err());
+        assert!(meta_size([6, 0]).is_err() && meta_size([0, 3]).is_err());
+    }
+
+    #[test]
+    fn resources_find_and_validate() {
+        let icon = [0xA5u8; ICON_BYTES];
+        let res = build_resources(&[(ICON_RES_ID, RES_BITMAP, &icon), (7, RES_TEXT, b"hello")]).unwrap();
+        let p = package(Some(&res));
+        let h = Header::parse(&p, p.len() as u32).unwrap();
+        let l = h.layout(meta_size([p[32], p[33]]).unwrap()).unwrap();
+        let sect = &p[l.res_off as usize..];
+        let rd = |o: u32, b: &mut [u8]| match sect.get(o as usize..o as usize + b.len()) {
+            Some(s) => {
+                b.copy_from_slice(s);
+                true
+            }
+            None => false,
+        };
+        let (o, s) = find_resource(sect.len() as u32, ICON_RES_ID, rd).unwrap().unwrap();
+        assert_eq!(&sect[o as usize..(o + s) as usize], &icon);
+        let (o, s) = find_resource(sect.len() as u32, 7, rd).unwrap().unwrap();
+        assert_eq!(&sect[o as usize..(o + s) as usize], b"hello");
+        assert_eq!(find_resource(sect.len() as u32, 8, rd).unwrap(), None);
+        // Entry pointing past the section is rejected.
+        let mut bad = sect.to_vec();
+        bad[RES_DIR_HEADER + 8..RES_DIR_HEADER + 12].copy_from_slice(&1_000_000u32.to_le_bytes());
+        let rdb = |o: u32, b: &mut [u8]| match bad.get(o as usize..o as usize + b.len()) {
+            Some(s) => {
+                b.copy_from_slice(s);
+                true
+            }
+            None => false,
+        };
+        assert!(find_resource(bad.len() as u32, 7, rdb).is_err());
+        assert!(build_resources(&[(1, RES_BINARY, b"a"), (1, RES_BINARY, b"b")]).is_err());
     }
 }

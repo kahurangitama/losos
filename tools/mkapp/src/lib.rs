@@ -1,68 +1,188 @@
 pub mod elf;
+pub mod img;
 pub mod fatimg;
 pub mod flash;
 pub mod pinmap;
 pub mod plan;
 
-use sc_abi::{AppHeader, FLAG_SIM_NATIVE, HEADER_SIZE, ICON_BYTES, ICON_SIZE, NAME_LEN};
+use sc_abi::{build_resources, Header, Meta, FLAG_RESOURCES, FLAG_SIM_NATIVE, HEADER_SIZE, ICON_BYTES, ICON_RES_ID, RES_AUDIO, RES_BINARY, RES_BITMAP, RES_FONT, RES_TEXT};
+use std::path::Path;
 
-/// Parse a 24x24 text-art icon ('#' = set pixel) into 1bpp MSB-first bytes.
-pub fn parse_icon(txt: &str) -> Result<[u8; ICON_BYTES], String> {
-    let lines: Vec<&str> = txt.lines().collect();
-    if lines.len() != ICON_SIZE {
-        return Err(format!("icon must have {ICON_SIZE} lines, has {}", lines.len()));
-    }
-    let mut out = [0u8; ICON_BYTES];
-    for (r, l) in lines.iter().enumerate() {
-        if l.chars().count() != ICON_SIZE {
-            return Err(format!("icon line {} must be {ICON_SIZE} chars", r + 1));
+pub use img::png_to_icon;
+
+/// Everything an app package needs besides the executable; loaded from the app's `metadata.json`.
+///
+/// ```json
+/// {
+///   "id": "com.example.calculator",      // required, [a-z0-9._-], 1..=47
+///   "name": "Calculator",                // required, 1..=47 bytes
+///   "vendor": "example",                 // optional
+///   "schemes": ["calc"],                 // optional: intent schemes the app handles
+///   "icon": "icon.png",                  // optional, 32x32 PNG (alpha < 128 = transparent); OS default if absent
+///   "resources": [ { "id": 1, "type": "binary", "file": "data.bin" } ]   // optional; ids 0xFFFF reserved
+/// }
+/// ```
+/// Relative paths are resolved against the directory of the JSON file.
+#[derive(Debug, Default, Clone)]
+pub struct AppSpec {
+    pub id: String,
+    pub name: String,
+    pub vendor: String,
+    pub schemes: Vec<String>,
+    /// 32x32 RGB565 icon bytes (`ICON_BYTES`), if the app has one.
+    pub icon: Option<Vec<u8>>,
+    /// Extra resources `(id, type, data)`.
+    pub resources: Vec<(u16, u8, Vec<u8>)>,
+}
+
+fn res_type(s: &str) -> Result<u8, String> {
+    Ok(match s {
+        "bitmap" => RES_BITMAP,
+        "audio" => RES_AUDIO,
+        "font" => RES_FONT,
+        "binary" => RES_BINARY,
+        "text" => RES_TEXT,
+        _ => return Err(format!("unknown resource type '{s}' (bitmap|audio|font|binary|text)")),
+    })
+}
+
+impl AppSpec {
+    /// Parse `metadata.json` text; `base` is the directory relative files are read from.
+    pub fn from_json(text: &str, base: &Path) -> Result<Self, String> {
+        use serde_json::Value;
+        let v: Value = serde_json::from_str(text).map_err(|e| format!("metadata.json: {e}"))?;
+        let obj = v.as_object().ok_or("metadata.json: top level must be an object")?;
+        const KNOWN: [&str; 6] = ["id", "name", "vendor", "schemes", "icon", "resources"];
+        if let Some(k) = obj.keys().find(|k| !KNOWN.contains(&k.as_str())) {
+            return Err(format!("metadata.json: unknown key '{k}'"));
         }
-        for (c, ch) in l.chars().enumerate() {
-            if ch == '#' {
-                out[r * ICON_SIZE / 8 + c / 8] |= 0x80 >> (c % 8);
+        let string = |k: &str, required: bool| -> Result<String, String> {
+            match obj.get(k) {
+                Some(Value::String(s)) => Ok(s.clone()),
+                None if !required => Ok(String::new()),
+                None => Err(format!("metadata.json: missing '{k}'")),
+                _ => Err(format!("metadata.json: '{k}' must be a string")),
+            }
+        };
+        let mut spec = AppSpec { id: string("id", true)?, name: string("name", true)?, vendor: string("vendor", false)?, ..Default::default() };
+        if let Some(sc) = obj.get("schemes") {
+            for s in sc.as_array().ok_or("metadata.json: 'schemes' must be an array")? {
+                spec.schemes.push(s.as_str().ok_or("metadata.json: schemes must be strings")?.to_string());
             }
         }
+        let read = |rel: &str| std::fs::read(base.join(rel)).map_err(|e| format!("{}: {e}", base.join(rel).display()));
+        if let Some(i) = obj.get("icon") {
+            let rel = i.as_str().ok_or("metadata.json: 'icon' must be a string path")?;
+            spec.icon = Some(png_to_icon(&read(rel)?).map_err(|e| format!("{rel}: {e}"))?);
+        }
+        if let Some(rs) = obj.get("resources") {
+            for r in rs.as_array().ok_or("metadata.json: 'resources' must be an array")? {
+                let id = r.get("id").and_then(Value::as_u64).and_then(|x| u16::try_from(x).ok()).ok_or("resource: 'id' must be 0..=65535")?;
+                if id == ICON_RES_ID {
+                    return Err("resource id 0xFFFF is reserved for the icon".into());
+                }
+                let kind = res_type(r.get("type").and_then(Value::as_str).ok_or("resource: missing 'type'")?)?;
+                let file = r.get("file").and_then(Value::as_str).ok_or("resource: missing 'file'")?;
+                spec.resources.push((id, kind, read(file)?));
+            }
+        }
+        // Validate identity now so errors point at the JSON, not at the packer.
+        Meta::build(&spec.id, &spec.name, &spec.vendor, &spec.scheme_refs()).map_err(|e| format!("metadata.json: {e:?} (check lengths and character sets)"))?;
+        Ok(spec)
     }
-    Ok(out)
+
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::from_json(&text, path.parent().unwrap_or(Path::new(".")))
+    }
+
+    fn scheme_refs(&self) -> Vec<&str> {
+        self.schemes.iter().map(|s| s.as_str()).collect()
+    }
 }
 
-pub fn name_bytes(name: &str) -> Result<[u8; NAME_LEN], String> {
-    if name.len() >= NAME_LEN {
-        return Err(format!("name must be < {NAME_LEN} bytes"));
-    }
-    let mut n = [0u8; NAME_LEN];
-    n[..name.len()].copy_from_slice(name.as_bytes());
-    Ok(n)
+/// What was packaged (printed by the CLI).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub code: u32,
+    pub data: u32,
+    pub bss: u32,
+    pub relocs: u32,
+    pub resources: u32,
+    pub total: u32,
+    /// Executable + BSS: RAM the app image needs (heap/stack are OS policy).
+    pub ram: u32,
 }
 
-fn header(name: &str, icon: [u8; ICON_BYTES], flags: u32, image: u32, mem: u32, entry: u32, relocs: u32) -> Result<[u8; HEADER_SIZE], String> {
-    let h = AppHeader {
-        abi_version: sc_abi::ABI_VERSION,
-        flags,
-        image_size: image,
-        mem_size: mem,
-        entry_offset: entry,
-        reloc_count: relocs,
-        name: name_bytes(name)?,
-        icon,
+struct Exec {
+    image: Vec<u8>,
+    code: u32,
+    bss: u32,
+    entry: u32,
+    relocs: Vec<u32>,
+    flags: u8,
+}
+
+fn pack(spec: &AppSpec, x: Exec) -> Result<(Vec<u8>, Report), String> {
+    let merr = |e| format!("metadata: {e:?}");
+    let meta_bytes = Meta::build(&spec.id, &spec.name, &spec.vendor, &spec.scheme_refs()).map_err(merr)?;
+    let mut items: Vec<(u16, u8, &[u8])> = vec![];
+    if let Some(icon) = &spec.icon {
+        if icon.len() != ICON_BYTES {
+            return Err(format!("icon must be {ICON_BYTES} bytes of RGB565"));
+        }
+        items.push((ICON_RES_ID, RES_BITMAP, icon));
+    }
+    for (id, kind, d) in &spec.resources {
+        items.push((*id, *kind, d));
+    }
+    // No resources at all: no section, flag clear.
+    let res = if items.is_empty() { vec![] } else { build_resources(&items).map_err(|e| format!("resources: {e:?}"))? };
+    let hdr = Header {
+        flags: x.flags | if items.is_empty() { 0 } else { FLAG_RESOURCES },
+        total_size: 0,
+        entry_offset: x.entry,
+        code_size: x.code,
+        data_size: x.image.len() as u32 - x.code,
+        bss_size: x.bss,
+        reloc_count: x.relocs.len() as u32,
     };
-    let mut b = [0u8; HEADER_SIZE];
-    h.write(&mut b);
-    Ok(b)
-}
-
-/// Header-only app for the simulator; `index` selects a host-native entry.
-pub fn sim_app(name: &str, icon: [u8; ICON_BYTES], index: u32) -> Result<Vec<u8>, String> {
-    Ok(header(name, icon, FLAG_SIM_NATIVE, 0, 0, index, 0)?.to_vec())
-}
-
-/// Package a linked ARM ELF (see `elf::parse`) as a real `.app`.
-pub fn elf_app(name: &str, icon: [u8; ICON_BYTES], elf_bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let img = elf::parse(elf_bytes)?;
-    let mut out = header(name, icon, 0, img.bytes.len() as u32, img.mem_size, img.entry, img.relocs.len() as u32)?.to_vec();
-    out.extend_from_slice(&img.bytes);
-    for r in &img.relocs {
+    let total = HEADER_SIZE + meta_bytes.len() + x.image.len() + x.relocs.len() * 4 + res.len();
+    let hdr = Header { total_size: u32::try_from(total).map_err(|_| "package larger than 4 GiB")?, ..hdr };
+    let mut hb = [0u8; HEADER_SIZE];
+    hdr.write(&mut hb);
+    let mut out = hb.to_vec();
+    out.extend_from_slice(&meta_bytes);
+    out.extend_from_slice(&x.image);
+    for r in &x.relocs {
         out.extend_from_slice(&r.to_le_bytes());
     }
-    Ok(out)
+    out.extend_from_slice(&res);
+    // Validate our own output with the exact code the device runs.
+    let h = Header::parse(&out, out.len() as u32).map_err(|e| format!("self-check: {e:?}"))?;
+    h.layout(meta_bytes.len() as u32).map_err(|e| format!("self-check: {e:?}"))?;
+    let rep = Report {
+        code: hdr.code_size,
+        data: hdr.data_size,
+        bss: hdr.bss_size,
+        relocs: hdr.reloc_count,
+        resources: res.len() as u32,
+        total: out.len() as u32,
+        ram: h.mem_size().unwrap_or(0),
+    };
+    Ok((out, rep))
+}
+
+/// Package for the simulator; `index` selects a host-native entry.
+pub fn sim_app(spec: &AppSpec, index: u32) -> Result<Vec<u8>, String> {
+    let x = Exec { image: vec![], code: 0, bss: 0, entry: index, relocs: vec![], flags: FLAG_SIM_NATIVE };
+    pack(spec, x).map(|p| p.0)
+}
+
+/// Package a linked ARM ELF (see `elf::parse`).
+pub fn elf_app(spec: &AppSpec, elf_bytes: &[u8]) -> Result<(Vec<u8>, Report), String> {
+    let img = elf::parse(elf_bytes)?;
+    let bss = img.mem_size - img.bytes.len() as u32;
+    let x = Exec { code: img.code_size, bss, entry: img.entry, relocs: img.relocs, image: img.bytes, flags: 0 };
+    pack(spec, x)
 }

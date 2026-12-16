@@ -1,4 +1,4 @@
-//! Minimal FAT32 formatter: builds an SD-card image containing `/apps/*.app` (8.3 names).
+//! Minimal FAT32 formatter: builds an SD-card image containing `/apps/*.sexy` (8.3 names).
 //! Layout: 512 B sectors, 1 sector/cluster, 32 reserved, 2 FATs, ~39 MB (>= 65525 clusters so
 //! every OS recognises it as FAT32).
 
@@ -6,8 +6,12 @@ const TOTAL: u32 = 80_000;
 const RESERVED: u32 = 32;
 const NFATS: u32 = 2;
 
+/// 8.3 name for `name`. The long `.sexy` extension is stored as `.SEX` (the alias a PC gives it and the
+/// only form the device's FAT reader sees); an over-long base name of a `.sexy` file is truncated to 8.
 pub fn to_83(name: &str) -> Result<[u8; 11], String> {
     let (base, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    let sexy = ext.eq_ignore_ascii_case("sexy");
+    let (base, ext) = if sexy { (&base[..base.len().min(8)], "sex") } else { (base, ext) };
     let ok = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
     if base.is_empty() || base.len() > 8 || ext.len() > 3 || !ok(base) || !ok(ext) {
         return Err(format!("'{name}' is not a valid 8.3 name"));

@@ -1,13 +1,13 @@
 //! Host "device". Implements the HAL on std so the whole OS stack (kernel, appmgr, UI, apps)
 //! can run and be tested without hardware. Apps are native fns selected by `FLAG_SIM_NATIVE`.
-use sc_abi::{key, AppHeader, SysApi, FLAG_SIM_NATIVE};
+use sc_abi::{key, Header, SysApi};
 use sc_hal::{Display, Error, KeyEvent, Keypad, Platform, Storage};
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 pub const W: u16 = 240;
 pub const H: u16 = 320;
 
-/// Table of host-native apps; `.app` entry_offset indexes into it.
+/// Table of host-native apps; `.sexy` entry_offset indexes into it.
 pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_counter::app_main];
 
 pub struct Shared {
@@ -127,8 +127,8 @@ impl Platform for SimPlatform {
         }
     }
     fn log(&mut self, msg: &str) { self.log.borrow_mut().push(msg.to_string()); }
-    unsafe fn call_app(_base: *mut u8, hdr: &AppHeader, api: *const SysApi) -> i32 {
-        assert!(hdr.flags & FLAG_SIM_NATIVE != 0, "simulator cannot execute ARM images");
+    unsafe fn call_app(_base: *mut u8, hdr: &Header, api: *const SysApi, _uri: *const u8) -> i32 {
+        assert!(hdr.is_sim(), "simulator cannot execute ARM images");
         NATIVE_APPS[hdr.entry_offset as usize](api)
     }
 }

@@ -3,6 +3,7 @@
 
 pub struct Image {
     pub bytes: Vec<u8>,   // file-backed part (multiple of 4)
+    pub code_size: u32,   // end of the executable segment(s) (multiple of 4)
     pub mem_size: u32,    // incl. bss (multiple of 4)
     pub entry: u32,       // bit 0 = Thumb
     pub relocs: Vec<u32>, // offsets of words that need `+ load_base`
@@ -29,10 +30,12 @@ pub fn parse(e: &[u8]) -> Result<Image, String> {
     let mut file_end = 0u32;
     let mut mem_end = 0u32;
     let mut loads = vec![];
+    let mut code_end = 0u32;
     for i in 0..phn {
         let p = phoff + i * phsz;
         if u32le(e, p)? != 1 { continue; } // PT_LOAD
         let (off, va, fsz, msz) = (u32le(e, p + 4)?, u32le(e, p + 8)?, u32le(e, p + 16)?, u32le(e, p + 20)?);
+        if u32le(e, p + 24)? & 1 != 0 { code_end = code_end.max(va + fsz); } // PF_X
         file_end = file_end.max(va + fsz);
         mem_end = mem_end.max(va + msz);
         loads.push((off, va, fsz));
@@ -63,5 +66,8 @@ pub fn parse(e: &[u8]) -> Result<Image, String> {
     }
     relocs.sort_unstable();
     relocs.dedup();
-    Ok(Image { bytes, mem_size: al(mem_end), entry, relocs })
+    let code_size = al(code_end);
+    if code_size == 0 { return Err("no executable PT_LOAD segment".into()); }
+    if (entry & !1) >= code_size { return Err(format!("entry {entry:#x} is outside the code ({code_size:#x} bytes)")); }
+    Ok(Image { bytes, code_size, mem_size: al(mem_end), entry, relocs })
 }

@@ -1,8 +1,8 @@
 # Targets
 #   make test            host tests (ABI, FAT, packaging, end-to-end in the host simulator)
 #   make sim             host simulator (PNG frames in out/sim)
-#   make apps            build all apps for the device -> out/apps/*.app
-#   make sdimg           FAT32 SD card image with /apps/*.app -> out/sd.img
+#   make apps            build all apps for the device -> out/apps/*.sexy
+#   make sdimg           FAT32 SD card image with /apps/*.sexy -> out/sd.img
 #   make pinmap          pin-mux table from YOUR stock dump -> devices/e281/src/pinmap.rs (gitignored)
 #   make fw              e281 firmware -> out/e281.bin (+ size)
 #   make flash-bringup   same, with the staged bring-up firmware -> out/flash_bringup.bin
@@ -26,12 +26,6 @@ STOP_US     ?= 70000000
 BRINGUP_STOP_US ?= 120000000
 APPS         = calculator calendar counter keys files
 FAST_APPS    = nes
-APP_NAME_calculator = Calculator
-APP_NAME_calendar = Calendar
-APP_NAME_counter = Counter
-APP_NAME_keys    = Keys
-APP_NAME_nes     = NES
-APP_NAME_files   = Files
 
 .PHONY: test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot emu-test
 test:
@@ -39,10 +33,10 @@ test:
 
 sim:
 	mkdir -p out/sim sdcard/apps
-	$(CARGO) run -q -p mkapp -- sim --name Counter --icon apps/counter/icon.txt --index 0 -o sdcard/apps/counter.app
+	$(CARGO) run -q -p mkapp -- sim --meta apps/counter/metadata.json --index 0 -o sdcard/apps/counter.sexy
 	$(CARGO) run -q -p dev-sim -- --sdcard sdcard --keys "snap,ok,up,up,snap,end,snap" --out out/sim
 
-# Apps are position independent (-pie, relocation-model=pic); mkapp turns the ELF into a .app.
+# Apps are position independent (-pie, relocation-model=pic); mkapp turns the ELF into a .sexy package (docs/SEXY.md).
 apps:
 	mkdir -p out/apps
 	for a in $(APPS); do \
@@ -57,15 +51,12 @@ apps:
 	for a in $(APPS); do \
 	  cp target/app/$(TARGET)/release/$$a out/apps/$$a.elf; \
 	done
-	$(CARGO) run -q -p mkapp -- elf --name "$(APP_NAME_calculator)" --icon apps/calculator/icon.txt out/apps/calculator.elf -o out/apps/calc.app
-	$(CARGO) run -q -p mkapp -- elf --name "$(APP_NAME_calendar)" --icon apps/calendar/icon.txt out/apps/calendar.elf -o out/apps/calendar.app
-	$(CARGO) run -q -p mkapp -- elf --name "$(APP_NAME_counter)" --icon apps/counter/icon.txt out/apps/counter.elf -o out/apps/counter.app
-	$(CARGO) run -q -p mkapp -- elf --name "$(APP_NAME_keys)" --icon apps/keys/icon.txt out/apps/keys.elf -o out/apps/keys.app
-	$(CARGO) run -q -p mkapp -- elf --name "$(APP_NAME_files)" --icon apps/files/icon.txt out/apps/files.elf -o out/apps/files.app
-	$(CARGO) run -q -p mkapp -- elf --name "$(APP_NAME_nes)" --icon apps/nes/icon.txt out/apps/nes.elf -o out/apps/nes.app
+	for a in $(APPS) $(FAST_APPS); do \
+	  $(CARGO) run -q -p mkapp -- elf --meta apps/$$a/metadata.json out/apps/$$a.elf -o out/apps/$$a.sexy || exit 1; \
+	done
 
 sdimg: apps
-	$(CARGO) run -q -p mkapp -- image -o out/sd.img out/apps/calc.app out/apps/calendar.app out/apps/counter.app out/apps/keys.app out/apps/files.app out/apps/nes.app $(foreach r,$(ROMS),--rom $(r))
+	$(CARGO) run -q -p mkapp -- image -o out/sd.img $(foreach a,$(APPS) $(FAST_APPS),out/apps/$(a).sexy) $(foreach r,$(ROMS),--rom $(r))
 
 pinmap: devices/e281/src/pinmap.rs
 devices/e281/src/pinmap.rs:
