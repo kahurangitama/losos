@@ -29,6 +29,7 @@ fn px(fb: &[u16], x: usize, y: usize) -> u16 {
     fb[y * W as usize + x]
 }
 
+const MENU_BG: u16 = ((16u16 & 0xF8) << 8) | ((24 & 0xFC) << 3) | (48 >> 3);
 /// Cell 0 starts at x=1, y=20 (TOP); its selection frame is pure amber, cell 1 starts at x=81.
 const AMBER: u16 = ((255u16 & 0xF8) << 8) | ((176 & 0xFC) << 3);
 
@@ -73,7 +74,7 @@ fn launch_app_and_return_to_menu_on_end() {
     let sh = s.sh.borrow();
     assert_ne!(sh.snapshots[0], sh.snapshots[1], "End must leave the app and redraw the menu");
     assert_eq!(px(&sh.snapshots[0], 200, 150), 0, "inside the app: black background");
-    assert_eq!(px(&sh.snapshots[1], 200, 150), sc_assets::wallpaper_px(200, 150), "back in the menu: wallpaper visible");
+    assert_eq!(px(&sh.snapshots[1], 200, 150), MENU_BG, "back in the menu: flat background");
 }
 
 #[test]
@@ -84,28 +85,20 @@ fn empty_apps_dir_is_harmless() {
 }
 
 #[test]
-fn menu_shows_wallpaper_package_icon_and_default_icon() {
+fn menu_shows_package_icon_and_no_icon_when_absent() {
     let sd = sdcard("icons");
     let green = 0x07E0u16.to_le_bytes();
     let own: Vec<u8> = (0..sc_abi::ICON_BYTES / 2).flat_map(|_| green).collect();
     add_app_spec(&sd, "a.sexy", &spec("com.test.alpha", "Alpha", Some(own)));
-    add_app(&sd, "b.sexy", "Beta"); // no icon: OS default
+    add_app(&sd, "b.sexy", "Beta"); // no icon: only the label is drawn
     let s = run(sd, parse_script("snap").unwrap());
     let sh = s.sh.borrow();
     let fb = &sh.snapshots[0];
-    // Wallpaper shows through an unselected cell's margin (cell 1: x=81.., y=21 is above the icon, no overlay).
-    assert_eq!(px(fb, 81, 21), sc_assets::wallpaper_px(81, 21));
-    // Alpha's own icon (solid green) is drawn at the centre of the icon box: x = 1+23+16, y = 20+3+16.
+    assert_eq!(px(fb, 100, 300), MENU_BG, "flat background");
+    // Alpha's own icon (solid green) at the centre of the icon box: x = 1+23+16, y = 20+3+16.
     assert_eq!(px(fb, 40, 39), 0x07E0);
-    // Beta falls back to the embedded default icon: compare a non-transparent default pixel.
-    let (i, d) = sc_assets::DEFAULT_ICON
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-        .enumerate()
-        .find(|&(_, p)| p != sc_assets::ICON_KEY)
-        .unwrap();
-    let (ix, iy) = (i % 32, i / 32);
-    assert_eq!(px(fb, 81 + 23 + ix, 20 + 3 + iy), d);
+    // Beta (cell 1, x=81..) has no icon: the same spot in its icon box is plain background.
+    assert_eq!(px(fb, 81 + 23 + 16, 39), MENU_BG);
 }
 
 #[test]

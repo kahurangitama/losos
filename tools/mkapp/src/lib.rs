@@ -18,7 +18,7 @@ pub use img::png_to_icon;
 ///   "name": "Calculator",                // required, 1..=47 bytes
 ///   "vendor": "example",                 // optional
 ///   "schemes": ["calc"],                 // optional: intent schemes the app handles
-///   "icon": "icon.png",                  // optional, 32x32 PNG (alpha < 128 = transparent); OS default if absent
+///   "icon": "icon.png",                  // optional, 32x32 PNG (alpha < 128 = transparent); none = label only
 ///   "resources": [ { "id": 1, "type": "binary", "file": "data.bin" } ]   // optional; ids 0xFFFF reserved
 /// }
 /// ```

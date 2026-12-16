@@ -37,7 +37,6 @@ on the phone End is the power key, read through the analog-die EIC).
 
 | Path | Role |
 |---|---|
-| `crates/assets` | Embedded default wallpaper + default icon (converted at build time from `assets/`) |
 | `crates/abi` | Stable OS↔app ABI: SEXY header, `SysApi` table, events, key codes |
 | `crates/sdk` | Safe app-side wrapper over `SysApi` (apps depend on this only) |
 | `crates/hal` | Traits only: `Display`, `Keypad`, `Storage`, `BlockDevice`, `LcdBus`, `Platform` |

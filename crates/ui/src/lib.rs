@@ -3,12 +3,10 @@
 
 use sc_abi::{key, EV_KEY_DOWN, ICON_BYTES, ICON_KEY, ICON_SIZE};
 use sc_appmgr::AppManager;
-use sc_assets::{wallpaper_row, DEFAULT_ICON};
-use sc_gfx::{glyph, rgb, text_width, FONT_H, FONT_W, WHITE};
+use sc_gfx::{draw_text, fill_rect, glyph, rgb, text_width, FONT_H, FONT_W, WHITE};
 use sc_hal::{Display, Keypad, Platform, Storage};
 use sc_kernel::System;
 
-/// Shown where the wallpaper does not reach (panels larger than the wallpaper).
 const BG: u16 = rgb(16, 24, 48);
 const FG: u16 = WHITE;
 const SEL: u16 = rgb(255, 176, 0);
@@ -37,11 +35,6 @@ fn cell_origin(l: &Layout, w: u16, i: usize, first_row: usize) -> (u16, u16) {
     (margin + col as u16 * CELL_W, TOP + row as u16 * CELL_H)
 }
 
-/// Half brightness (legibility plate under text).
-fn dim(p: u16) -> u16 {
-    (p >> 1) & 0x7BEF
-}
-
 /// `a` blended towards `b` by `k`/8.
 fn mix(a: u16, b: u16, k: u16) -> u16 {
     let ch = |sh: u32, m: u16| {
@@ -64,32 +57,12 @@ fn overlay_text(row: &mut [u16], row_x0: usize, x: usize, gy: usize, text: &[u8]
     }
 }
 
-/// Wallpaper over the whole screen, a dimmed title bar, and the title (or an "empty" notice).
 fn draw_background<D: Display>(d: &mut D, empty: bool) {
     let (w, h) = (d.width(), d.height());
-    let mut row = [0u16; 320];
-    let n = (w as usize).min(row.len());
-    d.set_window(0, 0, w - 1, h - 1);
-    let msg: &[u8] = b"No apps in /apps";
-    for y in 0..h {
-        wallpaper_row(y, 0, &mut row[..n], BG);
-        let notice = empty && (TOP + 4..TOP + 20).contains(&y);
-        if y < TOP || notice {
-            for p in &mut row[..n] {
-                *p = dim(*p);
-            }
-        }
-        if (6..6 + FONT_H).contains(&y) {
-            overlay_text(&mut row[..n], 0, 4, (y - 6) as usize, b"Menu", FG);
-        }
-        if empty && (TOP + 8..TOP + 8 + FONT_H).contains(&y) {
-            overlay_text(&mut row[..n], 0, 4, (y - TOP - 8) as usize, msg, FG);
-        }
-        // Panels wider than the row buffer would need chunking; none exist (max 320 px).
-        d.write_pixels(&row[..n]);
-        if n < w as usize {
-            d.fill(BG, (w as usize - n) as u32);
-        }
+    fill_rect(d, 0, 0, w, h, BG);
+    draw_text(d, 4, 6, b"Menu", FG, BG);
+    if empty {
+        draw_text(d, 4, TOP + 8, b"No apps in /apps", FG, BG);
     }
 }
 
@@ -100,8 +73,9 @@ fn draw_cell<D: Display, S: Storage>(d: &mut D, st: &mut S, l: &Layout, mgr: &Ap
         (x + 1, y)
     };
     let app = &mgr.apps()[i];
+    // Apps that ship no icon show only their label.
     let mut ib = [0u8; ICON_BYTES];
-    let icon: &[u8; ICON_BYTES] = if mgr.read_icon(st, i, &mut ib) { &ib } else { &DEFAULT_ICON };
+    let has_icon = mgr.read_icon(st, i, &mut ib);
 
     let name = app.name().as_bytes();
     let name = &name[..name.len().min(CW / FONT_W as usize)];
@@ -111,15 +85,12 @@ fn draw_cell<D: Display, S: Storage>(d: &mut D, st: &mut S, l: &Layout, mgr: &Ap
     let mut row = [0u16; CW];
     d.set_window(cx, cy, cx + CW as u16 - 1, cy + CH as u16 - 1);
     for r in 0..CH {
-        wallpaper_row(cy + r as u16, cx, &mut row, BG);
-        if (LABEL_Y - 2..LABEL_Y + FONT_H as usize + 2).contains(&r) {
-            row.iter_mut().for_each(|p| *p = dim(*p)); // text plate
-        }
+        row.fill(BG);
         if selected {
             row.iter_mut().for_each(|p| *p = mix(*p, SEL, 3));
         }
-        if (ICON_Y..ICON_Y + ICON_SIZE).contains(&r) {
-            let src = &icon[(r - ICON_Y) * ICON_SIZE * 2..][..ICON_SIZE * 2];
+        if has_icon && (ICON_Y..ICON_Y + ICON_SIZE).contains(&r) {
+            let src = &ib[(r - ICON_Y) * ICON_SIZE * 2..][..ICON_SIZE * 2];
             for (c, px) in src.chunks_exact(2).enumerate() {
                 let p = u16::from_le_bytes([px[0], px[1]]);
                 if p != ICON_KEY {

@@ -57,7 +57,7 @@ def check(cond, msg):
 # 1. boot: menu with both apps discovered on the SD card, first one selected
 m = run("menu", "", 3_000_000)
 check(near(m(5, 20), AMBER), "menu: first app cell is selected (amber frame)")
-check(not near(m(120, 200), MENU_BG) and not near(m(120, 200), BLACK), "menu: wallpaper drawn below the grid")
+check(near(m(120, 200), MENU_BG), "menu: flat background drawn below the grid")
 check(count(m, (255, 255, 255), 90, 20, 160, 70) > 50, "menu: second app (icon + label) present")
 check(count(m, (255, 255, 255), 170, 20, 240, 70) > 50, "menu: third app present")
 

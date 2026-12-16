@@ -12,7 +12,7 @@ fn every_app_metadata_json_loads_and_icons_convert() {
         assert_eq!(s.id, format!("com.sc6531e.{app}"));
         assert!(s.icon.as_ref().is_none_or(|i| i.len() == sc_abi::ICON_BYTES));
     }
-    // Apps without an icon entry fall back to the OS default icon.
+    // Apps without an icon entry show only their label in the launcher.
     assert!(AppSpec::load(&root().join("apps/counter/metadata.json")).unwrap().icon.is_none());
     assert!(AppSpec::load(&root().join("apps/calculator/metadata.json")).unwrap().icon.is_some());
 }

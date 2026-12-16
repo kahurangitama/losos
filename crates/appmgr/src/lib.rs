@@ -172,7 +172,7 @@ impl AppManager {
     }
 
     /// Read the icon of app `index` into `buf`. Returns false (buffer untouched) if the app has no
-    /// icon or the read fails; the caller then shows the OS default icon.
+    /// icon or the read fails; the caller then shows the label only.
     pub fn read_icon<S: Storage>(&self, st: &mut S, index: usize, buf: &mut [u8; ICON_BYTES]) -> bool {
         let Some(app) = self.apps().get(index) else { return false };
         if app.icon_off == 0 {
