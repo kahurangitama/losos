@@ -2,13 +2,17 @@
 use crate::clock::{self, DateTime};
 use crate::draw::*;
 use crate::wallpaper::{BUILT_IN, MOUNTAINS};
-use crate::{dial_char, Action, Host, Screen, Shell, FONT_SIZES, PROFILES};
+use crate::{dial_char, Action, Host, Screen, Shell, FONT_SIZES, MENU_LAYOUTS, PROFILES};
 use core::fmt::Write;
 use sc_abi::key;
 use sc_lvgl::{sym, Align, Font, Obj, Ui};
 
-pub const PHONE_SETTINGS: [(Icon, &str); 3] =
-    [(Icon::Sym(sym::EDIT), "Date & time"), (Icon::People, "Import contacts"), (Icon::Sym(sym::TRASH), "Reset settings")];
+pub const PHONE_SETTINGS: [(Icon, &str); 4] = [
+    (Icon::Sym(sym::EDIT), "Date & time"),
+    (Icon::Grid, "Menu layout"),
+    (Icon::People, "Import contacts"),
+    (Icon::Sym(sym::TRASH), "Reset settings"),
+];
 
 impl Shell {
     /// Show `px` (a full-screen RGB565 frame) as the wallpaper candidate. The memory must stay valid and unchanged
@@ -41,6 +45,7 @@ impl Shell {
         self.backlight_time = fresh.backlight_time;
         self.lock_time = fresh.lock_time;
         self.font_size = 0;
+        self.menu_layout = 0;
         set_theme(0);
         sc_lvgl::set_large_text(false);
         self.set_wallpaper(MOUNTAINS, BUILT_IN[0]);
@@ -107,17 +112,23 @@ impl Shell {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
                 _ if back => self.show(ui, host, Settings, self.settings_sel),
-                _ if ok && self.sel == 0 => {
-                    self.edit = clock::get(self.now).unwrap_or(clock::DEFAULT);
-                    self.field_fresh = true;
-                    self.show(ui, host, DateTime, 0)
-                }
-                _ if ok && self.sel == 1 => return Action::ImportContacts,
-                _ if ok => self.show(ui, host, Reset, 0),
+                _ if ok => match PHONE_SETTINGS[self.sel].1 {
+                    "Date & time" => {
+                        self.edit = clock::get(self.now).unwrap_or(clock::DEFAULT);
+                        self.field_fresh = true;
+                        self.show(ui, host, DateTime, 0)
+                    }
+                    "Menu layout" => {
+                        self.menu_layout = (self.menu_layout + 1) % MENU_LAYOUTS.len();
+                        self.show(ui, host, PhoneSettings, self.sel)
+                    }
+                    "Import contacts" => return Action::ImportContacts,
+                    _ => self.show(ui, host, Reset, 0),
+                },
                 _ => {}
             },
             Reset => match k {
-                _ if back => self.show(ui, host, PhoneSettings, 2),
+                _ if back => self.show(ui, host, PhoneSettings, 3),
                 _ if ok => {
                     self.reset_settings();
                     self.show(ui, host, PhoneSettings, 2);
@@ -244,7 +255,11 @@ impl Shell {
             let r = root.rect(8, y, 224, 36);
             icon(r, ic, 10, 7, TEXT);
             r.label(44, 10, 150, Font::S14, TEXT, Align::Left, t);
-            r.label(192, 11, 18, Font::S12, TEXT, Align::Right, sym::RIGHT);
+            if t == "Menu layout" {
+                r.label(120, 11, 93, Font::S12, SUB, Align::Right, MENU_LAYOUTS[self.menu_layout]);
+            } else {
+                r.label(192, 11, 18, Font::S12, TEXT, Align::Right, sym::RIGHT);
+            }
             self.rows[i] = Some(r);
         }
         self.count = PHONE_SETTINGS.len();

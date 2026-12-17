@@ -49,6 +49,7 @@ const VOLUMES: [u8; 9] = [0, 12, 24, 40, 64, 96, 140, 190, 255];
 /// Name and initial number of volume bars.
 const PROFILES: [(&str, usize); 3] = [("General", 8), ("Quiet", 3), ("Silent", 0)];
 const FONT_SIZES: [&str; 2] = ["Normal", "Large"];
+const MENU_LAYOUTS: [&str; 2] = ["Grid", "List"];
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
@@ -167,6 +168,8 @@ pub struct Shell {
     backlight_time: usize,
     lock_time: usize,
     font_size: usize,
+    /// 0 = grid, 1 = list (see `MENU_LAYOUTS`)
+    menu_layout: usize,
     wallpaper: &'static [u8],
     wallpaper_name: Text,
     wallpaper_sel: usize,
@@ -250,6 +253,7 @@ impl Shell {
             backlight_time: 1,
             lock_time: 2,
             font_size: 0,
+            menu_layout: 0,
             wallpaper: wallpaper::MOUNTAINS,
             wallpaper_name: {
                 let mut t = Text::new();
@@ -370,7 +374,7 @@ impl Shell {
         }
         let Some(r) = self.rows[slot] else { return };
         let on = i == self.sel;
-        if self.screen == Screen::Menu {
+        if self.screen == Screen::Menu && self.menu_layout == 0 {
             r.fill_opa(sel(), if on { 70 } else { 0 }, 16).border(accent(), if on { 2 } else { 0 });
         } else {
             r.fill_opa(sel(), if on { 255 } else { 0 }, 8).gradient(sel_bottom()).border(accent(), if on { 1 } else { 0 });
@@ -400,7 +404,7 @@ impl Shell {
         self.style_row(i);
         if self.animate && old != i {
             // the highlight fades from the old row to the new one
-            let full = if self.screen == Screen::Menu { 70 } else { 255 };
+            let full = if self.screen == Screen::Menu && self.menu_layout == 0 { 70 } else { 255 };
             if let Some(r) = self.row_obj(old) {
                 r.fade_fill(full, 0, FADE_MS);
             }
@@ -535,8 +539,8 @@ impl Shell {
             Menu => match k {
                 key::LEFT => self.step(host, -1),
                 key::RIGHT => self.step(host, 1),
-                key::UP => self.step(host, -3),
-                key::DOWN => self.step(host, 3),
+                key::UP => self.step(host, if self.menu_layout == 0 { -3 } else { -1 }),
+                key::DOWN => self.step(host, if self.menu_layout == 0 { 3 } else { 1 }),
                 _ if back => self.show(ui, host, Home, 0),
                 _ if ok => {
                     self.menu_sel = self.sel;
@@ -745,9 +749,24 @@ impl Shell {
     }
 
     fn menu(&mut self, root: Obj) {
+        if self.menu_layout == 1 {
+            return self.menu_list(root);
+        }
         self.menu_title = Some(title(root, MENU[self.sel]));
         root.rect(12, 50, 216, 1).fill(line(), 0);
-        let tiles: [(u32, u32, Icon); 9] = [
+        for (i, (top, bottom, ic)) in self.menu_tiles().into_iter().enumerate() {
+            let (x, y) = (10 + (i as i32 % 3) * 75, 58 + (i as i32 / 3) * 78);
+            self.rows[i] = Some(root.rect(x, y, 70, 70));
+            let t = root.rect(x + 7, y + 7, 56, 56).fill(top, 14).gradient(bottom);
+            icon(t, ic, 16, 16, TEXT);
+        }
+        self.count = 9;
+        softkeys(root, "Select", "Back");
+    }
+
+    /// Colours (top, bottom) and glyph of each launcher entry, in `MENU` order.
+    fn menu_tiles(&self) -> [(u32, u32, Icon); 9] {
+        [
             (0x2fb457, 0x157a35, Icon::Sym(sym::CALL)),
             (0xd98a3d, 0xa65c1c, Icon::People),
             (0xf7a823, 0xd17d08, Icon::Sym(sym::ENVELOPE)),
@@ -757,14 +776,22 @@ impl Shell {
             (0xf2b032, 0xc98410, Icon::Sym(sym::DIRECTORY)),
             (0x66717e, 0x3d4650, Icon::Sym(sym::SETTINGS)),
             (0x5a6573, 0x343c46, Icon::Grid),
-        ];
-        for (i, (top, bottom, ic)) in tiles.into_iter().enumerate() {
-            let (x, y) = (10 + (i as i32 % 3) * 75, 58 + (i as i32 / 3) * 78);
-            self.rows[i] = Some(root.rect(x, y, 70, 70));
-            let t = root.rect(x + 7, y + 7, 56, 56).fill(top, 14).gradient(bottom);
-            icon(t, ic, 16, 16, TEXT);
+        ]
+    }
+
+    /// The launcher as a list: a small coloured tile and the name on each row.
+    fn menu_list(&mut self, root: Obj) {
+        title(root, "Menu");
+        let l = self.make_list(root, 54, 234, 39);
+        for (i, (top, bottom, ic)) in self.menu_tiles().into_iter().enumerate() {
+            let r = l.rect(2, i as i32 * 39 + 1, 219, 36);
+            let t = r.rect(8, 4, 28, 28).fill(top, 8).gradient(bottom);
+            icon(t, ic, 2, 2, TEXT);
+            r.label(48, 10, 150, Font::S14, TEXT, Align::Left, MENU[i]);
+            r.label(192, 11, 18, Font::S12, TEXT, Align::Right, sym::RIGHT);
+            self.rows[i] = Some(r);
         }
-        self.count = 9;
+        self.count = MENU.len();
         softkeys(root, "Select", "Back");
     }
 

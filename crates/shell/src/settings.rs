@@ -1,6 +1,6 @@
 //! The part of the shell's state that is saved in flash.
 use crate::draw::{set_theme, theme_index, THEMES};
-use crate::{clock, Shell, BACKLIGHT_TIMES, FONT_SIZES, LOCK_TIMES, PROFILES};
+use crate::{clock, Shell, BACKLIGHT_TIMES, FONT_SIZES, LOCK_TIMES, MENU_LAYOUTS, PROFILES};
 
 const VERSION: u8 = 1;
 const PATH: usize = 160;
@@ -35,7 +35,7 @@ impl Shell {
     pub(crate) fn encode_settings(&self, out: &mut [u8; ENCODED_MAX]) -> usize {
         out.fill(0);
         out[0] = VERSION;
-        out[1] = self.brightness as u8;
+        out[1] = self.brightness as u8 | (self.menu_layout as u8) << 4; // brightness is 1..=8: the high bits were free
         for (o, &v) in out[2..5].iter_mut().zip(&self.volumes) {
             *o = v as u8;
         }
@@ -61,7 +61,8 @@ impl Shell {
             return;
         }
         let index = |v: u8, len: usize| (v as usize).min(len - 1);
-        self.brightness = (data[1] as u32).clamp(1, 8);
+        self.brightness = (data[1] as u32 & 0xf).clamp(1, 8);
+        self.menu_layout = index(data[1] >> 4, MENU_LAYOUTS.len());
         for (v, &b) in self.volumes.iter_mut().zip(&data[2..5]) {
             *v = index(b, 9);
         }
@@ -108,6 +109,7 @@ mod tests {
         a.brightness = 3;
         a.volumes = [5, 2, 1];
         (a.profile, a.backlight_time, a.lock_time, a.font_size) = (2, 4, 0, 1);
+        a.menu_layout = 1;
         a.clock_offset = Some((-12345, 999));
         a.wallpaper_source = Source::new("/Photos/beach.jpg");
         let mut buf = [0; ENCODED_MAX];
@@ -115,6 +117,7 @@ mod tests {
         let mut b = Shell::new();
         b.decode_settings(&buf[..n]);
         assert_eq!((b.brightness, b.volumes, b.profile, b.backlight_time, b.lock_time, b.font_size), (3, [5, 2, 1], 2, 4, 0, 1));
+        assert_eq!(b.menu_layout, 1);
         assert_eq!(b.clock_offset, Some((-12345, 999)));
         assert_eq!(b.wallpaper_source.as_str(), "/Photos/beach.jpg");
     }
