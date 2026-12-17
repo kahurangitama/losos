@@ -134,9 +134,14 @@ emu-shot: flash-emu sdimg
 	SDCARD=out/sd.img QUIET=1 KEYS="$(KEYS)" STOP_US=$(STOP_US) SHOT=out/shot.ppm $(EMU) out/flash_e281_emu.bin 100000000000
 	python3 -I $(HOME)/sc6531efm/tools/ppm2png.py out/shot.ppm out/shot.png
 
-emu-test: flash-emu sdimg
+# The scenarios press keys by position in the launcher, so they run on a card with the original apps only.
+TEST_APPS    = calculator calendar counter keys files
+sdimg-test: apps
+	$(CARGO) run -q -p mkapp -- image -o out/sd-test.img $(foreach a,$(TEST_APPS) $(FAST_APPS),out/apps/$(a).sexy)
+
+emu-test: flash-emu sdimg-test
 	mkdir -p out/emu
-	python3 -I tools/emu_test.py $(EMU) out/flash_e281_emu.bin out/sd.img out/emu
+	python3 -I tools/emu_test.py $(EMU) out/flash_e281_emu.bin out/sd-test.img out/emu
 
 emu-bringup: flash-bringup sdimg
 	SDCARD=out/sd.img QUIET=1 STOP_US=$(BRINGUP_STOP_US) SHOT=out/bringup.ppm $(EMU) out/flash_bringup.bin 100000000000
