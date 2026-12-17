@@ -23,6 +23,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-clock"
+version = "0.1.0"
+dependencies = [
+ "sc-sdk",
+]
+
+[[package]]
 name = "app-counter"
 version = "0.1.0"
 dependencies = [

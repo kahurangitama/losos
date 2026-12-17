@@ -1,0 +1,16 @@
+[package]
+name = "app-clock"
+version.workspace = true
+edition.workspace = true
+description = "Clock app: stopwatch and timer"
+
+[dependencies]
+sc-sdk.workspace = true
+
+[features]
+device = []
+
+[[bin]]
+name = "clock"
+path = "src/bin/clock.rs"
+required-features = ["device"]

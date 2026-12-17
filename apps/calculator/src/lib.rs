@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), no_std)]
 
 mod calc;
+mod modern;
 
 use calc::{format_value, Calc, Input, Op};
 use sc_sdk::*;
@@ -72,6 +73,9 @@ fn map(k: u16) -> Option<Input> {
 #[no_mangle]
 pub extern "C" fn app_main(api: *const SysApi) -> i32 {
     let Some(sys) = (unsafe { Sys::from_raw(api) }) else { return -1 };
+    if let Some(ui) = sys.ui() {
+        return modern::run(&sys, ui);
+    }
     let mut c = Calc::new();
     draw(&sys, &c);
     while let Some(ev) = sys.poll_event(u32::MAX) {
