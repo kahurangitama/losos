@@ -1,8 +1,14 @@
 //! File browser for the SD card: folders, sizes, hex viewer. Read-only (files are changed from a PC).
+//! On firmware with the widget toolkit the UI is in `modern.rs`; the code here is the fallback for firmware without it.
 //! Keys: Up/Down select, OK open, Left/Soft-R parent folder, End exit. Viewer: Up/Down line, Left/Right page.
 #![cfg_attr(not(test), no_std)]
 
 use sc_sdk::*;
+
+mod modern;
+#[path = "../../music/src/text.rs"]
+#[allow(dead_code)]
+mod text;
 
 const MAX: usize = 128;
 const NAME: usize = 13;
@@ -225,6 +231,9 @@ static mut ENTRIES: Entries = Entries::new();
 #[no_mangle]
 pub extern "C" fn app_main(api: *const SysApi) -> i32 {
     let Some(sys) = (unsafe { Sys::from_raw(api) }) else { return -1 };
+    if let Some(ui) = sys.ui() {
+        return modern::run(&sys, ui);
+    }
     if !sys.has_extended_api() {
         sys.text(8, 8, "OS too old", FG, BG);
         return 1;

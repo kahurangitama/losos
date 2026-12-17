@@ -77,10 +77,42 @@ sc_mmu_on:
     nop
     nop
     bx lr
+
+    @ void sc_mmu_resync(void): after a page-table change. Cleans + invalidates the D-cache (which also pushes the
+    @ new descriptor out to RAM, where the table walker reads it), then drops the TLB and the I-cache.
+    .global sc_mmu_resync
+    .type sc_mmu_resync, %function
+sc_mmu_resync:
+1:  mrc p15, 0, APSR_nzcv, c7, c14, 3    @ test, clean and invalidate D-cache
+    bne 1b
+    mov r0, #0
+    mcr p15, 0, r0, c7, c10, 4     @ drain write buffer
+    mcr p15, 0, r0, c8, c7, 0      @ invalidate TLBs
+    mcr p15, 0, r0, c7, c5, 0      @ invalidate I-cache
+    nop
+    nop
+    bx lr
+
+    @ uint32_t sc_cp15_control(void)
+    .global sc_cp15_control
+    .type sc_cp15_control, %function
+sc_cp15_control:
+    mrc p15, 0, r0, c1, c0, 0
+    bx lr
+
+    @ uint32_t sc_cp15_cache_type(void)
+    .global sc_cp15_cache_type
+    .type sc_cp15_cache_type, %function
+sc_cp15_cache_type:
+    mrc p15, 0, r0, c0, c0, 1
+    bx lr
 "#
 );
 
 extern "C" {
+    fn sc_mmu_resync();
+    fn sc_cp15_control() -> u32;
+    fn sc_cp15_cache_type() -> u32;
     fn sc_copy32(dst: *mut u8, src: *const u8, blocks: usize);
     fn sc_clean_dcache(start: *const u8, len: usize);
     fn sc_mmu_on(ttb: *const u32);
@@ -148,4 +180,44 @@ pub fn copy_u16(dst: &mut [u16], src: &[u16]) {
     } else {
         dst.copy_from_slice(src);
     }
+}
+
+/// CP15 control register (bit 0 MMU, bit 2 D-cache, bit 12 I-cache).
+pub fn control_register() -> u32 {
+    unsafe { sc_cp15_control() }
+}
+
+/// CP15 cache type register (encodes I- and D-cache sizes).
+pub fn cache_type() -> u32 {
+    unsafe { sc_cp15_cache_type() }
+}
+
+/// Execute from RAM (`on`) or in place from flash (`!on`).
+///
+/// XIP from SPI NOR makes every I-cache miss a serial flash read, which dominates anything with a working set larger
+/// than the cache. This copies `len` bytes of firmware at `rom` (1 MiB aligned) to `shadow` (1 MiB aligned, 1 MiB of
+/// otherwise unused PSRAM) and points the MMU section of `rom` at the copy. Addresses don't change, so it can be
+/// switched at any time, including by code that is itself being remapped.
+///
+/// Returns whether the firmware now runs from RAM. Refuses (and stays on flash) if the copy does not read back intact.
+///
+/// # Safety
+/// [`enable_caches`] must have been called, and nothing else may use `shadow..shadow + 1 MiB`.
+pub unsafe fn set_ram_exec(on: bool, rom: usize, len: usize, shadow: usize) -> bool {
+    const MIB: usize = 1 << 20;
+    let on = on && len <= MIB && rom % MIB == 0 && shadow % MIB == 0 && {
+        let words = len.div_ceil(4);
+        let src = core::slice::from_raw_parts(rom as *const u32, words);
+        let dst = core::slice::from_raw_parts_mut(shadow as *mut u32, words);
+        if control_register() & 1 != 0 && (*core::ptr::addr_of!(TTB)).0[rom / MIB] & 0xfff0_0000 == shadow as u32 {
+            true // already remapped: `src` reads the copy
+        } else {
+            dst.copy_from_slice(src);
+            src == dst
+        }
+    };
+    let desc = if on { shadow as u32 | 0xc1e } else { rom as u32 | 0xc1a };
+    core::ptr::write_volatile(&mut (*core::ptr::addr_of_mut!(TTB)).0[rom / MIB], desc);
+    sc_mmu_resync();
+    on
 }

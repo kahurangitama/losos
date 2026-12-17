@@ -29,6 +29,11 @@ extern "C" {
     fn ui_scroll_to(o: Raw, y: i32, anim: i32);
     fn ui_label(p: Raw, x: i32, y: i32, w: i32, font: i32, rgb: u32, align: i32, text: *const c_char) -> Raw;
     fn ui_text(o: Raw, text: *const c_char);
+    fn ui_ellipsis(o: Raw, h: i32);
+    fn ui_set_y(o: Raw, y: i32);
+    fn ui_app_screen() -> Raw;
+    fn ui_app_active() -> i32;
+    fn ui_app_end();
     fn ui_image(p: Raw, w: i32, h: i32, px: *const u8) -> Raw;
 }
 
@@ -102,6 +107,24 @@ pub mod sym {
 pub struct Obj(Raw);
 
 impl Obj {
+    pub fn from_raw(raw: *mut c_void) -> Obj {
+        Obj(raw)
+    }
+    pub fn raw(self) -> *mut c_void {
+        self.0
+    }
+    pub fn set_y(self, y: i32) {
+        unsafe { ui_set_y(self.0, y) }
+    }
+    /// Delete all children.
+    pub fn clear(self) {
+        unsafe { ui_clean(self.0) }
+    }
+    /// Limit a label to height `h`; text that does not fit ends in "...".
+    pub fn ellipsis(self, h: i32) -> Obj {
+        unsafe { ui_ellipsis(self.0, h) };
+        self
+    }
     /// A plain transparent rectangle.
     pub fn rect(self, x: i32, y: i32, w: i32, h: i32) -> Obj {
         Obj(unsafe { ui_box(self.0, x, y, w, h) })
@@ -212,5 +235,25 @@ extern "C" fn __ffssi2(x: u32) -> i32 {
         0
     } else {
         x.trailing_zeros() as i32 + 1
+    }
+}
+
+/// The screen of the running app (see `ui_app_screen` in the shim).
+pub mod app {
+    use super::*;
+
+    pub fn screen() -> Obj {
+        Obj(unsafe { ui_app_screen() })
+    }
+    pub fn active() -> bool {
+        unsafe { ui_app_active() != 0 }
+    }
+    pub fn end() {
+        unsafe { ui_app_end() }
+    }
+    pub fn pump(d: &mut dyn Display, now_ms: u32) {
+        Ui::with_target(d, now_ms, || unsafe {
+            ui_run();
+        })
     }
 }

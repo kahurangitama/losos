@@ -92,6 +92,60 @@ pub struct SysApi {
     // ---- appended; check `size` first ----
     /// Like `dir_list`, but reports long file names (UTF-8, up to 255 bytes). `file_read` accepts them in paths.
     pub dir_list_long: extern "C" fn(ctx: *mut c_void, dir: *const u8, dir_len: usize, index: u32, name: *mut u8, name_cap: usize, size: *mut u32, flags: *mut u32) -> i32,
+
+    // ---- appended; check `size` first ----
+    /// The widget toolkit, or null if this firmware has none (draw with `fill_rect`/`draw_text`/`blit` then).
+    pub ui: extern "C" fn(ctx: *mut c_void) -> *const UiApi,
+    /// Call `f(user, name, name_len, size, flags)` once per entry of `dir`, with the same names and flags as
+    /// `dir_list_long` but in a single pass over the directory. Returns 0, or <0 if it cannot be read.
+    pub dir_each: extern "C" fn(ctx: *mut c_void, dir: *const u8, dir_len: usize, f: DirEachFn, user: *mut c_void) -> i32,
+}
+
+pub type DirEachFn = extern "C" fn(user: *mut c_void, name: *const u8, name_len: usize, size: u32, flags: u32);
+
+/// An LVGL object owned by the OS. Opaque to apps.
+pub type UiObj = *mut c_void;
+
+pub mod font {
+    pub const S12: u32 = 0;
+    pub const S14: u32 = 1;
+    pub const S16: u32 = 2;
+    pub const S18: u32 = 3;
+    pub const S28: u32 = 4;
+    pub const S48: u32 = 5;
+}
+
+pub mod align {
+    pub const LEFT: u32 = 0;
+    pub const CENTER: u32 = 1;
+    pub const RIGHT: u32 = 2;
+}
+
+/// Widgets for apps (experimental: only provided by the `lvgl` firmware). Append-only, like [`SysApi`].
+/// Colours are 0xRRGGBB, text is UTF-8 with an explicit length. Objects are drawn by the OS while the app waits in
+/// `poll_event`, and all of them are deleted when the app returns.
+#[repr(C)]
+pub struct UiApi {
+    /// size_of::<UiApi>() as built by the OS.
+    pub size: u32,
+    /// The app's own full-screen root object; created and shown on first call.
+    pub screen: extern "C" fn() -> UiObj,
+    /// Delete all children of `o`.
+    pub clear: extern "C" fn(o: UiObj),
+    /// New transparent rectangle inside `parent`.
+    pub rect: extern "C" fn(parent: UiObj, x: i32, y: i32, w: i32, h: i32) -> UiObj,
+    pub fill: extern "C" fn(o: UiObj, rgb: u32, opa: u32, radius: i32),
+    /// Vertical gradient from the fill colour to `rgb`.
+    pub gradient: extern "C" fn(o: UiObj, rgb: u32),
+    pub border: extern "C" fn(o: UiObj, rgb: u32, width: i32),
+    pub scrollable: extern "C" fn(o: UiObj),
+    pub scroll_to: extern "C" fn(o: UiObj, y: i32, animated: u32),
+    pub label: extern "C" fn(parent: UiObj, x: i32, y: i32, w: i32, font: u32, rgb: u32, align: u32, text: *const u8, len: usize) -> UiObj,
+    pub set_text: extern "C" fn(label: UiObj, text: *const u8, len: usize),
+    /// Limit a label to height `h` and end text that does not fit with "...".
+    pub ellipsis: extern "C" fn(label: UiObj, h: i32),
+    /// Draw the standard page into `root`: background, status bar, title and soft-key labels.
+    pub page: extern "C" fn(root: UiObj, title: *const u8, title_len: usize, left: *const u8, left_len: usize, right: *const u8, right_len: usize),
 }
 
 /// Sample rates every audio backend must accept (the hardware DAC supports more).

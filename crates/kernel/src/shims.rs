@@ -35,6 +35,8 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             audio_volume: audio_volume::<D, K, S, P>,
             audio_close: audio_close::<D, K, S, P>,
             dir_list_long: dir_list_long::<D, K, S, P>,
+            ui: ui::<D, K, S, P>,
+            dir_each: dir_each::<D, K, S, P>,
         }
     }
 }
@@ -283,4 +285,20 @@ extern "C" fn audio_volume<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: 
 
 extern "C" fn audio_close<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) {
     unsafe { sys::<D, K, S, P>(ctx) }.platform.audio_close();
+}
+
+extern "C" fn ui<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) -> *const sc_abi::UiApi {
+    unsafe { sys::<D, K, S, P>(ctx) }.ui.map_or(core::ptr::null(), |u| u.api as *const _)
+}
+
+extern "C" fn dir_each<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, dir: *const u8, dlen: usize, f: sc_abi::DirEachFn, user: *mut c_void) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let Ok(dir) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(dir, dlen) }) else { return -1 };
+    if !safe_path(dir) {
+        return -1;
+    }
+    match s.storage.list_long(dir, &mut |name, size, is_dir| f(user, name.as_ptr(), name.len(), size, is_dir as u32)) {
+        Ok(()) => 0,
+        Err(_) => -1,
+    }
 }

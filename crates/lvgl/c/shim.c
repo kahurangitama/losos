@@ -99,3 +99,30 @@ lv_obj_t *ui_image(lv_obj_t *parent, int w, int h, const uint8_t *px) {
     lv_image_set_src(i, &dsc);
     return i;
 }
+
+void ui_ellipsis(lv_obj_t *l, int h) {
+    lv_obj_set_height(l, h);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+}
+
+/* A separate screen for the running app, so that nothing it does can touch the launcher's widgets. */
+static lv_obj_t *app_screen, *os_screen;
+
+lv_obj_t *ui_app_screen(void) {
+    if (!app_screen) {
+        os_screen = lv_screen_active();
+        app_screen = lv_obj_create(NULL);
+        lv_obj_remove_flag(app_screen, LV_OBJ_FLAG_SCROLLABLE);
+        lv_screen_load(app_screen);
+    }
+    return app_screen;
+}
+int ui_app_active(void) { return app_screen != NULL; }
+void ui_app_end(void) {
+    if (!app_screen) return;
+    lv_screen_load(os_screen);
+    lv_obj_delete(app_screen);
+    app_screen = NULL;
+}
+
+void ui_set_y(lv_obj_t *o, int y) { lv_obj_set_y(o, y); }

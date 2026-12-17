@@ -25,8 +25,8 @@ pub fn status_bar(root: Obj) {
     root.rect(228, 9, 2, 5).fill(TEXT, 1);
 }
 
-pub fn title(root: Obj, text: &str) {
-    root.label(0, 27, 240, Font::S16, TEXT, Align::Center, text);
+pub fn title(root: Obj, text: &str) -> Obj {
+    root.label(0, 27, 240, Font::S16, TEXT, Align::Center, text)
 }
 
 pub fn softkeys(root: Obj, left: &str, right: &str) {

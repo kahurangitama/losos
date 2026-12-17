@@ -1,10 +1,11 @@
 //! LVGL home screen and launcher. [`Shell`] holds the screens and reacts to keys; [`run`] connects it to a [`System`].
 #![no_std]
 
+mod appui;
 mod draw;
 mod runner;
 
-pub use runner::run;
+pub use runner::{run, Hooks};
 
 use core::fmt::Write;
 use draw::*;
@@ -39,16 +40,23 @@ pub enum Screen {
     Results,
 }
 
-pub const BENCH_ROWS: usize = 5;
+pub const BENCH_ROWS: usize = 6;
+pub const BENCH_CONFIGS: usize = 3;
 
 #[derive(Clone, Copy, Default)]
-pub struct BenchRow {
-    pub name: &'static str,
-    pub frames: u32,
-    pub ms: u32,
+pub struct Bench {
+    /// (what was timed, average milliseconds under each configuration)
+    pub rows: [(&'static str, [u32; BENCH_CONFIGS]); BENCH_ROWS],
+    /// clock select register, CP15 control, CP15 cache type
+    pub cpu: [u32; 3],
+    /// firmware executed from RAM in the configurations that asked for it
+    pub ram_ok: bool,
 }
 
 const MAX_ROWS: usize = 48;
+/// Row widgets kept for a long list. They are recycled as the selection moves: enough for the visible rows plus the
+/// distance a scroll animation covers.
+const POOL: usize = 12;
 
 pub struct Shell {
     screen: Screen,
@@ -60,14 +68,24 @@ pub struct Shell {
     brightness: u32,
     rows: [Option<Obj>; MAX_ROWS],
     count: usize,
+    /// Item `i` is drawn by `rows[i % pool]`, when `shown[i % pool] == i`.
+    pool: usize,
+    shown: [usize; MAX_ROWS],
+    row_text: [Option<Obj>; POOL],
+    /// Create only `POOL` rows for long lists (off only to benchmark the difference).
+    pub recycle: bool,
     list: Option<Obj>,
+    /// Menu title, which shows the name of the selected tile.
+    menu_title: Option<Obj>,
     row_h: i32,
     list_h: i32,
     scroll: i32,
     toast: Option<Obj>,
     toast_until: u32,
     now: u32,
-    pub bench: [BenchRow; BENCH_ROWS],
+    /// Smooth list scrolling. The benchmark turns it off to time complete frames.
+    pub animate: bool,
+    pub bench: Bench,
 }
 
 const MENU: [&str; 9] = ["Phone", "Contacts", "Messages", "Music", "Camera", "Gallery", "Files", "Settings", "Tools"];
@@ -99,14 +117,20 @@ impl Shell {
             brightness: 8,
             rows: [None; MAX_ROWS],
             count: 0,
+            pool: MAX_ROWS,
+            shown: [0; MAX_ROWS],
+            row_text: [None; POOL],
+            recycle: true,
             list: None,
+            menu_title: None,
             row_h: 0,
             list_h: 0,
             scroll: 0,
             toast: None,
             toast_until: 0,
             now: 0,
-            bench: [BenchRow::default(); BENCH_ROWS],
+            animate: true,
+            bench: Bench::default(),
         }
     }
 
@@ -115,7 +139,11 @@ impl Shell {
         self.sel = sel;
         self.rows = [None; MAX_ROWS];
         self.count = 0;
+        self.pool = MAX_ROWS;
+        self.shown = core::array::from_fn(|i| i);
+        self.row_text = [None; POOL];
         self.list = None;
+        self.menu_title = None;
         self.scroll = 0;
         self.toast = None;
         let root = ui.clear();
@@ -133,17 +161,21 @@ impl Shell {
             Screen::Results => self.results(root),
         }
         status_bar(root);
-        for i in 0..self.count {
+        for i in 0..self.count.min(MAX_ROWS) {
             self.style_row(i);
         }
         self.reveal(false);
     }
 
     fn style_row(&self, i: usize) {
-        let Some(r) = self.rows[i] else { return };
+        let slot = i % self.pool;
+        if self.shown[slot] != i {
+            return;
+        }
+        let Some(r) = self.rows[slot] else { return };
         let on = i == self.sel;
         if self.screen == Screen::Menu {
-            r.fill_opa(SEL, if on { 70 } else { 0 }, 10).border(ACCENT, if on { 2 } else { 0 });
+            r.fill_opa(SEL, if on { 70 } else { 0 }, 16).border(ACCENT, if on { 2 } else { 0 });
         } else {
             r.fill_opa(SEL, if on { 255 } else { 0 }, 8).gradient(SEL_BOTTOM).border(ACCENT, if on { 1 } else { 0 });
         }
@@ -168,8 +200,32 @@ impl Shell {
     fn select(&mut self, i: usize) {
         let old = core::mem::replace(&mut self.sel, i);
         self.style_row(old);
+        self.populate();
         self.style_row(i);
-        self.reveal(true);
+        if let Some(t) = self.menu_title {
+            t.set_text(MENU[i]);
+        }
+        self.reveal(self.animate);
+    }
+
+    /// Point the recycled rows of a long list at the items around the selection.
+    fn populate(&mut self) {
+        if self.pool >= self.count {
+            return;
+        }
+        let first = self.sel.saturating_sub(self.pool / 2).min(self.count - self.pool);
+        for i in first..first + self.pool {
+            let slot = i % self.pool;
+            if self.shown[slot] == i {
+                continue;
+            }
+            self.shown[slot] = i;
+            if let (Some(r), Some(t)) = (self.rows[slot], self.row_text[slot]) {
+                r.set_y(i as i32 * self.row_h + 1);
+                t.set_text(CONTACTS[i]);
+            }
+            self.style_row(i);
+        }
     }
 
     fn step(&mut self, delta: i32) {
@@ -317,7 +373,7 @@ impl Shell {
     }
 
     fn menu(&mut self, root: Obj) {
-        title(root, "Menu");
+        self.menu_title = Some(title(root, MENU[self.sel]));
         root.rect(12, 50, 216, 1).fill(LINE, 0);
         let tiles: [(u32, u32, Icon); 9] = [
             (0x2fb457, 0x157a35, Icon::Sym(sym::CALL)),
@@ -331,11 +387,10 @@ impl Shell {
             (0x5a6573, 0x343c46, Icon::Grid),
         ];
         for (i, (top, bottom, ic)) in tiles.into_iter().enumerate() {
-            let (x, y) = (10 + (i as i32 % 3) * 75, 57 + (i as i32 / 3) * 78);
-            self.rows[i] = Some(root.rect(x, y, 70, 75));
-            let t = root.rect(x + 11, y + 5, 48, 47).fill(top, 12).gradient(bottom);
-            icon(t, ic, 12, 11, TEXT);
-            root.label(x - 2, y + 56, 74, Font::S12, TEXT, Align::Center, MENU[i]);
+            let (x, y) = (10 + (i as i32 % 3) * 75, 58 + (i as i32 / 3) * 78);
+            self.rows[i] = Some(root.rect(x, y, 70, 70));
+            let t = root.rect(x + 7, y + 7, 56, 56).fill(top, 14).gradient(bottom);
+            icon(t, ic, 16, 16, TEXT);
         }
         self.count = 9;
         softkeys(root, "Select", "Back");
@@ -355,13 +410,25 @@ impl Shell {
         icon(s, Icon::Search, 8, 5, SUB);
         s.label(34, 8, 170, Font::S12, SUB, Align::Left, "Search contacts");
         let l = self.make_list(root, 89, 200, 40);
-        for (i, name) in CONTACTS.iter().enumerate() {
+        self.count = CONTACTS.len();
+        let rows = if self.recycle { POOL } else { self.count };
+        if rows < self.count {
+            self.pool = rows;
+            // gives the list its full scroll height
+            l.rect(0, self.count as i32 * 40 - 1, 1, 1);
+        }
+        let first = self.sel.saturating_sub(rows / 2).min(self.count - rows);
+        for i in first..first + rows {
+            let slot = i % self.pool;
             let r = l.rect(2, i as i32 * 40 + 1, 219, 37);
             avatar(r, 8, 3, 30, 0x3a4858);
-            r.label(50, 10, 165, Font::S14, TEXT, Align::Left, name);
-            self.rows[i] = Some(r);
+            let t = r.label(50, 10, 165, Font::S14, TEXT, Align::Left, CONTACTS[i]);
+            self.rows[slot] = Some(r);
+            self.shown[slot] = i;
+            if slot < POOL {
+                self.row_text[slot] = Some(t);
+            }
         }
-        self.count = CONTACTS.len();
         softkeys(root, "Options", "Back");
     }
 
@@ -478,19 +545,28 @@ impl Shell {
     }
 
     fn results(&mut self, root: Obj) {
-        title(root, "UI benchmark");
-        for (i, b) in self.bench.iter().enumerate() {
-            let card = root.rect(8, 54 + i as i32 * 46, 224, 42).fill_opa(CARD, 140, 10);
-            card.label(10, 6, 140, Font::S12, SUB, Align::Left, b.name);
-            let ms = b.ms.max(1);
-            let fps10 = b.frames * 10_000 / ms;
-            let mut t = Text::new();
-            let _ = write!(t, "{}.{} fps", fps10 / 10, fps10 % 10);
-            card.label(100, 12, 114, Font::S16, ACCENT, Align::Right, t.as_str());
-            let mut t = Text::new();
-            let _ = write!(t, "{} ms/frame", ms / b.frames.max(1));
-            card.label(10, 23, 140, Font::S12, TEXT, Align::Left, t.as_str());
+        title(root, "UI benchmark, ms");
+        let b = self.bench;
+        let col = |i: usize| 100 + i as i32 * 45;
+        for (i, h) in ["Flash", "RAM", "RAM+"].into_iter().enumerate() {
+            root.label(col(i), 54, 44, Font::S12, SUB, Align::Right, h);
         }
+        for (r, (name, ms)) in b.rows.iter().enumerate() {
+            let y = 73 + r as i32 * 30;
+            let card = root.rect(6, y, 228, 27).fill_opa(CARD, 140, 8);
+            card.label(6, 7, 100, Font::S12, TEXT, Align::Left, name);
+            for (i, v) in ms.iter().enumerate() {
+                let mut t = Text::new();
+                let _ = write!(t, "{v}");
+                card.label(col(i) - 6, 7, 44, Font::S12, if i == 0 { TEXT } else { ACCENT }, Align::Right, t.as_str());
+            }
+        }
+        let mut t = Text::new();
+        let _ = write!(t, "clk {:x}  cp15 {:x}", b.cpu[0], b.cpu[1]);
+        root.label(0, 256, 240, Font::S12, SUB, Align::Center, t.as_str());
+        let mut t = Text::new();
+        let _ = write!(t, "cache {:x}  ram {}", b.cpu[2], if b.ram_ok { "ok" } else { "FAILED" });
+        root.label(0, 272, 240, Font::S12, SUB, Align::Center, t.as_str());
         softkeys(root, "OK", "Back");
     }
 }

@@ -2,6 +2,8 @@
 //! kernel, HAL or any driver.
 #![no_std]
 
+pub mod ui;
+
 pub use sc_abi::{key, AUDIO_RATES, Event, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_NONE, EV_QUIT, EV_TIMER};
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> u16 {
@@ -60,6 +62,16 @@ impl<'a> Sys<'a> {
     /// True if the OS provides the audio calls (it may still have no audio hardware: `audio_open` tells).
     pub fn has_audio(&self) -> bool {
         self.has(core::mem::offset_of!(SysApi, audio_close) + core::mem::size_of::<usize>())
+    }
+
+    /// The widget toolkit, if this firmware has one. Nothing is shown until [`ui::Ui::screen`] is called.
+    pub fn ui(&self) -> Option<ui::Ui> {
+        if !self.has(core::mem::offset_of!(SysApi, ui) + core::mem::size_of::<usize>()) {
+            return None;
+        }
+        // SAFETY: a non-null pointer from the OS is a `UiApi` that outlives the app.
+        let api = unsafe { (self.0.ui)(self.0.ctx).as_ref() }?;
+        (api.size as usize >= core::mem::size_of::<sc_abi::UiApi>()).then_some(ui::Ui::new(api))
     }
 
     /// Start mono s16 output at `rate_hz` (one of `AUDIO_RATES`). False if unavailable: carry on silently.
@@ -130,6 +142,28 @@ impl<'a> Sys<'a> {
         let (mut size, mut flags) = (0u32, 0u32);
         let n = (self.0.dir_list_long)(self.0.ctx, dir.as_ptr(), dir.len(), index, name.as_mut_ptr(), name.len(), &mut size, &mut flags);
         (n >= 0).then_some((n as usize, size, flags & 1 != 0))
+    }
+
+    /// Call `f(name, size, is_dir)` for every entry of `dir`, long names included. Much faster than indexing with
+    /// `dir_list_long` on a big folder; falls back to that on an OS without the call.
+    pub fn dir_each(&self, dir: &str, mut f: impl FnMut(&[u8], u32, bool)) {
+        if !self.has(core::mem::offset_of!(SysApi, dir_each) + core::mem::size_of::<usize>()) {
+            let mut name = [0u8; 255];
+            for idx in 0.. {
+                let Some((n, size, is_dir)) = self.dir_list_long(dir, idx, &mut name) else { return };
+                f(&name[..n], size, is_dir);
+            }
+            return;
+        }
+        extern "C" fn call<F: FnMut(&[u8], u32, bool)>(user: *mut core::ffi::c_void, name: *const u8, len: usize, size: u32, flags: u32) {
+            // SAFETY: `user` is the `&mut F` passed below, and the OS provides `len` bytes at `name`.
+            unsafe { (*(user as *mut F))(core::slice::from_raw_parts(name, len), size, flags & 1 != 0) }
+        }
+        fn thunk<F: FnMut(&[u8], u32, bool)>(_: &F) -> sc_abi::DirEachFn {
+            call::<F>
+        }
+        let cb = thunk(&f);
+        (self.0.dir_each)(self.0.ctx, dir.as_ptr(), dir.len(), cb, &mut f as *mut _ as *mut core::ffi::c_void);
     }
 
     pub fn read_file(&self, path: &str, offset: u32, buf: &mut [u8]) -> Option<usize> {

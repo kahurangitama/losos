@@ -48,7 +48,7 @@ fn main() {
                         c.arg("-mmacosx-version-min=11.0");
                     }
                     if arm {
-                        c.args(["-mcpu=arm926ej-s", "-mthumb", "-mthumb-interwork", "-mfloat-abi=soft", "-ffreestanding", "-Ic/freestanding"]);
+                        c.args(["-mcpu=arm926ej-s", "-marm", "-mthumb-interwork", "-mfloat-abi=soft", "-ffreestanding", "-Ic/freestanding"]);
                     }
                     run(c.arg(src).arg("-o").arg(&o));
                     done.push(o);

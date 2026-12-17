@@ -15,11 +15,28 @@ make emu-lvgl        # run in the emulator
 make flash-lvgl      # image for the phone -> out/flash_e281_lvgl.bin
 ```
 
+## Using it from an app
+`Sys::ui()` returns `Some` on firmware built with the `lvgl` feature (`UiApi` in `crates/abi/src/sysapi.rs`, wrapper in
+`crates/sdk/src/ui.rs`, implementation in `crates/shell/src/appui.rs`). `ui.page(title, left, right)` draws the standard
+page and returns the root object to add widgets to. The OS renders while the app waits in `poll_event` and deletes the
+app's screen when it returns. On other firmware `Sys::ui()` is `None`, so keep a fallback. `apps/files` is the example.
+
+The LVGL heap is 256 KB and shared with the launcher: for long lists create only the rows around the selection.
+
 ## State
 - Real: menu navigation, launching apps from `/apps` (Music, Files, everything under Tools), brightness, the benchmark
   (Settings > UI benchmark).
 - Placeholder: clock, date, status bar, home notifications, contacts, phone numbers, most Settings entries.
-- Apps still draw their own UI through `SysApi`. There is no `UiApi` for apps yet.
+- Files uses the new UI. The other apps still draw their own.
 - Fonts are LVGL's built-in Montserrat (Latin only, small icon set). No Cyrillic yet. Icons the font lacks are drawn from
   rectangles in `draw.rs`.
-- Performance on hardware is not measured yet. The emulator does not model cache misses, so its benchmark numbers mean nothing.
+
+## Performance
+- The firmware copies itself to the last megabyte of PSRAM at boot and remaps its flash section there
+  (`soc_sc6531e::cpu::set_ram_exec`), because executing LVGL in place from SPI NOR is slow. The image must stay under 1 MiB.
+- LVGL is compiled as ARM code (fewer instructions than Thumb), renders into a full-screen draw buffer, and long lists
+  recycle a small pool of row widgets.
+- Settings > UI benchmark times real interactions (key press until the panel has the last pixel) in three configurations:
+  `Flash` = executing in place, 40-line buffer, no row recycling; `RAM` = the same from PSRAM; `RAM+` = what ships.
+- The emulator models neither cache misses nor memory latency. Its numbers are proportional to instruction count: good for
+  comparing software changes, useless for Flash vs RAM.

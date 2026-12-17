@@ -96,7 +96,33 @@ pub extern "C" fn __main() -> ! {
     let arena = unsafe { soc::arena() };
     let mut sys = System::new(lcd, keys, storage, Sc6531ePlatform, arena);
     #[cfg(feature = "lvgl")]
-    sc_shell::run(&mut sys, set_backlight_percent);
+    {
+        ram_exec(true);
+        sc_shell::run(&mut sys, sc_shell::Hooks { backlight: set_backlight_percent, ram_exec, cpu_info });
+    }
     #[cfg(not(feature = "lvgl"))]
     sc_ui::run(&mut sys)
+}
+
+#[cfg(feature = "lvgl")]
+fn ram_exec(on: bool) -> bool {
+    extern "C" {
+        static _sdata: u8;
+        static _edata: u8;
+        static _sidata: u8;
+    }
+    const ROM: usize = 0x0010_0000;
+    // the last megabyte of PSRAM, which build.rs keeps out of the linker's RAM region for this build
+    const SHADOW: usize = 0x0430_0000;
+    // SAFETY: caches were enabled at the top of `__main`; SHADOW is reserved as described.
+    unsafe {
+        let data = core::ptr::addr_of!(_edata) as usize - core::ptr::addr_of!(_sdata) as usize;
+        let len = core::ptr::addr_of!(_sidata) as usize + data - ROM;
+        soc::cpu::set_ram_exec(on && !cfg!(feature = "no-dcache"), ROM, len, SHADOW)
+    }
+}
+
+#[cfg(feature = "lvgl")]
+fn cpu_info() -> [u32; 3] {
+    [hw::rd(0x8b00_004c), soc::cpu::control_register(), soc::cpu::cache_type()]
 }

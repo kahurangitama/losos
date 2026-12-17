@@ -1,10 +1,21 @@
 //! Connects the shell to a real [`System`]: keys, display, app launching, the benchmark.
-use crate::{Action, BenchRow, Host, Screen, Shell};
+use crate::{Action, Bench, Host, Screen, Shell, BENCH_CONFIGS};
 use sc_abi::{key, EV_KEY_DOWN, EV_KEY_UP, EV_QUIT};
 use sc_appmgr::AppManager;
 use sc_hal::{Display, Keypad, Platform, Storage};
 use sc_kernel::System;
 use sc_lvgl::Ui;
+
+/// Board-specific functions the shell uses.
+#[derive(Clone, Copy)]
+pub struct Hooks {
+    /// Set the backlight, in percent.
+    pub backlight: fn(u32),
+    /// Run the firmware from RAM (true) or in place from flash (false). Returns whether it now runs from RAM.
+    pub ram_exec: fn(bool) -> bool,
+    /// Clock select register, CP15 control, CP15 cache type: shown with the benchmark results.
+    pub cpu_info: fn() -> [u32; 3],
+}
 
 struct Board<'a> {
     apps: &'a AppManager,
@@ -26,13 +37,16 @@ impl Host for Board<'_> {
 const REPEAT_DELAY_MS: u32 = 400;
 const REPEAT_MS: u32 = 110;
 
-/// Home screen loop. Never returns. `backlight` takes a percentage.
-pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, backlight: fn(u32)) -> ! {
+/// Home screen loop. Never returns.
+pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, hooks: Hooks) -> ! {
+    let backlight = hooks.backlight;
     let mut mgr = AppManager::new();
     mgr.scan(&mut sys.storage);
     // SAFETY: `run` is entered once and never returns.
     let mut ui = unsafe { Ui::init() };
+    ui.set_buffer_lines(TUNED_LINES);
     let mut shell = Shell::new();
+    sys.ui = Some(crate::appui::provider());
     shell.show(&mut ui, &Board { apps: &mgr, backlight }, Screen::Home, 0);
     // (key, time of the next auto-repeat)
     let mut held: Option<(u16, u32)> = None;
@@ -80,43 +94,76 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             }
             Action::Benchmark => {
                 held = None;
-                benchmark(sys, &mut ui, &mut shell, &Board { apps: &mgr, backlight });
+                benchmark(sys, &mut ui, &mut shell, &mut Board { apps: &mgr, backlight }, hooks);
             }
         }
     }
 }
 
-fn benchmark<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui, shell: &mut Shell, host: &Board) {
-    // (label, screen, draw buffer lines, frames, scroll pixels per frame; 0 = full-screen redraw)
-    let runs: [(&'static str, Screen, usize, u32, i32); crate::BENCH_ROWS] = [
-        ("Scroll, 10-line buffer", Screen::Contacts, 10, 120, 6),
-        ("Scroll, 40-line buffer", Screen::Contacts, 40, 120, 6),
-        ("Scroll, full buffer", Screen::Contacts, 320, 120, 6),
-        ("Menu, full redraw", Screen::Menu, 40, 30, 0),
-        ("Home, full redraw", Screen::Home, 40, 30, 0),
-    ];
-    let mut best = (40usize, u32::MAX);
-    for (i, (name, screen, lines, frames, px)) in runs.into_iter().enumerate() {
-        ui.set_buffer_lines(lines);
-        shell.show(ui, host, screen, 0);
+/// Draw lines per LVGL render pass when not benchmarking.
+const DEFAULT_LINES: usize = 40;
+const TUNED_LINES: usize = 320;
+
+/// Times real interactions, from the key press until the panel has received the last pixel, under three
+/// configurations: executing from flash, from RAM, and from RAM with the tuned renderer settings.
+fn benchmark<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui, shell: &mut Shell, host: &mut Board, hooks: Hooks) {
+    fn present<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui) {
         ui.refresh_now(&mut sys.display, sys.platform.millis());
-        sys.display.flush();
-        let t0 = sys.platform.millis();
-        for f in 1..=frames {
-            match shell.list {
-                Some(l) if px > 0 => l.scroll_to(f as i32 * px, false),
-                _ => ui.invalidate(),
-            }
-            ui.refresh_now(&mut sys.display, sys.platform.millis());
-            sys.display.flush();
-        }
-        let ms = sys.platform.millis().wrapping_sub(t0);
-        shell.bench[i] = BenchRow { name, frames, ms };
-        if px > 0 && ms < best.1 {
-            best = (lines, ms);
-        }
+        sys.display.flush(); // starts the transfer to the panel
+        sys.display.flush(); // nothing new to send, so this only waits for that transfer
     }
-    // keep whichever buffer size scrolled fastest
-    ui.set_buffer_lines(best.0);
+    // (label, screen to start from, key to time, repetitions); key 0 = redraw the whole screen
+    let tests: [(&'static str, Screen, u16, u32); crate::BENCH_ROWS - 1] = [
+        ("Menu: move", Screen::Menu, key::RIGHT, 8),
+        ("Open menu", Screen::Home, key::SOFT_L, 3),
+        ("Open contacts", Screen::Home, key::SOFT_R, 2),
+        ("List: scroll", Screen::Contacts, key::DOWN, 10),
+        ("Home redraw", Screen::Home, 0, 3),
+    ];
+    let mut b = Bench { ram_ok: true, ..Bench::default() };
+    shell.animate = false;
+    for cfg in 0..BENCH_CONFIGS {
+        let ram = (hooks.ram_exec)(cfg > 0);
+        b.ram_ok &= ram == (cfg > 0);
+        ui.set_buffer_lines(if cfg == 2 { TUNED_LINES } else { DEFAULT_LINES });
+        shell.recycle = cfg == 2;
+        for (row, &(name, screen, k, reps)) in tests.iter().enumerate() {
+            // for scrolling, start where every Down moves the list
+            let sel = if name == "List: scroll" { 4 } else { 0 };
+            let mut total = 0;
+            shell.show(ui, host, screen, sel);
+            present(sys, ui);
+            for _ in 0..reps {
+                if screen == Screen::Home && k != 0 {
+                    shell.show(ui, host, screen, 0);
+                    present(sys, ui);
+                }
+                let t0 = sys.platform.millis();
+                if k == 0 {
+                    ui.invalidate();
+                } else {
+                    shell.key(ui, host, k);
+                }
+                present(sys, ui);
+                total += sys.platform.millis().wrapping_sub(t0);
+            }
+            b.rows[row].0 = name;
+            b.rows[row].1[cfg] = total / reps;
+        }
+        // the part no amount of CPU work can remove: sending one full frame to the panel
+        ui.invalidate();
+        ui.refresh_now(&mut sys.display, sys.platform.millis());
+        let t0 = sys.platform.millis();
+        sys.display.flush();
+        sys.display.flush();
+        let row = crate::BENCH_ROWS - 1;
+        b.rows[row].0 = "Panel transfer";
+        b.rows[row].1[cfg] = sys.platform.millis().wrapping_sub(t0);
+    }
+    (hooks.ram_exec)(true);
+    ui.set_buffer_lines(TUNED_LINES);
+    b.cpu = (hooks.cpu_info)();
+    shell.animate = true;
+    shell.bench = b;
     shell.show(ui, host, Screen::Results, 0);
 }

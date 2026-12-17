@@ -5,6 +5,8 @@ fn main() {
     if env::var_os("CARGO_FEATURE_LVGL").is_some() {
         // LVGL draws recursively and needs more stack
         memory = memory.replace("_stack_size = 32K;", "_stack_size = 64K;");
+        // the last megabyte of PSRAM holds the copy of the firmware it executes from (see `ram_exec` in main.rs)
+        memory = memory.replace("LENGTH = 0x00300000", "LENGTH = 0x00200000");
     }
     fs::write(out.join("memory.x"), memory).unwrap();
     println!("cargo:rustc-link-search={}", out.display());
