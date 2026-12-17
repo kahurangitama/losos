@@ -1,6 +1,7 @@
 #![no_std]
 
 mod date;
+mod modern;
 
 use date::{days_in_month, weekday, Date};
 use sc_sdk::*;
@@ -74,6 +75,9 @@ fn draw(sys: &Sys, cur: Date) {
 #[no_mangle]
 pub extern "C" fn app_main(api: *const SysApi) -> i32 {
     let Some(sys) = (unsafe { Sys::from_raw(api) }) else { return -1 };
+    if let Some(ui) = sys.ui() {
+        return modern::run(&sys, ui);
+    }
     let mut cur = START;
     draw(&sys, cur);
     while let Some(ev) = sys.poll_event(u32::MAX) {
