@@ -32,6 +32,10 @@ extern "C" {
     fn ui_text(o: Raw, text: *const c_char);
     fn ui_ellipsis(o: Raw, h: i32);
     fn ui_set_y(o: Raw, y: i32);
+    fn ui_child_count(o: Raw) -> i32;
+    fn ui_slide_in(p: Raw, n: i32, dx: i32, ms: i32);
+    fn ui_slide_y(o: Raw, dy: i32, ms: i32);
+    fn ui_fade_fill(o: Raw, from: i32, to: i32, ms: i32);
     fn ui_set_large_text(on: i32);
     fn ui_app_screen() -> Raw;
     fn ui_app_active() -> i32;
@@ -141,6 +145,21 @@ impl Obj {
     }
     pub fn set_y(self, y: i32) {
         unsafe { ui_set_y(self.0, y) }
+    }
+    pub fn child_count(self) -> usize {
+        unsafe { ui_child_count(self.0) as usize }
+    }
+    /// Slide the first `n` children in from `dx` pixels to the side. The softkey bar and full-screen backgrounds stay.
+    pub fn slide_children_in(self, n: usize, dx: i32, ms: u32) {
+        unsafe { ui_slide_in(self.0, n as i32, dx, ms as i32) }
+    }
+    /// Slide in from `dy` pixels below (or above, if negative).
+    pub fn slide_in_y(self, dy: i32, ms: u32) {
+        unsafe { ui_slide_y(self.0, dy, ms as i32) }
+    }
+    /// Animate the fill opacity.
+    pub fn fade_fill(self, from: u8, to: u8, ms: u32) {
+        unsafe { ui_fade_fill(self.0, from as i32, to as i32, ms as i32) }
     }
     /// Delete all children.
     pub fn clear(self) {

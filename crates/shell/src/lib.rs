@@ -192,12 +192,18 @@ pub struct Shell {
     scroll: i32,
     toast: Option<Obj>,
     toast_until: u32,
+    /// Where the next screen slides in from (pixels, sign = side), set by a key press; 0 = no transition.
+    slide: i32,
     now: u32,
     /// Smooth list scrolling. The benchmark turns it off to time complete frames.
     pub animate: bool,
     pub bench: Bench,
 }
 
+/// Screen transition and selection highlight animations.
+const SLIDE_PX: i32 = 28;
+const SLIDE_MS: u32 = 150;
+const FADE_MS: u32 = 110;
 const MENU: [&str; 9] = ["Phone", "Contacts", "Messages", "Music", "Camera", "Gallery", "Files", "Settings", "Tools"];
 const SETTINGS: [(Icon, &str); 8] = [
     (Icon::Sun, "Display"),
@@ -269,6 +275,7 @@ impl Shell {
             scroll: 0,
             toast: None,
             toast_until: 0,
+            slide: 0,
             now: 0,
             animate: true,
             bench: Bench::default(),
@@ -298,6 +305,8 @@ impl Shell {
     }
 
     pub fn show<H: Host>(&mut self, ui: &mut Ui, host: &H, screen: Screen, sel: usize) {
+        let slide = core::mem::take(&mut self.slide);
+        let changed = screen != self.screen;
         self.screen = screen;
         self.sel = sel;
         self.rows = [None; MAX_ROWS];
@@ -337,11 +346,21 @@ impl Shell {
             Screen::About => self.about(root, host),
             Screen::Results => self.results(root),
         }
+        let content = root.child_count();
         status_bar(root);
         for i in 0..self.count.min(MAX_ROWS) {
             self.style_row(i);
         }
         self.reveal(false);
+        if self.animate && changed && slide != 0 {
+            root.slide_children_in(content, slide, SLIDE_MS);
+        }
+    }
+
+    /// The widget showing item `i`, if it is on screen.
+    fn row_obj(&self, i: usize) -> Option<Obj> {
+        let slot = i % self.pool;
+        if self.shown[slot] == i { self.rows[slot] } else { None }
     }
 
     fn style_row(&self, i: usize) {
@@ -379,6 +398,16 @@ impl Shell {
         self.style_row(old);
         self.populate(host);
         self.style_row(i);
+        if self.animate && old != i {
+            // the highlight fades from the old row to the new one
+            let full = if self.screen == Screen::Menu { 70 } else { 255 };
+            if let Some(r) = self.row_obj(old) {
+                r.fade_fill(full, 0, FADE_MS);
+            }
+            if let Some(r) = self.row_obj(i) {
+                r.fade_fill(0, full, FADE_MS);
+            }
+        }
         if let Some(t) = self.menu_title {
             t.set_text(MENU[i]);
         }
@@ -418,6 +447,9 @@ impl Shell {
                 let b = ui.screen().rect(20, 246, 200, 36).fill(0x22313f, 10).border(accent(), 1);
                 let l = b.label(0, 10, 198, Font::S12, TEXT, Align::Center, "");
                 self.toast = Some(l);
+                if self.animate {
+                    b.slide_in_y(36, 160);
+                }
                 l
             }
         };
@@ -450,6 +482,14 @@ impl Shell {
         use Screen::*;
         let ok = k == key::OK || k == key::SOFT_L || k == key::CALL;
         let back = k == key::SOFT_R;
+        // Any screen this key opens slides in: from the right going deeper, from the left going back.
+        self.slide = if matches!(k, key::UP | key::DOWN | key::LEFT | key::RIGHT) {
+            0
+        } else if back && !matches!(self.screen, Home | Lock) {
+            -SLIDE_PX
+        } else {
+            SLIDE_PX
+        };
         match self.screen {
             Home => match k {
                 key::SOFT_L | key::OK => self.show(ui, host, Menu, 0),

@@ -138,3 +138,35 @@ void ui_app_end(void) {
 }
 
 void ui_set_y(lv_obj_t *o, int y) { lv_obj_set_y(o, y); }
+
+/* ---- animations. All are ease-out and replace one already running on the same object and property. */
+static void set_translate_x(void *o, int32_t v) { lv_obj_set_style_translate_x(o, v, 0); }
+static void set_translate_y(void *o, int32_t v) { lv_obj_set_style_translate_y(o, v, 0); }
+static void set_bg_opa(void *o, int32_t v) { lv_obj_set_style_bg_opa(o, v, 0); }
+
+static void run_anim(lv_obj_t *o, lv_anim_exec_xcb_t cb, int from, int to, int ms) {
+    lv_anim_delete(o, cb);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, o);
+    lv_anim_set_exec_cb(&a, cb);
+    lv_anim_set_values(&a, from, to);
+    lv_anim_set_duration(&a, ms);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+}
+
+int ui_child_count(lv_obj_t *o) { return (int)lv_obj_get_child_count(o); }
+
+/* Slide the first `n` children of `parent` in from `dx` pixels to the side. The softkey bar (below y = 292) and
+   full-screen backgrounds stay where they are. */
+void ui_slide_in(lv_obj_t *parent, int n, int dx, int ms) {
+    for (int i = 0; i < n && i < (int)lv_obj_get_child_count(parent); i++) {
+        lv_obj_t *c = lv_obj_get_child(parent, i);
+        /* style values: coordinates are not laid out yet */
+        if (lv_obj_get_style_y(c, 0) >= 292 || lv_obj_get_style_height(c, 0) >= 300) continue;
+        run_anim(c, set_translate_x, dx, 0, ms);
+    }
+}
+void ui_slide_y(lv_obj_t *o, int dy, int ms) { run_anim(o, set_translate_y, dy, 0, ms); }
+void ui_fade_fill(lv_obj_t *o, int from, int to, int ms) { run_anim(o, set_bg_opa, from, to, ms); }
