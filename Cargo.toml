@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = [
+members = ["crates/lvgl", "crates/shell", 
   "crates/abi", "crates/sdk", "crates/nes", "apps/nes", "apps/files", "crates/usb-msc", "crates/hal", "crates/fat", "crates/gfx", "crates/kernel", "crates/appmgr", "crates/ui",
   "crates/soc-sc6531e",
   "crates/drv-lcd-st7789", "crates/drv-lcd-gc9307",
@@ -9,7 +9,7 @@ members = [
   "tools/mkapp",
 ]
 # Firmware crates cross-compile; host tools/tests use the host target.
-default-members = ["crates/fat", "crates/usb-msc", "crates/nes", "apps/nes", "apps/files", "crates/abi", "crates/sdk", "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "apps/music", "crates/hal", "crates/gfx", "crates/kernel", "crates/appmgr", "crates/ui", "devices/sim", "tools/mkapp"]
+default-members = ["crates/lvgl", "crates/shell", "crates/shell", "crates/fat", "crates/usb-msc", "crates/nes", "apps/nes", "apps/files", "crates/abi", "crates/sdk", "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "apps/music", "crates/hal", "crates/gfx", "crates/kernel", "crates/appmgr", "crates/ui", "devices/sim", "tools/mkapp"]
 
 [workspace.package]
 edition = "2021"

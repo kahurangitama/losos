@@ -149,3 +149,27 @@ flash-audiohook-takeover:
 	arm-none-eabi-objcopy -O binary target/hook-$(HOOK_FEATURE)/$(TARGET)/release/audiohook out/audiohook_$(HOOK_FEATURE).bin
 	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw out/audiohook_$(HOOK_FEATURE).bin --at 0x3a38a0 \
 	    --adi-hook-stub 0x$$(arm-none-eabi-nm target/hook-$(HOOK_FEATURE)/$(TARGET)/release/audiohook | awk '/ adi_hook$$/{print $$1}') -o out/flash_audiohook_$(HOOK_FEATURE).bin
+
+# EXPERIMENTAL LVGL UI (crates/shell). Separate outputs: the regular firmware images are not touched.
+.PHONY: fw-lvgl flash-lvgl flash-lvgl-emu emu-lvgl lvgl-preview
+fw-lvgl: devices/e281/src/pinmap.rs
+	mkdir -p out
+	$(CARGO) build -p dev-e281 --bin e281 --features lvgl --release --target $(TARGET) $(BUILD_STD) --target-dir target/lvgl
+	arm-none-eabi-objcopy -O binary target/lvgl/$(TARGET)/release/e281 out/e281_lvgl.bin
+	arm-none-eabi-size target/lvgl/$(TARGET)/release/e281
+
+flash-lvgl: fw-lvgl
+	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw out/e281_lvgl.bin --at 0x100000 -o out/flash_e281_lvgl.bin
+
+flash-lvgl-emu: devices/e281/src/pinmap.rs
+	mkdir -p out
+	$(CARGO) build -p dev-e281 --bin e281 --features lvgl,emu-end --release --target $(TARGET) $(BUILD_STD) --target-dir target/lvgl-emu
+	arm-none-eabi-objcopy -O binary target/lvgl-emu/$(TARGET)/release/e281 out/e281_lvgl_emu.bin
+	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw out/e281_lvgl_emu.bin --at 0x100000 -o out/flash_e281_lvgl_emu.bin
+
+emu-lvgl: flash-lvgl-emu sdimg
+	SDCARD=out/sd.img QUIET=1 GUI=1 $(EMU) out/flash_e281_lvgl_emu.bin 100000000000
+
+lvgl-preview:
+	mkdir -p out/lvgl-preview
+	$(CARGO) run -q -p sc-shell --example preview -- out/lvgl-preview

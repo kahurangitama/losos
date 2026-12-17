@@ -91,6 +91,7 @@ dependencies = [
  "sc-gfx",
  "sc-hal",
  "sc-kernel",
+ "sc-shell",
  "sc-ui",
  "soc-sc6531e",
 ]
@@ -281,6 +282,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-lvgl"
+version = "0.1.0"
+dependencies = [
+ "sc-hal",
+]
+
+[[package]]
 name = "sc-nes"
 version = "0.1.0"
 
@@ -289,6 +297,17 @@ name = "sc-sdk"
 version = "0.1.0"
 dependencies = [
  "sc-abi",
+]
+
+[[package]]
+name = "sc-shell"
+version = "0.1.0"
+dependencies = [
+ "sc-abi",
+ "sc-appmgr",
+ "sc-hal",
+ "sc-kernel",
+ "sc-lvgl",
 ]
 
 [[package]]

@@ -1,0 +1,9 @@
+[package]
+name = "sc-lvgl"
+version.workspace = true
+edition.workspace = true
+description = "LVGL 9 for the OS UI: vendored C library, a small C shim and a safe Rust wrapper."
+build = "build.rs"
+
+[dependencies]
+sc-hal.workspace = true

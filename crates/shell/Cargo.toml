@@ -1,0 +1,13 @@
+[package]
+name = "sc-shell"
+version.workspace = true
+edition.workspace = true
+description = "LVGL home screen / launcher for the OS (experimental)."
+build = "build.rs"
+
+[dependencies]
+sc-abi.workspace = true
+sc-hal.workspace = true
+sc-kernel.workspace = true
+sc-appmgr.workspace = true
+sc-lvgl = { path = "../lvgl" }

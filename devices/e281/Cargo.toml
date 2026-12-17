@@ -21,8 +21,11 @@ soc-sc6531e = { path = "../../crates/soc-sc6531e" }
 drv-lcd-st7789 = { path = "../../crates/drv-lcd-st7789" }
 drv-lcd-gc9307 = { path = "../../crates/drv-lcd-gc9307" }
 sc-gfx.workspace = true
+sc-shell = { path = "../../crates/shell", optional = true }
 
 [features]
+# experimental LVGL home screen instead of sc-ui (needs arm-none-eabi-gcc)
+lvgl = ["dep:sc-shell"]
 # Emulator-only: alias matrix idx 30 to END (the emulator cannot toggle the power key).
 emu-end = []
 # leave the data cache off (debugging)

@@ -1,0 +1,101 @@
+/* The narrow C surface Rust talks to. Everything is an lv_obj_t* or plain integers. */
+#include "lvgl.h"
+
+extern uint32_t sc_lvgl_millis(void);
+extern void sc_lvgl_flush(int x0, int y0, int x1, int y1, const uint16_t *px);
+
+static lv_display_t *disp;
+
+static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px) {
+    sc_lvgl_flush(a->x1, a->y1, a->x2, a->y2, (const uint16_t *)px);
+    lv_display_flush_ready(d);
+}
+
+void ui_init(int w, int h, void *buf, uint32_t bytes) {
+    lv_init();
+    lv_tick_set_cb(sc_lvgl_millis);
+    disp = lv_display_create(w, h);
+    lv_display_set_flush_cb(disp, flush_cb);
+    lv_display_set_buffers(disp, buf, NULL, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
+}
+void ui_set_buffer(void *buf, uint32_t bytes) {
+    lv_display_set_buffers(disp, buf, NULL, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
+}
+uint32_t ui_run(void) { return lv_timer_handler(); }
+void ui_refresh_now(void) { lv_refr_now(disp); }
+int ui_animating(void) { return lv_anim_count_running() != 0; }
+
+lv_obj_t *ui_screen(void) { return lv_screen_active(); }
+void ui_clean(lv_obj_t *o) { lv_obj_clean(o); }
+void ui_invalidate(lv_obj_t *o) { lv_obj_invalidate(o); }
+
+lv_obj_t *ui_box(lv_obj_t *parent, int x, int y, int w, int h) {
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_scrollbar_mode(o, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    return o;
+}
+void ui_fill(lv_obj_t *o, uint32_t rgb, int opa, int radius) {
+    lv_obj_set_style_bg_color(o, lv_color_hex(rgb), 0);
+    lv_obj_set_style_bg_opa(o, opa, 0);
+    lv_obj_set_style_radius(o, radius, 0);
+}
+void ui_gradient(lv_obj_t *o, uint32_t rgb_to) {
+    lv_obj_set_style_bg_grad_color(o, lv_color_hex(rgb_to), 0);
+    lv_obj_set_style_bg_grad_dir(o, LV_GRAD_DIR_VER, 0);
+}
+void ui_border(lv_obj_t *o, uint32_t rgb, int width, int opa) {
+    lv_obj_set_style_border_color(o, lv_color_hex(rgb), 0);
+    lv_obj_set_style_border_width(o, width, 0);
+    lv_obj_set_style_border_opa(o, opa, 0);
+}
+void ui_scrollable(lv_obj_t *o) {
+    lv_obj_add_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLL_ELASTIC | LV_OBJ_FLAG_SCROLL_MOMENTUM);
+    lv_obj_set_scroll_dir(o, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(o, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_style_width(o, 3, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(o, 2, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(o, lv_color_hex(0x7d8b99), LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(o, 180, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_right(o, 1, LV_PART_SCROLLBAR);
+}
+void ui_scroll_to(lv_obj_t *o, int y, int anim) {
+    lv_obj_update_layout(o);
+    lv_obj_scroll_to_y(o, y, anim ? LV_ANIM_ON : LV_ANIM_OFF);
+}
+
+static const lv_font_t *const fonts[] = {
+    &lv_font_montserrat_12, &lv_font_montserrat_14, &lv_font_montserrat_16,
+    &lv_font_montserrat_18, &lv_font_montserrat_28, &lv_font_montserrat_48,
+};
+/* align: 0 left, 1 centre, 2 right, within a box of width w */
+lv_obj_t *ui_label(lv_obj_t *parent, int x, int y, int w, int font, uint32_t rgb, int align, const char *text) {
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_set_pos(l, x, y);
+    lv_obj_set_width(l, w);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_CLIP);
+    lv_obj_set_style_text_font(l, fonts[font], 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(rgb), 0);
+    lv_obj_set_style_text_align(l, align == 1 ? LV_TEXT_ALIGN_CENTER : align == 2 ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT, 0);
+    lv_label_set_text(l, text);
+    return l;
+}
+void ui_text(lv_obj_t *l, const char *text) { lv_label_set_text(l, text); }
+
+/* One full-screen RGB565 image; pixels stay where they are (flash). */
+lv_obj_t *ui_image(lv_obj_t *parent, int w, int h, const uint8_t *px) {
+    static lv_image_dsc_t dsc;
+    dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+    dsc.header.w = w;
+    dsc.header.h = h;
+    dsc.header.stride = w * 2;
+    dsc.data_size = (uint32_t)w * h * 2;
+    dsc.data = px;
+    lv_obj_t *i = lv_image_create(parent);
+    lv_image_set_src(i, &dsc);
+    return i;
+}

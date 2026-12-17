@@ -1,7 +1,12 @@
 use std::{env, fs, path::{Path, PathBuf}};
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    fs::copy("memory.x", out.join("memory.x")).unwrap();
+    let mut memory = fs::read_to_string("memory.x").unwrap();
+    if env::var_os("CARGO_FEATURE_LVGL").is_some() {
+        // LVGL draws recursively and needs more stack
+        memory = memory.replace("_stack_size = 32K;", "_stack_size = 64K;");
+    }
+    fs::write(out.join("memory.x"), memory).unwrap();
     println!("cargo:rustc-link-search={}", out.display());
     println!("cargo:rustc-link-arg-bins=-Tlink.x");
     println!("cargo:rerun-if-changed=memory.x");

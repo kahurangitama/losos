@@ -95,5 +95,8 @@ pub extern "C" fn __main() -> ! {
     // SAFETY: called once.
     let arena = unsafe { soc::arena() };
     let mut sys = System::new(lcd, keys, storage, Sc6531ePlatform, arena);
+    #[cfg(feature = "lvgl")]
+    sc_shell::run(&mut sys, set_backlight_percent);
+    #[cfg(not(feature = "lvgl"))]
     sc_ui::run(&mut sys)
 }
