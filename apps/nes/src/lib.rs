@@ -12,6 +12,8 @@ const ROM_MAX: usize = 640 * 1024;
 const MAX_ROMS: usize = 64;
 const NAME_MAX: usize = 16;
 const VIEW_Y: u16 = 40;
+/// Output sample rate (one of the OS-guaranteed `AUDIO_RATES`): ~368 samples per NTSC frame.
+const AUDIO_RATE: u32 = 22_050;
 
 static mut ROM: [u8; ROM_MAX] = [0; ROM_MAX];
 static mut NES: MaybeUninit<Nes> = MaybeUninit::uninit();
@@ -160,11 +162,37 @@ fn pad_mask(held: u32) -> u8 {
     m
 }
 
+/// Hand the samples the APU produced during the last frame to the OS. What the queue cannot take is dropped:
+/// the frame pacing keeps us at real time, so a full queue only means we briefly ran ahead.
+fn pump_audio(sys: &Sys, nes: &mut Nes) {
+    let mut buf = [0i16; 512];
+    loop {
+        let n = nes.audio_read(&mut buf);
+        if n > 0 {
+            sys.audio_write(&buf[..n]);
+        }
+        if n < buf.len() {
+            break;
+        }
+    }
+}
+
 /// Run the loaded ROM until the user leaves. Returns false if the OS asked the app to quit.
 fn play(sys: &Sys, rom_len: usize) -> Result<bool, RomError> {
+    let r = play_rom(sys, rom_len);
+    sys.audio_close(); // the OS does this too when we return; be explicit for the list screen
+    r
+}
+
+fn play_rom(sys: &Sys, rom_len: usize) -> Result<bool, RomError> {
     let rom: &'static [u8] = unsafe { core::slice::from_raw_parts(core::ptr::addr_of!(ROM) as *const u8, rom_len) };
     let slot: &'static mut MaybeUninit<Nes> = unsafe { &mut *core::ptr::addr_of_mut!(NES) };
     let nes = Nes::init(slot, rom)?;
+    // No audio hardware (or driver) is fine: the game just runs silently.
+    let audio = sys.audio_open(AUDIO_RATE);
+    if audio {
+        nes.audio_start(AUDIO_RATE);
+    }
     sys.fill_rect(0, 0, sys.screen().width, sys.screen().height, rgb(0, 0, 0));
 
     let frame_us: u64 = if nes.is_pal() { 19_997 } else { 16_639 };
@@ -204,6 +232,9 @@ fn play(sys: &Sys, rom_len: usize) -> Result<bool, RomError> {
         let render = cfg!(feature = "bench") || lag < frame_us * 2 || skipped >= 3;
         let t0 = sys.millis();
         nes.run_frame(render);
+        if audio {
+            pump_audio(sys, nes);
+        }
         let t1 = sys.millis();
         emu_ms += t1.wrapping_sub(t0);
         if render {

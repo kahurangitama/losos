@@ -21,6 +21,7 @@ impl Nes {
             0 => self.ram[(addr & 0x7ff) as usize],
             1 => self.ppu_read_reg(addr & 7),
             2 => match addr {
+                0x4015 => self.apu.read_status(),
                 0x4016 => self.pad_read(0),
                 0x4017 => self.pad_read(1),
                 _ => 0,
@@ -36,6 +37,7 @@ impl Nes {
             0 => self.ram[(addr & 0x7ff) as usize] = val,
             1 => self.ppu_write_reg(addr & 7, val),
             2 => match addr {
+                0x4000..=0x4013 | 0x4015 | 0x4017 => self.apu.write(addr, val),
                 0x4014 => self.oam_dma(val),
                 0x4016 => {
                     self.strobe = val & 1 != 0;
@@ -114,7 +116,16 @@ impl Nes {
     /// The registers live in locals for the duration of the call (memory/PPU accessors never look at them),
     /// which keeps the hot path out of the struct.
     #[allow(unused_assignments)]
-    pub(crate) fn run_cpu(&mut self, mut budget: i32) -> i32 {
+    pub(crate) fn run_cpu(&mut self, budget: i32) -> i32 {
+        let rem = self.run_cpu_inner(budget);
+        // Everything the CPU consumed (including the overshoot into the next slice) is audio time.
+        let used = (budget - rem).max(0) as u32;
+        self.apu.run(used, &self.prg);
+        rem
+    }
+
+    #[allow(unused_assignments)]
+    fn run_cpu_inner(&mut self, mut budget: i32) -> i32 {
         const BASE: [u8; 8] = [6, 3, 2, 4, 5, 4, 4, 4]; // cc=01 read timing per bbb
         let mut pc = self.pc;
         let mut a = self.a;

@@ -75,7 +75,27 @@ pub struct SysApi {
     pub dir_entry: extern "C" fn(ctx: *mut c_void, dir: *const u8, dir_len: usize, index: u32, name: *mut u8, name_cap: usize, size: *mut u32) -> i32,
     /// Like `dir_entry` but includes sub-directories and reports a type: `*flags` bit 0 = directory.
     pub dir_list: extern "C" fn(ctx: *mut c_void, dir: *const u8, dir_len: usize, index: u32, name: *mut u8, name_cap: usize, size: *mut u32, flags: *mut u32) -> i32,
+
+    // ---- audio (appended; check `size` first). Mono, signed 16-bit PCM, one stream at a time. ----
+    /// Start output at `rate_hz`. Returns 0, or <0 if the device has no audio or does not support that rate
+    /// (`AUDIO_RATES`). Restarting discards queued samples.
+    pub audio_open: extern "C" fn(ctx: *mut c_void, rate_hz: u32) -> i32,
+    /// Queue `count` samples; returns how many were accepted (0..=count). Never blocks: the caller drops or retries.
+    pub audio_write: extern "C" fn(ctx: *mut c_void, pcm: *const i16, count: usize) -> i32,
+    /// Free space in the output queue, in samples (0 if audio is not open).
+    pub audio_space: extern "C" fn(ctx: *mut c_void) -> i32,
+    /// Output volume, 0 (mute) ..= 255 (full scale).
+    pub audio_volume: extern "C" fn(ctx: *mut c_void, volume: u8),
+    /// Stop output and discard queued samples. The OS also does this when the app returns.
+    pub audio_close: extern "C" fn(ctx: *mut c_void),
+
+    // ---- appended; check `size` first ----
+    /// Like `dir_list`, but reports long file names (UTF-8, up to 255 bytes). `file_read` accepts them in paths.
+    pub dir_list_long: extern "C" fn(ctx: *mut c_void, dir: *const u8, dir_len: usize, index: u32, name: *mut u8, name_cap: usize, size: *mut u32, flags: *mut u32) -> i32,
 }
+
+/// Sample rates every audio backend must accept (the hardware DAC supports more).
+pub const AUDIO_RATES: [u32; 9] = [8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000];
 
 /// Signature of an app entry point. Return value is the exit code.
 /// `launch_uri` is a NUL-terminated intent URI (`""` when started from the menu). Apps written against the

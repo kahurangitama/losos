@@ -2,7 +2,7 @@
 //! kernel, HAL or any driver.
 #![no_std]
 
-pub use sc_abi::{key, Event, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_NONE, EV_QUIT, EV_TIMER};
+pub use sc_abi::{key, AUDIO_RATES, Event, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_NONE, EV_QUIT, EV_TIMER};
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> u16 {
     ((r as u16 & 0xF8) << 8) | ((g as u16 & 0xFC) << 3) | (b as u16 >> 3)
@@ -47,9 +47,52 @@ impl<'a> Sys<'a> {
         (self.0.millis)(self.0.ctx)
     }
 
-    /// True if the OS provides the calls appended after `file_read` (`blit`, `dir_entry`).
+    /// True if the OS table is at least big enough to contain `field_end` (offset of a field + its size).
+    fn has(&self, field_end: usize) -> bool {
+        self.0.size as usize >= field_end
+    }
+
+    /// True if the OS provides the calls appended after `file_read` (`blit`, `dir_entry`, `dir_list`).
     pub fn has_extended_api(&self) -> bool {
-        self.0.size as usize >= core::mem::size_of::<SysApi>()
+        self.has(core::mem::offset_of!(SysApi, dir_list) + core::mem::size_of::<usize>())
+    }
+
+    /// True if the OS provides the audio calls (it may still have no audio hardware: `audio_open` tells).
+    pub fn has_audio(&self) -> bool {
+        self.has(core::mem::offset_of!(SysApi, audio_close) + core::mem::size_of::<usize>())
+    }
+
+    /// Start mono s16 output at `rate_hz` (one of `AUDIO_RATES`). False if unavailable: carry on silently.
+    pub fn audio_open(&self, rate_hz: u32) -> bool {
+        self.has_audio() && (self.0.audio_open)(self.0.ctx, rate_hz) == 0
+    }
+
+    /// Queue samples; returns how many were accepted. Never blocks.
+    pub fn audio_write(&self, pcm: &[i16]) -> usize {
+        if !self.has_audio() {
+            return 0;
+        }
+        (self.0.audio_write)(self.0.ctx, pcm.as_ptr(), pcm.len()).max(0) as usize
+    }
+
+    /// Free space in the output queue (samples).
+    pub fn audio_space(&self) -> usize {
+        if !self.has_audio() {
+            return 0;
+        }
+        (self.0.audio_space)(self.0.ctx).max(0) as usize
+    }
+
+    pub fn audio_volume(&self, volume: u8) {
+        if self.has_audio() {
+            (self.0.audio_volume)(self.0.ctx, volume);
+        }
+    }
+
+    pub fn audio_close(&self) {
+        if self.has_audio() {
+            (self.0.audio_close)(self.0.ctx);
+        }
     }
 
     /// Copy an RGB565 image to the screen (clipped). No-op if the OS lacks the call.
@@ -76,6 +119,16 @@ impl<'a> Sys<'a> {
         }
         let (mut size, mut flags) = (0u32, 0u32);
         let n = (self.0.dir_list)(self.0.ctx, dir.as_ptr(), dir.len(), index, name.as_mut_ptr(), name.len(), &mut size, &mut flags);
+        (n >= 0).then_some((n as usize, size, flags & 1 != 0))
+    }
+
+    /// Like `dir_list` with long file names (give it a 256-byte buffer). Falls back to 8.3 names on an older OS.
+    pub fn dir_list_long(&self, dir: &str, index: u32, name: &mut [u8]) -> Option<(usize, u32, bool)> {
+        if !self.has(core::mem::offset_of!(SysApi, dir_list_long) + core::mem::size_of::<usize>()) {
+            return self.dir_list(dir, index, name);
+        }
+        let (mut size, mut flags) = (0u32, 0u32);
+        let n = (self.0.dir_list_long)(self.0.ctx, dir.as_ptr(), dir.len(), index, name.as_mut_ptr(), name.len(), &mut size, &mut flags);
         (n >= 0).then_some((n as usize, size, flags & 1 != 0))
     }
 

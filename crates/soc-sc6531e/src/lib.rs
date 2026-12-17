@@ -4,6 +4,7 @@
 //! NOT yet implemented (needs the SC6531E register map, see docs/BRINGUP.md): `periph::*`.
 #![no_std]
 
+pub mod audio;
 pub mod cpu;
 pub mod hw;
 pub mod lcd;

@@ -5,11 +5,13 @@
 //!   runs for the line's cycles (so writes in HBlank affect the next line). Sprite-0 hit is placed at its
 //!   dot position inside the line. MMC3 IRQ is clocked once per rendered line.
 //! * Mappers: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 7 AxROM, 11 Color Dreams, 66 GxROM.
-//! * No APU (no audio yet): the sound registers are accepted and ignored.
+//! * APU: pulse x2, triangle, noise, DMC, frame counter and non-linear mixer; mono samples are pulled with
+//!   `audio_start` / `audio_read` after each frame (see `apu.rs` for what is not modelled).
 //!
 //! The ROM image is borrowed (`&'static [u8]`), so a caller loads it into whatever memory it has.
 #![no_std]
 
+mod apu;
 mod cart;
 mod cpu;
 mod ppu;
@@ -60,6 +62,7 @@ pub struct Nes {
     pub(crate) chr_ram: [u8; 0x8000],
     pub(crate) mapper: cart::Mapper,
     pub(crate) pal_timing: bool,
+    pub(crate) apu: apu::Apu,
 
     // ---- PPU ----
     pub(crate) ctrl: u8,
@@ -112,6 +115,7 @@ impl Nes {
         n.chr_rom = &rom[info.chr_offset..info.chr_offset + info.chr_len];
         n.chr_is_ram = info.chr_len == 0;
         n.pal_timing = info.pal;
+        n.apu.reset(info.pal);
         n.mapper = cart::Mapper::new(&info);
         n.colors = ppu::build_palette();
         n.pal_dirty = true;
@@ -124,6 +128,17 @@ impl Nes {
     pub fn run_frame(&mut self, render: bool) {
         self.run_frame_impl(render);
         self.frame_count = self.frame_count.wrapping_add(1);
+    }
+
+    /// Start generating audio at `rate_hz` (mono, signed 16-bit). 0 stops it.
+    pub fn audio_start(&mut self, rate_hz: u32) {
+        self.apu.set_rate(rate_hz);
+    }
+
+    /// Take generated samples (call after `run_frame`; ~`rate / 60` per frame). Returns how many were written.
+    /// Samples not taken within a few frames are dropped.
+    pub fn audio_read(&mut self, out: &mut [i16]) -> usize {
+        self.apu.drain(out)
     }
 
     /// Debug: execute exactly one instruction (or interrupt entry); returns [pc, a, x, y, sp, p] before it.

@@ -63,7 +63,10 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         let api = self.make_api();
         // SAFETY: image is loaded, zeroed, relocated and synced. `call_app` takes no `&mut` of
         // `self`; the app re-enters through `api.ctx` only.
-        Ok(unsafe { P::call_app(base, &hdr, &api as *const SysApi, ub.as_ptr()) })
+        let code = unsafe { P::call_app(base, &hdr, &api as *const SysApi, ub.as_ptr()) };
+        // The app may have left audio running: never let a finished app keep the speaker busy.
+        self.platform.audio_close();
+        Ok(code)
     }
 
     fn read_exact(&mut self, path: &str, off: u32, buf: &mut [u8]) -> Result<(), LoadError> {

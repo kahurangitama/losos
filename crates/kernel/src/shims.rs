@@ -29,8 +29,19 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             blit: blit::<D, K, S, P>,
             dir_entry: dir_entry::<D, K, S, P>,
             dir_list: dir_list::<D, K, S, P>,
+            audio_open: audio_open::<D, K, S, P>,
+            audio_write: audio_write::<D, K, S, P>,
+            audio_space: audio_space::<D, K, S, P>,
+            audio_volume: audio_volume::<D, K, S, P>,
+            audio_close: audio_close::<D, K, S, P>,
+            dir_list_long: dir_list_long::<D, K, S, P>,
         }
     }
+}
+
+/// Absolute, and no component climbs up. (`..` inside a name, as in `Wait...mp3`, is fine.)
+fn safe_path(p: &str) -> bool {
+    p.starts_with('/') && !p.split('/').any(|c| c == "..")
 }
 
 extern "C" fn log<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, m: *const u8, len: usize) {
@@ -83,7 +94,7 @@ extern "C" fn millis<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c
 extern "C" fn file_read<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, path: *const u8, plen: usize, off: u32, buf: *mut u8, blen: usize) -> i32 {
     let s = unsafe { sys::<D, K, S, P>(ctx) };
     let Ok(path) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(path, plen) }) else { return -1 };
-    if path.contains("..") || !path.starts_with('/') {
+    if !safe_path(path) {
         return -1;
     }
     let buf = unsafe { core::slice::from_raw_parts_mut(buf, blen) };
@@ -123,7 +134,7 @@ extern "C" fn dir_entry<D: Display, K: Keypad, S: Storage, P: Platform>(
 ) -> i32 {
     let s = unsafe { sys::<D, K, S, P>(ctx) };
     let Ok(dir) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(dir, dlen) }) else { return -1 };
-    if dir.contains("..") || !dir.starts_with('/') {
+    if !safe_path(dir) {
         return -1;
     }
     let mut n = 0u32;
@@ -164,7 +175,7 @@ extern "C" fn dir_list<D: Display, K: Keypad, S: Storage, P: Platform>(
 ) -> i32 {
     let s = unsafe { sys::<D, K, S, P>(ctx) };
     let Ok(dir) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(dir, dlen) }) else { return -1 };
-    if dir.contains("..") || !dir.starts_with('/') {
+    if !safe_path(dir) {
         return -1;
     }
     let mut n = 0u32;
@@ -194,4 +205,82 @@ extern "C" fn dir_list<D: Display, K: Keypad, S: Storage, P: Platform>(
     } else {
         found
     }
+}
+
+extern "C" fn dir_list_long<D: Display, K: Keypad, S: Storage, P: Platform>(
+    ctx: *mut c_void,
+    dir: *const u8,
+    dlen: usize,
+    index: u32,
+    name: *mut u8,
+    ncap: usize,
+    size: *mut u32,
+    flags: *mut u32,
+) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let Ok(dir) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(dir, dlen) }) else { return -1 };
+    if !safe_path(dir) {
+        return -1;
+    }
+    let mut n = 0u32;
+    let mut found: i32 = -1;
+    let r = s.storage.list_long(dir, &mut |fname, fsize, is_dir| {
+        if found >= 0 {
+            return;
+        }
+        if n == index {
+            let b = fname.as_bytes();
+            let l = b.len().min(ncap);
+            unsafe {
+                core::ptr::copy_nonoverlapping(b.as_ptr(), name, l);
+                if !size.is_null() {
+                    *size = fsize;
+                }
+                if !flags.is_null() {
+                    *flags = is_dir as u32;
+                }
+            }
+            found = l as i32;
+        }
+        n += 1;
+    });
+    if r.is_err() {
+        -1
+    } else {
+        found
+    }
+}
+
+extern "C" fn audio_open<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, rate_hz: u32) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if sc_abi::AUDIO_RATES.contains(&rate_hz) && s.platform.audio_open(rate_hz) {
+        0
+    } else {
+        -1
+    }
+}
+
+extern "C" fn audio_write<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, pcm: *const i16, count: usize) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if pcm.is_null() || count == 0 {
+        return 0;
+    }
+    // SAFETY: the app promises `count` readable samples; i16 alignment is required of `pcm`.
+    if pcm as usize % 2 != 0 {
+        return -1;
+    }
+    let b = unsafe { core::slice::from_raw_parts(pcm, count) };
+    s.platform.audio_write(b).min(i32::MAX as usize) as i32
+}
+
+extern "C" fn audio_space<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) -> i32 {
+    unsafe { sys::<D, K, S, P>(ctx) }.platform.audio_space().min(i32::MAX as usize) as i32
+}
+
+extern "C" fn audio_volume<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, volume: u8) {
+    unsafe { sys::<D, K, S, P>(ctx) }.platform.audio_set_volume(volume);
+}
+
+extern "C" fn audio_close<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) {
+    unsafe { sys::<D, K, S, P>(ctx) }.platform.audio_close();
 }

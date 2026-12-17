@@ -1,0 +1,17 @@
+[package]
+name = "app-music"
+version.workspace = true
+edition.workspace = true
+description = "Music player: MP3, AAC (ADTS and M4A), WAV, tags, album art, M3U playlists"
+
+[dependencies]
+sc-sdk.workspace = true
+miniz_oxide = { version = "0.8", default-features = false }
+
+[features]
+device = []
+
+[[bin]]
+name = "music"
+path = "src/bin/music.rs"
+required-features = ["device"]

@@ -6,7 +6,7 @@ const USAGE: &str = "usage:
   mkapp image -o sd.img  a.sexy b.sexy ... [--rom f.nes[=NAME.NES]]  (FAT32 image with /apps/* and /roms/*)
   mkapp pinmap --orig flash.bin -o pinmap.rs
   mkapp plan --orig stock.bin --new patched.bin -o outdir   (range files + checklist; flashes nothing)
-  mkapp flash --orig flash.bin --fw fw.bin [--at 0x100000] -o out.bin";
+  mkapp flash --orig flash.bin --fw fw.bin [--at 0x100000] [--adi-hook-stub 0xADDR] -o out.bin";
 
 fn die(m: &str) -> ! {
     eprintln!("mkapp: {m}");
@@ -80,7 +80,14 @@ fn main() {
         "flash" => {
             let at = get("--at").map(|s| usize::from_str_radix(s.trim_start_matches("0x"), 16).unwrap_or_else(|_| die("bad --at"))).unwrap_or(0x100000);
             let (o, f) = (get("--orig").unwrap_or_else(|| die(USAGE)), get("--fw").unwrap_or_else(|| die(USAGE)));
-            mkapp::flash::patch(&read(&o), &read(&f), at)
+            match get("--adi-hook-stub") {
+                // EXPERIMENTAL capture hook: the vendor firmware boots normally, only its ADI write routine detours.
+                Some(st) => {
+                    let st = usize::from_str_radix(st.trim_start_matches("0x"), 16).unwrap_or_else(|_| die("bad --adi-hook-stub"));
+                    mkapp::flash::patch_adi_hook(&read(&o), &read(&f), at, st)
+                }
+                None => mkapp::flash::patch(&read(&o), &read(&f), at),
+            }
         }
         _ => die(USAGE),
     }

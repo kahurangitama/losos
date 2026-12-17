@@ -8,7 +8,45 @@ pub const W: u16 = 240;
 pub const H: u16 = 320;
 
 /// Table of host-native apps; `.sexy` entry_offset indexes into it.
-pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_counter::app_main];
+pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_counter::app_main, tone_app];
+
+/// Test app: plays one second of a 500 Hz square wave at 8 kHz through the System API and returns WITHOUT
+/// closing audio (the OS must do that).
+extern "C" fn tone_app(api: *const SysApi) -> i32 {
+    let Some(sys) = (unsafe { sc_sdk::Sys::from_raw(api) }) else { return -1 };
+    if !sys.audio_open(8000) {
+        return 1;
+    }
+    let wave: Vec<i16> = (0..8000).map(|i| if (i / 8) % 2 == 0 { 8000 } else { -8000 }).collect();
+    let mut sent = 0;
+    while sent < wave.len() {
+        let n = sys.audio_write(&wave[sent..]);
+        sent += n;
+        if n == 0 {
+            sys.poll_event(20); // let time pass: the backend drains while we wait
+        }
+    }
+    while sys.audio_space() < AUDIO_QUEUE {
+        sys.poll_event(4); // let the queue drain
+    }
+    0
+}
+
+/// What the simulated speaker received.
+#[derive(Default)]
+pub struct AudioState {
+    pub open: bool,
+    pub rate: u32,
+    pub volume: u8,
+    pub opens: u32,
+    pub closes: u32,
+    pub queue: std::collections::VecDeque<i16>,
+    /// Everything that was drained to the "DAC" while open.
+    pub played: Vec<i16>,
+    /// Drain ticks that found the queue empty while open.
+    pub underruns: u32,
+}
+pub const AUDIO_QUEUE: usize = 4096;
 
 pub struct Shared {
     pub fb: Vec<u16>,
@@ -21,6 +59,8 @@ pub struct Shared {
 pub enum Step {
     Key(u16),
     Snap,
+    /// `n` keypad polls that return nothing (lets virtual time pass without finishing the script).
+    Wait(u32),
 }
 
 pub type Handle = Rc<RefCell<Shared>>;
@@ -33,6 +73,7 @@ pub fn parse_script(s: &str) -> Result<Vec<Step>, String> {
     s.split(',').filter(|t| !t.is_empty()).map(|t| {
         Ok(match t {
             "snap" => Step::Snap,
+            w if w.starts_with("wait") => Step::Wait(w[4..].parse().map_err(|_| format!("bad wait '{t}'"))?),
             "up" => Step::Key(key::UP),
             "down" => Step::Key(key::DOWN),
             "left" => Step::Key(key::LEFT),
@@ -81,6 +122,7 @@ impl Keypad for SimKeypad {
             if sh.script.is_empty() { sh.finished = true; return None; }
             match sh.script.remove(0) {
                 Step::Snap => { let f = sh.fb.clone(); sh.snapshots.push(f); }
+                Step::Wait(n) => { if n > 1 { sh.script.insert(0, Step::Wait(n - 1)); } return None; }
                 Step::Key(k) => { self.held = Some(k); return Some(KeyEvent { key: k, pressed: true }); }
             }
         }
@@ -114,7 +156,7 @@ impl Storage for SimStorage {
 
 /// Virtual clock: `idle` advances time instantly. Exits the idle loop of the OS once the
 /// key script is exhausted (there is nothing left that could wake the system).
-pub struct SimPlatform { pub sh: Handle, pub now: u32, pub log: Rc<RefCell<Vec<String>>> }
+pub struct SimPlatform { pub sh: Handle, pub now: u32, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>> }
 #[derive(Debug)]
 pub struct ScriptDone;
 
@@ -122,11 +164,54 @@ impl Platform for SimPlatform {
     fn millis(&self) -> u32 { self.now }
     fn idle(&mut self, ms: u32) {
         self.now = self.now.wrapping_add(ms);
+        {
+            // The simulated DAC consumes rate * ms / 1000 samples (carry-free: ms is small and rates are round).
+            let mut a = self.audio.borrow_mut();
+            if a.open {
+                let n = (a.rate as u64 * ms as u64 / 1000) as usize;
+                for _ in 0..n {
+                    match a.queue.pop_front() {
+                        Some(s) => a.played.push(s),
+                        None => {
+                            a.underruns += 1;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         if self.sh.borrow().finished {
             std::panic::resume_unwind(Box::new(ScriptDone)); // no panic hook involved
         }
     }
     fn log(&mut self, msg: &str) { self.log.borrow_mut().push(msg.to_string()); }
+    fn audio_open(&mut self, rate_hz: u32) -> bool {
+        let mut a = self.audio.borrow_mut();
+        a.open = true;
+        a.rate = rate_hz;
+        a.volume = 255;
+        a.opens += 1;
+        a.queue.clear();
+        true
+    }
+    fn audio_write(&mut self, pcm: &[i16]) -> usize {
+        let mut a = self.audio.borrow_mut();
+        if !a.open { return 0; }
+        let n = pcm.len().min(AUDIO_QUEUE - a.queue.len());
+        a.queue.extend(pcm[..n].iter().copied());
+        n
+    }
+    fn audio_space(&self) -> usize {
+        let a = self.audio.borrow();
+        if a.open { AUDIO_QUEUE - a.queue.len() } else { 0 }
+    }
+    fn audio_set_volume(&mut self, v: u8) { self.audio.borrow_mut().volume = v; }
+    fn audio_close(&mut self) {
+        let mut a = self.audio.borrow_mut();
+        if a.open { a.closes += 1; }
+        a.open = false;
+        a.queue.clear();
+    }
     unsafe fn call_app(_base: *mut u8, hdr: &Header, api: *const SysApi, _uri: *const u8) -> i32 {
         assert!(hdr.is_sim(), "simulator cannot execute ARM images");
         NATIVE_APPS[hdr.entry_offset as usize](api)
@@ -135,20 +220,21 @@ impl Platform for SimPlatform {
 
 pub type SimSystem = sc_kernel::System<SimDisplay, SimKeypad, SimStorage, SimPlatform>;
 
-pub struct Sim { pub sh: Handle, pub log: Rc<RefCell<Vec<String>>> }
+pub struct Sim { pub sh: Handle, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>> }
 
 /// Build a system and run the home screen until the script runs out. Returns shared state.
 pub fn run(sdcard: PathBuf, script: Vec<Step>) -> Sim {
     let sh = new_shared(script);
     let log = Rc::new(RefCell::new(vec![]));
+    let audio = Rc::new(RefCell::new(AudioState::default()));
     let arena: &'static mut [u32] = Box::leak(vec![0u32; 16 * 1024].into_boxed_slice());
     let mut sys: SimSystem = sc_kernel::System::new(
         SimDisplay::new(sh.clone()), SimKeypad::new(sh.clone()), SimStorage(sdcard),
-        SimPlatform { sh: sh.clone(), now: 0, log: log.clone() }, arena);
+        SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone() }, arena);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sc_ui::run(&mut sys)));
     let Err(p) = r;
     if p.downcast_ref::<ScriptDone>().is_none() { std::panic::resume_unwind(p) }
-    Sim { sh, log }
+    Sim { sh, log, audio }
 }
 
 pub fn write_png(path: &std::path::Path, fb: &[u16]) {

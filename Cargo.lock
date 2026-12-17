@@ -44,6 +44,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-music"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.8.9",
+ "sc-sdk",
+]
+
+[[package]]
 name = "app-nes"
 version = "0.1.0"
 dependencies = [
@@ -88,6 +96,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dev-e281-hook"
+version = "0.1.0"
+dependencies = [
+ "drv-lcd-gc9307",
+ "drv-lcd-st7789",
+ "sc-abi",
+ "sc-gfx",
+ "sc-hal",
+ "soc-sc6531e",
+]
+
+[[package]]
 name = "dev-sim"
 version = "0.1.0"
 dependencies = [
@@ -98,6 +118,7 @@ dependencies = [
  "sc-appmgr",
  "sc-hal",
  "sc-kernel",
+ "sc-sdk",
  "sc-ui",
 ]
 

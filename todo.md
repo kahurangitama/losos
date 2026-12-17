@@ -17,7 +17,7 @@ Status legend: [ ] open, [~] partly done, [x] done.
 
 ## OS / platform
 - [ ] FAT: long file names (read), write support (saves, settings).
-- [ ] System API: audio, file write, RTC, power/battery, SMS/telephony (modem is not initialised at all).
+- [~] System API: audio API + sim and SC6531E backends done (docs/AUDIO.md). Missing: File write, RTC, power/battery, SMS/telephony (modem is not initialised at all).
 - [ ] Apps: pause/exit confirmation, per-app settings, key repeat.
 - [ ] Watchdog/timeout for apps that ignore `EV_QUIT`.
 
@@ -26,7 +26,8 @@ Done: own no-heap core (`crates/nes`: 6502 + scanline PPU, mappers 0/1/2/3/4/7/1
 (ROM list from `/roms/*.NES`, loader with progress, frame skip, FPS readout, key map in `apps/nes/src/lib.rs`).
 - [x] Speed pass 1 (emulator-measured): renderer writes RGB565 directly via lookup tables, 6502 registers live in locals, burst `ldm/stm` blit; 4.7M -> ~1.9M ARM instructions per frame. D-cache + MMU enabled in `e281` (feature `no-dcache` turns it off); bringup prints before/after RAM timings.
 - [ ] **Measure speed on the phone** (the on-screen fps readout under the picture). If < 50 fps: enable MMU + D-cache (phase 2, see Speed headroom), then profile the CPU loop / bg renderer.
-- [ ] Audio: no APU at all; needs an audio HAL (SC6531E DAC/I2S path unexplored) + APU core.
+- [x] Audio: APU core (crates/nes/src/apu.rs) + `Platform::audio_*` + System API; NES app plays through it. Plays on the phone (docs/AUDIO.md).
+- [ ] **Measure APU cost on the phone** (estimated +3-4% frame time at 22.05 kHz).
 - [ ] Save RAM persistence (needs FAT write); battery-backed games lose saves on exit.
 - [ ] Long file names in the list (FAT LFN read) - ROMs must currently have 8.3 names.
 - [ ] Accuracy: sprite-0 hit/NMI timing is line-granular; mid-line scroll tricks, 8-sprite overflow bug, emphasis bits, DMC DMA stalls not modelled.

@@ -68,13 +68,16 @@ arena at load, then the CP15 I/D caches are synced.
 - If the SD card is missing/not FAT32 the E281 firmware shows an error and retries every 2 s.
 - FAT: 8.3 names only, read-only, FAT32 only, 512-byte sectors, first partition.
 - No MMU/preemption: an app that ignores `EV_QUIT` hangs the phone (needs a watchdog).
-- `SysApi` is minimal (log, screen, rect, text, events, millis, file read). No telephony, SMS,
-  audio, camera, power management, file write; those are future append-only API + HAL/driver work.
+- `SysApi` is minimal (log, screen, rect, text, events, millis, file read/dir listing, blit, mono PCM audio). No telephony, SMS,
+  camera, power management, file write; those are future append-only API + HAL/driver work. The audio API
+  (`docs/AUDIO.md`) works in the simulator and on the E281 speaker.
 - The Calendar has no RTC (starts on a fixed date).
 
 ## NES app
 
-`apps/nes` runs iNES ROMs from `/roms` on the SD card (8.3 file names, e.g. `GAME.NES`; mappers 0, 1, 2, 3, 4, 7, 11, 66; ROM up to 640 KB; no audio).
+`apps/music` plays MP3, AAC and WAV from the SD card, with tags, album art and M3U playlists (`docs/MUSIC.md`).
+
+`apps/nes` runs iNES ROMs from `/roms` on the SD card (8.3 file names, e.g. `GAME.NES`; mappers 0, 1, 2, 3, 4, 7, 11, 66; ROM up to 640 KB; APU sound through the System audio API).
 The emulator itself is `crates/nes` (`sc-nes`, `no_std`, no heap, own implementation). It is built in ARM state at `opt-level=3` (`make apps`, profile `fast`).
 Controls: arrows or 2/4/6/8 = d-pad, OK / 5 / 3 = A, 0 / 1 = B, Soft-L / 9 = Start, Soft-R / 7 = Select, `*` or End = back to the list.
 Put test ROMs in an image with `make sdimg ROMS="/path/a.nes=GAME1.NES /path/b.nes=GAME2.NES"`. ROMs are never committed.

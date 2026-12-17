@@ -29,3 +29,33 @@ pub fn patch(orig: &[u8], fw: &[u8], load_addr: usize) -> Result<Vec<u8>, String
     o[HOOK..HOOK + 4].copy_from_slice(&insn.to_le_bytes());
     Ok(o)
 }
+
+/// Vendor ADI write routine (ps.bin): `push {r3-r7,lr}; movs r6,r0; movs r7,r1; bl 0x15dd2`.
+pub const ADI_WRITE: usize = 0xa532;
+const ADI_WRITE_ORIG: [u8; 10] = [0xf8, 0xb5, 0x06, 0x00, 0x0f, 0x00, 0x0b, 0xf0, 0x4b, 0xfc];
+/// The only free flash gap in the stock Ergo E281 dump (FF bytes), below the NV/FS tail at 0x3a8000.
+pub const GAP: (usize, usize) = (0x3a38a0, 0x3a8000);
+
+/// Build an image in which the vendor firmware boots normally and its ADI write routine detours through `stub`
+/// (a Thumb function inside `fw`, loaded at `load_addr` in the free gap). Nothing else in the dump changes.
+pub fn patch_adi_hook(orig: &[u8], fw: &[u8], load_addr: usize, stub: usize) -> Result<Vec<u8>, String> {
+    if orig.len() != 4 << 20 { return Err("expected a 4 MiB flash dump".into()); }
+    if orig[ADI_WRITE..ADI_WRITE + 10] != ADI_WRITE_ORIG {
+        return Err(format!("unexpected bytes at {ADI_WRITE:#x}: this is not the Ergo E281 dump the ADI hook was made for"));
+    }
+    if load_addr < GAP.0 || load_addr + fw.len() > GAP.1 {
+        return Err(format!("firmware ({} bytes at {load_addr:#x}) must fit the free flash gap {:#x}..{:#x}", fw.len(), GAP.0, GAP.1));
+    }
+    if orig[load_addr..load_addr + fw.len()].iter().any(|&b| b != 0xff) {
+        return Err("the flash gap is not erased (0xff) in this dump".into());
+    }
+    if !(load_addr..load_addr + fw.len()).contains(&stub) { return Err("stub address is outside the firmware image".into()); }
+    let mut o = orig.to_vec();
+    o[load_addr..load_addr + fw.len()].copy_from_slice(fw);
+    // a532: ldr r3,[pc,#4] ; a534: bx r3 ; a536: padding ; a538: .word stub|1   (r3 is caller-saved, so clobbering it is safe)
+    o[ADI_WRITE..ADI_WRITE + 2].copy_from_slice(&[0x01, 0x4b]);
+    o[ADI_WRITE + 2..ADI_WRITE + 4].copy_from_slice(&[0x18, 0x47]);
+    o[ADI_WRITE + 4..ADI_WRITE + 6].copy_from_slice(&[0x00, 0x00]);
+    o[ADI_WRITE + 6..ADI_WRITE + 10].copy_from_slice(&((stub as u32) | 1).to_le_bytes());
+    Ok(o)
+}

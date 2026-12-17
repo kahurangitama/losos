@@ -1,0 +1,27 @@
+[package]
+name = "dev-e281-hook"
+version.workspace = true
+edition.workspace = true
+description = "In-RTOS capture hook for the Ergo E281: freezes the vendor firmware when it starts audio playback and shows a register snapshot. EXPERIMENTAL."
+build = "build.rs"
+
+[[bin]]
+name = "audiohook"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+sc-abi.workspace = true
+sc-hal.workspace = true
+sc-gfx.workspace = true
+soc-sc6531e = { path = "../../crates/soc-sc6531e" }
+drv-lcd-st7789 = { path = "../../crates/drv-lcd-st7789" }
+drv-lcd-gc9307 = { path = "../../crates/drv-lcd-gc9307" }
+
+[features]
+selftest = []
+wide = []
+open = []
+takeover = []
+takeover-emu = []

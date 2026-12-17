@@ -1,0 +1,443 @@
+//! Speaker output: 16-bit PCM -> DMA -> VBC FIFOs -> AUD -> analog-die DAC -> internal power amplifier. No DSP involved.
+//!
+//! The bring-up is the sequence proven on the E281 with `audiolab` (see docs/AUDIO.md). The DAC consumes 96000
+//! samples/s (measured), so app audio is resampled to that.
+//!
+//! The DMA channels only do linear blocks and no interrupt is wired, so the queue is two buffers: every write builds
+//! the other buffer from the unplayed rest plus the new samples and moves both channels over to it. A silent tail
+//! follows the data, so running dry plays silence.
+#![allow(static_mut_refs)]
+use crate::hw;
+
+const VBC: u32 = 0x8200_3000;
+const AUD: u32 = 0x8a00_2000;
+const MODULE_EN0: u32 = 0x8200_1408;
+const ARM_CLK_EN0: u32 = 0x8200_140c;
+const APB_EN_SET: usize = 0x8b00_10a8;
+const AHB_EN_SET: usize = 0x2050_1080;
+/// VBC/AUD ownership and enables.
+const AUDIO_CTL: usize = 0x8b00_01c4;
+
+/// vendor 0x33cf2: pulse the AUD soft reset together with the audio-interface soft reset on the analog die.
+fn stock_aud_reset() {
+    const SOFT_RST0: u32 = 0x8200_1414;
+    hw::wr(0x8b00_1068, 1 << 21);
+    hw::adi_write_or(SOFT_RST0, 1 << 6);
+    hw::delay_ms(2);
+    hw::wr(0x8b00_2068, 1 << 21);
+    hw::adi_write_clr(SOFT_RST0, 1 << 6);
+    hw::delay_ms(5);
+}
+
+/// vendor 0x8cfc2: VBC clock source, clock enable, VBC on.
+fn stock_vbc_on() {
+    let (src, div) = (0x8d20_00b8, 0x8d20_00bc);
+    hw::wr(src, (hw::rd(src) & !3) | 2);
+    hw::wr(div, (hw::rd(div) & !7) | 2);
+    hw::set(0x8b00_02d8, 1 << 18);
+    hw::set(AUDIO_CTL, 4);
+    hw::delay_ms(2);
+}
+
+/// Speaker power amplifier (stock's "state 4", vendor 0x48f2e).
+fn speaker(on: bool) {
+    if on {
+        fld(true, B + 0x28, 1 << 11);
+        fld(false, B + 0x28, 1 << 10);
+        fld(false, B + 0x28, 1 << 6);
+        fld(true, B + 0x14, 1 << 10); // vendor 0x48e96
+        fld(false, B + 0x14, 1 << 10);
+    }
+    fld(on, B + 0x20, 1);
+}
+
+// ---- Replica of the stock analog-codec bring-up (vendor ps.bin 0x4852c init, 0x485ee power-up) ----
+// B = Aud_ana base. fld(set, reg, mask) is the vendor helper at 0x48288 (read-modify-write over ADI).
+const B: u32 = 0x8200_1380;
+/// Vendor default table for B+0x00..B+0x44 (ps.bin 0x9aff4).
+const ANA_DEFAULT: [u16; 18] = [
+    0xbb80, 0x840c, 0x1200, 0xe060, 0x3d8d, 0x2400, 0x0012, 0x0000, 0x0000, 0x1444, 0x0040, 0x0023, 0x0000,
+    0xffff, 0x0000, 0x2cd8, 0x7e6c, 0x3820,
+];
+
+fn fld(set: bool, reg: u32, mask: u32) {
+    let v = hw::adi_read(reg);
+    hw::adi_write(reg, if set { v | mask } else { v & !mask });
+}
+
+/// Poll `reg & mask == mask` for up to `ms` milliseconds.
+fn wait_bits(reg: u32, mask: u32, ms: u32) -> bool {
+    let t = hw::millis();
+    while hw::millis().wrapping_sub(t) < ms {
+        if hw::adi_read(reg) & mask == mask {
+            return true;
+        }
+        hw::delay_ms(5);
+    }
+    false
+}
+
+/// vendor 0x4852c. Returns true if the clock-ready bits (B+0x54 bits 12 and 10) came up.
+fn stock_init() -> bool {
+    if hw::adi_read(B + 0x54) & 0x1400 == 0x1400 {
+        return true; // already up (the vendor routine returns early)
+    }
+    fld(false, B + 0x2c, 0x10);
+    fld(true, B + 0x2c, 0x01);
+    fld(false, B + 0x3c, 0x01);
+    let mut saved = [0u16; 18];
+    for (i, s) in saved.iter_mut().enumerate() {
+        *s = hw::adi_read(B + 4 * i as u32) as u16;
+    }
+    for (i, v) in ANA_DEFAULT.iter().enumerate() {
+        hw::adi_write(B + 4 * i as u32, *v as u32);
+    }
+    hw::adi_write(B + 0x50, 0);
+    fld(true, B + 0x1c, 0x04);
+    hw::delay_ms(10);
+    hw::adi_write(B + 0x54, 0x6006);
+    hw::adi_write(B + 0x54, 0xe006);
+    hw::delay_ms(10);
+    let ok = wait_bits(B + 0x54, 0x1400, 1000);
+    for (i, v) in saved.iter().enumerate() {
+        hw::adi_write(B + 4 * i as u32, *v as u32);
+    }
+    ok
+}
+
+/// vendor 0x485ee (only when the clocks are ready). Returns true if bits 4 and 3 of B+0x54 came up.
+fn stock_power_up() -> bool {
+    if hw::adi_read(B + 0x54) & 0x1400 != 0x1400 {
+        return false;
+    }
+    if hw::adi_read(B + 0x54) >> 3 & 3 == 3 {
+        return true;
+    }
+    let was_on = hw::adi_read(B + 0x14) & 0x800 != 0;
+    if !was_on {
+        fld(false, B, 0x2000);
+        fld(false, B, 0x1000);
+        fld(false, B, 0x0800);
+    }
+    fld(false, B + 0x54, 0x200);
+    fld(true, B + 0x54, 0x100);
+    fld(true, B + 0x54, 0x20);
+    hw::delay_ms(10);
+    fld(true, B + 0x54, 0x80);
+    hw::delay_ms(100);
+    fld(true, B + 0x54, 0x200);
+    let ok = wait_bits(B + 0x54, 0x18, 1000);
+    if !was_on {
+        fld(true, B, 0x2000);
+        fld(true, B, 0x1000);
+        fld(true, B, 0x0800);
+    }
+    ok
+}
+
+fn rmw(reg: u32, keep: u32, or: u32) {
+    let v = hw::adi_read(reg);
+    hw::adi_write(reg, (v & keep) | or);
+}
+
+/// vendor 0x487d0 (open, "on" path): AUD_EN, power/clock bits, 0x48360, init, then the last enables.
+/// (The vendor also calls 0x484fe, which writes a register in another block; not replicated.)
+fn stock_open() -> bool {
+    fld(true, MODULE_EN0, 0x10);
+    fld(true, B, 0x8000); // 0x4832e
+    fld(true, B, 0x2000); // 0x48e5a(0)
+    fld(true, B, 0x0200);
+    fld(true, B + 0x10, 0x2000 | 0x1000 | 0x0800); // 0x48360(1)
+    rmw(B + 0x10, !0xf, 0xd);
+    let ok = stock_init();
+    fld(true, B + 0x2c, 0x20); // 0x487be(1)
+    fld(true, B, 0x1000); // 0x485e4(1)
+    fld(true, B, 0x0800); // 0x48e74(1)
+    ok
+}
+
+/// vendor 0x48962: analog output routing in B+0x3c / B+0x40 / B+0x44.
+fn route_config() {
+    rmw(B + 0x40, 0x9fff, 0x6000);
+    rmw(B + 0x40, 0xe7ff, 0x1800);
+    rmw(B + 0x3c, 0x8fff, 0x2000);
+    rmw(B + 0x3c, 0xf3ff, 0x0c00);
+    rmw(B + 0x40, 0xf9ff, 0x0600);
+    rmw(B + 0x3c, 0xfcff, 0);
+    rmw(B + 0x40, 0xfe7f, 0);
+    rmw(B + 0x3c, !0xe0, 0xc0);
+    rmw(B + 0x40, !0x70, 0x60);
+    rmw(B + 0x3c, !0x18, 0x18);
+    rmw(B + 0x40, !0x0c, 0x0c);
+    rmw(B + 0x3c, !0x06, 0);
+    rmw(B + 0x40, !0x03, 0);
+    rmw(B + 0x44, 0x1fff, 0x2000);
+    rmw(B + 0x44, 0xe3ff, 0x1800);
+    rmw(B + 0x44, 0xfcff, 0);
+    rmw(B + 0x44, !0xc0, 0);
+}
+
+/// vendor 0x48af4 ("on" path): route, power-up, then the B+0x1c enable dance. Returns the power-up result.
+fn stock_play() -> bool {
+    route_config();
+    let ok = stock_power_up();
+    fld(true, B + 0x1c, 0x04); // 0x48eda(1)
+    fld(false, B + 0x1c, 0x10);
+    fld(false, B + 0x1c, 0x08);
+    rmw(B + 0x1c, !0x200, 0x400); // 0x483fa(1)
+    rmw(B + 0x1c, !0x80, 0x100); // 0x4842c(1)
+    fld(true, B + 0x1c, 0x10);
+    fld(true, B + 0x1c, 0x08);
+    hw::delay_ms(10);
+    rmw(B + 0x1c, !0x400, 0x200); // 0x483fa(0)
+    rmw(B + 0x1c, !0x100, 0x80); // 0x4842c(0)
+    ok
+}
+
+fn aud_wr(off: u32, v: u32) {
+    hw::wr((AUD + off) as usize, v);
+}
+
+/// DAC path from reset to "playing whatever the VBC is fed", amplifier still off.
+fn codec_on() {
+    stock_aud_reset();
+    stock_vbc_on();
+    stock_open();
+    stock_play();
+    fld(true, B + 0x10, 0x0180);
+    fld(true, B + 0x1c, 0x3823);
+    fld(true, B + 0x20, 0x1ba4);
+    fld(true, 0x8200_12b8, 0x1f);
+    fld(true, 0x8200_12b0, 0x14);
+    rmw(B + 0x24, 0xc000, 0x0444);
+    rmw(B + 0x18, !0x1ff, 0x112);
+    aud_wr(0x10, 0x100);
+    aud_wr(0x14, 8);
+    aud_wr(0x38, 0x9999);
+    aud_wr(0x3c, 1);
+    aud_wr(0x00, 5);
+    aud_wr(0x0c, (hw::rd((AUD + 0x0c) as usize) & !0xf) | 3);
+    hw::set(AUDIO_CTL, 0x160);
+    hw::wr((VBC + 0x44) as usize, 0x1818); // filter and digital gain bypassed
+    hw::wr((VBC + 0x48) as usize, 0x017f); // 24-bit output
+}
+
+/// Once per boot: clocks, and the analog-die setup the stock firmware does while booting. Without the latter (most
+/// likely the 26 MHz oscillator's supply, 0x3c at reset and 0x4b in stock) the DAC is silent.
+fn power_on() {
+    hw::wr(APB_EN_SET, 1 << 28);
+    hw::adi_write_or(MODULE_EN0, 1 << 4);
+    hw::adi_write_or(ARM_CLK_EN0, 1 << 7 | 1 << 1 | 1);
+    hw::set(AUDIO_CTL, 0x600);
+    stock_aud_reset();
+    hw::wr(APB_EN_SET, 0xd7eb_cfde);
+    hw::wr(AHB_EN_SET, 0x0009_d3d7);
+    hw::adi_write_or(MODULE_EN0, 0xbf);
+    hw::adi_write_or(ARM_CLK_EN0, 0x65);
+    stock_vbc_on();
+    let probe = || {
+        hw::set(AUDIO_CTL, 0x160);
+        hw::wr((VBC + 0x10) as usize, 159 << 8);
+        hw::rd((VBC + 0x10) as usize) & 0xffff == 0x9f00
+    };
+    if !probe() {
+        // vendor 0x8d004: VBC soft reset
+        hw::wr(0x8b00_1068, 1 << 18);
+        hw::delay_ms(2);
+        hw::wr(0x8b00_2068, 1 << 18);
+        hw::delay_ms(5);
+    }
+    codec_on();
+    hw::adi_write_or(MODULE_EN0, 0xbf);
+    hw::adi_write_or(ARM_CLK_EN0, 0xe7);
+    hw::adi_write_or(0x8200_1410, 0xe);
+    for (reg, v) in [(0x8200_1534, 0x132), (0x8200_151c, 0x20), (0x8200_14c4, 0x4000)] {
+        hw::adi_write(reg, v);
+    }
+    const LDO_DCXO_V: u32 = 0x8200_1478;
+    let mut v = hw::adi_read(LDO_DCXO_V) & 0xff;
+    while v != 0x4b {
+        v = if v < 0x4b { v + 1 } else { v - 1 };
+        hw::adi_write(LDO_DCXO_V, v);
+        hw::delay_ms(2);
+    }
+}
+
+// ---------------------------------------------------------------- queue
+
+const DAC_RATE: u32 = 96_000;
+/// Most samples (at DAC_RATE) waiting to be played: 150 ms.
+const QUEUE: usize = 14_400;
+/// Silence put in front of the first samples, and again after running dry, so that uneven frame times don't starve
+/// the DAC: 50 ms.
+const CUSHION: usize = 4_800;
+/// Silence kept after the data.
+const TAIL: usize = 320;
+/// Samples per DMA fragment; block lengths are kept a multiple of it.
+const FRAGMENT: usize = 160;
+const BUF: usize = QUEUE + TAIL + 4 * FRAGMENT;
+
+/// (channel registers, FIFO it feeds, request-map register, channel id). Both DAC channels get the same samples.
+const DMA: [(usize, u32, usize, u32); 2] = [(0x2010_10c0, VBC, 0x2010_2028, 4), (0x2010_1080, VBC + 4, 0x2010_202c, 3)];
+const CFG: usize = 0x08;
+const INT: usize = 0x0c;
+const SRC: usize = 0x10;
+const DST: usize = 0x14;
+const FRAG: usize = 0x18;
+const BLK: usize = 0x1c;
+const BLOCK_DONE: u32 = 1 << 9;
+
+#[repr(C, align(32))]
+struct Buffers([[i16; BUF]; 2]);
+static mut BUFS: Buffers = Buffers([[0; BUF]; 2]);
+
+struct State {
+    powered: bool,
+    /// 0 = closed
+    rate: u32,
+    volume: u8,
+    /// buffer the DMA is reading
+    cur: usize,
+    /// samples of real data at the start of that buffer (the rest is silence)
+    data: usize,
+    running: bool,
+    /// resampler: position between `prev` and the next input sample, 16.16
+    phase: u32,
+    prev: i32,
+}
+
+static mut S: State =
+    State { powered: false, rate: 0, volume: 255, cur: 0, data: 0, running: false, phase: 0, prev: 0 };
+
+fn base(i: usize) -> usize {
+    unsafe { BUFS.0[i].as_ptr() as usize }
+}
+
+/// How far into buffer `buf` a channel has read, in samples.
+fn position(ch: usize, buf: usize) -> usize {
+    (hw::rd(ch + SRC) as usize).saturating_sub(base(buf)) / 2
+}
+
+/// Samples of real data not played yet.
+fn unplayed(s: &State) -> usize {
+    if !s.running || DMA.iter().all(|d| hw::rd(d.0 + INT) & BLOCK_DONE != 0) {
+        return 0;
+    }
+    let p = DMA.iter().map(|d| position(d.0, s.cur)).min().unwrap_or(0);
+    s.data.saturating_sub(p)
+}
+
+pub fn open(rate_hz: u32) -> bool {
+    let s = unsafe { &mut S };
+    if rate_hz == 0 || rate_hz > DAC_RATE {
+        return false;
+    }
+    close();
+    if !s.powered {
+        power_on();
+        s.powered = true;
+    }
+    codec_on();
+    speaker(true);
+    (s.rate, s.data, s.running, s.phase, s.prev) = (rate_hz, 0, false, 0, 0);
+    true
+}
+
+pub fn close() {
+    let s = unsafe { &mut S };
+    if s.rate == 0 {
+        return;
+    }
+    speaker(false);
+    hw::wr((VBC + 0x18) as usize, 0);
+    for (ch, ..) in DMA {
+        hw::wr(ch + CFG, 0);
+        hw::wr(ch + INT, 0x1f00_0000);
+    }
+    (s.rate, s.data, s.running) = (0, 0, false);
+}
+
+pub fn set_volume(volume: u8) {
+    unsafe { S.volume = volume }
+}
+
+/// Input samples that fit, given `left` unplayed output samples.
+fn room(s: &State, left: usize) -> usize {
+    let used = if left == 0 { CUSHION } else { left };
+    // one input sample can produce ceil(DAC_RATE / rate) outputs
+    (QUEUE.saturating_sub(used) as u32 * s.rate / DAC_RATE).saturating_sub(1) as usize
+}
+
+pub fn space() -> usize {
+    let s = unsafe { &S };
+    if s.rate == 0 {
+        return 0;
+    }
+    room(s, unplayed(s))
+}
+
+pub fn write(pcm: &[i16]) -> usize {
+    let s = unsafe { &mut S };
+    if s.rate == 0 || pcm.is_empty() {
+        return 0;
+    }
+    let left = unplayed(s);
+    let take = pcm.len().min(room(s, left));
+    if take == 0 {
+        return 0;
+    }
+    let (old, new) = (s.cur, s.cur ^ 1);
+    // Where the unplayed rest begins in the old buffer; it becomes the start of the new one.
+    let from = s.data - left;
+    let bufs = unsafe { &mut BUFS.0 };
+    let mut n = if left == 0 {
+        bufs[new][..CUSHION].fill(0);
+        CUSHION
+    } else {
+        let (a, b) = bufs.split_at_mut(1);
+        let (src, dst) = if old == 0 { (&a[0], &mut b[0]) } else { (&b[0], &mut a[0]) };
+        dst[..left].copy_from_slice(&src[from..s.data]);
+        left
+    };
+    let out = &mut bufs[new];
+    let step = (s.rate << 16) / DAC_RATE;
+    // full volume = a quarter of full scale: the VBC's bypassed gain stage multiplies by 4
+    let gain = s.volume as i32;
+    for &x in &pcm[..take] {
+        let x = x as i32 * gain >> 10;
+        let d = x - s.prev;
+        while s.phase < 0x1_0000 && n < QUEUE {
+            out[n] = (s.prev + (d * (s.phase >> 2) as i32 >> 14)) as i16;
+            n += 1;
+            s.phase += step;
+        }
+        s.phase = s.phase.saturating_sub(0x1_0000);
+        s.prev = x;
+    }
+    out[n..].fill(0);
+    crate::cpu::clean_dcache(out.as_ptr() as *const u8, BUF * 2);
+
+    // Move the channels over. They kept playing while we copied, so each continues at its own position.
+    for (ch, ..) in DMA {
+        hw::wr(ch + CFG, 0);
+    }
+    for (ch, fifo, map, id) in DMA {
+        let skip = if left == 0 { 0 } else { position(ch, old).saturating_sub(from).min(n) };
+        let len = (n + TAIL - skip).div_ceil(FRAGMENT) * FRAGMENT;
+        hw::wr(map, id);
+        hw::wr(ch + CFG, 0x0003_0000);
+        hw::wr(ch + SRC, (base(new) + skip * 2) as u32);
+        hw::wr(ch + DST, fifo);
+        hw::wr(ch + FRAG, 0x5030_0140);
+        hw::wr(ch + BLK, len as u32 * 2);
+        hw::wr(ch + INT, 0x1f00_0002);
+        hw::wr(ch + CFG, 0x0002_0001);
+    }
+    if !s.running {
+        hw::wr((VBC + 0x10) as usize, 0x9f9f);
+        hw::wr((VBC + 0x18) as usize, 0x6000);
+        hw::wr((VBC + 0x18) as usize, 0xe000);
+    }
+    (s.cur, s.data, s.running) = (new, n, true);
+    take
+}

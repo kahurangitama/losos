@@ -1,5 +1,6 @@
-//! Read-only FAT32 reader: MBR or superfloppy, 8.3 names (long-name entries are skipped, their
-//! 8.3 alias is used), case-insensitive paths. One 512-byte sector cache, no allocation.
+//! Read-only FAT32 reader: MBR or superfloppy, case-insensitive paths. Files can be addressed by their 8.3 name or
+//! their long (VFAT) name; `list`/`list_ex` report 8.3 names, `list_long` reports long ones. One 512-byte sector
+//! cache and a cursor for sequential reads of one file, no allocation.
 #![no_std]
 
 use sc_hal::{BlockDevice, Error, Storage};
@@ -15,6 +16,90 @@ pub struct Fat<B> {
     cache: [u8; 512],
     cache_lba: u32,
     cache_ok: bool,
+    cursor: Cursor,
+}
+
+/// Where the last `read` ended up, so that streaming a file neither resolves its path again nor walks its cluster
+/// chain from the start on every call.
+struct Cursor {
+    path: [u8; CURSOR_PATH],
+    /// 0 = empty
+    path_len: usize,
+    first: u32,
+    size: u32,
+    /// `cluster` is the `index`-th cluster of the file
+    index: u32,
+    cluster: u32,
+}
+
+const CURSOR_PATH: usize = 192;
+/// Longest long name we report or match, in UTF-8 bytes.
+const NAME_CAP: usize = 255;
+
+/// Collects the long-name entries that precede a short entry.
+struct LongName {
+    units: [u16; 260],
+    checksum: u8,
+    /// sequence number expected next; 0 = complete, 0xff = nothing valid
+    next: u8,
+    len: usize,
+}
+
+impl LongName {
+    fn push(&mut self, d: &[u8]) {
+        let seq = d[0] & 0x1f;
+        if seq == 0 || seq > 20 {
+            self.next = 0xff;
+            return;
+        }
+        if d[0] & 0x40 != 0 {
+            (self.checksum, self.len) = (d[13], seq as usize * 13);
+        } else if seq != self.next || d[13] != self.checksum {
+            self.next = 0xff;
+            return;
+        }
+        const AT: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+        for (i, &o) in AT.iter().enumerate() {
+            self.units[(seq as usize - 1) * 13 + i] = u16::from_le_bytes([d[o], d[o + 1]]);
+        }
+        self.next = seq - 1;
+    }
+
+    /// The name as UTF-8, if a complete one belonging to `short` was collected.
+    fn finish<'b>(&self, short: &[u8; 11], out: &'b mut [u8; NAME_CAP]) -> Option<&'b str> {
+        let sum = short.iter().fold(0u8, |s, &b| s.rotate_right(1).wrapping_add(b));
+        if self.next != 0 || sum != self.checksum {
+            return None;
+        }
+        let units = self.units[..self.len].iter().copied().take_while(|&u| u != 0);
+        let mut n = 0;
+        for c in char::decode_utf16(units) {
+            let c = c.unwrap_or('\u{fffd}');
+            if n + c.len_utf8() > NAME_CAP {
+                return None;
+            }
+            n += c.encode_utf8(&mut out[n..]).len();
+        }
+        core::str::from_utf8(&out[..n]).ok().filter(|s| !s.is_empty() && !s.contains('/'))
+    }
+}
+
+/// `NAME    EXT` -> `NAME.EXT`
+fn short_name<'b>(n: &[u8; 11], buf: &'b mut [u8; 12]) -> Option<&'b str> {
+    let mut len = 0;
+    for &c in n[..8].iter().take_while(|&&c| c != b' ') {
+        buf[len] = c;
+        len += 1;
+    }
+    if n[8] != b' ' {
+        buf[len] = b'.';
+        len += 1;
+        for &c in n[8..].iter().take_while(|&&c| c != b' ') {
+            buf[len] = c;
+            len += 1;
+        }
+    }
+    core::str::from_utf8(&buf[..len]).ok()
 }
 
 fn u16le(b: &[u8], o: usize) -> u32 { u16::from_le_bytes([b[o], b[o + 1]]) as u32 }
@@ -24,7 +109,7 @@ const EOC: u32 = 0x0FFF_FFF8;
 
 impl<B: BlockDevice> Fat<B> {
     pub fn new(dev: B) -> Result<Self, Error> {
-        let mut f = Fat { dev, part_lba: 0, spc: 0, fat_lba: 0, data_lba: 0, root: 0, clusters: 0, cache: [0; 512], cache_lba: 0, cache_ok: false };
+        let mut f = Fat { dev, part_lba: 0, spc: 0, fat_lba: 0, data_lba: 0, root: 0, clusters: 0, cache: [0; 512], cache_lba: 0, cache_ok: false, cursor: Cursor { path: [0; CURSOR_PATH], path_len: 0, first: 0, size: 0, index: 0, cluster: 0 } };
         f.sector(0)?;
         // MBR (no BPB jump byte at 0 and a partition type of FAT32) -> follow the first partition.
         if f.cache[0] != 0xEB && f.cache[0] != 0xE9 && f.cache[510] == 0x55 && f.cache[511] == 0xAA {
@@ -73,8 +158,9 @@ impl<B: BlockDevice> Fat<B> {
         c >= 2 && c < self.clusters + 2 && c < EOC
     }
 
-    /// Visit directory entries; `f(name83, is_dir, first_cluster, size)` returns true to stop.
-    fn walk_dir(&mut self, dir: u32, f: &mut dyn FnMut(&[u8; 11], bool, u32, u32) -> bool) -> Result<(), Error> {
+    /// Visit directory entries; `f(name83, long_name, is_dir, first_cluster, size)` returns true to stop.
+    fn walk_dir(&mut self, dir: u32, f: &mut dyn FnMut(&[u8; 11], Option<&str>, bool, u32, u32) -> bool) -> Result<(), Error> {
+        let mut long = LongName { units: [0; 260], checksum: 0, next: 0xff, len: 0 };
         let mut c = dir;
         let mut guard = 0u32;
         while self.valid(c) {
@@ -84,16 +170,28 @@ impl<B: BlockDevice> Fat<B> {
                     let d = &self.cache[e * 32..e * 32 + 32];
                     match d[0] {
                         0x00 => return Ok(()),
-                        0xE5 => continue,
+                        0xE5 => {
+                            long.next = 0xff;
+                            continue;
+                        }
                         _ => {}
                     }
                     let attr = d[11];
-                    if attr == 0x0F || attr & 0x08 != 0 {
-                        continue; // long-name part or volume label
+                    if attr == 0x0F {
+                        long.push(d);
+                        continue;
+                    }
+                    if attr & 0x08 != 0 {
+                        long.next = 0xff;
+                        continue; // volume label
                     }
                     let name: [u8; 11] = d[0..11].try_into().unwrap();
                     let cl = (u16le(d, 20) << 16) | u16le(d, 26);
-                    if f(&name, attr & 0x10 != 0, cl, u32le(d, 28)) {
+                    let size = u32le(d, 28);
+                    let mut nb = [0u8; NAME_CAP];
+                    let stop = f(&name, long.finish(&name, &mut nb), attr & 0x10 != 0, cl, size);
+                    long.next = 0xff;
+                    if stop {
                         return Ok(());
                     }
                 }
@@ -114,10 +212,10 @@ impl<B: BlockDevice> Fat<B> {
             if !cur.2 {
                 return Err(Error::NotFound);
             }
-            let want = to_83(comp).ok_or(Error::NotFound)?;
+            let want = to_83(comp);
             let mut found = None;
-            self.walk_dir(cur.0, &mut |n, dir, cl, sz| {
-                if *n == want {
+            self.walk_dir(cur.0, &mut |n, long, dir, cl, sz| {
+                if Some(*n) == want || long.is_some_and(|l| l.eq_ignore_ascii_case(comp)) {
                     found = Some((if cl == 0 { 0 } else { cl }, sz, dir));
                     true
                 } else {
@@ -152,6 +250,25 @@ fn to_83(s: &str) -> Option<[u8; 11]> {
     Some(out)
 }
 
+impl<B: BlockDevice> Fat<B> {
+    fn list_with(&mut self, dir: &str, long_names: bool, f: &mut dyn FnMut(&str, u32, bool)) -> Result<(), Error> {
+        let (cl, _, is_dir) = self.lookup(dir)?;
+        if !is_dir {
+            return Err(Error::NotFound);
+        }
+        self.walk_dir(cl, &mut |n, long, d, _, size| {
+            if d && (n[0] == b'.') {
+                return false; // "." and ".."
+            }
+            let mut buf = [0u8; 12];
+            if let Some(s) = long.filter(|_| long_names).or_else(|| short_name(n, &mut buf)) {
+                f(s, size, d);
+            }
+            false
+        })
+    }
+}
+
 impl<B: BlockDevice> Storage for Fat<B> {
     fn list(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32)) -> Result<(), Error> {
         self.list_ex(dir, &mut |n, s, d| {
@@ -162,51 +279,41 @@ impl<B: BlockDevice> Storage for Fat<B> {
     }
 
     fn list_ex(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, bool)) -> Result<(), Error> {
-        let (cl, _, is_dir) = self.lookup(dir)?;
-        if !is_dir {
-            return Err(Error::NotFound);
-        }
-        self.walk_dir(cl, &mut |n, d, _, size| {
-            if d && (n[0] == b'.') {
-                return false; // "." and ".."
-            }
-            let mut buf = [0u8; 12];
-            let mut len = 0;
-            for &c in n[..8].iter().take_while(|&&c| c != b' ') {
-                buf[len] = c;
-                len += 1;
-            }
-            if n[8] != b' ' {
-                buf[len] = b'.';
-                len += 1;
-                for &c in n[8..].iter().take_while(|&&c| c != b' ') {
-                    buf[len] = c;
-                    len += 1;
-                }
-            }
-            if let Ok(s) = core::str::from_utf8(&buf[..len]) {
-                f(s, size, d);
-            }
-            false
-        })
+        self.list_with(dir, false, f)
+    }
+
+    fn list_long(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, bool)) -> Result<(), Error> {
+        self.list_with(dir, true, f)
     }
 
     fn read(&mut self, path: &str, offset: u32, out: &mut [u8]) -> Result<usize, Error> {
-        let (first, size, is_dir) = self.lookup(path)?;
-        if is_dir {
-            return Err(Error::NotFound);
+        let p = path.as_bytes();
+        let hit = self.cursor.path_len != 0 && self.cursor.path[..self.cursor.path_len] == *p;
+        if !hit {
+            let (first, size, is_dir) = self.lookup(path)?;
+            if is_dir {
+                return Err(Error::NotFound);
+            }
+            let keep = if p.len() <= CURSOR_PATH { p.len() } else { 0 };
+            self.cursor.path[..keep].copy_from_slice(&p[..keep]);
+            (self.cursor.path_len, self.cursor.first, self.cursor.size, self.cursor.index, self.cursor.cluster) =
+                (keep, first, size, 0, first);
         }
+        let (first, size) = (self.cursor.first, self.cursor.size);
         if offset >= size || out.is_empty() {
             return Ok(0);
         }
         let want = out.len().min((size - offset) as usize);
         let cbytes = self.spc * 512;
-        let mut c = first;
-        for _ in 0..offset / cbytes {
+        let target = offset / cbytes;
+        let (mut index, mut c) =
+            if self.cursor.index <= target { (self.cursor.index, self.cursor.cluster) } else { (0, first) };
+        while index < target {
             if !self.valid(c) {
                 return Err(Error::Io);
             }
             c = self.next_cluster(c)?;
+            index += 1;
         }
         let mut pos = offset % cbytes;
         let mut done = 0;
@@ -214,6 +321,7 @@ impl<B: BlockDevice> Storage for Fat<B> {
             if !self.valid(c) {
                 return Err(Error::Io);
             }
+            (self.cursor.index, self.cursor.cluster) = (index, c);
             while pos < cbytes && done < want {
                 let lba = self.cluster_lba(c) + pos / 512;
                 self.sector(lba)?;
@@ -226,8 +334,127 @@ impl<B: BlockDevice> Storage for Fat<B> {
             pos = 0;
             if done < want {
                 c = self.next_cluster(c)?;
+                index += 1;
             }
         }
         Ok(done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::{string::String, vec, vec::Vec};
+
+    struct Ram(Vec<u8>);
+    impl BlockDevice for Ram {
+        fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), Error> {
+            buf.copy_from_slice(&self.0[lba as usize * 512..][..512]);
+            Ok(())
+        }
+    }
+
+    fn short_entry(name: &[u8; 11], cluster: u16, size: u32) -> [u8; 32] {
+        let mut e = [0u8; 32];
+        e[..11].copy_from_slice(name);
+        e[11] = 0x20;
+        e[26..28].copy_from_slice(&cluster.to_le_bytes());
+        e[28..].copy_from_slice(&size.to_le_bytes());
+        e
+    }
+
+    fn long_entries(long: &str, short: &[u8; 11]) -> Vec<[u8; 32]> {
+        let sum = short.iter().fold(0u8, |s, &b| s.rotate_right(1).wrapping_add(b));
+        let mut u: Vec<u16> = long.encode_utf16().collect();
+        if u.len() % 13 != 0 {
+            u.push(0);
+            while u.len() % 13 != 0 {
+                u.push(0xffff);
+            }
+        }
+        let n = u.len() / 13;
+        (0..n)
+            .rev()
+            .map(|i| {
+                let mut e = [0u8; 32];
+                e[0] = (i + 1) as u8 | if i == n - 1 { 0x40 } else { 0 };
+                e[11] = 0x0f;
+                e[13] = sum;
+                for (k, o) in [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30].into_iter().enumerate() {
+                    e[o..o + 2].copy_from_slice(&u[i * 13 + k].to_le_bytes());
+                }
+                e
+            })
+            .collect()
+    }
+
+    /// Sector 0 BPB, sector 1 FAT, root at cluster 2, a 3-cluster file at clusters 3 -> 5 -> 4.
+    fn volume(entries: &[[u8; 32]], data: &[u8]) -> Fat<Ram> {
+        let mut d = vec![0u8; 512 * 16];
+        d[0] = 0xeb;
+        d[11..13].copy_from_slice(&512u16.to_le_bytes());
+        d[13] = 1;
+        d[14..16].copy_from_slice(&1u16.to_le_bytes());
+        d[16] = 1;
+        d[32..36].copy_from_slice(&16u32.to_le_bytes());
+        d[36..40].copy_from_slice(&1u32.to_le_bytes());
+        d[44..48].copy_from_slice(&2u32.to_le_bytes());
+        d[510] = 0x55;
+        d[511] = 0xaa;
+        for (c, next) in [(2u32, 0x0fff_ffffu32), (3, 5), (5, 4), (4, 0x0fff_ffff)] {
+            d[512 + c as usize * 4..][..4].copy_from_slice(&next.to_le_bytes());
+        }
+        for (i, e) in entries.iter().enumerate() {
+            d[1024 + i * 32..][..32].copy_from_slice(e);
+        }
+        for (k, c) in [3usize, 5, 4].into_iter().enumerate() {
+            let part = data.chunks(512).nth(k).unwrap_or(&[]);
+            d[(2 + c - 2) * 512..][..part.len()].copy_from_slice(part);
+        }
+        Fat::new(Ram(d)).unwrap()
+    }
+
+    fn names(f: &mut Fat<Ram>, long: bool) -> Vec<String> {
+        let mut v = vec![];
+        let mut cb = |n: &str, _: u32, _: bool| v.push(String::from(n));
+        if long { f.list_long("/", &mut cb).unwrap() } else { f.list_ex("/", &mut cb).unwrap() }
+        v
+    }
+
+    #[test]
+    fn long_names_list_and_open() {
+        for long in ["Some Artist - A Rather Long Title.mp3", "Океан Ельзи - Обійми.mp3", "exactly13chr.", "Wait...mp3"] {
+            let s = b"SOMEAR~1MP3";
+            let mut e = long_entries(long, s);
+            e.push(short_entry(s, 3, 1200));
+            let data: Vec<u8> = (0..1200).map(|i| i as u8).collect();
+            let mut f = volume(&e, &data);
+            assert_eq!(names(&mut f, true), [long]);
+            assert_eq!(names(&mut f, false), ["SOMEAR~1.MP3"]);
+            let mut b = [0u8; 4];
+            assert_eq!(f.read(&std::format!("/{long}"), 0, &mut b), Ok(4));
+            assert_eq!(f.read("/somear~1.mp3", 4, &mut b), Ok(4));
+            assert_eq!(b, [4, 5, 6, 7]);
+        }
+    }
+
+    #[test]
+    fn orphaned_long_name_is_ignored() {
+        let mut e = long_entries("belongs to another file.mp3", b"OTHER   MP3");
+        e.push(short_entry(b"SONG    MP3", 3, 1200));
+        assert_eq!(names(&mut volume(&e, &[]), true), ["SONG.MP3"]);
+    }
+
+    #[test]
+    fn cursor_reads_match_in_any_order() {
+        let data: Vec<u8> = (0..1400).map(|i| (i * 7) as u8).collect();
+        let mut f = volume(&[short_entry(b"SONG    MP3", 3, 1400)], &data);
+        for (off, len) in [(0, 100), (100, 500), (600, 600), (1200, 300), (30, 40), (1030, 10), (511, 2), (1399, 9), (0, 1400)] {
+            let mut b = vec![0u8; len];
+            let n = f.read("/SONG.MP3", off as u32, &mut b).unwrap();
+            assert_eq!(n, len.min(1400 - off));
+            assert_eq!(b[..n], data[off..off + n], "offset {off}");
+        }
     }
 }

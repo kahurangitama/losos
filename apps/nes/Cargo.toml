@@ -2,7 +2,7 @@
 name = "app-nes"
 version.workspace = true
 edition.workspace = true
-description = "NES emulator app: picks a .nes ROM from /roms and runs it (no audio yet)"
+description = "NES emulator app: picks a .nes ROM from /roms and runs it (2A03 APU sound via the System audio API)"
 
 [dependencies]
 sc-sdk.workspace = true

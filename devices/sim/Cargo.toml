@@ -9,6 +9,7 @@ name = "sim"
 
 [dependencies]
 sc-abi.workspace = true
+sc-sdk.workspace = true
 sc-hal.workspace = true
 sc-kernel.workspace = true
 sc-ui.workspace = true

@@ -13,6 +13,7 @@
 #   make emu-test        boot in the emulator and check the LCD for the menu/apps/keys flow
 #   make emu-shot        headless boot, key script, screenshot -> out/shot.png
 #
+# The music app compiles C decoders: arm-none-eabi-gcc must be on PATH for `make apps`.
 # STOCK_FLASH: your own Ergo E281 dump (not distributed here). EMU: sc6531efm checkout.
 CARGO      ?= cargo
 TARGET      = thumbv5te-none-eabi
@@ -25,9 +26,9 @@ KEYS        ?= 8:60000000:300000,15:62000000:300000,8:64000000:300000
 STOP_US     ?= 70000000
 BRINGUP_STOP_US ?= 120000000
 APPS         = calculator calendar counter keys files
-FAST_APPS    = nes
+FAST_APPS    = nes music
 
-.PHONY: test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot emu-test
+.PHONY: test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup flash-audiolab fw-audiohook flash-audiohook flash-audiohook-open flash-audiohook-wide flash-audiohook-selftest emu-bringup plan plan-bringup emu emu-shot emu-test
 test:
 	$(CARGO) test
 
@@ -67,7 +68,8 @@ fw: devices/e281/src/pinmap.rs
 	$(CARGO) build -p dev-e281 --release --target $(TARGET) $(BUILD_STD)
 	arm-none-eabi-objcopy -O binary target/$(TARGET)/release/e281 out/e281.bin
 	arm-none-eabi-objcopy -O binary target/$(TARGET)/release/bringup out/bringup.bin
-	arm-none-eabi-size target/$(TARGET)/release/e281 target/$(TARGET)/release/bringup
+	arm-none-eabi-objcopy -O binary target/$(TARGET)/release/audiolab out/audiolab.bin
+	arm-none-eabi-size target/$(TARGET)/release/e281 target/$(TARGET)/release/bringup target/$(TARGET)/release/audiolab
 
 flash: fw
 	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw out/e281.bin --at 0x100000 -o out/flash_e281.bin
@@ -80,6 +82,41 @@ fw-emu:
 # emulator image: same firmware plus the idx-30 -> END alias (the emulator has no power key)
 flash-emu: fw-emu
 	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw out/e281_emu.bin --at 0x100000 -o out/flash_e281_emu.bin
+
+flash-audiolab: fw
+	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw out/audiolab.bin --at 0x100000 -o out/flash_audiolab.bin
+
+# EXPERIMENTAL: vendor firmware boots normally; the first alarm/playback freezes it and shows the audio registers.
+fw-audiohook:
+	mkdir -p out
+	$(CARGO) build -p dev-e281-hook --release --target $(TARGET) $(BUILD_STD)
+	arm-none-eabi-objcopy -O binary target/$(TARGET)/release/audiohook out/audiohook.bin
+	arm-none-eabi-size target/$(TARGET)/release/audiohook
+
+flash-audiohook: fw-audiohook
+	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw out/audiohook.bin --at 0x3a38a0 \
+	    --adi-hook-stub 0x$$(arm-none-eabi-nm target/$(TARGET)/release/audiohook | awk '/ adi_hook$$/{print $$1}') -o out/flash_audiohook.bin
+
+# Proves the detour itself: freezes on the very first ADI write (right after power-on).
+flash-audiohook-selftest:
+	$(CARGO) build -p dev-e281-hook --features selftest --release --target $(TARGET) $(BUILD_STD) --target-dir target/hooktest
+	arm-none-eabi-objcopy -O binary target/hooktest/$(TARGET)/release/audiohook out/audiohook_selftest.bin
+	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw out/audiohook_selftest.bin --at 0x3a38a0 \
+	    --adi-hook-stub 0x$$(arm-none-eabi-nm target/hooktest/$(TARGET)/release/audiohook | awk '/ adi_hook$$/{print $$1}') -o out/flash_audiohook_selftest.bin
+
+# Wider trigger: first ADI write anywhere in the Aud_dig/Aud_ana windows.
+flash-audiohook-wide:
+	$(CARGO) build -p dev-e281-hook --features wide --release --target $(TARGET) $(BUILD_STD) --target-dir target/hookwide
+	arm-none-eabi-objcopy -O binary target/hookwide/$(TARGET)/release/audiohook out/audiohook_wide.bin
+	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw out/audiohook_wide.bin --at 0x3a38a0 \
+	    --adi-hook-stub 0x$$(arm-none-eabi-nm target/hookwide/$(TARGET)/release/audiohook | awk '/ adi_hook$$/{print $$1}') -o out/flash_audiohook_wide.bin
+
+# Trigger: vendor codec open (non-zero write to Aud_dig 0x12b8).
+flash-audiohook-open:
+	$(CARGO) build -p dev-e281-hook --features open --release --target $(TARGET) $(BUILD_STD) --target-dir target/hookopen
+	arm-none-eabi-objcopy -O binary target/hookopen/$(TARGET)/release/audiohook out/audiohook_open.bin
+	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw out/audiohook_open.bin --at 0x3a38a0 \
+	    --adi-hook-stub 0x$$(arm-none-eabi-nm target/hookopen/$(TARGET)/release/audiohook | awk '/ adi_hook$$/{print $$1}') -o out/flash_audiohook_open.bin
 
 flash-bringup: fw
 	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw out/bringup.bin --at 0x100000 -o out/flash_bringup.bin
@@ -104,3 +141,11 @@ emu-test: flash-emu sdimg
 emu-bringup: flash-bringup sdimg
 	SDCARD=out/sd.img QUIET=1 STOP_US=$(BRINGUP_STOP_US) SHOT=out/bringup.ppm $(EMU) out/flash_bringup.bin 100000000000
 	python3 -I $(HOME)/sc6531efm/tools/ppm2png.py out/bringup.ppm out/bringup.png
+
+# Stock firmware boots and plays normally; when it first switches the speaker amp off, we take over and beep.
+HOOK_FEATURE ?= takeover
+flash-audiohook-takeover:
+	$(CARGO) build -p dev-e281-hook --features $(HOOK_FEATURE) --release --target $(TARGET) $(BUILD_STD) --target-dir target/hook-$(HOOK_FEATURE)
+	arm-none-eabi-objcopy -O binary target/hook-$(HOOK_FEATURE)/$(TARGET)/release/audiohook out/audiohook_$(HOOK_FEATURE).bin
+	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw out/audiohook_$(HOOK_FEATURE).bin --at 0x3a38a0 \
+	    --adi-hook-stub 0x$$(arm-none-eabi-nm target/hook-$(HOOK_FEATURE)/$(TARGET)/release/audiohook | awk '/ adi_hook$$/{print $$1}') -o out/flash_audiohook_$(HOOK_FEATURE).bin

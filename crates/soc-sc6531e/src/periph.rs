@@ -34,6 +34,21 @@ impl Platform for Sc6531ePlatform {
     fn sync_code(&mut self, start: *const u8, len: usize) {
         crate::cpu::sync_code(start, len)
     }
+    fn audio_open(&mut self, rate_hz: u32) -> bool {
+        crate::audio::open(rate_hz)
+    }
+    fn audio_write(&mut self, pcm: &[i16]) -> usize {
+        crate::audio::write(pcm)
+    }
+    fn audio_space(&self) -> usize {
+        crate::audio::space()
+    }
+    fn audio_set_volume(&mut self, volume: u8) {
+        crate::audio::set_volume(volume)
+    }
+    fn audio_close(&mut self) {
+        crate::audio::close()
+    }
 }
 
 // ---------------------------------------------------------------- keypad

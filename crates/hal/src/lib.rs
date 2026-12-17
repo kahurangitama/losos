@@ -54,6 +54,10 @@ pub trait Storage {
     fn list_ex(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, bool)) -> Result<(), Error> {
         self.list(dir, &mut |n, s| f(n, s, false))
     }
+    /// Like `list_ex`, with long file names where the filesystem has them. Every reported name must be openable.
+    fn list_long(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, bool)) -> Result<(), Error> {
+        self.list_ex(dir, f)
+    }
 }
 
 /// Command/data bus an LCD controller is attached to (SPI, 8080 parallel, SoC LCM block...).
@@ -91,6 +95,24 @@ pub trait Platform {
     fn log(&mut self, msg: &str);
     /// Make freshly written code visible to the instruction stream (ARM926: clean D-cache, invalidate I-cache).
     fn sync_code(&mut self, _start: *const u8, _len: usize) {}
+    /// Open the audio output: mono signed 16-bit PCM at `rate_hz` (see `sc_abi::AUDIO_RATES`). Returns false if the
+    /// board has no audio backend or the rate is unsupported. Default: no audio.
+    fn audio_open(&mut self, _rate_hz: u32) -> bool {
+        false
+    }
+    /// Queue samples for playback without blocking; returns how many were taken. The backend drains its queue by
+    /// itself (DMA/interrupt, or from `idle`/polling), so callers only need to keep it topped up.
+    fn audio_write(&mut self, _pcm: &[i16]) -> usize {
+        0
+    }
+    /// Free space in the queue, in samples.
+    fn audio_space(&self) -> usize {
+        0
+    }
+    /// 0 = mute ..= 255 = full scale.
+    fn audio_set_volume(&mut self, _volume: u8) {}
+    /// Stop playback and drop queued samples. Must be harmless when audio is not open.
+    fn audio_close(&mut self) {}
     /// Transfer control to a loaded app. Default: jump to `base + entry_offset`.
     ///
     /// # Safety

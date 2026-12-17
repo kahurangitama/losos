@@ -105,3 +105,22 @@ fn menu_shows_package_icon_and_no_icon_when_absent() {
 fn bad_icon_size_is_rejected_by_the_packer() {
     assert!(mkapp::sim_app(&spec("com.test.x", "X", Some(vec![0; 10])), 0).is_err());
 }
+
+fn add_native(sd: &PathBuf, file: &str, id: &str, name: &str, index: u32) {
+    fs::write(sd.join("apps").join(file), mkapp::sim_app(&spec(id, name, None), index).unwrap()).unwrap();
+}
+
+#[test]
+fn audio_api_streams_pcm_and_the_os_closes_it_when_the_app_returns() {
+    let sd = sdcard("audio");
+    add_native(&sd, "tone.sexy", "com.test.tone", "Tone", 1);
+    let s = run(sd, parse_script("ok,wait800").unwrap());
+    let a = s.audio.borrow();
+    assert_eq!((a.opens, a.rate), (1, 8000));
+    // The whole second reached the "DAC", in order, unmodified.
+    assert_eq!(a.played.len(), 8000, "all samples drained");
+    assert!(a.played[..8].iter().all(|&x| x == 8000) && a.played[8..16].iter().all(|&x| x == -8000));
+    assert!(a.underruns <= 1, "only the final partial drain tick may find the queue empty (got {})", a.underruns);
+    // The app never called audio_close: the loader did when it returned.
+    assert!(!a.open && a.closes == 1);
+}

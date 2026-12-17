@@ -1,0 +1,42 @@
+//! Random-access byte source: a file on the SD card on the phone, a slice or a host file in tests.
+
+pub trait Src {
+    fn size(&self) -> u32;
+    /// Read up to `buf.len()` bytes at `off`; returns how many were read (less only at the end or on error).
+    fn read_at(&mut self, off: u32, buf: &mut [u8]) -> usize;
+
+    fn exact(&mut self, off: u32, buf: &mut [u8]) -> bool {
+        self.read_at(off, buf) == buf.len()
+    }
+    fn be32(&mut self, off: u32) -> Option<u32> {
+        let mut b = [0; 4];
+        self.exact(off, &mut b).then(|| u32::from_be_bytes(b))
+    }
+}
+
+pub struct SdFile<'a> {
+    pub sys: sc_sdk::Sys<'a>,
+    pub path: &'a str,
+    pub size: u32,
+}
+
+impl Src for SdFile<'_> {
+    fn size(&self) -> u32 {
+        self.size
+    }
+    fn read_at(&mut self, off: u32, buf: &mut [u8]) -> usize {
+        self.sys.read_file(self.path, off, buf).unwrap_or(0)
+    }
+}
+
+impl Src for &[u8] {
+    fn size(&self) -> u32 {
+        self.len() as u32
+    }
+    fn read_at(&mut self, off: u32, buf: &mut [u8]) -> usize {
+        let Some(s) = self.get(off as usize..) else { return 0 };
+        let n = s.len().min(buf.len());
+        buf[..n].copy_from_slice(&s[..n]);
+        n
+    }
+}
