@@ -44,7 +44,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     mgr.scan(&mut sys.storage);
     // SAFETY: `run` is entered once and never returns.
     let mut ui = unsafe { Ui::init() };
-    ui.set_buffer_lines(TUNED_LINES);
+    render_fast(sys, &mut ui);
     let mut shell = Shell::new();
     sys.ui = Some(crate::appui::provider());
     shell.show(&mut ui, &Board { apps: &mgr, backlight }, Screen::Home, 0);
@@ -90,49 +90,80 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 if mgr.launch(sys, i).is_err() {
                     sys.log("launch failed");
                 }
+                // the app may have drawn into either frame
+                sys.display.flush();
+                sys.display.wait_idle();
                 ui.invalidate();
             }
             Action::Benchmark => {
                 held = None;
                 benchmark(sys, &mut ui, &mut shell, &mut Board { apps: &mgr, backlight }, hooks);
             }
+            Action::DisplayTest => {
+                held = None;
+                display_test(sys);
+                render_fast(sys, &mut ui);
+            }
         }
     }
 }
 
-/// Draw lines per LVGL render pass when not benchmarking.
-const DEFAULT_LINES: usize = 40;
-const TUNED_LINES: usize = 320;
+/// How the shell normally renders: straight into framebuffers when the display has one, else through a full buffer.
+fn render_fast<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui) {
+    sys.display.set_partial_updates(true);
+    sys.display.wait_idle();
+    match sys.display.framebuffer() {
+        // SAFETY: it is the display's framebuffer, and nothing is being transferred.
+        Some(fb) => unsafe { ui.render_direct(fb) },
+        None => ui.set_buffer_lines(sc_lvgl::MAX_LINES),
+    }
+}
 
-/// Times real interactions, from the key press until the panel has received the last pixel, under three
-/// configurations: executing from flash, from RAM, and from RAM with the tuned renderer settings.
+/// How it rendered before direct mode and partial updates: copy into the display's framebuffer.
+fn render_copy<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui, partial: bool) {
+    sys.display.set_partial_updates(partial);
+    sys.display.wait_idle();
+    if let Some(fb) = sys.display.framebuffer() {
+        // SAFETY: the display's own framebuffer; this makes it the target of `write_pixels` again.
+        unsafe { sys.display.present(fb, &sc_hal::Rows::NONE) };
+    }
+    ui.set_buffer_lines(sc_lvgl::MAX_LINES);
+    ui.invalidate();
+}
+
+/// Times real interactions under three configurations: full-screen transfers of a copied frame, the same with only the
+/// changed rows transferred, and direct rendering on top of that. All rows but "per frame" are latency: from the key
+/// press until the panel has the last pixel. "Scroll: per frame" is throughput: frames back to back, where drawing may
+/// overlap with the transfer of the previous frame.
 fn benchmark<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui, shell: &mut Shell, host: &mut Board, hooks: Hooks) {
     fn present<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui) {
         ui.refresh_now(&mut sys.display, sys.platform.millis());
-        sys.display.flush(); // starts the transfer to the panel
-        sys.display.flush(); // nothing new to send, so this only waits for that transfer
+        sys.display.flush();
+        sys.display.wait_idle();
     }
-    // (label, screen to start from, key to time, repetitions); key 0 = redraw the whole screen
-    let tests: [(&'static str, Screen, u16, u32); crate::BENCH_ROWS - 1] = [
-        ("Menu: move", Screen::Menu, key::RIGHT, 8),
-        ("Open menu", Screen::Home, key::SOFT_L, 3),
-        ("Open contacts", Screen::Home, key::SOFT_R, 2),
-        ("List: scroll", Screen::Contacts, key::DOWN, 10),
-        ("Home redraw", Screen::Home, 0, 3),
+    // (label, screen to start from, key to time, repetitions, wait for the panel after each); key 0 = redraw everything
+    let tests: [(&'static str, Screen, u16, u32, bool); crate::BENCH_ROWS] = [
+        ("Menu: move", Screen::Menu, key::RIGHT, 18, true),
+        ("Open menu", Screen::Home, key::SOFT_L, 6, true),
+        ("Open contacts", Screen::Home, key::SOFT_R, 6, true),
+        ("List: scroll", Screen::Contacts, key::DOWN, 25, true),
+        ("Scroll: per frame", Screen::Contacts, key::DOWN, 30, false),
+        ("Home redraw", Screen::Home, 0, 8, true),
     ];
-    let mut b = Bench { ram_ok: true, ..Bench::default() };
+    let mut b = Bench { ram_ok: (hooks.ram_exec)(true), ..Bench::default() };
     shell.animate = false;
     for cfg in 0..BENCH_CONFIGS {
-        let ram = (hooks.ram_exec)(cfg > 0);
-        b.ram_ok &= ram == (cfg > 0);
-        ui.set_buffer_lines(if cfg == 2 { TUNED_LINES } else { DEFAULT_LINES });
-        shell.recycle = cfg == 2;
-        for (row, &(name, screen, k, reps)) in tests.iter().enumerate() {
+        for (row, &(name, screen, k, reps, wait)) in tests.iter().enumerate() {
+            match cfg {
+                2 => render_fast(sys, ui),
+                _ => render_copy(sys, ui, cfg == 1),
+            }
             // for scrolling, start where every Down moves the list
-            let sel = if name == "List: scroll" { 4 } else { 0 };
+            let sel = if screen == Screen::Contacts { 4 } else { 0 };
             let mut total = 0;
             shell.show(ui, host, screen, sel);
             present(sys, ui);
+            let start = sys.platform.millis();
             for _ in 0..reps {
                 if screen == Screen::Home && k != 0 {
                     shell.show(ui, host, screen, 0);
@@ -144,26 +175,71 @@ fn benchmark<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D,
                 } else {
                     shell.key(ui, host, k);
                 }
-                present(sys, ui);
-                total += sys.platform.millis().wrapping_sub(t0);
+                if wait {
+                    present(sys, ui);
+                    total += sys.platform.millis().wrapping_sub(t0);
+                } else {
+                    ui.refresh_now(&mut sys.display, sys.platform.millis());
+                    sys.display.flush();
+                }
+            }
+            if !wait {
+                sys.display.wait_idle();
+                total = sys.platform.millis().wrapping_sub(start);
             }
             b.rows[row].0 = name;
-            b.rows[row].1[cfg] = total / reps;
+            b.rows[row].1[cfg] = (total + reps / 2) / reps;
         }
-        // the part no amount of CPU work can remove: sending one full frame to the panel
-        ui.invalidate();
-        ui.refresh_now(&mut sys.display, sys.platform.millis());
-        let t0 = sys.platform.millis();
-        sys.display.flush();
-        sys.display.flush();
-        let row = crate::BENCH_ROWS - 1;
-        b.rows[row].0 = "Panel transfer";
-        b.rows[row].1[cfg] = sys.platform.millis().wrapping_sub(t0);
     }
-    (hooks.ram_exec)(true);
-    ui.set_buffer_lines(TUNED_LINES);
+    render_fast(sys, ui);
     b.cpu = (hooks.cpu_info)();
     shell.animate = true;
     shell.bench = b;
     shell.show(ui, host, Screen::Results, 0);
+}
+
+/// Provokes partial-transfer glitches: many bands sent back to back, each one a separate transfer. A healthy display
+/// shows clean stripes; lost or garbled transfer tails show up as dots or notches at the right end of the stripes.
+/// Left toggles the driver's workarounds, OK runs again, right soft key leaves.
+fn display_test<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>) {
+    use sc_gfx::{draw_text, fill_rect, rgb};
+    let (bg, fg) = (rgb(8, 16, 28), rgb(240, 240, 240));
+    let mut guard = true;
+    loop {
+        let d = &mut sys.display;
+        d.set_transfer_guard(guard);
+        fill_rect(d, 0, 0, sc_lvgl::W, sc_lvgl::H, bg);
+        draw_text(d, 8, 8, b"Display test", fg, bg);
+        if guard {
+            draw_text(d, 8, 28, b"Fix: ON", rgb(60, 230, 120), bg);
+        } else {
+            draw_text(d, 8, 28, b"Fix: OFF", rgb(255, 90, 90), bg);
+        }
+        draw_text(d, 8, 290, b"Left: fix on/off", fg, bg);
+        draw_text(d, 8, 304, b"OK: again   Back: exit", fg, bg);
+        d.flush();
+        d.wait_idle();
+        for pass in 0..12u16 {
+            let color = if pass % 2 == 0 { rgb(20, 150, 144) } else { rgb(70, 80, 190) };
+            // bands are far enough apart that the driver does not merge them
+            for band in 0..6u16 {
+                fill_rect(d, 0, 52 + band * 39, sc_lvgl::W, 8, color);
+                d.flush();
+            }
+        }
+        d.wait_idle();
+        loop {
+            let Some(e) = sys.next_event(u32::MAX) else { continue };
+            match (e.kind, e.key) {
+                (EV_QUIT, _) | (EV_KEY_DOWN, key::SOFT_R) => {
+                    sys.display.set_transfer_guard(true);
+                    return;
+                }
+                (EV_KEY_DOWN, key::LEFT) => guard = !guard,
+                (EV_KEY_DOWN, key::OK) => {}
+                _ => continue,
+            }
+            break;
+        }
+    }
 }

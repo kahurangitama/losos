@@ -32,11 +32,17 @@ The LVGL heap is 256 KB and shared with the launcher: for long lists create only
   rectangles in `draw.rs`.
 
 ## Performance
-- The firmware copies itself to the last megabyte of PSRAM at boot and remaps its flash section there
-  (`soc_sc6531e::cpu::set_ram_exec`), because executing LVGL in place from SPI NOR is slow. The image must stay under 1 MiB.
-- LVGL is compiled as ARM code (fewer instructions than Thumb), renders into a full-screen draw buffer, and long lists
-  recycle a small pool of row widgets.
-- Settings > UI benchmark times real interactions (key press until the panel has the last pixel) in three configurations:
-  `Flash` = executing in place, 40-line buffer, no row recycling; `RAM` = the same from PSRAM; `RAM+` = what ships.
-- The emulator models neither cache misses nor memory latency. Its numbers are proportional to instruction count: good for
-  comparing software changes, useless for Flash vs RAM.
+- The firmware (with or without LVGL) copies itself to the last megabyte of PSRAM at boot and remaps its flash section
+  there (`soc_sc6531e::cpu::set_ram_exec`). Executing in place from SPI NOR is 10-40x slower for the UI on the E281.
+  The image must stay under 1 MiB.
+- LVGL renders in direct mode into two framebuffers (`Ui::render_direct`): no copy, and a frame is drawn while the
+  previous one is still being sent. `Display::flush` must therefore not block when there is nothing to flush.
+- The LCDC driver sends only the rows that changed, using the same sequence as the vendor firmware's partial refresh.
+  A full frame takes 19 ms.
+  The LCDC's "frame done" fires before the LCM FIFO has drained: the driver waits briefly before touching the bus again
+  and ends every band on an unchanged row, otherwise the last pixels get lost or garbled (bright dots near the right
+  edge). Settings > Display test provokes this, with the workaround switchable. The emulator does not model it.
+- LVGL is compiled as ARM code (fewer instructions than Thumb), and long lists recycle a small pool of row widgets.
+- Settings > UI benchmark compares on the device: `Before` = copied frames, full-screen transfers; `+Panel` = changed rows
+  only; `Now` = changed rows + direct rendering, which is what ships.
+- The emulator models neither cache misses, memory latency nor DMA time. Its numbers only compare instruction counts.

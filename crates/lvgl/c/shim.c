@@ -2,12 +2,12 @@
 #include "lvgl.h"
 
 extern uint32_t sc_lvgl_millis(void);
-extern void sc_lvgl_flush(int x0, int y0, int x1, int y1, const uint16_t *px);
+extern void sc_lvgl_flush(int x0, int y0, int x1, int y1, uint16_t *px, int last);
 
 static lv_display_t *disp;
 
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px) {
-    sc_lvgl_flush(a->x1, a->y1, a->x2, a->y2, (const uint16_t *)px);
+    sc_lvgl_flush(a->x1, a->y1, a->x2, a->y2, (uint16_t *)px, lv_display_flush_is_last(d));
     lv_display_flush_ready(d);
 }
 
@@ -20,6 +20,10 @@ void ui_init(int w, int h, void *buf, uint32_t bytes) {
 }
 void ui_set_buffer(void *buf, uint32_t bytes) {
     lv_display_set_buffers(disp, buf, NULL, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
+}
+/* Render straight into two full-screen framebuffers, alternating; buf1 is drawn first. */
+void ui_set_direct(void *buf1, void *buf2, uint32_t bytes) {
+    lv_display_set_buffers(disp, buf1, buf2, bytes, LV_DISPLAY_RENDER_MODE_DIRECT);
 }
 uint32_t ui_run(void) { return lv_timer_handler(); }
 void ui_refresh_now(void) { lv_refr_now(disp); }

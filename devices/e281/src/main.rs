@@ -63,6 +63,7 @@ pub extern "C" fn __main() -> ! {
     unsafe {
         soc::cpu::enable_caches()
     };
+    ram_exec(true);
     hw::apply_pinmap(&pinmap::PINMAP);
 
     let mut lcm = Lcm::new(0);
@@ -97,14 +98,13 @@ pub extern "C" fn __main() -> ! {
     let mut sys = System::new(lcd, keys, storage, Sc6531ePlatform, arena);
     #[cfg(feature = "lvgl")]
     {
-        ram_exec(true);
         sc_shell::run(&mut sys, sc_shell::Hooks { backlight: set_backlight_percent, ram_exec, cpu_info });
     }
     #[cfg(not(feature = "lvgl"))]
     sc_ui::run(&mut sys)
 }
 
-#[cfg(feature = "lvgl")]
+/// Run the firmware from a copy in PSRAM (`on`) or in place from SPI flash, which is an order of magnitude slower.
 fn ram_exec(on: bool) -> bool {
     extern "C" {
         static _sdata: u8;

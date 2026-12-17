@@ -10,6 +10,25 @@ pub enum Error {
     Unsupported,
 }
 
+/// A set of screen rows (up to 320), used to tell a display which parts of a frame changed.
+#[derive(Clone, Copy, Default)]
+pub struct Rows([u32; 10]);
+
+impl Rows {
+    pub const NONE: Rows = Rows([0; 10]);
+
+    /// Add rows `y0..=y1`.
+    pub fn add(&mut self, y0: u16, y1: u16) {
+        for y in y0..=y1.min(319) {
+            self.0[y as usize / 32] |= 1 << (y % 32);
+        }
+    }
+
+    pub fn contains(&self, y: u16) -> bool {
+        self.0.get(y as usize / 32).is_some_and(|w| w & 1 << (y % 32) != 0)
+    }
+}
+
 /// Pixel sink for an LCD. RGB565, no framebuffer required (saves RAM).
 pub trait Display {
     fn width(&self) -> u16;
@@ -21,6 +40,23 @@ pub trait Display {
     /// Present pending drawing. Immediate-mode displays (and the simulator) need nothing here;
     /// framebuffer-backed displays DMA the frame to the panel.
     fn flush(&mut self) {}
+    /// Block until the panel has received everything sent to it so far.
+    fn wait_idle(&mut self) {}
+    /// The display's own full-screen framebuffer, if it has one and can show caller-owned frames with [`Self::present`].
+    fn framebuffer(&mut self) -> Option<*mut u16> {
+        None
+    }
+    /// Show `frame`, a complete `width * height` image of which only `changed` differs from what is on the panel.
+    /// May return while the transfer is still running: `frame` must not be modified until the next `present` or
+    /// [`Self::wait_idle`] has returned. `frame` also becomes the target of `write_pixels`.
+    ///
+    /// # Safety
+    /// `frame` must point to `width * height` pixels, 4-byte aligned, that stay valid while it is the current frame.
+    unsafe fn present(&mut self, _frame: *mut u16, _changed: &Rows) {}
+    /// Allow transferring only the changed rows of a frame (on by default; off is for benchmarks).
+    fn set_partial_updates(&mut self, _on: bool) {}
+    /// Enable workarounds for transfer glitches, if the display has any (on by default; off is for diagnostics).
+    fn set_transfer_guard(&mut self, _on: bool) {}
 
     /// Fill the current window with `count` pixels of one colour.
     fn fill(&mut self, color: u16, mut count: u32) {

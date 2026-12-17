@@ -24,6 +24,7 @@ pub enum Action {
     None,
     Launch(usize),
     Benchmark,
+    DisplayTest,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -49,7 +50,7 @@ pub struct Bench {
     pub rows: [(&'static str, [u32; BENCH_CONFIGS]); BENCH_ROWS],
     /// clock select register, CP15 control, CP15 cache type
     pub cpu: [u32; 3],
-    /// firmware executed from RAM in the configurations that asked for it
+    /// the firmware is executing from RAM
     pub ram_ok: bool,
 }
 
@@ -89,7 +90,7 @@ pub struct Shell {
 }
 
 const MENU: [&str; 9] = ["Phone", "Contacts", "Messages", "Music", "Camera", "Gallery", "Files", "Settings", "Tools"];
-const SETTINGS: [(Icon, &str); 7] = [
+const SETTINGS: [(Icon, &str); 8] = [
     (Icon::Sun, "Display"),
     (Icon::Sym(sym::VOLUME), "Sound"),
     (Icon::Person, "Profiles"),
@@ -97,6 +98,7 @@ const SETTINGS: [(Icon, &str); 7] = [
     (Icon::Sym(sym::SETTINGS), "Phone settings"),
     (Icon::Info, "About phone"),
     (Icon::Sym(sym::LOOP), "UI benchmark"),
+    (Icon::Sym(sym::EYE), "Display test"),
 ];
 const CONTACTS: [&str; 40] = [
     "Alex Chen", "Anna Li", "Daniel Wu", "Maria Gomez", "Support", "Adam Novak", "Bella Rossi", "Carl Jensen",
@@ -328,6 +330,7 @@ impl Shell {
                         "Display" => self.show(ui, host, Display, 0),
                         "About phone" => self.show(ui, host, About, 0),
                         "UI benchmark" => return Action::Benchmark,
+                        "Display test" => return Action::DisplayTest,
                         _ => self.toast(ui, "Not available yet"),
                     }
                 }
@@ -547,8 +550,8 @@ impl Shell {
     fn results(&mut self, root: Obj) {
         title(root, "UI benchmark, ms");
         let b = self.bench;
-        let col = |i: usize| 100 + i as i32 * 45;
-        for (i, h) in ["Flash", "RAM", "RAM+"].into_iter().enumerate() {
+        let col = |i: usize| 97 + i as i32 * 46;
+        for (i, h) in ["Before", "+Panel", "Now"].into_iter().enumerate() {
             root.label(col(i), 54, 44, Font::S12, SUB, Align::Right, h);
         }
         for (r, (name, ms)) in b.rows.iter().enumerate() {

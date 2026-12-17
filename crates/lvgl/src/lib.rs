@@ -3,7 +3,7 @@
 
 use core::ffi::{c_char, c_void};
 use core::ptr::{addr_of, addr_of_mut};
-use sc_hal::Display;
+use sc_hal::{Display, Rows};
 
 pub const W: u16 = 240;
 pub const H: u16 = 320;
@@ -15,6 +15,7 @@ type Raw = *mut c_void;
 extern "C" {
     fn ui_init(w: i32, h: i32, buf: *mut u16, bytes: u32);
     fn ui_set_buffer(buf: *mut u16, bytes: u32);
+    fn ui_set_direct(buf1: *mut u16, buf2: *mut u16, bytes: u32);
     fn ui_run() -> u32;
     fn ui_refresh_now();
     fn ui_animating() -> i32;
@@ -37,7 +38,7 @@ extern "C" {
     fn ui_image(p: Raw, w: i32, h: i32, px: *const u8) -> Raw;
 }
 
-#[repr(align(4))]
+#[repr(align(32))] // cache line: it is cleaned and DMA'd from in direct mode
 #[allow(dead_code)] // only used through a raw pointer
 struct DrawBuf([u16; W as usize * MAX_LINES]);
 static mut BUF: DrawBuf = DrawBuf([0; W as usize * MAX_LINES]);
@@ -45,6 +46,9 @@ static mut BUF: DrawBuf = DrawBuf([0; W as usize * MAX_LINES]);
 // Both are only set for the duration of a `Ui::run` / `Ui::refresh_now` call, which is the only time LVGL calls back.
 static mut TARGET: Option<*mut dyn Display> = None;
 static mut NOW: u32 = 0;
+// Direct mode: LVGL draws into full-screen frames, and `CHANGED` collects the rows of the frame being drawn.
+static mut DIRECT: bool = false;
+static mut CHANGED: Rows = Rows::NONE;
 
 #[no_mangle]
 extern "C" fn sc_lvgl_millis() -> u32 {
@@ -52,8 +56,19 @@ extern "C" fn sc_lvgl_millis() -> u32 {
 }
 
 #[no_mangle]
-extern "C" fn sc_lvgl_flush(x0: i32, y0: i32, x1: i32, y1: i32, px: *const u16) {
+extern "C" fn sc_lvgl_flush(x0: i32, y0: i32, x1: i32, y1: i32, px: *mut u16, last: i32) {
     let Some(d) = (unsafe { addr_of!(TARGET).read() }) else { return };
+    if unsafe { addr_of!(DIRECT).read() } {
+        // `px` is the whole frame. Areas arrive one by one; the frame is shown once the last one is drawn.
+        unsafe {
+            (*addr_of_mut!(CHANGED)).add(y0 as u16, y1 as u16);
+            if last != 0 {
+                (*d).present(px, &addr_of!(CHANGED).read());
+                addr_of_mut!(CHANGED).write(Rows::NONE);
+            }
+        }
+        return;
+    }
     let n = ((x1 - x0 + 1) * (y1 - y0 + 1)) as usize;
     unsafe {
         (*d).set_window(x0 as u16, y0 as u16, x1 as u16, y1 as u16);
@@ -185,7 +200,20 @@ impl Ui {
         ui_init(W as i32, H as i32, addr_of_mut!(BUF) as *mut u16, (W as u32) * 40 * 2);
         Ui(())
     }
+    /// Render into `fb` and the internal buffer alternately and hand finished frames to [`Display::present`]: no copy,
+    /// and the next frame is drawn while the previous one is still on its way to the panel.
+    ///
+    /// # Safety
+    /// `fb` must be the display's `W * H` framebuffer (see [`Display::framebuffer`]), with no transfer running.
+    pub unsafe fn render_direct(&mut self, fb: *mut u16) {
+        addr_of_mut!(DIRECT).write(true);
+        addr_of_mut!(CHANGED).write(Rows::NONE);
+        ui_set_direct(addr_of_mut!(BUF) as *mut u16, fb, W as u32 * H as u32 * 2);
+        self.invalidate();
+    }
+    /// Render into the internal buffer, `lines` at a time, and copy the result to the display.
     pub fn set_buffer_lines(&mut self, lines: usize) {
+        unsafe { addr_of_mut!(DIRECT).write(false) };
         let lines = lines.clamp(1, MAX_LINES);
         unsafe { ui_set_buffer(addr_of_mut!(BUF) as *mut u16, (W as usize * lines * 2) as u32) }
     }

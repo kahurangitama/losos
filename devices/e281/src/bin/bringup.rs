@@ -205,7 +205,7 @@ pub extern "C" fn __main() -> ! {
     let t_fill = hw::millis().wrapping_sub(t) / 4; // ms per full screen
     let t = hw::millis();
     lcd.flush(); // starts the DMA
-    lcd.flush(); // waits for it
+    lcd.wait_idle();
     let t_dma = hw::millis().wrapping_sub(t);
     fill_rect(&mut lcd, 0, 240, 240, 80, rgb(0, 0, 0));
     l.put(&mut lcd, b"ms: 1M loop / fill / dma", dim);

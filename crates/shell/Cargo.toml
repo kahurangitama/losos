@@ -9,5 +9,6 @@ build = "build.rs"
 sc-abi.workspace = true
 sc-hal.workspace = true
 sc-kernel.workspace = true
+sc-gfx.workspace = true
 sc-appmgr.workspace = true
 sc-lvgl = { path = "../lvgl" }

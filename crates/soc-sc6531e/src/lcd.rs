@@ -3,7 +3,7 @@
 //! Sequences follow the hardware-proven fpdoom project: LCM block at 0x2080_0000 with the panel
 //! windows at 0x6000_0000 (index 0 = command, index 1 = data at +0x2_0000), LCDC at 0x20d0_0000.
 use crate::hw::*;
-use sc_hal::{Display, LcdBus, McuTiming};
+use sc_hal::{Display, LcdBus, McuTiming, Rows};
 
 const LCM_REG: usize = 0x2080_0000;
 const LCDC: usize = 0x20d0_0000;
@@ -153,7 +153,14 @@ pub fn set_backlight_percent(pct: u32) {
 
 /// RGB565 framebuffer in RAM presented to the panel by the LCDC.
 pub struct LcdcDisplay {
-    fb: &'static mut [u16],
+    /// The frame on screen, and the target of `write_pixels`: our own buffer, or the last one given to `present`.
+    front: *mut u16,
+    own: *mut u16,
+    /// Rows written since the last transfer.
+    changed: Rows,
+    partial: bool,
+    /// Protect the last pixels of every transfer, see `send_band` and `wait_done`.
+    guard: bool,
     w: u16,
     h: u16,
     cx: u16,
@@ -193,7 +200,10 @@ impl LcdcDisplay {
         wr(LCDC + 0x34, 0); // disp_xy
         wr(LCDC + 0x24, (fb.as_ptr() as u32) >> 2);
         set(LCDC + 0x20, 1);
-        let mut d = LcdcDisplay { fb, w, h, cx: 0, cy: 0, win: (0, 0, w - 1, h - 1), dirty: true, busy: false, cs: lcm.cs };
+        let own = fb.as_mut_ptr();
+        let mut changed = Rows::NONE;
+        changed.add(0, h - 1);
+        let mut d = LcdcDisplay { front: own, own, changed, partial: true, guard: true, w, h, cx: 0, cy: 0, win: (0, 0, w - 1, h - 1), dirty: true, busy: false, cs: lcm.cs };
         d.flush();
         d
     }
@@ -205,6 +215,64 @@ impl LcdcDisplay {
         if self.cx > x1 {
             self.cx = x0;
             self.cy += 1;
+        }
+    }
+
+    /// Send rows `y0..=y1` of the front buffer. Same sequence as the vendor firmware's partial refresh: row window on
+    /// the panel, band size in the LCDC size registers, source address at the first row of the band.
+    fn send_band(&mut self, y0: u16, mut y1: u16) {
+        self.wait_done();
+        // The end of a transfer is where pixels get lost, so end on a row that has not changed: losing part of it
+        // loses nothing.
+        if self.guard && y1 + 1 < self.h {
+            y1 += 1;
+        }
+        let lcm = Lcm { cs: self.cs };
+        lcm.set_mode(1);
+        lcm.send(0, 0x2a);
+        for b in [0, 0, ((self.w - 1) >> 8) as u8, (self.w - 1) as u8] {
+            lcm.send(1, b);
+        }
+        lcm.send(0, 0x2b);
+        for b in [(y0 >> 8) as u8, y0 as u8, (y1 >> 8) as u8, y1 as u8] {
+            lcm.send(1, b);
+        }
+        lcm.send(0, 0x2c);
+        lcm.set_mode(0x28);
+        let rows = (y1 - y0 + 1) as u32;
+        let size = self.w as u32 | rows << 16;
+        for reg in [4, 0xc, 0xec, 0x2c] {
+            wr(LCDC + reg, size);
+        }
+        let src = self.front.wrapping_add(y0 as usize * self.w as usize);
+        wr(LCDC + 0x24, (src as u32) >> 2);
+        // the DMA reads RAM directly: push CPU-cached pixels out first
+        crate::cpu::clean_dcache(src as *const u8, rows as usize * self.w as usize * 2);
+        set(LCDC + 0x110, 1); // irq enable (frame done)
+        set(LCDC, 8); // start refresh
+        self.busy = true;
+    }
+
+    /// Send `rows` of the front buffer as a few bands. Returns with the last band still in flight.
+    fn transfer(&mut self, rows: Rows) {
+        if !self.partial {
+            return self.send_band(0, self.h - 1);
+        }
+        // Bands closer together than this are sent as one: a band has a setup cost, and all but the last block.
+        const MERGE: u16 = 24;
+        let mut band: Option<(u16, u16)> = None;
+        for y in (0..self.h).filter(|&y| rows.contains(y)) {
+            band = match band {
+                Some((a, b)) if y - b <= MERGE => Some((a, y)),
+                Some((a, b)) => {
+                    self.send_band(a, b);
+                    Some((y, y))
+                }
+                None => Some((y, y)),
+            };
+        }
+        if let Some((a, b)) = band {
+            self.send_band(a, b);
         }
     }
 
@@ -220,6 +288,13 @@ impl LcdcDisplay {
         }
         wr(LCDC + 0x114, 1);
         self.busy = false;
+        // "Frame done" means the LCDC has handed the last pixel to the LCM, whose FIFO is still draining. Switching
+        // the bus to 8-bit command mode now would send those pixels garbled (bright dots near the right edge).
+        if self.guard {
+            for i in 0..12_000u32 {
+                core::hint::black_box(i); // ~0.3 ms at 208 MHz; the FIFO needs far less
+            }
+        }
     }
 }
 
@@ -237,54 +312,81 @@ impl Display for LcdcDisplay {
     }
     fn write_pixels(&mut self, mut px: &[u16]) {
         self.wait_done(); // never scribble over a frame the DMA is still reading
+        // SAFETY: `front` is our own buffer or one handed to `present`, `w * h` pixels either way.
+        let fb = unsafe { core::slice::from_raw_parts_mut(self.front, self.w as usize * self.h as usize) };
         let (x0, _, x1, y1) = self.win;
+        let top = self.cy;
         while !px.is_empty() && self.cy <= y1 && self.cx < self.w {
             // copy whole row spans instead of single pixels
             let span = ((x1 - self.cx) as usize + 1).min(px.len());
             let at = self.cy as usize * self.w as usize + self.cx as usize;
-            crate::cpu::copy_u16(&mut self.fb[at..at + span], &px[..span]);
+            crate::cpu::copy_u16(&mut fb[at..at + span], &px[..span]);
             px = &px[span..];
             self.advance(span as u16, x0, x1);
         }
-        self.dirty = true;
+        self.touched(top);
     }
     fn fill(&mut self, color: u16, mut count: u32) {
         self.wait_done();
+        // SAFETY: as in `write_pixels`.
+        let fb = unsafe { core::slice::from_raw_parts_mut(self.front, self.w as usize * self.h as usize) };
         let (x0, _, x1, y1) = self.win;
+        let top = self.cy;
         while count > 0 && self.cy <= y1 && self.cx < self.w {
             let span = (((x1 - self.cx) as u32 + 1).min(count)) as usize;
             let at = self.cy as usize * self.w as usize + self.cx as usize;
-            fill_u16(&mut self.fb[at..at + span], color);
+            fill_u16(&mut fb[at..at + span], color);
             count -= span as u32;
             self.advance(span as u16, x0, x1);
         }
-        self.dirty = true;
+        self.touched(top);
     }
     fn set_backlight(&mut self, level: u8) {
         set_backlight_percent(level as u32 * 100 / 255)
     }
     fn flush(&mut self) {
-        self.wait_done();
+        // Nothing drawn: return at once, even if a presented frame is still being sent.
         if !self.dirty {
             return;
         }
         self.dirty = false;
-        // Restart the panel write pointer at the window origin (RAMWR) before every frame, so a
-        // controller that does not wrap its pointer still starts at (0,0).
-        let lcm = Lcm { cs: self.cs };
-        lcm.set_mode(1);
-        lcm.send(0, 0x2c);
-        lcm.set_mode(0x28);
-        // the DMA reads RAM directly: push CPU-cached pixels out first
-        crate::cpu::clean_dcache(self.fb.as_ptr() as *const u8, self.fb.len() * 2);
-        set(LCDC + 0x110, 1); // irq enable (frame done)
-        set(LCDC, 8); // start refresh
-        self.busy = true;
+        let rows = core::mem::take(&mut self.changed);
+        self.transfer(rows);
+    }
+    fn wait_idle(&mut self) {
+        self.wait_done();
+    }
+    fn framebuffer(&mut self) -> Option<*mut u16> {
+        Some(self.own)
+    }
+    unsafe fn present(&mut self, frame: *mut u16, changed: &Rows) {
+        self.wait_done();
+        self.front = frame;
+        self.dirty = false;
+        self.changed = Rows::NONE;
+        self.transfer(*changed);
+    }
+    fn set_partial_updates(&mut self, on: bool) {
+        self.partial = on;
+    }
+    fn set_transfer_guard(&mut self, on: bool) {
+        self.wait_done();
+        self.guard = on;
     }
 }
 
-/// Fill a u16 slice using 32-bit stores for the aligned middle (the framebuffer is uncached RAM,
-/// so fewer, wider stores matter).
+impl LcdcDisplay {
+    /// Record that pixels were written from row `top` to the cursor.
+    fn touched(&mut self, top: u16) {
+        let last = if self.cx == self.win.0 && self.cy > top { self.cy - 1 } else { self.cy };
+        if top < self.h {
+            self.changed.add(top, last.min(self.h - 1));
+            self.dirty = true;
+        }
+    }
+}
+
+/// Fill a u16 slice using 32-bit stores for the aligned middle.
 fn fill_u16(dst: &mut [u16], c: u16) {
     let v = (c as u32) << 16 | c as u32;
     let mut i = 0;
