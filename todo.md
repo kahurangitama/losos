@@ -52,3 +52,15 @@ Done: ADC reading on the E281 (docs in `crates/soc-sc6531e/src/power.rs`); conve
 - [ ] Other SoCs: a different chip needs its own driver behind `Platform::battery` (efuse layout, ADC channel and registers are SC6531E-specific); the shell and UI need no change.
 - [ ] Smooth the reading like stock does (it averages 32 conversions and only lets the percentage fall while discharging, rise while charging) so the status bar does not jump.
 - [ ] USB-A power bank mode ("Mobile power") of the E281: switch it from our OS, by the same takeover method (stock register trace) as the ADC.
+
+## Apps and launcher (status 2026-12-18)
+Done: UI animations (screen slide, selection fade, toast); Calculator, Calendar on the widget toolkit; new Clock (stopwatch with laps, countdown timer) and Books (.txt reader, `/books` on the SD card, ASCII only) apps.
+- [ ] Music: redesign on the widget toolkit (`apps/music/src/app.rs`, 687 lines, still draws pixels).
+- [ ] Clock: alarm (needs the OS to wake the phone at a time and play a sound: RTC alarm registers + a System API call + the audio buzzing fix, see `docs/HARDWARE_RESEARCH.md`), world time (needs a wall-clock call in the app API), timer sound.
+- [ ] Calendar: open on today's date (no wall-clock call in the app API; `START` is a fixed date), events.
+- [ ] Books: remember the page (needs SD write), UTF-8/Cyrillic (font has no glyphs), bookmarks, font size.
+- [ ] Video player: needs the MPEG4/H.263 decoder block (datasheet 1.2.3.4) or a software decoder, plus audio sync and the audio buzzing fix. Research first.
+- [ ] Browser: needs data (GPRS) from the cellular work, or Wi-Fi which this phone lacks; nothing to build before that. A local HTML/Markdown viewer for files on the SD card could come first.
+- [ ] Launcher: layout setting, reordering, app info on hold OK, see `docs/UX.md`.
+- [ ] Navigation: Home Left/Right screens, notifications, global chords, control panel, app switcher: `docs/UX.md` (proposal).
+- [ ] Hardware items (SD write, USB storage, power bank, audio buzzing, FM, Bluetooth, camera, cellular, IrDA): `docs/HARDWARE_RESEARCH.md`.

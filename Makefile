@@ -25,7 +25,7 @@ EMU         ?= $(HOME)/sc6531efm/target/release/sc6531efm
 KEYS        ?= 8:60000000:300000,15:62000000:300000,8:64000000:300000
 STOP_US     ?= 70000000
 BRINGUP_STOP_US ?= 120000000
-APPS         = calculator calendar clock counter keys files
+APPS         = books calculator calendar clock counter keys files
 FAST_APPS    = nes music gallery
 
 .PHONY: test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup flash-audiolab fw-audiohook flash-audiohook flash-audiohook-open flash-audiohook-wide flash-audiohook-selftest emu-bringup plan plan-bringup emu emu-shot emu-test

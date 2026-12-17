@@ -5,11 +5,11 @@ members = ["crates/lvgl", "crates/shell", "crates/image",
   "crates/soc-sc6531e",
   "crates/drv-lcd-st7789", "crates/drv-lcd-gc9307",
   "devices/sim", "devices/e281", "devices/e281-hook",
-  "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/music", "apps/gallery",
+  "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/books", "apps/music", "apps/gallery",
   "tools/mkapp",
 ]
 # Firmware crates cross-compile; host tools/tests use the host target.
-default-members = ["crates/image", "crates/lvgl", "crates/shell", "crates/image", "crates/shell", "crates/fat", "crates/usb-msc", "crates/nes", "apps/nes", "apps/files", "crates/abi", "crates/sdk", "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/music", "apps/gallery", "crates/hal", "crates/gfx", "crates/kernel", "crates/appmgr", "crates/ui", "devices/sim", "tools/mkapp"]
+default-members = ["crates/image", "crates/lvgl", "crates/shell", "crates/image", "crates/shell", "crates/fat", "crates/usb-msc", "crates/nes", "apps/nes", "apps/files", "crates/abi", "crates/sdk", "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/books", "apps/music", "apps/gallery", "crates/hal", "crates/gfx", "crates/kernel", "crates/appmgr", "crates/ui", "devices/sim", "tools/mkapp"]
 
 [workspace.package]
 edition = "2021"

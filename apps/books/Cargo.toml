@@ -1,0 +1,16 @@
+[package]
+name = "app-books"
+version.workspace = true
+edition.workspace = true
+description = "Books: a text reader for .txt files on the SD card"
+
+[dependencies]
+sc-sdk.workspace = true
+
+[features]
+device = []
+
+[[bin]]
+name = "books"
+path = "src/bin/books.rs"
+required-features = ["device"]
