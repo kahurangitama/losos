@@ -10,8 +10,10 @@
 //! | SD host (SDHCI)  | 0x2070_0000  | SDIO0, standard layout + SPRD clock/reset bits |
 //! | UART0            | 0x8300_0000  | debug TX |
 //! | EIC (analog die) | 0x8200_1200  | bit 1 = power key (the red/END key) |
+//! | RTC (analog die) | 0x8200_1180  | second, minute, hour, day counters |
+//! | AUXADC (ana. die)| 0x8200_1300  | channel 2 = battery voltage |
 use crate::hw::*;
-use sc_hal::{BlockDevice, Error, KeyEvent, Keypad, Platform};
+use sc_hal::{Battery, BlockDevice, Error, KeyEvent, Keypad, Platform};
 
 const UART0_TX: usize = 0x8300_0000;
 
@@ -30,6 +32,24 @@ impl Platform for Sc6531ePlatform {
         for b in msg.bytes().chain(core::iter::once(b'\n')) {
             wr(UART0_TX, b as u32);
         }
+    }
+    fn load_record(&mut self, slot: usize, buf: &mut [u8]) -> Result<usize, Error> {
+        sc_hal::records::load(&mut crate::nor::Records, slot, buf)
+    }
+    fn save_record(&mut self, slot: usize, data: &[u8]) -> Result<(), Error> {
+        sc_hal::records::save(&mut crate::nor::Records, slot, data)
+    }
+    fn probe_flash(&mut self) -> Option<sc_hal::FlashProbe> {
+        Some(crate::nor::probe())
+    }
+    fn rtc_seconds(&self) -> Option<u32> {
+        crate::power::rtc_seconds()
+    }
+    fn battery_registers(&mut self) -> Option<[u16; 4]> {
+        Some(crate::power::battery_registers())
+    }
+    fn battery(&mut self) -> Option<Battery> {
+        crate::power::battery()
     }
     fn sync_code(&mut self, start: *const u8, len: usize) {
         crate::cpu::sync_code(start, len)
@@ -341,6 +361,7 @@ impl SdCard {
 }
 
 impl BlockDevice for SdCard {
+
     fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), Error> {
         if !self.ready {
             self.init()?;

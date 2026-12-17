@@ -43,3 +43,12 @@ Still missing for "PC manages the SD card over USB" - none of this can be verifi
 - [ ] USB mode in the OS: when VBUS is present offer "USB storage" (apps closed, card handed to the host, FAT cache invalidated on exit).
 - [ ] A `usbtest` bring-up binary first: print USB register/interrupt state on screen when the cable is plugged, to learn what the controller does before writing the full driver.
 - [ ] File browser write operations (delete/rename/mkdir) need FAT write support.
+
+## Battery (further improvements)
+Done: ADC reading on the E281 (docs in `crates/soc-sc6531e/src/power.rs`); conversion uses the chip's own factory calibration from efuse block 5 (per chip, read at runtime), with the NV placeholder values as fallback only.
+- [x] Confirmed on the phone: raw 2949, efuse points 3252/2784, 3813 mV, 53% (stock showed 50%).
+- [ ] **Per-device battery profile**: the voltage-to-percent tables (discharging/charging) and the cell type (4.2 V Li-ion) are the E281 stock's, hardcoded in `power.rs`. Move them into a small config next to the board definition (`board.rs`) so a new phone adds one table. Needed for other chemistries (e.g. 4.35 V cells).
+- [ ] **Learn the curve on the device** (after the profile): record the highest voltage at the end of a charge and the voltage at low-battery shutdown, and stretch the curve between them, so aged or unusual cells stay accurate. Only accurate after one full cycle; keep the profile as the starting point.
+- [ ] Other SoCs: a different chip needs its own driver behind `Platform::battery` (efuse layout, ADC channel and registers are SC6531E-specific); the shell and UI need no change.
+- [ ] Smooth the reading like stock does (it averages 32 conversions and only lets the percentage fall while discharging, rise while charging) so the status bar does not jump.
+- [ ] USB-A power bank mode ("Mobile power") of the E281: switch it from our OS, by the same takeover method (stock register trace) as the ADC.

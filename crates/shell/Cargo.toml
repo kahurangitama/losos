@@ -11,4 +11,5 @@ sc-hal.workspace = true
 sc-kernel.workspace = true
 sc-gfx.workspace = true
 sc-appmgr.workspace = true
+sc-image.workspace = true
 sc-lvgl = { path = "../lvgl" }

@@ -192,6 +192,16 @@ pub fn cache_type() -> u32 {
     unsafe { sc_cp15_cache_type() }
 }
 
+/// Whether the 1 MiB section at `rom` is currently served from the copy at `shadow` (see [`set_ram_exec`]).
+pub fn runs_from(rom: usize, shadow: usize) -> bool {
+    control_register() & 1 != 0 && unsafe { (*core::ptr::addr_of!(TTB)).0[rom >> 20] } & 0xfff0_0000 == shadow as u32
+}
+
+/// Drop everything cached, for when memory changed underneath the caches.
+pub fn invalidate_caches() {
+    unsafe { sc_mmu_resync() }
+}
+
 /// Execute from RAM (`on`) or in place from flash (`!on`).
 ///
 /// XIP from SPI NOR makes every I-cache miss a serial flash read, which dominates anything with a working set larger

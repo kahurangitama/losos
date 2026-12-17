@@ -1,27 +1,106 @@
 //! Palette and the shared pieces of the reference design: status bar, title, soft keys, icons.
+use core::fmt::Write;
 use sc_lvgl::{Align, Font, Obj};
 
-pub const BG: u32 = 0x0b1724;
-pub const BG_BOTTOM: u32 = 0x060d16;
 pub const TEXT: u32 = 0xf1f5f9;
 pub const SUB: u32 = 0x93a4b5;
-pub const ACCENT: u32 = 0x2dd4bf;
-pub const SEL: u32 = 0x109590;
-pub const SEL_BOTTOM: u32 = 0x0b6e70;
-pub const CARD: u32 = 0x1a2938;
-pub const LINE: u32 = 0x1d2d3d;
-pub const OFF: u32 = 0x3b4857;
 
-/// Placeholder status bar: there is no modem, battery or RTC driver yet.
+/// The colours that change with the theme.
+pub struct Palette {
+    pub name: &'static str,
+    pub bg: u32,
+    pub bg_bottom: u32,
+    pub accent: u32,
+    pub sel: u32,
+    pub sel_bottom: u32,
+    pub card: u32,
+    pub line: u32,
+    pub off: u32,
+}
+
+pub const THEMES: [Palette; 5] = [
+    Palette { name: "Teal", bg: 0x0b1724, bg_bottom: 0x060d16, accent: 0x2dd4bf, sel: 0x109590, sel_bottom: 0x0b6e70, card: 0x1a2938, line: 0x1d2d3d, off: 0x3b4857 },
+    Palette { name: "Blue", bg: 0x0b1228, bg_bottom: 0x060a18, accent: 0x60a5fa, sel: 0x2563c9, sel_bottom: 0x1c4796, card: 0x1a2440, line: 0x1e2a48, off: 0x3b4560 },
+    Palette { name: "Violet", bg: 0x150f28, bg_bottom: 0x0b0717, accent: 0xa78bfa, sel: 0x7048d6, sel_bottom: 0x50309f, card: 0x261d40, line: 0x2c2249, off: 0x483e60 },
+    Palette { name: "Amber", bg: 0x1d140b, bg_bottom: 0x100a05, accent: 0xfbbf24, sel: 0xb86e0b, sel_bottom: 0x8a4f06, card: 0x33261a, line: 0x3a2c1d, off: 0x57493a },
+    Palette { name: "Graphite", bg: 0x101113, bg_bottom: 0x050506, accent: 0xcbd5e1, sel: 0x4b5563, sel_bottom: 0x374151, card: 0x202328, line: 0x272a30, off: 0x41464e },
+];
+
+// UI runs on one thread; the target has no atomics.
+static mut THEME: u8 = 0;
+
+pub fn set_theme(index: usize) {
+    unsafe { THEME = index.min(THEMES.len() - 1) as u8 }
+}
+pub fn theme_index() -> usize {
+    unsafe { THEME as usize }
+}
+fn palette() -> &'static Palette {
+    &THEMES[theme_index()]
+}
+pub fn bg() -> u32 {
+    palette().bg
+}
+pub fn bg_bottom() -> u32 {
+    palette().bg_bottom
+}
+pub fn accent() -> u32 {
+    palette().accent
+}
+pub fn sel() -> u32 {
+    palette().sel
+}
+pub fn sel_bottom() -> u32 {
+    palette().sel_bottom
+}
+pub fn card() -> u32 {
+    palette().card
+}
+pub fn line() -> u32 {
+    palette().line
+}
+pub fn off() -> u32 {
+    palette().off
+}
+
+/// Apps have the default theme's colours compiled in. Given one of those, returns its counterpart in the current theme.
+pub fn themed(rgb: u32) -> u32 {
+    let (from, to) = (&THEMES[0], palette());
+    let pairs = [
+        (from.bg, to.bg), (from.bg_bottom, to.bg_bottom), (from.accent, to.accent), (from.sel, to.sel),
+        (from.sel_bottom, to.sel_bottom), (from.card, to.card), (from.line, to.line), (from.off, to.off),
+    ];
+    pairs.into_iter().find(|p| p.0 == rgb).map_or(rgb, |p| p.1)
+}
+
+// UI runs on one thread; the target has no atomics.
+static mut BATTERY: Option<(u8, bool)> = None;
+
+/// What the status bar shows: charge in percent and whether power is connected. Returns whether it changed.
+pub fn set_battery(value: Option<(u8, bool)>) -> bool {
+    unsafe { core::mem::replace(&mut *core::ptr::addr_of_mut!(BATTERY), value) != value }
+}
+
+/// Time on the left, battery on the right. There is no signal indicator: the modem is not running.
 pub fn status_bar(root: Obj) {
-    for i in 0..4 {
-        let h = 4 + i * 2;
-        root.rect(12 + i * 4, 16 - h, 3, h).fill(TEXT, 1);
+    let mut time = [0; 5];
+    if let Some(t) = crate::clock::get(sc_lvgl::now_ms()) {
+        root.label(12, 4, 52, Font::S12, TEXT, Align::Left, t.time(&mut time));
     }
-    root.label(30, 4, 30, Font::S12, TEXT, Align::Left, "4G");
-    root.label(150, 4, 52, Font::S12, TEXT, Align::Right, "12:30");
+    let Some((percent, charging)) = (unsafe { BATTERY }) else { return };
+    let mut t = Text::new();
+    let _ = write!(t, "{percent}%");
+    root.label(150, 4, 54, Font::S12, TEXT, Align::Right, t.as_str());
     let b = root.rect(209, 6, 19, 11).fill_opa(TEXT, 0, 3).border(TEXT, 1);
-    b.rect(1, 1, 12, 7).fill(TEXT, 1);
+    let color = match (charging, percent) {
+        (true, _) => 0x35d07f,
+        (false, 0..=15) => 0xff5a5a,
+        _ => TEXT,
+    };
+    let w = (percent as i32 * 15 + 50) / 100;
+    if w > 0 {
+        b.rect(1, 1, w, 7).fill(color, 1);
+    }
     root.rect(228, 9, 2, 5).fill(TEXT, 1);
 }
 
@@ -30,8 +109,8 @@ pub fn title(root: Obj, text: &str) -> Obj {
 }
 
 pub fn softkeys(root: Obj, left: &str, right: &str) {
-    root.rect(0, 292, 240, 28).fill_opa(BG_BOTTOM, 210, 0);
-    root.rect(0, 292, 240, 1).fill(LINE, 0);
+    root.rect(0, 292, 240, 28).fill_opa(bg_bottom(), 210, 0);
+    root.rect(0, 292, 240, 1).fill(line(), 0);
     root.label(14, 298, 110, Font::S14, TEXT, Align::Left, left);
     root.label(116, 298, 110, Font::S14, TEXT, Align::Right, right);
 }

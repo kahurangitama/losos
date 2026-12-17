@@ -1,15 +1,15 @@
 [workspace]
 resolver = "2"
-members = ["crates/lvgl", "crates/shell", 
+members = ["crates/lvgl", "crates/shell", "crates/image", 
   "crates/abi", "crates/sdk", "crates/nes", "apps/nes", "apps/files", "crates/usb-msc", "crates/hal", "crates/fat", "crates/gfx", "crates/kernel", "crates/appmgr", "crates/ui",
   "crates/soc-sc6531e",
   "crates/drv-lcd-st7789", "crates/drv-lcd-gc9307",
   "devices/sim", "devices/e281", "devices/e281-hook",
-  "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "apps/music",
+  "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "apps/music", "apps/gallery",
   "tools/mkapp",
 ]
 # Firmware crates cross-compile; host tools/tests use the host target.
-default-members = ["crates/lvgl", "crates/shell", "crates/shell", "crates/fat", "crates/usb-msc", "crates/nes", "apps/nes", "apps/files", "crates/abi", "crates/sdk", "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "apps/music", "crates/hal", "crates/gfx", "crates/kernel", "crates/appmgr", "crates/ui", "devices/sim", "tools/mkapp"]
+default-members = ["crates/image", "crates/lvgl", "crates/shell", "crates/image", "crates/shell", "crates/fat", "crates/usb-msc", "crates/nes", "apps/nes", "apps/files", "crates/abi", "crates/sdk", "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "apps/music", "apps/gallery", "crates/hal", "crates/gfx", "crates/kernel", "crates/appmgr", "crates/ui", "devices/sim", "tools/mkapp"]
 
 [workspace.package]
 edition = "2021"
@@ -24,6 +24,7 @@ sc-gfx = { path = "crates/gfx" }
 sc-kernel = { path = "crates/kernel" }
 sc-appmgr = { path = "crates/appmgr" }
 sc-ui = { path = "crates/ui" }
+sc-image = { path = "crates/image" }
 
 [profile.release]
 opt-level = "z"

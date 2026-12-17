@@ -1,0 +1,8 @@
+[package]
+name = "sc-image"
+version.workspace = true
+edition.workspace = true
+description = "Streaming JPEG/PNG/BMP decoder into a screen-sized RGB565 frame. Used by the Gallery app and the shell's wallpapers."
+
+[dependencies]
+miniz_oxide = { version = "0.8", default-features = false }

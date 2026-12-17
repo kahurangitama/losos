@@ -21,14 +21,17 @@ use soc_sc6531e::periph::SprdKeypad;
 
 #[path = "../../e281/src/panel.rs"]
 mod panel;
+#[cfg(not(feature = "adcfind"))]
 #[path = "../../e281/src/dump.rs"]
 mod dump;
+#[cfg(feature = "adcfind")]
+mod adcfind;
 #[path = "../../e281/src/pinmap.rs"]
 mod pinmap;
 
 // Patched into vendor ps.bin 0xa532 (Thumb): `ldr r3,[pc,#4]; bx r3; .. ; .word adi_hook|1`.
 // Replays the four displaced vendor instructions (push, two movs, bl 0x15dd2) and resumes at 0xa53c.
-#[cfg(not(any(feature = "selftest", feature = "wide", feature = "open", feature = "takeover", feature = "takeover-emu")))]
+#[cfg(not(any(feature = "selftest", feature = "wide", feature = "open", feature = "takeover", feature = "takeover-emu", feature = "adcfind")))]
 macro_rules! const_trigger {
     () => {
         "ldr  r3, =0x820013d4        @ Aud_ana B+0x54 (analog clock block)
@@ -94,6 +97,21 @@ macro_rules! const_trigger {
     beq  1f"
     };
 }
+// adcfind: freeze right after the vendor's first finished battery conversion (it then ORs 0xfff into the ADC's
+// interrupt-clear register; before a conversion it only ORs 1).
+#[cfg(feature = "adcfind")]
+macro_rules! const_trigger {
+    () => {
+        "ldr  r3, =0x82001354
+    cmp  r0, r3
+    bne  1f
+    ldr  r3, =0xfff
+    movs r4, r1
+    ands r4, r3
+    cmp  r4, r3
+    bne  1f"
+    };
+}
 // wide: freeze on the first ADI write anywhere in Aud_dig (0x1280) .. Aud_ana (0x13ff), whatever the value.
 #[cfg(feature = "wide")]
 macro_rules! const_trigger {
@@ -114,6 +132,50 @@ macro_rules! const_trigger {
     };
 }
 
+#[cfg(not(feature = "adcfind"))]
+macro_rules! freeze_target {
+    () => {
+        "_start"
+    };
+}
+#[cfg(feature = "adcfind")]
+macro_rules! freeze_target {
+    () => {
+        "hook_entry"
+    };
+}
+
+// We arrive with the vendor's MMU and caches on. Turn them off, so that the crt and everything after it see the same
+// plain physical memory our firmware starts with.
+#[cfg(feature = "adcfind")]
+global_asm!(
+    r#"
+    .section .text.hook_entry,"ax"
+    .arm
+    .global hook_entry
+    .type hook_entry, %function
+hook_entry:
+    msr  cpsr_c, #0xD3
+1:  mrc  p15, 0, APSR_nzcv, c7, c14, 3   @ clean and invalidate D-cache
+    bne  1b
+    mov  r0, #0
+    mcr  p15, 0, r0, c7, c10, 4
+    mrc  p15, 0, r0, c1, c0, 0
+    bic  r0, r0, #5
+    bic  r0, r0, #0x3000
+    mcr  p15, 0, r0, c1, c0, 0
+    mov  r0, #0
+    mcr  p15, 0, r0, c8, c7, 0
+    mcr  p15, 0, r0, c7, c5, 0
+    mcr  p15, 0, r0, c7, c6, 0
+    nop
+    nop
+    ldr  r0, =_start
+    bx   r0
+    .ltorg
+"#
+);
+
 global_asm!(concat!(
     r#"
     .section .text.adi_hook,"ax"
@@ -132,7 +194,9 @@ adi_hook:
     str  r1, [r4, #4]
     ldr  r5, [sp, #20]
     str  r5, [r4, #8]
-    ldr  r3, =_start            @ freeze: ARM-state crt of this image
+    ldr  r3, ="#,
+    freeze_target!(),
+    r#"            @ freeze: ARM-state entry of this image
     bx   r3
 1:  ldr  r3, =0x00015dd3        @ displaced `bl 0x15dd2`
     blx  r3
@@ -151,8 +215,10 @@ extern "C" {
 static KEEP_HOOK: unsafe extern "C" fn() = adi_hook;
 
 static mut FRAMEBUF: [u16; 240 * 320] = [0; 240 * 320];
+#[cfg(not(feature = "adcfind"))]
 static mut DUMP: dump::Dump = dump::Dump::new();
 
+#[cfg(not(feature = "adcfind"))]
 static KEYMAP: [u16; 32] = {
     let mut m = [0u16; 32];
     m[7] = UP;
@@ -194,6 +260,55 @@ fn stop_watchdog() {
     hw::adi_write(0x8200_1048, 0);
 }
 
+#[cfg(feature = "adcfind")]
+#[no_mangle]
+pub extern "C" fn __main() -> ! {
+    use soc_sc6531e::board::{log, Snapshot};
+    stop_watchdog();
+    let blink = |times: u32, ms: u32| {
+        for _ in 0..times {
+            set_backlight_percent(0);
+            hw::delay_ms(ms);
+            set_backlight_percent(100);
+            hw::delay_ms(ms);
+        }
+    };
+    // Before anything that could go wrong: three blinks say "the hook has taken over".
+    blink(3, 400);
+    // The same memory setup our firmware uses. Flash can only be written while running from RAM.
+    let in_ram = unsafe {
+        soc_sc6531e::cpu::enable_caches();
+        soc_sc6531e::cpu::set_ram_exec(true, 0x0030_0000, 0x000a_8000, 0x0430_0000)
+    };
+    soc_sc6531e::board::leave_qpi();
+    log(1, in_ram as u32, 0, 0);
+    let stock = Snapshot::read();
+    log(2, 0, 0, 0);
+    let report = adcfind::search(&stock);
+    log(0xf, 0, 0, 0);
+    // fast blinks: the search is over and the log is complete
+    blink(12, 120);
+    // The display is a bonus from here on; the answer is already in flash.
+    hw::apply_pinmap(&pinmap::PINMAP);
+    log(0x30, 0, 0, 0);
+    let mut lcm = Lcm::new(0);
+    let id = panel::read_id(&mut lcm);
+    log(0x31, id, 0, 0);
+    let kind = panel::identify(id).unwrap_or(panel::Panel::Gc9307);
+    panel::init(&mut lcm, kind);
+    log(0x32, 0, 0, 0);
+    let fb: &'static mut [u16] = unsafe { &mut *core::ptr::addr_of_mut!(FRAMEBUF) };
+    let mut lcd = LcdcDisplay::new(&lcm, fb, 240, 320);
+    set_backlight_percent(100);
+    fill_rect(&mut lcd, 0, 0, 240, 320, rgb(0, 0, 0));
+    report.draw(&mut lcd);
+    lcd.flush();
+    lcd.wait_idle();
+    log(0x33, 0, 0, 0);
+    loop {}
+}
+
+#[cfg(not(feature = "adcfind"))]
 #[no_mangle]
 pub extern "C" fn __main() -> ! {
     stop_watchdog();

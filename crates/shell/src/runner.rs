@@ -1,9 +1,12 @@
 //! Connects the shell to a real [`System`]: keys, display, app launching, the benchmark.
-use crate::{Action, Bench, Host, Screen, Shell, BENCH_CONFIGS};
+use crate::pictures::Pictures;
+use crate::{contacts::ENCODED_MAX as BOOK_MAX, draw, settings, wallpaper, Action, Bench, Contacts, Host, Info, Saving, Screen, Shell, BENCH_CONFIGS};
+use sc_hal::records as store;
 use sc_abi::{key, EV_KEY_DOWN, EV_KEY_UP, EV_QUIT};
 use sc_appmgr::AppManager;
-use sc_hal::{Display, Keypad, Platform, Storage};
+use sc_hal::{Display, Error, Keypad, Platform, Storage};
 use sc_kernel::System;
+use sc_image::{Frame, Mode, Scratch, H, W};
 use sc_lvgl::Ui;
 
 /// Board-specific functions the shell uses.
@@ -19,7 +22,8 @@ pub struct Hooks {
 
 struct Board<'a> {
     apps: &'a AppManager,
-    backlight: fn(u32),
+    contacts: &'a Contacts,
+    pictures: &'a Pictures,
 }
 
 impl Host for Board<'_> {
@@ -29,30 +33,110 @@ impl Host for Board<'_> {
     fn app_name(&self, index: usize) -> &str {
         self.apps.apps()[index].name()
     }
-    fn set_backlight(&mut self, percent: u32) {
-        (self.backlight)(percent)
+    fn contacts(&self) -> &Contacts {
+        self.contacts
+    }
+    fn picture_count(&self) -> usize {
+        self.pictures.len()
+    }
+    fn picture_name(&self, index: usize) -> &str {
+        self.pictures.name(index)
     }
 }
 
+static mut CONTACTS: Contacts = Contacts::new();
+static mut PICTURES: Pictures = Pictures::new();
+/// The wallpaper in use, unless it is the one in flash.
+static mut WALLPAPER: Frame = [0; W * H];
+/// Scratch for reading the vCard files when contacts are imported.
+static mut IMPORTED: Contacts = Contacts::new();
+/// Stand-ins for the contact-list timings, so that they do not depend on what is on the card.
+static mut BENCH_CONTACTS: Contacts = Contacts::new();
+
 const REPEAT_DELAY_MS: u32 = 400;
+/// Settings are saved once they have stopped changing for this long.
+const SAVE_DELAY_MS: u32 = 800;
+const BATTERY_MS: u32 = 5000;
 const REPEAT_MS: u32 = 110;
 
 /// Home screen loop. Never returns.
 pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, hooks: Hooks) -> ! {
-    let backlight = hooks.backlight;
     let mut mgr = AppManager::new();
     mgr.scan(&mut sys.storage);
+    let mut saving = Saving::Ready;
+    // Contacts that were ever edited are the saved book; until then they are whatever the vCard files say.
+    // SAFETY: `run` is entered once, single-threaded, and this reference ends before any other is made.
+    let book = unsafe { &mut *core::ptr::addr_of_mut!(CONTACTS) };
+    let buf = book_buffer(sys);
+    match sys.platform.load_record(store::CONTACTS, buf) {
+        Ok(n) if n > 0 && book.decode(&buf[..n]) => {}
+        Ok(0) => book.load(&mut sys.storage),
+        Ok(_) => {
+            saving = Saving::Damaged;
+            book.load(&mut sys.storage);
+        }
+        Err(e) => {
+            saving = saving_after(Err(e));
+            book.load(&mut sys.storage);
+        }
+    }
+    // SAFETY: as above, for PICTURES.
+    let pictures = unsafe {
+        let p = &mut *core::ptr::addr_of_mut!(PICTURES);
+        p.scan(&mut sys.storage);
+        &*p
+    };
     // SAFETY: `run` is entered once and never returns.
     let mut ui = unsafe { Ui::init() };
     render_fast(sys, &mut ui);
     let mut shell = Shell::new();
     sys.ui = Some(crate::appui::provider());
-    shell.show(&mut ui, &Board { apps: &mgr, backlight }, Screen::Home, 0);
+    let mut record = [0; settings::ENCODED_MAX];
+    match sys.platform.load_record(store::SETTINGS, &mut record) {
+        Ok(n) => shell.decode_settings(&record[..n]),
+        Err(e) => saving = saving_after(Err(e)),
+    }
+    sc_lvgl::set_large_text(shell.font_is_large());
+    restore_wallpaper(sys, &mut shell, pictures);
+    shell.restore_clock(sys.platform.rtc_seconds(), sys.platform.millis());
+    shell.hardware.saving = saving;
+    measure(sys, &mut shell);
+    let mut measured_at = sys.platform.millis();
+    let mut saver = Saver::new(&shell);
+    shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
+    shell.show(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, Screen::Home, 0);
     // (key, time of the next auto-repeat)
     let mut held: Option<(u16, u32)> = None;
     loop {
+        sys.set_backlight_policy(hooks.backlight, shell.backlight_percent(), shell.backlight_timeout_ms());
+        sys.set_volume(shell.volume());
+        if shell.screen() != Screen::Lock && shell.lock_after_ms() != 0 && sys.idle_ms() >= shell.lock_after_ms() {
+            held = None;
+            shell.show(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, Screen::Lock, 0);
+        }
         let now = sys.platform.millis();
-        shell.tick(&mut ui, &Board { apps: &mgr, backlight }, now);
+        shell.tick(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, now);
+        shell.note_clock(sys.platform.rtc_seconds());
+        if let Some(message) = saver.tick(sys, &mut shell, now) {
+            shell.toast(&ui, message);
+        }
+        let hardware_page = shell.screen() == Screen::Hardware;
+        // the chip is only talked to when somebody wants to see the answer, not on every boot
+        if !hardware_page {
+            shell.hardware.flash = None;
+        } else if shell.hardware.flash.is_none() {
+            shell.hardware.flash = sys.platform.probe_flash();
+            if shell.hardware.flash.is_some() {
+                shell.show(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, Screen::Hardware, 0);
+            }
+        }
+        if now.wrapping_sub(measured_at) >= if hardware_page { 1000 } else { BATTERY_MS } {
+            measured_at = now;
+            let changed = measure(sys, &mut shell);
+            if hardware_page || (changed && matches!(shell.screen(), Screen::Home | Screen::Lock)) {
+                shell.show(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, shell.screen(), 0);
+            }
+        }
         ui.run(&mut sys.display, now);
         // `next_event` presents what was just drawn.
         let ev = sys.next_event(if ui.animating() || held.is_some() { 4 } else { 30 });
@@ -61,7 +145,9 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         match ev {
             Some(e) if e.kind == EV_QUIT => {
                 held = None;
-                shell.show(&mut ui, &Board { apps: &mgr, backlight }, Screen::Home, 0);
+                if shell.screen() != Screen::Lock {
+                    shell.show(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, Screen::Home, 0);
+                }
             }
             Some(e) if e.kind == EV_KEY_DOWN => {
                 pressed = Some(e.key);
@@ -82,11 +168,12 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             }
         }
         let Some(k) = pressed else { continue };
-        let action = shell.key(&mut ui, &mut Board { apps: &mgr, backlight }, k);
+        let action = shell.key(&mut ui, &mut Board { apps: &mgr, contacts: book_ref(), pictures }, k);
         match action {
             Action::None => {}
             Action::Launch(i) => {
                 held = None;
+                saver.flush(sys, &mut shell);
                 if mgr.launch(sys, i).is_err() {
                     sys.log("launch failed");
                 }
@@ -97,7 +184,92 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             }
             Action::Benchmark => {
                 held = None;
-                benchmark(sys, &mut ui, &mut shell, &mut Board { apps: &mgr, backlight }, hooks);
+                // SAFETY: single-threaded, only used here.
+                let fake = unsafe { &mut *core::ptr::addr_of_mut!(BENCH_CONTACTS) };
+                if fake.is_empty() {
+                    for _ in 0..40 {
+                        fake.add("Benchmark contact", "5550100");
+                    }
+                }
+                benchmark(sys, &mut ui, &mut shell, &mut Board { apps: &mgr, contacts: fake, pictures }, hooks);
+                sys.touch();
+            }
+            Action::PreviewWallpaper(n) => {
+                held = None;
+                let host = Board { apps: &mgr, contacts: book_ref(), pictures };
+                let frame = match n.checked_sub(wallpaper::BUILT_IN.len()) {
+                    None => {
+                        let frame = scratch(sys).0;
+                        wallpaper::paint(n, frame);
+                        Some(frame)
+                    }
+                    Some(i) => {
+                        // decoding takes a moment on the phone
+                        shell.wallpaper_loading(&ui);
+                        ui.refresh_now(&mut sys.display, sys.platform.millis());
+                        sys.display.flush();
+                        load_picture(sys, pictures.path(i))
+                    }
+                };
+                match frame {
+                    Some(f) => shell.preview_wallpaper(&mut ui, &host, bytes(f)),
+                    None => {
+                        shell.show(&mut ui, &host, Screen::Wallpapers, n);
+                        shell.wallpaper_failed(&ui);
+                    }
+                }
+                sys.touch();
+            }
+            Action::SetWallpaper(n) => {
+                held = None;
+                let frame = scratch(sys).0;
+                match n.checked_sub(wallpaper::BUILT_IN.len()) {
+                    None => {
+                        shell.set_wallpaper(if n == 0 { wallpaper::MOUNTAINS } else { copy_to_wallpaper(frame) }, wallpaper::BUILT_IN[n]);
+                        shell.wallpaper_source = settings::Source::new(&"#0#1#2#3#4"[n * 2..n * 2 + 2]);
+                    }
+                    Some(i) => {
+                        keep_wallpaper(&mut shell, frame, pictures.name(i));
+                        shell.wallpaper_source = settings::Source::new(pictures.path(i));
+                    }
+                }
+                shell.show(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, Screen::Home, 0);
+            }
+            Action::SaveContact => {
+                held = None;
+                let (at, name, number) = shell.edited_contact();
+                // SAFETY: single-threaded; no `book_ref` is alive here.
+                let book = unsafe { &mut *core::ptr::addr_of_mut!(CONTACTS) };
+                let full = at.is_none() && book.is_full();
+                match book.put(at, name, number) {
+                    Some(i) => {
+                        let message = save_book(sys, &mut shell).unwrap_or("Contact saved");
+                        shell.query_len = 0;
+                        shell.show(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, Screen::Contacts, i + 1);
+                        shell.toast(&ui, message);
+                    }
+                    None => shell.toast(&ui, if full { "The contact list is full" } else { "Enter a name or a number" }),
+                }
+            }
+            Action::DeleteContact(i) => {
+                held = None;
+                // SAFETY: as above.
+                unsafe { (*core::ptr::addr_of_mut!(CONTACTS)).remove(i) };
+                let message = save_book(sys, &mut shell).unwrap_or("Contact deleted");
+                shell.show(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, Screen::Contacts, 0);
+                shell.toast(&ui, message);
+            }
+            Action::ImportContacts => {
+                held = None;
+                // SAFETY: as above; IMPORTED is only used here.
+                let added = unsafe {
+                    let found = &mut *core::ptr::addr_of_mut!(IMPORTED);
+                    found.load(&mut sys.storage);
+                    (*core::ptr::addr_of_mut!(CONTACTS)).merge(found)
+                };
+                let message = if added == 0 { "No new contacts found" } else { save_book(sys, &mut shell).unwrap_or("Contacts imported") };
+                shell.toast(&ui, message);
+                sys.touch();
             }
             Action::DisplayTest => {
                 held = None;
@@ -106,6 +278,178 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             }
         }
     }
+}
+
+/// The contact book, for reading. Callers must not keep the reference across code that changes the book.
+fn book_ref() -> &'static Contacts {
+    // SAFETY: single-threaded; see above.
+    unsafe { &*core::ptr::addr_of!(CONTACTS) }
+}
+
+/// The idle app arena as a buffer for the serialized contact book.
+fn book_buffer<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>) -> &'static mut [u8] {
+    let (_, arena) = sys.storage_and_scratch();
+    assert!(arena.len() * 4 >= BOOK_MAX);
+    // SAFETY: large enough, any contents are valid bytes, and no app is running while the OS uses it.
+    unsafe { core::slice::from_raw_parts_mut(arena.as_mut_ptr() as *mut u8, BOOK_MAX) }
+}
+
+fn saving_after(result: Result<(), Error>) -> Saving {
+    match result {
+        Ok(()) => Saving::Ready,
+        Err(Error::Unsupported | Error::NotFound) => Saving::Unavailable,
+        Err(Error::TooLarge) => Saving::Damaged,
+        Err(Error::Io) => Saving::Failed,
+    }
+}
+
+fn failure_message(saving: Saving) -> Option<&'static str> {
+    match saving {
+        Saving::Ready => None,
+        Saving::Unavailable => Some("Not saved: no storage"),
+        Saving::Damaged => Some("Not saved: bad data"),
+        Saving::Failed => Some("Not saved: see Hardware page"),
+    }
+}
+
+/// Save the contact book. Returns what to tell the user if it could not be saved.
+fn save_book<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell) -> Option<&'static str> {
+    let buf = book_buffer(sys);
+    let n = book_ref().encode(buf);
+    shell.hardware.saving = saving_after(sys.platform.save_record(store::CONTACTS, &buf[..n]));
+    failure_message(shell.hardware.saving)
+}
+
+/// Writes the settings to flash when they have changed.
+struct Saver {
+    saved: ([u8; settings::ENCODED_MAX], usize),
+    seen: ([u8; settings::ENCODED_MAX], usize),
+    changed_at: u32,
+    warned: bool,
+}
+
+impl Saver {
+    fn new(shell: &Shell) -> Self {
+        let now = Self::encode(shell);
+        Saver { saved: now, seen: now, changed_at: 0, warned: false }
+    }
+
+    fn encode(shell: &Shell) -> ([u8; settings::ENCODED_MAX], usize) {
+        let mut b = [0; settings::ENCODED_MAX];
+        let n = shell.encode_settings(&mut b);
+        (b, n)
+    }
+
+    fn tick<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, shell: &mut Shell, now: u32) -> Option<&'static str> {
+        let current = Self::encode(shell);
+        if current != self.seen {
+            (self.seen, self.changed_at) = (current, now);
+        }
+        if self.seen != self.saved && now.wrapping_sub(self.changed_at) >= SAVE_DELAY_MS {
+            self.flush(sys, shell);
+            let message = failure_message(shell.hardware.saving);
+            // once is enough: every further change would fail the same way
+            if message.is_some() && !core::mem::replace(&mut self.warned, true) {
+                return message;
+            }
+        }
+        None
+    }
+
+    fn flush<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, shell: &mut Shell) {
+        let current = Self::encode(shell);
+        if current == self.saved {
+            return;
+        }
+        shell.hardware.saving = saving_after(sys.platform.save_record(store::SETTINGS, &current.0[..current.1]));
+        // a failed save is not retried until something changes again
+        (self.saved, self.seen) = (current, current);
+    }
+}
+
+/// Read the battery and the RTC. Returns whether the status bar has something new to show.
+fn measure<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell) -> bool {
+    shell.hardware.battery = sys.platform.battery();
+    shell.hardware.battery_registers = if shell.hardware.battery.is_none() { sys.platform.battery_registers() } else { None };
+    shell.hardware.rtc = sys.platform.rtc_seconds();
+    draw::set_battery(shell.hardware.battery.map(|b| (b.percent, b.charging)))
+}
+
+/// The wallpaper to start with: the saved choice, or else a `/wallpaper.*` picture on the card.
+fn restore_wallpaper<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell, pictures: &Pictures) {
+    let source = shell.wallpaper_source;
+    let path = source.as_str();
+    if let Some(n) = path.strip_prefix('#').and_then(|n| n.parse::<usize>().ok()).filter(|&n| n < wallpaper::BUILT_IN.len()) {
+        if n > 0 {
+            let frame = scratch(sys).0;
+            wallpaper::paint(n, frame);
+            shell.set_wallpaper(copy_to_wallpaper(frame), wallpaper::BUILT_IN[n]);
+        }
+        return;
+    }
+    if !path.is_empty() {
+        if let Some(frame) = load_picture(sys, path) {
+            let name = (0..pictures.len()).find(|&i| pictures.path(i) == path).map_or(path, |i| pictures.name(i));
+            keep_wallpaper(shell, frame, name);
+            return;
+        }
+    }
+    for path in ["/wallpaper.jpg", "/wallpaper.png", "/wallpaper.bmp"] {
+        if let Some(frame) = load_picture(sys, path) {
+            keep_wallpaper(shell, frame, &path[1..]);
+            return;
+        }
+    }
+}
+
+/// The idle app arena, split into a frame for a wallpaper candidate and the decoder's working memory.
+fn scratch<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>) -> (&'static mut Frame, &'static mut Scratch) {
+    let (_, arena) = sys.storage_and_scratch();
+    let need = core::mem::size_of::<Frame>() + core::mem::size_of::<Scratch>();
+    assert!(arena.len() * 4 >= need);
+    let base = arena.as_mut_ptr() as *mut u8;
+    // SAFETY: the arena is large enough and word aligned, both types are plain arrays valid for any contents, and no
+    // app is running. The references are only used until the next launch: the preview screen cannot launch apps.
+    unsafe { (&mut *(base as *mut Frame), &mut *(base.add(core::mem::size_of::<Frame>()) as *mut Scratch)) }
+}
+
+struct File<'a, S> {
+    storage: &'a mut S,
+    path: &'a str,
+}
+
+impl<S: Storage> sc_image::Src for File<'_, S> {
+    fn read_at(&mut self, off: u32, buf: &mut [u8]) -> usize {
+        self.storage.read(self.path, off, buf).unwrap_or(0)
+    }
+}
+
+/// Decode a picture file as a wallpaper, into the scratch frame.
+fn load_picture<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, path: &str) -> Option<&'static mut Frame> {
+    let (frame, work) = scratch(sys);
+    if !sc_image::decode(&mut File { storage: &mut sys.storage, path }, Mode::Cover, frame, work) {
+        return None;
+    }
+    wallpaper::darken(frame);
+    Some(frame)
+}
+
+fn bytes(frame: &'static Frame) -> &'static [u8] {
+    // SAFETY: any u16 array is a valid byte array of twice the length (and the target is little-endian).
+    unsafe { core::slice::from_raw_parts(frame.as_ptr() as *const u8, core::mem::size_of::<Frame>()) }
+}
+
+fn copy_to_wallpaper(frame: &Frame) -> &'static [u8] {
+    // SAFETY: single-threaded. The only other users are LVGL images, which are not drawn during this copy.
+    unsafe {
+        let dst = &mut *core::ptr::addr_of_mut!(WALLPAPER);
+        dst.copy_from_slice(frame);
+        bytes(dst)
+    }
+}
+
+fn keep_wallpaper(shell: &mut Shell, frame: &Frame, name: &str) {
+    shell.set_wallpaper(copy_to_wallpaper(frame), name);
 }
 
 /// How the shell normally renders: straight into framebuffers when the display has one, else through a full buffer.

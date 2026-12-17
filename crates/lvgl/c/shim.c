@@ -75,12 +75,17 @@ static const lv_font_t *const fonts[] = {
     &lv_font_montserrat_12, &lv_font_montserrat_14, &lv_font_montserrat_16,
     &lv_font_montserrat_18, &lv_font_montserrat_28, &lv_font_montserrat_48,
 };
+/* "Large" text: list rows and titles (14 and 16 px) go up one size. */
+static int large_text;
+void ui_set_large_text(int on) { large_text = on; }
+
 /* align: 0 left, 1 centre, 2 right, within a box of width w */
 lv_obj_t *ui_label(lv_obj_t *parent, int x, int y, int w, int font, uint32_t rgb, int align, const char *text) {
     lv_obj_t *l = lv_label_create(parent);
     lv_obj_set_pos(l, x, y);
     lv_obj_set_width(l, w);
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_CLIP);
+    if (large_text && (font == 1 || font == 2)) font++;
     lv_obj_set_style_text_font(l, fonts[font], 0);
     lv_obj_set_style_text_color(l, lv_color_hex(rgb), 0);
     lv_obj_set_style_text_align(l, align == 1 ? LV_TEXT_ALIGN_CENTER : align == 2 ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT, 0);
@@ -105,6 +110,9 @@ lv_obj_t *ui_image(lv_obj_t *parent, int w, int h, const uint8_t *px) {
 }
 
 void ui_ellipsis(lv_obj_t *l, int h) {
+    /* never less than one line, or nothing is left of a label whose font was enlarged */
+    int line = lv_font_get_line_height(lv_obj_get_style_text_font(l, 0));
+    if (h < line) h = line;
     lv_obj_set_height(l, h);
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
 }

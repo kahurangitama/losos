@@ -1,7 +1,12 @@
-//! Read-only FAT32 reader: MBR or superfloppy, case-insensitive paths. Files can be addressed by their 8.3 name or
+//! Read-only FAT32 and FAT12 reader: MBR or superfloppy, case-insensitive paths. Files can be addressed by their 8.3 name or
 //! their long (VFAT) name; `list`/`list_ex` report 8.3 names, `list_long` reports long ones. One 512-byte sector
 //! cache and a cursor for sequential reads of one file, no allocation.
 #![no_std]
+
+mod mount;
+pub mod sprd;
+
+pub use mount::Mounted;
 
 use sc_hal::{BlockDevice, Error, Storage};
 
@@ -11,7 +16,10 @@ pub struct Fat<B> {
     spc: u32,           // sectors per cluster
     fat_lba: u32,       // first FAT sector (absolute)
     data_lba: u32,      // first data sector (absolute)
-    root: u32,          // root directory cluster
+    root: u32,          // root directory cluster; 0 on FAT12, whose root is the fixed area below
+    fat12: bool,
+    root_lba: u32,
+    root_sectors: u32,
     clusters: u32,
     cache: [u8; 512],
     cache_lba: u32,
@@ -109,7 +117,7 @@ const EOC: u32 = 0x0FFF_FFF8;
 
 impl<B: BlockDevice> Fat<B> {
     pub fn new(dev: B) -> Result<Self, Error> {
-        let mut f = Fat { dev, part_lba: 0, spc: 0, fat_lba: 0, data_lba: 0, root: 0, clusters: 0, cache: [0; 512], cache_lba: 0, cache_ok: false, cursor: Cursor { path: [0; CURSOR_PATH], path_len: 0, first: 0, size: 0, index: 0, cluster: 0 } };
+        let mut f = Fat { dev, fat12: false, root_lba: 0, root_sectors: 0, part_lba: 0, spc: 0, fat_lba: 0, data_lba: 0, root: 0, clusters: 0, cache: [0; 512], cache_lba: 0, cache_ok: false, cursor: Cursor { path: [0; CURSOR_PATH], path_len: 0, first: 0, size: 0, index: 0, cluster: 0 } };
         f.sector(0)?;
         // MBR (no BPB jump byte at 0 and a partition type of FAT32) -> follow the first partition.
         if f.cache[0] != 0xEB && f.cache[0] != 0xE9 && f.cache[510] == 0x55 && f.cache[511] == 0xAA {
@@ -117,21 +125,32 @@ impl<B: BlockDevice> Fat<B> {
             f.sector(f.part_lba)?;
         }
         let b = &f.cache;
-        if b[510] != 0x55 || b[511] != 0xAA || u16le(b, 11) != 512 || u16le(b, 17) != 0 || u16le(b, 22) != 0 {
-            return Err(Error::Unsupported); // not FAT32 with 512-byte sectors
+        if b[510] != 0x55 || b[511] != 0xAA || u16le(b, 11) != 512 {
+            return Err(Error::Unsupported);
         }
+        f.fat12 = u16le(b, 22) != 0;
         f.spc = b[13] as u32;
         let reserved = u16le(b, 14);
         let nfats = b[16] as u32;
-        let fat_sz = u32le(b, 36);
-        let total = u32le(b, 32);
-        f.root = u32le(b, 44);
+        let (fat_sz, mut total) = if f.fat12 { (u16le(b, 22), u16le(b, 19)) } else { (u32le(b, 36), u32le(b, 32)) };
+        if total == 0 {
+            total = u32le(b, 32);
+        }
+        f.root_sectors = (u16le(b, 17) * 32).div_ceil(512);
+        if f.fat12 != (f.root_sectors != 0) {
+            return Err(Error::Unsupported);
+        }
+        f.root = if f.fat12 { 0 } else { u32le(b, 44) };
         if f.spc == 0 || !f.spc.is_power_of_two() || fat_sz == 0 {
             return Err(Error::Unsupported);
         }
         f.fat_lba = f.part_lba + reserved;
-        f.data_lba = f.fat_lba + nfats * fat_sz;
-        f.clusters = (total.saturating_sub(reserved + nfats * fat_sz)) / f.spc;
+        f.root_lba = f.fat_lba + nfats * fat_sz;
+        f.data_lba = f.root_lba + f.root_sectors;
+        f.clusters = (total.saturating_sub(reserved + nfats * fat_sz + f.root_sectors)) / f.spc;
+        if f.fat12 && f.clusters >= 4085 {
+            return Err(Error::Unsupported); // FAT16
+        }
         Ok(f)
     }
 
@@ -146,6 +165,15 @@ impl<B: BlockDevice> Fat<B> {
     }
 
     fn next_cluster(&mut self, c: u32) -> Result<u32, Error> {
+        if self.fat12 {
+            // 12-bit entries, which may straddle a sector boundary
+            let at = c + c / 2;
+            self.sector(self.fat_lba + at / 512)?;
+            let lo = self.cache[at as usize % 512] as u32;
+            self.sector(self.fat_lba + (at + 1) / 512)?;
+            let v = lo | (self.cache[(at as usize + 1) % 512] as u32) << 8;
+            return Ok(if c & 1 != 0 { v >> 4 } else { v & 0xfff });
+        }
         self.sector(self.fat_lba + c / 128)?;
         Ok(u32le(&self.cache, (c % 128) as usize * 4) & 0x0FFF_FFFF)
     }
@@ -161,11 +189,13 @@ impl<B: BlockDevice> Fat<B> {
     /// Visit directory entries; `f(name83, long_name, is_dir, first_cluster, size)` returns true to stop.
     fn walk_dir(&mut self, dir: u32, f: &mut dyn FnMut(&[u8; 11], Option<&str>, bool, u32, u32) -> bool) -> Result<(), Error> {
         let mut long = LongName { units: [0; 260], checksum: 0, next: 0xff, len: 0 };
+        let fixed = self.fat12 && dir == 0;
         let mut c = dir;
         let mut guard = 0u32;
-        while self.valid(c) {
-            for s in 0..self.spc {
-                self.sector(self.cluster_lba(c) + s)?;
+        while fixed || self.valid(c) {
+            let (start, count) = if fixed { (self.root_lba, self.root_sectors) } else { (self.cluster_lba(c), self.spc) };
+            for s in 0..count {
+                self.sector(start + s)?;
                 for e in 0..16 {
                     let d = &self.cache[e * 32..e * 32 + 32];
                     match d[0] {
@@ -195,6 +225,9 @@ impl<B: BlockDevice> Fat<B> {
                         return Ok(());
                     }
                 }
+            }
+            if fixed {
+                break;
             }
             c = self.next_cluster(c)?;
             guard += 1;
@@ -284,6 +317,19 @@ impl<B: BlockDevice> Storage for Fat<B> {
 
     fn list_long(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, bool)) -> Result<(), Error> {
         self.list_with(dir, true, f)
+    }
+
+    fn space(&mut self, _path: &str) -> Option<(u32, Option<u32>)> {
+        let kib = |clusters: u32| (clusters as u64 * self.spc as u64 / 2) as u32;
+        let total = kib(self.clusters);
+        if !self.fat12 {
+            return Some((total, None)); // counting free clusters means reading a FAT of megabytes
+        }
+        let mut free = 0;
+        for c in 2..self.clusters + 2 {
+            free += (self.next_cluster(c).ok()? == 0) as u32;
+        }
+        Some((total, Some((free as u64 * self.spc as u64 / 2) as u32)))
     }
 
     fn read(&mut self, path: &str, offset: u32, out: &mut [u8]) -> Result<usize, Error> {

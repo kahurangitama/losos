@@ -3,7 +3,7 @@
 #![no_main]
 
 use sc_abi::key::*;
-use sc_fat::Fat;
+use sc_fat::{sprd::NvDisk, Fat, Mounted};
 use sc_gfx::{draw_text, fill_rect, rgb};
 use sc_hal::Display;
 use sc_kernel::System;
@@ -93,6 +93,10 @@ pub extern "C" fn __main() -> ! {
             }
         }
     };
+    // The stock firmware's user disk, read in place from the memory-mapped NOR flash.
+    // SAFETY: flash is identity-mapped and nothing writes to it while we run.
+    let store = unsafe { core::slice::from_raw_parts(sc_fat::sprd::E281_OFFSET as *const u8, sc_fat::sprd::E281_LEN) };
+    let storage = Mounted::new(storage, "Phone memory", NvDisk::new(store).and_then(|d| Fat::new(d).ok()));
     // SAFETY: called once.
     let arena = unsafe { soc::arena() };
     let mut sys = System::new(lcd, keys, storage, Sc6531ePlatform, arena);

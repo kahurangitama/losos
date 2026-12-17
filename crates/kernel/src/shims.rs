@@ -256,6 +256,7 @@ extern "C" fn dir_list_long<D: Display, K: Keypad, S: Storage, P: Platform>(
 extern "C" fn audio_open<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, rate_hz: u32) -> i32 {
     let s = unsafe { sys::<D, K, S, P>(ctx) };
     if sc_abi::AUDIO_RATES.contains(&rate_hz) && s.platform.audio_open(rate_hz) {
+        s.apply_volume();
         0
     } else {
         -1
@@ -280,7 +281,9 @@ extern "C" fn audio_space<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *
 }
 
 extern "C" fn audio_volume<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, volume: u8) {
-    unsafe { sys::<D, K, S, P>(ctx) }.platform.audio_set_volume(volume);
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    s.app_volume = volume;
+    s.apply_volume();
 }
 
 extern "C" fn audio_close<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) {

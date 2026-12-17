@@ -24,12 +24,45 @@ app's screen when it returns. On other firmware `Sys::ui()` is `None`, so keep a
 The LVGL heap is 256 KB and shared with the launcher: for long lists create only the rows around the selection.
 
 ## State
-- Real: menu navigation, launching apps from `/apps` (Music, Files, everything under Tools), brightness, the benchmark
-  (Settings > UI benchmark).
-- Placeholder: clock, date, status bar, home notifications, contacts, phone numbers, most Settings entries.
-- Files uses the new UI. The other apps still draw their own.
+- Real: menu navigation, launching apps from `/apps` (Music, Gallery, Files, everything under Tools), brightness, backlight
+  timeout, auto-lock (unlock: left soft key, then `*`), system volume, About phone, the benchmark (Settings > UI benchmark).
+- Contacts can be added, edited and deleted. Until the first edit they are read at boot from `.vcf` files in `/`,
+  `/vCard` and `/Phone memory/vCard` (first number per contact); Phone settings > Import contacts merges those in later.
+  Typing digits searches names T9-style and numbers. Phone is a dialer without calling.
+- Personalisation: wallpaper (five built in, or any JPEG/PNG/BMP found on the SD card or in phone memory), color theme
+  (apps on the new UI follow it), large font, three profiles with their own volume, date and time, reset.
+- Settings, the wallpaper choice and edited contacts are saved in the phone's flash, see Saving below.
+- The clock survives reboots: what is saved is its offset from the analog-die RTC, which is only ever read.
+- The status bar shows the battery, measured with the vendor firmware's ADC sequence, default calibration and
+  voltage-to-percent tables. About phone > Hardware shows the raw readings and whether saving works.
+- Placeholder: calls, messages, camera, connectivity. There is no signal indicator: the modem is not running.
+- Files and Gallery use the new UI. The other apps still draw their own.
 - Fonts are LVGL's built-in Montserrat (Latin only, small icon set). No Cyrillic yet. Icons the font lacks are drawn from
   rectangles in `draw.rs`.
+
+## Saving
+Settings, contacts and the clock offset are kept in the phone's own flash, in 48 KiB at `0x390000` (stock resource data
+that nothing reads once this OS is installed). Nothing has to be set up.
+
+- `crates/hal/src/records.rs`: the record format. Two banks per record, header programmed last, CRC-32; a power cut
+  during a save leaves the previous version.
+- `crates/soc-sc6531e/src/nor.rs`: the flash driver. It can only erase or program inside that region, needs the
+  firmware to be running from RAM, and before each operation checks the chip id and that a command-mode read matches
+  the memory mapping. It never writes the status register.
+
+Booting only reads. The chip is first sent commands when something is saved, or when About phone > Hardware is opened,
+which runs the same checks without writing and shows the result.
+
+Flashing a full image (`out/flash_e281_lvgl.bin`) puts the stock bytes back in the region and so erases what was saved.
+Flashing only the ranges from `mkapp plan` keeps it.
+
+## Phone memory
+The stock firmware's internal user disk is mounted read-only as `/Phone memory` (both firmware variants). It is a FAT12
+volume of about 50 KB stored as items in the vendor's NV log at `0x3b8000..0x400000`; the format is described in
+`crates/fat/src/sprd.rs`. It is read in place from the memory-mapped flash. To check the reader against a dump:
+```sh
+SC_FLASH_DUMP=path/to/dump.bin cargo test -p sc-fat real_dump -- --ignored --nocapture
+```
 
 ## Performance
 - The firmware (with or without LVGL) copies itself to the last megabyte of PSRAM at boot and remaps its flash section

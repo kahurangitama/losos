@@ -1,0 +1,85 @@
+//! The pictures on the memory card and in the phone memory, for the wallpaper list.
+use sc_hal::Storage;
+
+const MAX: usize = 40;
+const PATH: usize = 160;
+const MAX_DEPTH: usize = 4;
+
+pub struct Pictures {
+    paths: [[u8; PATH]; MAX],
+    lens: [u8; MAX],
+    count: usize,
+}
+
+impl Pictures {
+    pub const fn new() -> Self {
+        Pictures { paths: [[0; PATH]; MAX], lens: [0; MAX], count: 0 }
+    }
+
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    pub fn path(&self, i: usize) -> &str {
+        core::str::from_utf8(&self.paths[i][..self.lens[i] as usize]).unwrap_or("/")
+    }
+
+    /// File name, without the folder.
+    pub fn name(&self, i: usize) -> &str {
+        self.path(i).rsplit('/').next().unwrap_or("")
+    }
+
+    pub fn scan<S: Storage>(&mut self, st: &mut S) {
+        self.count = 0;
+        self.walk(st, "/", 0);
+    }
+
+    fn walk<S: Storage>(&mut self, st: &mut S, dir: &str, depth: usize) {
+        // Sub-folders are walked after this listing has finished: the file system has one read cursor.
+        let mut subs = [[0u8; 64]; 16];
+        let mut sub_lens = [0usize; 16];
+        let mut nsubs = 0;
+        let base = dir.trim_end_matches('/').as_bytes();
+        let _ = st.list_long(dir, &mut |name, _, is_dir| {
+            let b = name.as_bytes();
+            if b.is_empty() || b[0] == b'.' {
+                return;
+            }
+            if is_dir {
+                let skip = depth == 0 && ["apps", "roms", "System Volume Information"].iter().any(|s| name.eq_ignore_ascii_case(s));
+                if !skip && nsubs < subs.len() && b.len() <= 64 {
+                    subs[nsubs][..b.len()].copy_from_slice(b);
+                    sub_lens[nsubs] = b.len();
+                    nsubs += 1;
+                }
+                return;
+            }
+            let picture = name.rsplit_once('.').is_some_and(|(_, e)| ["jpg", "jpeg", "png", "bmp"].iter().any(|x| e.eq_ignore_ascii_case(x)));
+            let n = base.len() + 1 + b.len();
+            if picture && self.count < MAX && n <= PATH {
+                let p = &mut self.paths[self.count];
+                p[..base.len()].copy_from_slice(base);
+                p[base.len()] = b'/';
+                p[base.len() + 1..n].copy_from_slice(b);
+                self.lens[self.count] = n as u8;
+                self.count += 1;
+            }
+        });
+        if depth == MAX_DEPTH {
+            return;
+        }
+        for k in 0..nsubs {
+            let mut child = [0u8; PATH];
+            let n = base.len() + 1 + sub_lens[k];
+            if n > PATH {
+                continue;
+            }
+            child[..base.len()].copy_from_slice(base);
+            child[base.len()] = b'/';
+            child[base.len() + 1..n].copy_from_slice(&subs[k][..sub_lens[k]]);
+            if let Ok(child) = core::str::from_utf8(&child[..n]) {
+                self.walk(st, child, depth + 1);
+            }
+        }
+    }
+}

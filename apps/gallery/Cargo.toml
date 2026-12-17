@@ -1,0 +1,17 @@
+[package]
+name = "app-gallery"
+version.workspace = true
+edition.workspace = true
+description = "Picture viewer: JPEG, PNG and BMP from the SD card and the phone memory"
+
+[dependencies]
+sc-sdk.workspace = true
+sc-image.workspace = true
+
+[features]
+device = []
+
+[[bin]]
+name = "gallery"
+path = "src/bin/gallery.rs"
+required-features = ["device"]

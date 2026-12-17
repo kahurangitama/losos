@@ -8,3 +8,7 @@ build = "build.rs"
 [dependencies]
 sc-abi.workspace = true
 sc-hal.workspace = true
+
+[features]
+adc-capture = []
+adcfind = []

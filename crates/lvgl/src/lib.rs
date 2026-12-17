@@ -32,6 +32,7 @@ extern "C" {
     fn ui_text(o: Raw, text: *const c_char);
     fn ui_ellipsis(o: Raw, h: i32);
     fn ui_set_y(o: Raw, y: i32);
+    fn ui_set_large_text(on: i32);
     fn ui_app_screen() -> Raw;
     fn ui_app_active() -> i32;
     fn ui_app_end();
@@ -74,6 +75,16 @@ extern "C" fn sc_lvgl_flush(x0: i32, y0: i32, x1: i32, y1: i32, px: *mut u16, la
         (*d).set_window(x0 as u16, y0 as u16, x1 as u16, y1 as u16);
         (*d).write_pixels(core::slice::from_raw_parts(px, n));
     }
+}
+
+/// Draw labels created from now on with larger text, the OS's and apps' alike.
+pub fn set_large_text(on: bool) {
+    unsafe { ui_set_large_text(on as i32) }
+}
+
+/// The time passed to the current or most recent [`Ui::run`], in milliseconds.
+pub fn now_ms() -> u32 {
+    unsafe { addr_of!(NOW).read() }
 }
 
 #[derive(Clone, Copy, PartialEq)]

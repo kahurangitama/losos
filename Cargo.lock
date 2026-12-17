@@ -37,6 +37,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-gallery"
+version = "0.1.0"
+dependencies = [
+ "sc-image",
+ "sc-sdk",
+]
+
+[[package]]
 name = "app-keys"
 version = "0.1.0"
 dependencies = [
@@ -273,6 +281,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-image"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.8.9",
+]
+
+[[package]]
 name = "sc-kernel"
 version = "0.1.0"
 dependencies = [
@@ -307,6 +322,7 @@ dependencies = [
  "sc-appmgr",
  "sc-gfx",
  "sc-hal",
+ "sc-image",
  "sc-kernel",
  "sc-lvgl",
 ]

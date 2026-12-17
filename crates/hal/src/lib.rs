@@ -8,6 +8,7 @@ pub enum Error {
     NotFound,
     Io,
     Unsupported,
+    TooLarge,
 }
 
 /// A set of screen rows (up to 320), used to tell a display which parts of a frame changed.
@@ -94,6 +95,11 @@ pub trait Storage {
     fn list_long(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, bool)) -> Result<(), Error> {
         self.list_ex(dir, f)
     }
+    /// Capacity of the volume that holds `path`, as `(total, free)` in KiB. `free` is `None` where counting it would
+    /// be slow.
+    fn space(&mut self, _path: &str) -> Option<(u32, Option<u32>)> {
+        None
+    }
 }
 
 /// Command/data bus an LCD controller is attached to (SPI, 8080 parallel, SoC LCM block...).
@@ -123,12 +129,50 @@ pub trait BlockDevice {
     fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), Error>;
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Battery {
+    /// 0..=100
+    pub percent: u8,
+    pub millivolts: u16,
+    /// raw converter reading behind `millivolts`, for diagnostics
+    pub raw: u16,
+    /// what the converter reads at 4200 mV and at 3600 mV, also for diagnostics
+    pub calibration: (u16, u16),
+    /// a charger or USB power is connected
+    pub charging: bool,
+}
+
 /// Misc CPU / board services.
 pub trait Platform {
+    /// Read the OS's saved record `slot` (see [`records`]) into `buf` and return its length, 0 if nothing has been
+    /// saved yet. `Error::Unsupported` means there is nowhere to save to.
+    fn load_record(&mut self, _slot: usize, _buf: &mut [u8]) -> Result<usize, Error> {
+        Err(Error::Unsupported)
+    }
+    /// Replace the OS's saved record `slot`. After a failure or a power cut the previous contents are still there.
+    fn save_record(&mut self, _slot: usize, _data: &[u8]) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+    /// Talk to the flash chip the records are kept on, without changing anything.
+    fn probe_flash(&mut self) -> Option<FlashProbe> {
+        None
+    }
     fn millis(&self) -> u32;
     /// Sleep the core until an interrupt or `max_ms` elapses.
     fn idle(&mut self, max_ms: u32);
     fn log(&mut self, msg: &str);
+    /// Seconds counted by a clock that keeps running while the device is off. Its origin is arbitrary.
+    fn rtc_seconds(&self) -> Option<u32> {
+        None
+    }
+    /// Measure the battery. `None` if the board cannot.
+    fn battery(&mut self) -> Option<Battery> {
+        None
+    }
+    /// Raw registers of the battery measurement, to show when [`Platform::battery`] fails.
+    fn battery_registers(&mut self) -> Option<[u16; 4]> {
+        None
+    }
     /// Make freshly written code visible to the instruction stream (ARM926: clean D-cache, invalidate I-cache).
     fn sync_code(&mut self, _start: *const u8, _len: usize) {}
     /// Open the audio output: mono signed 16-bit PCM at `rate_hz` (see `sc_abi::AUDIO_RATES`). Returns false if the
@@ -162,4 +206,16 @@ pub trait Platform {
         let f: sc_abi::AppEntry = core::mem::transmute(base as usize + hdr.entry_offset as usize);
         f(api, uri)
     }
+}
+
+pub mod records;
+
+/// What [`Platform::probe_flash`] found.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct FlashProbe {
+    /// JEDEC id: manufacturer, type, capacity.
+    pub id: u32,
+    pub status: u8,
+    /// Why the chip will not be written to, `None` if all checks passed.
+    pub problem: Option<&'static str>,
 }

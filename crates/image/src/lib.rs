@@ -1,0 +1,506 @@
+//! JPEG (baseline), PNG (8-bit, non-interlaced) and BMP (uncompressed 24/32-bit) -> a screen-sized RGB565 frame. All
+//! three are decoded as a stream, so the size of the file does not matter.
+#![cfg_attr(not(test), no_std)]
+use core::ffi::c_void;
+use miniz_oxide::inflate::core::{decompress, inflate_flags as flag, DecompressorOxide};
+use miniz_oxide::inflate::TINFLStatus;
+
+pub const W: usize = 240;
+pub const H: usize = 320;
+pub type Frame = [u16; W * H];
+
+pub trait Src {
+    /// Read up to `buf.len()` bytes at `off`; returns how many were read (less only at the end or on error).
+    fn read_at(&mut self, off: u32, buf: &mut [u8]) -> usize;
+
+    fn exact(&mut self, off: u32, buf: &mut [u8]) -> bool {
+        self.read_at(off, buf) == buf.len()
+    }
+}
+
+impl Src for &[u8] {
+    fn read_at(&mut self, off: u32, buf: &mut [u8]) -> usize {
+        let Some(s) = self.get(off as usize..) else { return 0 };
+        let n = s.len().min(buf.len());
+        buf[..n].copy_from_slice(&s[..n]);
+        n
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    /// The whole picture, scaled down if needed and centred on black.
+    Contain,
+    /// Fill the screen, cropping whatever sticks out.
+    Cover,
+}
+
+/// Maps a crop of the source picture (`cw` x `ch` at `x0`, `y0`) onto a `dw` x `dh` area in the middle of the screen.
+#[derive(Clone, Copy)]
+struct Fit {
+    x0: usize,
+    y0: usize,
+    cw: usize,
+    ch: usize,
+    dw: usize,
+    dh: usize,
+}
+
+impl Fit {
+    fn new(w: usize, h: usize, mode: Mode) -> Fit {
+        let wider = w * H >= h * W;
+        let (cw, ch, dw, dh) = match mode {
+            Mode::Contain if w <= W && h <= H => (w, h, w, h),
+            Mode::Contain if wider => (w, h, W, (h * W / w).max(1)),
+            Mode::Contain => (w, h, (w * H / h).max(1), H),
+            Mode::Cover if wider => ((h * W / H).max(1), h, W, H),
+            Mode::Cover => (w, (w * H / W).max(1), W, H),
+        };
+        Fit { x0: (w - cw) / 2, y0: (h - ch) / 2, cw, ch, dw, dh }
+    }
+    fn sx(&self, t: usize) -> usize {
+        self.x0 + t * self.cw / self.dw
+    }
+    fn sy(&self, t: usize) -> usize {
+        self.y0 + t * self.ch / self.dh
+    }
+    /// Output columns whose source column lies in `[a, b)`.
+    fn cols(&self, a: usize, b: usize) -> core::ops::Range<usize> {
+        let first = |v: usize| (v.saturating_sub(self.x0) * self.dw).div_ceil(self.cw).min(self.dw);
+        first(a)..first(b)
+    }
+    fn rows(&self, a: usize, b: usize) -> core::ops::Range<usize> {
+        let first = |v: usize| (v.saturating_sub(self.y0) * self.dh).div_ceil(self.ch).min(self.dh);
+        first(a)..first(b)
+    }
+    fn at(&self, tx: usize, ty: usize) -> usize {
+        ((H - self.dh) / 2 + ty) * W + (W - self.dw) / 2 + tx
+    }
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> u16 {
+    ((r as u16 & 0xf8) << 8) | ((g as u16 & 0xfc) << 3) | (b as u16 >> 3)
+}
+
+/// Working memory for [`decode`]. Any contents will do, including all zeroes.
+pub struct Scratch {
+    rows: [[u8; MAX_W * 4 + 1]; 2],
+    dict: [u8; 32768],
+}
+
+impl Scratch {
+    pub const fn new() -> Self {
+        Scratch { rows: [[0; MAX_W * 4 + 1]; 2], dict: [0; 32768] }
+    }
+}
+
+impl Default for Scratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Decode the picture in `s` (the format is detected from its first bytes) into `out`. False if it cannot be shown.
+pub fn decode<S: Src>(s: &mut S, mode: Mode, out: &mut Frame, scratch: &mut Scratch) -> bool {
+    out.fill(0);
+    let mut magic = [0u8; 4];
+    if !s.exact(0, &mut magic) {
+        return false;
+    }
+    match magic {
+        [0xff, 0xd8, ..] => jpeg(s, mode, out),
+        [0x89, b'P', b'N', b'G'] => png(s, mode, out, scratch).is_some(),
+        [b'B', b'M', ..] => bmp(s, mode, out, scratch).is_some(),
+        _ => false,
+    }
+}
+
+// ------------------------------------------------------------------ JPEG
+
+struct Jpeg<'a, S: Src> {
+    s: &'a mut S,
+    at: u32,
+    out: &'a mut Frame,
+    mode: Mode,
+    fit: Fit,
+}
+
+type ReadFn = extern "C" fn(*mut c_void, *mut u8, usize) -> usize;
+type SizeFn = extern "C" fn(*mut c_void, i32, i32) -> i32;
+type RectFn = extern "C" fn(*mut c_void, *const u8, i32, i32, i32, i32);
+extern "C" {
+    fn music_jpeg(ctx: *mut c_void, read: ReadFn, size: SizeFn, rect: RectFn) -> i32;
+}
+
+extern "C" fn jpeg_read<S: Src>(ctx: *mut c_void, buf: *mut u8, n: usize) -> usize {
+    let j = unsafe { &mut *(ctx as *mut Jpeg<S>) };
+    let got = if buf.is_null() { n } else { j.s.read_at(j.at, unsafe { core::slice::from_raw_parts_mut(buf, n) }) };
+    j.at += got as u32;
+    got
+}
+
+extern "C" fn jpeg_size<S: Src>(ctx: *mut c_void, w: i32, h: i32) -> i32 {
+    let j = unsafe { &mut *(ctx as *mut Jpeg<S>) };
+    let (w, h) = (w as usize, h as usize);
+    let full = Fit::new(w, h, j.mode);
+    // let the decoder halve the picture as long as it stays at least as big as what will be drawn
+    let mut scale = 0;
+    while scale < 3 && full.cw >> (scale + 1) >= full.dw && full.ch >> (scale + 1) >= full.dh {
+        scale += 1;
+    }
+    j.fit = Fit { x0: full.x0 >> scale, y0: full.y0 >> scale, cw: (full.cw >> scale).max(1), ch: (full.ch >> scale).max(1), ..full };
+    scale
+}
+
+extern "C" fn jpeg_rect<S: Src>(ctx: *mut c_void, px: *const u8, left: i32, top: i32, w: i32, h: i32) {
+    let j = unsafe { &mut *(ctx as *mut Jpeg<S>) };
+    let (left, top, w, h) = (left as usize, top as usize, w as usize, h as usize);
+    let px = unsafe { core::slice::from_raw_parts(px, w * h * 3) };
+    let f = j.fit;
+    for ty in f.rows(top, top + h) {
+        let sy = f.sy(ty) - top;
+        for tx in f.cols(left, left + w) {
+            let p = (sy * w + f.sx(tx) - left) * 3;
+            j.out[f.at(tx, ty)] = rgb(px[p], px[p + 1], px[p + 2]);
+        }
+    }
+}
+
+fn jpeg<S: Src>(s: &mut S, mode: Mode, out: &mut Frame) -> bool {
+    let mut j = Jpeg { s, at: 0, out, mode, fit: Fit::new(1, 1, mode) };
+    unsafe { music_jpeg(&mut j as *mut _ as *mut c_void, jpeg_read::<S>, jpeg_size::<S>, jpeg_rect::<S>) == 0 }
+}
+
+// ------------------------------------------------------------------ BMP
+
+const MAX_W: usize = 4096;
+
+fn bmp<S: Src>(s: &mut S, mode: Mode, out: &mut Frame, scratch: &mut Scratch) -> Option<()> {
+    let mut hd = [0u8; 34];
+    if !s.exact(0, &mut hd) {
+        return None;
+    }
+    let le = |o: usize| u32::from_le_bytes([hd[o], hd[o + 1], hd[o + 2], hd[o + 3]]);
+    let (data, w, h) = (le(10), le(18) as i32, le(22) as i32);
+    let bpp = match (u16::from_le_bytes([hd[28], hd[29]]), le(30)) {
+        (24, 0) => 3,
+        (32, 0 | 3) => 4,
+        _ => return None,
+    };
+    if le(14) < 40 || w <= 0 || w as usize > MAX_W || h == 0 || h.unsigned_abs() > 16384 {
+        return None;
+    }
+    let full_h = h.unsigned_abs() as usize;
+    let fit = Fit::new(w as usize, full_h, mode);
+    let stride = (w as usize * bpp + 3) & !3;
+    let row = &mut scratch.rows[0];
+    for ty in 0..fit.dh {
+        let sy = fit.sy(ty);
+        let file_row = if h > 0 { full_h - 1 - sy } else { sy };
+        let off = data.checked_add((file_row * stride) as u32)?;
+        if !s.exact(off, &mut row[..w as usize * bpp]) {
+            return None;
+        }
+        for tx in 0..fit.dw {
+            let p = fit.sx(tx) * bpp;
+            out[fit.at(tx, ty)] = rgb(row[p + 2], row[p + 1], row[p]);
+        }
+    }
+    Some(())
+}
+
+// ------------------------------------------------------------------ PNG
+
+fn png<S: Src>(s: &mut S, mode: Mode, out: &mut Frame, scratch: &mut Scratch) -> Option<()> {
+    let Scratch { rows, dict } = scratch;
+    let mut at = 8u32;
+    let mut ihdr = [0u8; 13];
+    if !s.exact(at + 8, &mut ihdr) {
+        return None;
+    }
+    let w = u32::from_be_bytes(ihdr[..4].try_into().unwrap()) as usize;
+    let h = u32::from_be_bytes(ihdr[4..8].try_into().unwrap()) as usize;
+    let (depth, color, interlace) = (ihdr[8], ihdr[9], ihdr[12]);
+    let bpp = match color {
+        0 | 3 => 1,
+        4 => 2,
+        2 => 3,
+        6 => 4,
+        _ => return None,
+    };
+    if depth != 8 || interlace != 0 || w == 0 || h == 0 || w > MAX_W || h > 16384 {
+        return None;
+    }
+    let fit = Fit::new(w, h, mode);
+    let stride = w * bpp;
+    let mut palette = [0u8; 768];
+    let mut inf = DecompressorOxide::new();
+    let mut dict_pos = 0usize;
+    let (mut y, mut x, mut cur) = (0usize, 0usize, 0usize);
+    rows[1].fill(0);
+    let mut chunk = [0u8; 2048];
+
+    for _ in 0..100_000 {
+        let mut hd = [0u8; 8];
+        if !s.exact(at, &mut hd) {
+            return None;
+        }
+        let len = u32::from_be_bytes(hd[..4].try_into().unwrap());
+        let body = at + 8;
+        match &hd[4..] {
+            b"PLTE" => {
+                s.read_at(body, &mut palette[..(len as usize).min(768)]);
+            }
+            b"IEND" => return None,
+            b"IDAT" => {
+                let mut done = 0u32;
+                while done < len {
+                    let n = s.read_at(body + done, &mut chunk[..((len - done) as usize).min(2048)]);
+                    if n == 0 {
+                        return None;
+                    }
+                    done += n as u32;
+                    let mut input = &chunk[..n];
+                    loop {
+                        let fl = flag::TINFL_FLAG_PARSE_ZLIB_HEADER | flag::TINFL_FLAG_HAS_MORE_INPUT;
+                        let (status, used, made) = decompress(&mut inf, input, dict, dict_pos, fl);
+                        input = &input[used..];
+                        let mut bytes = &dict[dict_pos..dict_pos + made];
+                        dict_pos = (dict_pos + made) & 32767;
+                        // feed the inflated bytes into scanlines (each row: filter byte + stride bytes)
+                        while !bytes.is_empty() {
+                            let take = bytes.len().min(stride + 1 - x);
+                            rows[cur][x..x + take].copy_from_slice(&bytes[..take]);
+                            bytes = &bytes[take..];
+                            x += take;
+                            if x == stride + 1 {
+                                let (a, b) = rows.split_at_mut(1);
+                                let (row, prev) = if cur == 0 { (&mut a[0], &b[0]) } else { (&mut b[0], &a[0]) };
+                                unfilter(row[0], &mut row[1..stride + 1], &prev[1..stride + 1], bpp)?;
+                                for ty in fit.rows(y, y + 1) {
+                                    for tx in 0..fit.dw {
+                                        let p = 1 + fit.sx(tx) * bpp;
+                                        let (r, g, b, alpha) = match color {
+                                            0 => (row[p], row[p], row[p], 255),
+                                            4 => (row[p], row[p], row[p], row[p + 1]),
+                                            3 => {
+                                                let i = row[p] as usize * 3;
+                                                (palette[i], palette[i + 1], palette[i + 2], 255)
+                                            }
+                                            2 => (row[p], row[p + 1], row[p + 2], 255),
+                                            _ => (row[p], row[p + 1], row[p + 2], row[p + 3]),
+                                        };
+                                        // over black
+                                        let m = |c: u8| (c as u16 * alpha as u16 / 255) as u8;
+                                        out[fit.at(tx, ty)] = rgb(m(r), m(g), m(b));
+                                    }
+                                }
+                                (x, y, cur) = (0, y + 1, cur ^ 1);
+                                if y == h {
+                                    return Some(());
+                                }
+                            }
+                        }
+                        match status {
+                            TINFLStatus::HasMoreOutput => continue,
+                            TINFLStatus::NeedsMoreInput => break,
+                            _ => return None,
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        at = body.checked_add(len)?.checked_add(4)?;
+    }
+    None
+}
+
+fn unfilter(kind: u8, row: &mut [u8], prev: &[u8], bpp: usize) -> Option<()> {
+    let n = row.len();
+    match kind {
+        0 => {}
+        1 => {
+            for i in bpp..n {
+                row[i] = row[i].wrapping_add(row[i - bpp]);
+            }
+        }
+        2 => {
+            for i in 0..n {
+                row[i] = row[i].wrapping_add(prev[i]);
+            }
+        }
+        3 => {
+            for i in 0..n {
+                let left = if i >= bpp { row[i - bpp] as u16 } else { 0 };
+                row[i] = row[i].wrapping_add(((left + prev[i] as u16) / 2) as u8);
+            }
+        }
+        4 => {
+            for i in 0..n {
+                let (a, c) = if i >= bpp { (row[i - bpp] as i32, prev[i - bpp] as i32) } else { (0, 0) };
+                let b = prev[i] as i32;
+                let p = a + b - c;
+                let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs());
+                let pred = if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c };
+                row[i] = row[i].wrapping_add(pred as u8);
+            }
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::{boxed::Box, vec, vec::Vec};
+
+    fn run(bytes: &[u8]) -> Option<Box<Frame>> {
+        run_as(bytes, Mode::Contain)
+    }
+
+    fn run_as(bytes: &[u8], mode: Mode) -> Option<Box<Frame>> {
+        // TJpgDec's work area is static
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _l = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f: Box<Frame> = vec![0u16; W * H].into_boxed_slice().try_into().unwrap();
+        let mut scratch = Box::new(Scratch::new());
+        let mut s = bytes;
+        decode(&mut s, mode, &mut f, &mut scratch).then_some(f)
+    }
+
+    fn bmp_file(w: i32, h: i32, px: impl Fn(usize, usize) -> [u8; 3]) -> Vec<u8> {
+        let (aw, ah) = (w as usize, h.unsigned_abs() as usize);
+        let stride = (aw * 3 + 3) & !3;
+        let mut b = vec![0u8; 54 + stride * ah];
+        b[..2].copy_from_slice(b"BM");
+        b[10..14].copy_from_slice(&54u32.to_le_bytes());
+        b[14..18].copy_from_slice(&40u32.to_le_bytes());
+        b[18..22].copy_from_slice(&w.to_le_bytes());
+        b[22..26].copy_from_slice(&h.to_le_bytes());
+        b[28] = 24;
+        for y in 0..ah {
+            let row = if h > 0 { ah - 1 - y } else { y };
+            for x in 0..aw {
+                let [r, g, bl] = px(x, y);
+                b[54 + row * stride + x * 3..][..3].copy_from_slice(&[bl, g, r]);
+            }
+        }
+        b
+    }
+
+    const RED: u16 = 0xf800;
+    const BLUE: u16 = 0x001f;
+    fn halves(split: usize) -> impl Fn(usize, usize) -> [u8; 3] {
+        move |_, y| if y < split { [255, 0, 0] } else { [0, 0, 255] }
+    }
+
+    #[test]
+    fn wide_picture_is_letterboxed() {
+        let f = run(&bmp_file(480, 320, halves(160))).unwrap();
+        // 480x320 -> 240x160, rows 80..240
+        assert_eq!(f[79 * W + 120], 0);
+        assert_eq!(f[81 * W + 120], RED);
+        assert_eq!(f[238 * W + 120], BLUE);
+        assert_eq!(f[240 * W + 120], 0);
+    }
+
+    #[test]
+    fn cover_fills_the_screen_and_crops_the_sides() {
+        // left quarter green, right quarter green, middle red: a 2:1 picture keeps only part of the middle
+        let file = bmp_file(640, 320, |x, _| if (160..480).contains(&x) { [255, 0, 0] } else { [0, 255, 0] });
+        let f = run_as(&file, Mode::Cover).unwrap();
+        assert!(f.iter().all(|&p| p == RED));
+    }
+
+    #[test]
+    fn cover_crops_top_and_bottom() {
+        let file = bmp_file(240, 640, |_, y| if (160..480).contains(&y) { [255, 0, 0] } else { [0, 255, 0] });
+        let f = run_as(&file, Mode::Cover).unwrap();
+        assert!(f.iter().all(|&p| p == RED));
+    }
+
+    #[test]
+    fn cover_enlarges_small_pictures() {
+        let f = run_as(&bmp_file(30, 40, |_, _| [0, 0, 255]), Mode::Cover).unwrap();
+        assert!(f.iter().all(|&p| p == BLUE));
+    }
+
+    #[test]
+    fn damaged_bmp_never_panics() {
+        // the firmware decodes wallpapers itself, so a bad file must not take the phone down
+        let good = bmp_file(61, 47, halves(20));
+        for i in 0..good.len().min(400) {
+            for v in [0, 1, 0x7f, 0x80, 0xff] {
+                let mut bad = good.clone();
+                bad[i] = v;
+                let _ = run_as(&bad, Mode::Cover);
+                let _ = run_as(&bad, Mode::Contain);
+            }
+        }
+    }
+
+    #[test]
+    fn top_down_bmp() {
+        let f = run(&bmp_file(240, -320, halves(160))).unwrap();
+        assert_eq!((f[0], f[319 * W]), (RED, BLUE));
+    }
+
+    #[test]
+    fn small_picture_is_centred() {
+        let f = run(&bmp_file(10, 10, halves(5))).unwrap();
+        assert_eq!(f[155 * W + 115], RED);
+        assert_eq!(f[164 * W + 124], BLUE);
+        assert_eq!(f.iter().filter(|&&p| p != 0).count(), 100);
+    }
+
+    #[test]
+    fn png_scales_down() {
+        let (w, h) = (100usize, 640usize);
+        let mut raw = Vec::new();
+        for y in 0..h {
+            raw.push(0);
+            for _ in 0..w {
+                raw.extend_from_slice(if y < 320 { &[255, 0, 0] } else { &[0, 0, 255] });
+            }
+        }
+        let mut file = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut chunk = |t: &[u8], d: &[u8]| {
+            file.extend_from_slice(&(d.len() as u32).to_be_bytes());
+            file.extend_from_slice(t);
+            file.extend_from_slice(d);
+            file.extend_from_slice(&[0; 4]);
+        };
+        let mut ihdr = [0u8; 13];
+        ihdr[..4].copy_from_slice(&(w as u32).to_be_bytes());
+        ihdr[4..8].copy_from_slice(&(h as u32).to_be_bytes());
+        ihdr[8] = 8;
+        ihdr[9] = 2;
+        chunk(b"IHDR", &ihdr);
+        // zlib stream of stored deflate blocks
+        let mut z = vec![0x78, 0x01];
+        for (i, b) in raw.chunks(65535).enumerate() {
+            z.push(((i + 1) * 65535 >= raw.len()) as u8);
+            z.extend_from_slice(&(b.len() as u16).to_le_bytes());
+            z.extend_from_slice(&(!(b.len() as u16)).to_le_bytes());
+            z.extend_from_slice(b);
+        }
+        let (a, b) = raw.iter().fold((1u32, 0u32), |(a, b), &v| ((a + v as u32) % 65521, (b + (a + v as u32) % 65521) % 65521));
+        z.extend_from_slice(&(b << 16 | a).to_be_bytes());
+        chunk(b"IDAT", &z);
+        chunk(b"IEND", &[]);
+        let f = run(&file).unwrap();
+        assert_eq!(f[5 * W + 120], RED);
+        assert_eq!(f[315 * W + 120], BLUE);
+        assert_eq!(f[5 * W + 5], 0);
+    }
+
+    #[test]
+    fn rejects_junk_and_truncation() {
+        assert!(run(b"not a picture").is_none());
+        assert!(run(&bmp_file(100, 100, halves(50))[..500]).is_none());
+        assert!(run(&[0xff, 0xd8, 0xff, 0xe0, 0, 4]).is_none());
+    }
+}

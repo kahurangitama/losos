@@ -5,10 +5,13 @@
 #![no_std]
 
 pub mod audio;
+pub mod board;
 pub mod cpu;
 pub mod hw;
 pub mod lcd;
+mod nor;
 pub mod periph;
+pub mod power;
 
 use core::arch::global_asm;
 
