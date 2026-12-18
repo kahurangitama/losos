@@ -38,7 +38,8 @@ const VBAT_CHANNEL: u32 = 2;
 const CHARGER_STATUS: u32 = 0x8200_155c;
 /// CHGR_STATUS (datasheet 13.1.1.88): bit 4 = constant-voltage phase, 3 = charger voltage ready (> 4.3 V), 2 = charger present
 /// (> 3.3 V), 1 and 0 = battery / charger over-voltage. Any of the first three means power is connected. (Before 2026-12-19 only bit 2
-/// counted, and a phone on a charger showed nothing.)
+/// counted, and a phone on a charger showed nothing.) Measured on an E281: 0x00 with no cable, 0x08 when a cable is plugged in, 0x0c a while
+/// later, so bit 3 (not bit 2) comes first and the two descriptions in the datasheet are probably the other way round.
 const CHARGER_PRESENT: u32 = 0b1_1100;
 
 /// One conversion: the register sequence of the vendor firmware's routine at 0x1139c, called with (2, 0).
