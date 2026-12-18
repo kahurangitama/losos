@@ -7,11 +7,12 @@ use core::fmt::Write;
 use sc_abi::key;
 use sc_lvgl::{sym, Align, Font, Obj, Ui};
 
-pub const PHONE_SETTINGS: [(Icon, &str); 4] = [
+pub const PHONE_SETTINGS: [(Icon, &str); 5] = [
     (Icon::Sym(sym::EDIT), "Date & time"),
     (Icon::Grid, "Menu layout"),
     (Icon::People, "Import contacts"),
     (Icon::Sym(sym::TRASH), "Reset settings"),
+    (Icon::Sym(sym::VOLUME), "Speaker"),
 ];
 
 impl Shell {
@@ -46,6 +47,7 @@ impl Shell {
         self.lock_time = fresh.lock_time;
         self.font_size = 0;
         self.menu_layout = 0;
+        self.speaker_off = false;
         self.saved_len = 0;
         self.alarm_on = false;
         set_theme(0);
@@ -125,6 +127,10 @@ impl Shell {
                         self.show(ui, host, PhoneSettings, self.sel)
                     }
                     "Import contacts" => return Action::ImportContacts,
+                    "Speaker" => {
+                        self.speaker_off = !self.speaker_off;
+                        self.show(ui, host, PhoneSettings, self.sel)
+                    }
                     _ => self.show(ui, host, Reset, 0),
                 },
                 _ => {}
@@ -278,6 +284,8 @@ impl Shell {
             r.label(44, 10, 150, Font::S14, TEXT, Align::Left, t);
             if t == "Menu layout" {
                 r.label(120, 11, 93, Font::S12, SUB, Align::Right, MENU_LAYOUTS[self.menu_layout]);
+            } else if t == "Speaker" {
+                r.label(120, 11, 93, Font::S12, SUB, Align::Right, if self.speaker_off { "Off" } else { "On" });
             } else {
                 r.label(192, 11, 18, Font::S12, TEXT, Align::Right, sym::RIGHT);
             }

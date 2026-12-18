@@ -39,7 +39,8 @@ impl Shell {
     pub(crate) fn encode_settings(&self, out: &mut [u8; ENCODED_MAX]) -> usize {
         out.fill(0);
         out[0] = VERSION;
-        out[1] = self.brightness as u8 | (self.menu_layout as u8) << 4; // brightness is 1..=8: the high bits were free
+        // brightness is 1..=8 (bits 0-3), the layout is 0..=2 (bits 4-5), bit 7 = loudspeaker amplifier off
+        out[1] = self.brightness as u8 | (self.menu_layout as u8) << 4 | (self.speaker_off as u8) << 7;
         for (o, &v) in out[2..5].iter_mut().zip(&self.volumes) {
             *o = v as u8;
         }
@@ -83,7 +84,8 @@ impl Shell {
         }
         let index = |v: u8, len: usize| (v as usize).min(len - 1);
         self.brightness = (data[1] as u32 & 0xf).clamp(1, 8);
-        self.menu_layout = index(data[1] >> 4, MENU_LAYOUTS.len());
+        self.menu_layout = index((data[1] >> 4) & 7, MENU_LAYOUTS.len());
+        self.speaker_off = data[1] & 0x80 != 0;
         for (v, &b) in self.volumes.iter_mut().zip(&data[2..5]) {
             *v = index(b, 9);
         }
@@ -156,6 +158,7 @@ mod tests {
         a.volumes = [5, 2, 1];
         (a.profile, a.backlight_time, a.lock_time, a.font_size) = (2, 4, 0, 1);
         a.menu_layout = 3;
+        a.speaker_off = true;
         (a.alarm_on, a.alarm_h, a.alarm_m) = (true, 6, 45);
         a.saved_order[..3].copy_from_slice(&[tile_hash("Settings"), tile_hash("Phone"), tile_hash("nes")]);
         a.saved_len = 3;
@@ -167,6 +170,7 @@ mod tests {
         b.decode_settings(&buf[..n]);
         assert_eq!((b.brightness, b.volumes, b.profile, b.backlight_time, b.lock_time, b.font_size), (3, [5, 2, 1], 2, 4, 0, 1));
         assert_eq!(b.menu_layout, 3);
+        assert!(b.speaker_off);
         assert_eq!((b.alarm_on, b.alarm_h, b.alarm_m), (true, 6, 45));
         assert_eq!(b.saved_len, 3);
         assert_eq!(b.saved_order[..3], a.saved_order[..3]);

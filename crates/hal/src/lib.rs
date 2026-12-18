@@ -219,6 +219,8 @@ pub trait Platform {
         None
     }
     fn audio_tune_set(&mut self, _i: usize, _v: u8) {}
+    /// Allow or forbid the loudspeaker amplifier (a phone with a broken speaker plays on the headset only).
+    fn audio_speaker(&mut self, _on: bool) {}
     /// Start acting as a USB mass-storage device. False if there is no USB device controller.
     fn usb_open(&mut self) -> bool {
         false

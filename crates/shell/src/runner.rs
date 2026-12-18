@@ -134,6 +134,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     loop {
         sys.set_backlight_policy(hooks.backlight, shell.backlight_percent(), shell.backlight_timeout_ms());
         sys.set_volume(shell.volume());
+        sys.platform.audio_speaker(!shell.speaker_off());
         if shell.screen() != Screen::Lock && shell.lock_after_ms() != 0 && sys.idle_ms() >= shell.lock_after_ms() {
             held = None;
             shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Lock, 0);

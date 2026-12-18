@@ -60,7 +60,31 @@ fn pa_is_b() -> bool {
     }
 }
 
+/// The loudspeaker amplifier may be switched on (a setting; off = headset only, for a broken speaker).
+static mut SPEAKER_OK: bool = true;
+
+pub fn set_speaker_allowed(on: bool) {
+    // SAFETY: single-threaded.
+    unsafe {
+        if SPEAKER_OK == on {
+            return;
+        }
+        let playing = S.rate != 0;
+        if playing && !on {
+            speaker(false);
+        }
+        SPEAKER_OK = on;
+        if playing && on {
+            speaker(true);
+        }
+    }
+}
+
 fn speaker(on: bool) {
+    // SAFETY: single-threaded.
+    if on && unsafe { !SPEAKER_OK } {
+        return;
+    }
     let b_mode = pa_is_b();
     if on {
         fld(b_mode, B + 0x28, 1 << 11);

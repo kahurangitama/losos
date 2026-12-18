@@ -116,6 +116,9 @@ impl Platform for Sc6531ePlatform {
     fn audio_close(&mut self) {
         crate::audio::close()
     }
+    fn audio_speaker(&mut self, on: bool) {
+        crate::audio::set_speaker_allowed(on)
+    }
 }
 
 // ---------------------------------------------------------------- keypad

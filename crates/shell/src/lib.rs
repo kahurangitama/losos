@@ -195,6 +195,8 @@ pub struct Shell {
     volumes: [usize; PROFILES.len()],
     profile: usize,
     backlight_time: usize,
+    /// The loudspeaker amplifier stays off (a broken speaker; headset only)
+    speaker_off: bool,
     lock_time: usize,
     font_size: usize,
     /// Index into `MENU_LAYOUTS`: 0 = grid 3x3, 1 = list, 2 = large icon, 3 = grid 4x4
@@ -326,6 +328,7 @@ impl Shell {
             volumes: PROFILES.map(|p| p.1),
             profile: 0,
             backlight_time: 1,
+            speaker_off: false,
             lock_time: 2,
             font_size: 0,
             menu_layout: 0,
@@ -410,6 +413,10 @@ impl Shell {
     /// 0 = never.
     pub fn lock_after_ms(&self) -> u32 {
         LOCK_TIMES[self.lock_time].0 * 1000
+    }
+
+    pub fn speaker_off(&self) -> bool {
+        self.speaker_off
     }
 
     pub fn volume(&self) -> u8 {
