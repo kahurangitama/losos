@@ -98,6 +98,80 @@ fn layout(text: &[u8]) -> Page {
     p
 }
 
+/// HTML to plain text: tags are dropped (block tags become line breaks, `script` and `style` vanish), blanks collapse and
+/// the few common entities are decoded. `map[k]` is the input offset that produced `out[k]`. A tag cut off by the end of
+/// the chunk is left for the next page: the returned `stop` is where the unfinished tag starts.
+fn strip_html(inp: &[u8], out: &mut [u8; CHUNK], map: &mut [u16; CHUNK], more_follows: bool) -> (usize, usize) {
+    let mut n = 0;
+    let mut i = 0;
+    fn put(out: &mut [u8; CHUNK], map: &mut [u16; CHUNK], n: &mut usize, c: u8, at: usize) {
+        if *n < CHUNK {
+            out[*n] = c;
+            map[*n] = at as u16;
+            *n += 1;
+        }
+    }
+    let lower_starts = |t: &[u8], name: &[u8]| t.len() >= name.len() && t[..name.len()].eq_ignore_ascii_case(name);
+    while i < inp.len() {
+        let c = inp[i];
+        match c {
+            b'<' => {
+                let Some(e) = inp[i..].iter().position(|&b| b == b'>') else {
+                    if more_follows {
+                        return (n, i);
+                    }
+                    break;
+                };
+                let tag = &inp[i + 1..i + e];
+                let name = if tag.first() == Some(&b'/') { &tag[1..] } else { tag };
+                let end = i + e + 1;
+                if tag.first() != Some(&b'/') && (lower_starts(name, b"script") || lower_starts(name, b"style")) {
+                    // skip to the closing tag
+                    let close: &[u8] = if lower_starts(name, b"script") { b"</script" } else { b"</style" };
+                    match (end..inp.len()).find(|&k| lower_starts(&inp[k..], close)) {
+                        Some(k) => i = inp[k..].iter().position(|&b| b == b'>').map_or(inp.len(), |g| k + g + 1),
+                        None => i = inp.len(),
+                    }
+                    continue;
+                }
+                let block = [&b"p"[..], b"br", b"div", b"h1", b"h2", b"h3", b"h4", b"li", b"tr", b"title", b"hr"]
+                    .iter()
+                    .any(|t| lower_starts(name, t) && !name.get(t.len()).is_some_and(|c| c.is_ascii_alphabetic()));
+                if block && n > 0 && out[n - 1] != b'\n' {
+                    put(out, map, &mut n, b'\n', i);
+                }
+                i = end;
+            }
+            b'&' => {
+                let semi = inp[i..].iter().take(8).position(|&b| b == b';');
+                let (ch, len) = match semi.map(|s| &inp[i + 1..i + s]) {
+                    Some(b"amp") => (b'&', semi.unwrap() + 1),
+                    Some(b"lt") => (b'<', semi.unwrap() + 1),
+                    Some(b"gt") => (b'>', semi.unwrap() + 1),
+                    Some(b"quot") => (b'"', semi.unwrap() + 1),
+                    Some(b"apos") => (b'\'', semi.unwrap() + 1),
+                    Some(b"nbsp") => (b' ', semi.unwrap() + 1),
+                    Some(_) => (b'?', semi.unwrap() + 1),
+                    None => (b'&', 1),
+                };
+                put(out, map, &mut n, ch, i);
+                i += len;
+            }
+            b' ' | b'\t' | b'\r' | b'\n' => {
+                if n > 0 && out[n - 1] != b' ' && out[n - 1] != b'\n' {
+                    put(out, map, &mut n, b' ', i);
+                }
+                i += 1;
+            }
+            _ => {
+                put(out, map, &mut n, c, i);
+                i += 1;
+            }
+        }
+    }
+    (n, inp.len())
+}
+
 const MAX_BOOKS: usize = 32;
 const NAME: usize = 48;
 
@@ -118,7 +192,7 @@ impl Books {
         let mut b = Books { dir, names: [[0; NAME]; MAX_BOOKS], lens: [0; MAX_BOOKS], sizes: [0; MAX_BOOKS], count: 0 };
         sys.dir_each(dir, |name, size, is_dir| {
             let n = name.len();
-            let txt = n > 4 && name[n - 4..].eq_ignore_ascii_case(b".txt");
+            let txt = (n > 4 && name[n - 4..].eq_ignore_ascii_case(b".txt")) || is_html(&name[..n]);
             if is_dir || !txt || name[0] == b'.' || n > NAME || b.count == MAX_BOOKS {
                 return;
             }
@@ -141,10 +215,15 @@ impl Books {
     }
 }
 
+fn is_html(name: &[u8]) -> bool {
+    let n = name.len();
+    (n > 4 && name[n - 4..].eq_ignore_ascii_case(b".htm")) || (n > 5 && name[n - 5..].eq_ignore_ascii_case(b".html"))
+}
+
 fn list(ui: Ui, books: &Books, sel: usize) {
     let page = ui.page("Books", "Open", "Back");
     if books.count == 0 {
-        page.label(0, 120, 240, font::S14, SUB, align::CENTER, "No .txt files found");
+        page.label(0, 120, 240, font::S14, SUB, align::CENTER, "No .txt or .html files found");
         page.label(20, 146, 200, font::S12, SUB, align::CENTER, "Put books in /books on the SD card");
         return;
     }
@@ -175,11 +254,23 @@ fn read(sys: &Sys, ui: Ui, path: &str, title: &str, size: u32) -> bool {
     let mut starts = [0u32; MAX_PAGES];
     let mut at = 0usize; // page number
     let mut buf = [0u8; CHUNK];
+    let html = is_html(path.as_bytes());
+    let mut text = [0u8; CHUNK];
+    let mut map = [0u16; CHUNK];
     loop {
         let n = sys.read_file(path, starts[at], &mut buf).unwrap_or(0);
-        let page = layout(&buf[..n]);
+        let (page, used) = if html {
+            let (m, stop) = strip_html(&buf[..n], &mut text, &mut map, n == CHUNK);
+            let page = layout(&text[..m]);
+            let used = if page.used >= m { stop } else { map[page.used] as usize };
+            (page, used)
+        } else {
+            let page = layout(&buf[..n]);
+            let used = page.used;
+            (page, used)
+        };
         show(ui, &page, title, at);
-        let next = starts[at] + page.used as u32;
+        let next = starts[at] + used as u32;
         loop {
             let Some(ev) = sys.poll_event(u32::MAX) else { return false };
             if ev.kind == EV_QUIT {
@@ -265,6 +356,19 @@ mod tests {
         let p = layout(&text);
         assert_eq!(p.count, LINES);
         assert_eq!(&text[p.used..p.used + 7], b"line 15");
+    }
+
+    #[test]
+    fn html_becomes_text() {
+        let src = b"<html><head><style>p{x:y}</style></head><body><h1>Title</h1>\n<p>Fish &amp; chips,\n   <b>fresh</b> today</p><script>var a=1<2;</script><p>End</p>";
+        let (mut out, mut map) = ([0u8; CHUNK], [0u16; CHUNK]);
+        let (n, stop) = strip_html(src, &mut out, &mut map, false);
+        assert_eq!(&out[..n], b"Title\nFish & chips, fresh today\nEnd\n");
+        assert_eq!(stop, src.len());
+        // a tag cut off by the chunk end waits for the next page
+        let (n, stop) = strip_html(b"abc <a hre", &mut out, &mut map, true);
+        assert_eq!((&out[..n], stop), (&b"abc "[..], 4));
+        assert_eq!(map[0], 0);
     }
 
     #[test]
