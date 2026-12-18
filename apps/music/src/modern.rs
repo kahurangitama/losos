@@ -186,14 +186,22 @@ impl App<'_> {
         }
         if let Some(l) = self.w.dbg {
             let mut t = Line { b: [0; 64], n: 0 };
+            // SAFETY: single-threaded counters, see src.rs
+            let (sd_max, sd_sum, sd_n) = unsafe { (crate::src::SD_MAX, crate::src::SD_SUM, crate::src::SD_N) };
             t.push("dry ");
             t.num(self.st.dry);
             t.push(" late ");
             t.num(self.st.late_max);
             t.push(" dec ");
             t.num(self.st.dec_max);
-            t.push(" loop ");
-            t.num(self.st.loop_max);
+            t.push("/");
+            t.num(self.st.dec_sum / self.st.dec_n.max(1));
+            t.push(" sd ");
+            t.num(sd_max);
+            t.push("/");
+            t.num(sd_sum / sd_n.max(1));
+            t.push(" n");
+            t.num(sd_n);
             l.set_text(t.as_str());
         }
     }

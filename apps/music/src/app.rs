@@ -85,6 +85,8 @@ struct State {
     dry: u32,
     late_max: u32,
     dec_max: u32,
+    dec_sum: u32,
+    dec_n: u32,
     loop_max: u32,
     last_pump: u32,
 }
@@ -99,7 +101,7 @@ static mut ST: State = State {
     loaded: false, paused: false, path: [0; 512], path_len: 0, size: 0, tags: Tags::new(), has_cover: false,
     error: "", failures: 0, ended: None, pcm: [0; FRAME_MAX], pcm_at: 0, pcm_len: 0,
     dirty: true, shown_second: 0, toast: "", toast_until: 0,
-    end_ms: 0, armed: false, dry: 0, late_max: 0, dec_max: 0, loop_max: 0, last_pump: 0,
+    end_ms: 0, armed: false, dry: 0, late_max: 0, dec_max: 0, dec_sum: 0, dec_n: 0, loop_max: 0, last_pump: 0,
 };
 
 struct App<'a> {
@@ -164,6 +166,8 @@ impl App<'_> {
         (self.st.pcm_at, self.st.pcm_len, self.st.shown_second, self.st.dirty) = (0, 0, u32::MAX, true);
         self.sys.audio_close();
         (self.st.armed, self.st.dry, self.st.late_max, self.st.dec_max, self.st.loop_max) = (false, 0, 0, 0, 0);
+        (self.st.dec_sum, self.st.dec_n) = (0, 0);
+        unsafe { (crate::src::SD_MAX, crate::src::SD_SUM, crate::src::SD_N) = (0, 0, 0) };
         let path = core::str::from_utf8(&self.st.path[..self.st.path_len]).unwrap_or("");
         let mut f = SdFile { sys: self.sys, path, size: self.st.size };
         self.st.tags = tags::read(&mut f);
@@ -265,7 +269,10 @@ impl App<'_> {
             let path = core::str::from_utf8(&self.st.path[..self.st.path_len]).unwrap_or("");
             let t0 = self.sys.millis();
             let got = self.dec.read(&mut SdFile { sys: self.sys, path, size: self.st.size }, &mut self.st.pcm);
-            self.st.dec_max = self.st.dec_max.max(self.sys.millis().wrapping_sub(t0));
+            let dt = self.sys.millis().wrapping_sub(t0);
+            self.st.dec_max = self.st.dec_max.max(dt);
+            self.st.dec_sum = self.st.dec_sum.wrapping_add(dt);
+            self.st.dec_n += 1;
             match got {
                 Some(n) => (self.st.pcm_at, self.st.pcm_len) = (0, n),
                 None => {

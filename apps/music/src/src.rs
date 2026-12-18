@@ -14,6 +14,11 @@ pub trait Src {
     }
 }
 
+/// Time spent reading the card (ms): worst single read, total, number of reads. Diagnostics for the player.
+pub static mut SD_MAX: u32 = 0;
+pub static mut SD_SUM: u32 = 0;
+pub static mut SD_N: u32 = 0;
+
 pub struct SdFile<'a> {
     pub sys: sc_sdk::Sys<'a>,
     pub path: &'a str,
@@ -25,7 +30,16 @@ impl Src for SdFile<'_> {
         self.size
     }
     fn read_at(&mut self, off: u32, buf: &mut [u8]) -> usize {
-        self.sys.read_file(self.path, off, buf).unwrap_or(0)
+        let t0 = self.sys.millis();
+        let r = self.sys.read_file(self.path, off, buf).unwrap_or(0);
+        let dt = self.sys.millis().wrapping_sub(t0);
+        // SAFETY: single-threaded; plain counters for the playback health line.
+        unsafe {
+            SD_MAX = SD_MAX.max(dt);
+            SD_SUM = SD_SUM.wrapping_add(dt);
+            SD_N = SD_N.wrapping_add(1);
+        }
+        r
     }
 }
 
