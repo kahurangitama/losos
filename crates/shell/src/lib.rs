@@ -77,6 +77,8 @@ pub enum Action {
     /// Give the SD card to a computer over USB until the user stops it; the host shows progress with
     /// [`Shell::set_usb_line`].
     UsbStorage,
+    /// Play a test signal and tune the output chain live; the host runs it (see `Shell::set_tune_rows`).
+    AudioTest,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -112,6 +114,7 @@ pub enum Screen {
     MenuOptions,
     AppInfo,
     Usb,
+    AudioTune,
 }
 
 /// Outcome of the last attempt to load or save settings and contacts.
@@ -195,6 +198,8 @@ pub struct Shell {
     /// Arrow keys move the selected launcher entry.
     moving: bool,
     usb_line: &'static str,
+    tune_rows: [(&'static str, u8, u8); 10],
+    tune_len: usize,
     /// The power bank output is on (the runner switches the pin and turns this off again when the battery is low).
     power_bank: bool,
     /// A switch request for the runner: Some(on).
@@ -260,13 +265,14 @@ const SLIDE_PX: i32 = 28;
 const SLIDE_MS: u32 = 150;
 const FADE_MS: u32 = 110;
 const MENU: [&str; 9] = ["Phone", "Contacts", "Messages", "Music", "Camera", "Gallery", "Files", "Settings", "Tools"];
-const SETTINGS: [(Icon, &str); 10] = [
+const SETTINGS: [(Icon, &str); 11] = [
     (Icon::Sun, "Display"),
     (Icon::Sym(sym::AUDIO), "Alarm"),
     (Icon::Sym(sym::VOLUME), "Sound"),
     (Icon::Person, "Profiles"),
     (Icon::Sym(sym::WIFI), "Connectivity"),
     (Icon::Sym(sym::SD_CARD), "USB storage"),
+    (Icon::Sym(sym::VOLUME), "Audio test"),
     (Icon::Sym(sym::SETTINGS), "Phone settings"),
     (Icon::Info, "About phone"),
     (Icon::Sym(sym::LOOP), "UI benchmark"),
@@ -311,6 +317,8 @@ impl Shell {
             menu_order: [0, 1, 2, 3, 4, 5, 6, 7, 8],
             moving: false,
             usb_line: "",
+            tune_rows: [("", 0, 0); 10],
+            tune_len: 0,
             power_bank: false,
             power_bank_request: None,
             power_bank_supported: false,
@@ -431,6 +439,7 @@ impl Shell {
             Screen::MenuOptions => self.menu_options_screen(root),
             Screen::AppInfo => self.app_info_screen(root, host),
             Screen::Usb => self.usb_screen(root),
+            Screen::AudioTune => self.tune_screen(root),
         }
         let content = root.child_count();
         status_bar(root);
@@ -835,7 +844,7 @@ impl Shell {
                 }
                 _ => {}
             },
-            Usb => {}
+            Usb | AudioTune => {}
             AppInfo => match k {
                 _ if back || ok => {
                     let to = if self.info_app.is_some() { Tools } else { Menu };
@@ -858,6 +867,7 @@ impl Shell {
                     self.settings_sel = self.sel;
                     match SETTINGS[self.sel].1 {
                         "USB storage" => return Action::UsbStorage,
+                        "Audio test" => return Action::AudioTest,
                         "Alarm" => {
                             self.alarm_edit = true;
                             self.edit = clock::DateTime { hour: self.alarm_h, minute: self.alarm_m, ..clock::DEFAULT };

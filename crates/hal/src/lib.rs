@@ -199,6 +199,15 @@ pub trait Platform {
     fn probe_flash(&mut self) -> Option<FlashProbe> {
         None
     }
+    /// Live tuning of the audio output chain, for the Audio test page: number of knobs.
+    fn audio_tune_count(&self) -> usize {
+        0
+    }
+    /// Name, largest value and current value of knob `i`.
+    fn audio_tune_info(&self, _i: usize) -> Option<(&'static str, u8, u8)> {
+        None
+    }
+    fn audio_tune_set(&mut self, _i: usize, _v: u8) {}
     /// Start acting as a USB mass-storage device. False if there is no USB device controller.
     fn usb_open(&mut self) -> bool {
         false

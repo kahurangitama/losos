@@ -58,6 +58,15 @@ impl Platform for Sc6531ePlatform {
     fn speaker_select_reading(&mut self) -> Option<u16> {
         crate::power::speaker_select_reading()
     }
+    fn audio_tune_count(&self) -> usize {
+        crate::audio::tune_count()
+    }
+    fn audio_tune_info(&self, i: usize) -> Option<(&'static str, u8, u8)> {
+        crate::audio::tune_info(i)
+    }
+    fn audio_tune_set(&mut self, i: usize, v: u8) {
+        crate::audio::tune_set(i, v)
+    }
     fn power_bank_supported(&self) -> bool {
         POWER_BANK_PIN.is_some()
     }

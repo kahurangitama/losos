@@ -359,6 +359,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 shell.toast(&ui, message);
                 sys.touch();
             }
+            Action::AudioTest => {
+                held = None;
+                audio_session(sys, &mut ui, &mut shell, &mgr, pictures);
+            }
             Action::UsbStorage => {
                 held = None;
                 usb_session(sys, &mut ui, &mut shell, &mut mgr, pictures);
@@ -771,4 +775,102 @@ fn usb_session<D: Display, K: Keypad, S: Storage, P: Platform>(
     mgr.scan(&mut sys.storage);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
     shell.show(ui, &Board { apps: mgr, contacts: book_ref(), pictures }, Screen::Settings, 0);
+}
+
+/// Audio test page: play a looping test signal and let the user change the output settings while it plays.
+/// Rows 0 and 1 are the signal and its level; the rest are the platform's knobs.
+fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
+    sys: &mut System<D, K, S, P>,
+    ui: &mut Ui,
+    shell: &mut Shell,
+    mgr: &AppManager,
+    pictures: &Pictures,
+) {
+    const RATE: u32 = 16000;
+    if !sys.platform.audio_open(RATE) {
+        shell.toast(ui, "No audio on this phone");
+        return;
+    }
+    sys.platform.audio_set_volume(255);
+    // 0 = bass and a tone, 1 = bass only (55 Hz bursts), 2 = tone only (440 Hz)
+    let (mut signal, mut level) = (0u8, 4u8);
+    let mut sel = 0usize;
+    let mut t = 0u32; // sample counter
+    let mut dirty = true;
+    loop {
+        if dirty {
+            dirty = false;
+            let mut rows = [("", 0u8, 0u8); 10];
+            rows[0] = (["Mixed", "Bass", "Tone"][signal as usize], 2, signal);
+            rows[1] = ("Level", 8, level);
+            let n = sys.platform.audio_tune_count().min(8);
+            for i in 0..n {
+                if let Some(r) = sys.platform.audio_tune_info(i) {
+                    rows[2 + i] = r;
+                }
+            }
+            rows[0].0 = ["Mixed", "Bass", "Tone"][signal as usize];
+            shell.set_tune_rows(&rows[..2 + n]);
+            shell.show(ui, &Board { apps: mgr, contacts: book_ref(), pictures }, Screen::AudioTune, sel);
+        }
+        // keep the queue full: bursts of 55 Hz bass (0.4 s on, 0.2 s off) and a steady 440 Hz tone
+        let mut buf = [0i16; 256];
+        while sys.platform.audio_space() >= buf.len() {
+            for s in buf.iter_mut() {
+                let on = (t % (RATE * 6 / 10)) < RATE * 4 / 10;
+                let bass = if on { sine(t.wrapping_mul(55 * (u32::MAX / RATE))) } else { 0 };
+                let tone = sine(t.wrapping_mul(440 * (u32::MAX / RATE)));
+                let v = match signal {
+                    0 => (bass * 6 + tone * 3) / 10,
+                    1 => bass,
+                    _ => tone * 8 / 10,
+                };
+                *s = (v * level as i32 / 5).clamp(-32768, 32767) as i16;
+                t = t.wrapping_add(1);
+            }
+            sys.platform.audio_write(&buf);
+        }
+        let now = sys.platform.millis();
+        ui.run(&mut sys.display, now);
+        let Some(e) = sys.next_event(0) else { continue };
+        if e.kind == EV_QUIT {
+            break;
+        }
+        if e.kind != EV_KEY_DOWN {
+            continue;
+        }
+        let rows = 2 + sys.platform.audio_tune_count().min(8);
+        match e.key {
+            key::SOFT_R => break,
+            key::UP => sel = (sel + rows - 1) % rows,
+            key::DOWN => sel = (sel + 1) % rows,
+            key::LEFT | key::RIGHT => {
+                let up = e.key == key::RIGHT;
+                match sel {
+                    0 => signal = (signal + if up { 1 } else { 2 }) % 3,
+                    1 => level = (level as i32 + if up { 1 } else { -1 }).clamp(0, 8) as u8,
+                    i => {
+                        if let Some((_, max, v)) = sys.platform.audio_tune_info(i - 2) {
+                            let nv = (v as i32 + if up { 1 } else { -1 }).clamp(0, max as i32) as u8;
+                            sys.platform.audio_tune_set(i - 2, nv);
+                        }
+                    }
+                }
+            }
+            _ => continue,
+        }
+        dirty = true;
+    }
+    sys.platform.audio_close();
+    shell.show(ui, &Board { apps: mgr, contacts: book_ref(), pictures }, Screen::Settings, 0);
+}
+
+/// A sine of amplitude 16384 for a 32-bit phase (parabola approximation, integer only: the CPU has no FPU).
+fn sine(phase: u32) -> i32 {
+    let f = (phase >> 16) as i32; // 0..65535
+    if f < 32768 {
+        f * (32768 - f) >> 14
+    } else {
+        -((f - 32768) * (65536 - f) >> 14)
+    }
 }
