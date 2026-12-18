@@ -100,6 +100,21 @@ pub trait Storage {
     fn space(&mut self, _path: &str) -> Option<(u32, Option<u32>)> {
         None
     }
+    /// Create or replace the file at `path` (its folder must exist) with `data`.
+    /// Like `write_file` for the contents `head` followed by `data`.
+    fn write_file_parts(&mut self, _path: &str, _head: &[u8], _data: &[u8]) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+    fn write_file(&mut self, _path: &str, _data: &[u8]) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+    /// Delete a file or an empty folder.
+    fn remove(&mut self, _path: &str) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+    fn mkdir(&mut self, _path: &str) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
 }
 
 /// Command/data bus an LCD controller is attached to (SPI, 8080 parallel, SoC LCM block...).
@@ -127,6 +142,10 @@ pub struct McuTiming {
 /// 512-byte-sector block device (SD card).
 pub trait BlockDevice {
     fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), Error>;
+    /// Write one 512-byte block. Read-only devices keep this default.
+    fn write_block(&mut self, _lba: u32, _buf: &[u8; 512]) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

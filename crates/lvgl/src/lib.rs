@@ -55,6 +55,14 @@ static mut NOW: u32 = 0;
 // Direct mode: LVGL draws into full-screen frames, and `CHANGED` collects the rows of the frame being drawn.
 static mut DIRECT: bool = false;
 static mut CHANGED: Rows = Rows::NONE;
+/// The frame handed to the display last (direct mode only).
+static mut LAST_FRAME: *const u16 = core::ptr::null();
+
+/// The most recently shown full frame (`W * H` RGB565 pixels), if rendering straight into framebuffers.
+pub fn last_frame() -> Option<*const u16> {
+    let p = unsafe { addr_of!(LAST_FRAME).read() };
+    (!p.is_null()).then_some(p)
+}
 
 #[no_mangle]
 extern "C" fn sc_lvgl_millis() -> u32 {
@@ -69,6 +77,7 @@ extern "C" fn sc_lvgl_flush(x0: i32, y0: i32, x1: i32, y1: i32, px: *mut u16, la
         unsafe {
             (*addr_of_mut!(CHANGED)).add(y0 as u16, y1 as u16);
             if last != 0 {
+                addr_of_mut!(LAST_FRAME).write(px);
                 (*d).present(px, &addr_of!(CHANGED).read());
                 addr_of_mut!(CHANGED).write(Rows::NONE);
             }

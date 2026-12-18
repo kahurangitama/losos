@@ -211,6 +211,7 @@ const DATA: u32 = 1 << 5;
 pub struct SdCard {
     ready: bool,
     sdhc: bool,
+    rca: u32,
 }
 
 fn sw_reset_all() {
@@ -261,7 +262,7 @@ impl SdCard {
         wr(SD_INT_EN, t & !(1 << 20));
         wr(SD_CTRL2, (rd(SD_CTRL2) & !(15 << 16)) | 14 << 16); // data timeout
         wr(SD_INT_EN, t);
-        SdCard { ready: false, sdhc: false }
+        SdCard { ready: false, sdhc: false, rca: 0 }
     }
 
     /// Run one command. Returns (interrupt status, response word 0).
@@ -333,6 +334,7 @@ impl SdCard {
         self.sdhc = ocr & (1 << 30) != 0;
         Self::ok(Self::cmd(2, 0, R_136, 0))?; // CID
         let rca = Self::ok(Self::cmd(3, 0, R_48, 0))? >> 16;
+        self.rca = rca;
         Self::ok(Self::cmd(9, rca << 16, R_136, 0))?; // CSD (not parsed)
         // 48 MHz / 2 for transfers (clock is off between commands, so the divider can change)
         wr(SD_CTRL2, (rd(SD_CTRL2) & !(0xff << 8)) | 1 << 8);
@@ -401,6 +403,76 @@ impl BlockDevice for SdCard {
         clr(SD_CTRL2, 4);
         if res.is_err() {
             self.ready = false; // re-run identification next time
+        }
+        res
+    }
+    fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), Error> {
+        if !self.ready {
+            self.init()?;
+        }
+        wr(SD_BLK, 1 << 16 | 7 << 12 | 512);
+        let arg = if self.sdhc { lba } else { lba * 512 };
+        // CMD24, PIO write (same shape as the read path; the data must be pushed before the reset).
+        set(SD_CTRL2, 4);
+        spin_until(|| rd(SD_CTRL2) & 2 != 0);
+        clr(SD_INT_EN, INT_ALL);
+        wr(SD_INT, INT_ALL);
+        set(SD_INT_EN, INT_ALL & !(1 << 3));
+        wr(SD_ARG, arg);
+        wr(SD_CMD, (24 << 8 | R_48 | DATA) << 16); // no read-direction bit
+        let mut res = Ok(());
+        let t = millis();
+        loop {
+            let st = rd(SD_INT);
+            if st & INT_ERR != 0 {
+                res = Err(Error::Io);
+                break;
+            }
+            // state bit 10 = write buffer enable; INT bit 4 = buffer write ready (standard SDHCI)
+            if rd(SD_STATE) & (1 << 10) != 0 || st & (1 << 4) != 0 {
+                break;
+            }
+            if millis().wrapping_sub(t) > 1000 {
+                res = Err(Error::Io);
+                break;
+            }
+        }
+        if res.is_ok() {
+            for i in 0..128 {
+                let w = u32::from_le_bytes([buf[i * 4], buf[i * 4 + 1], buf[i * 4 + 2], buf[i * 4 + 3]]);
+                wr(SD_DATA, w);
+            }
+            let t = millis();
+            while rd(SD_INT) & (INT_XFER_DONE | INT_ERR) == 0 {
+                if millis().wrapping_sub(t) > 1000 {
+                    res = Err(Error::Io);
+                    break;
+                }
+            }
+            if rd(SD_INT) & INT_ERR != 0 {
+                res = Err(Error::Io);
+            }
+        }
+        set(SD_CTRL2, 3 << 25);
+        spin_until(|| rd(SD_CTRL2) & (3 << 25) == 0);
+        clr(SD_CTRL2, 4);
+        if res.is_ok() {
+            // the card is busy programming; poll CMD13 until it is back in the transfer state
+            let t = millis();
+            loop {
+                if let Ok(r) = Self::ok(Self::cmd(13, self.rca << 16, R_48, 0)) {
+                    if (r >> 9) & 15 == 4 && r & 0x100 != 0 {
+                        break;
+                    }
+                }
+                if millis().wrapping_sub(t) > 1000 {
+                    res = Err(Error::Io);
+                    break;
+                }
+            }
+        }
+        if res.is_err() {
+            self.ready = false;
         }
         res
     }

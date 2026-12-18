@@ -69,4 +69,29 @@ impl<A: Storage, B: Storage> Storage for Mounted<A, B> {
             _ => self.main.space(path),
         }
     }
+    // The extra volume is read-only: writes go to the main one, and inside the extra one they are refused.
+    fn write_file_parts(&mut self, path: &str, head: &[u8], data: &[u8]) -> Result<(), Error> {
+        match self.inner(path) {
+            Some(_) => Err(Error::Unsupported),
+            None => self.main.write_file_parts(path, head, data),
+        }
+    }
+    fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), Error> {
+        match self.inner(path) {
+            Some(_) => Err(Error::Unsupported),
+            None => self.main.write_file(path, data),
+        }
+    }
+    fn remove(&mut self, path: &str) -> Result<(), Error> {
+        match self.inner(path) {
+            Some(_) => Err(Error::Unsupported),
+            None => self.main.remove(path),
+        }
+    }
+    fn mkdir(&mut self, path: &str) -> Result<(), Error> {
+        match self.inner(path) {
+            Some(_) => Err(Error::Unsupported),
+            None => self.main.mkdir(path),
+        }
+    }
 }

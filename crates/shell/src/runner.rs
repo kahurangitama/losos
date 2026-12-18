@@ -176,7 +176,8 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                         }
                         key::OK => {
                             *used = true;
-                            shell.toast(&ui, "Screenshots need SD writing");
+                            let msg = screenshot(sys);
+                            shell.toast(&ui, msg);
                         }
                         _ => {}
                     }
@@ -642,5 +643,49 @@ fn display_test<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System
             }
             break;
         }
+    }
+}
+
+/// Save the frame on screen as `/SHOTnnnn.BMP` (16-bit, top-down). Returns the text for the toast.
+fn screenshot<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>) -> &'static str {
+    let Some(fb) = sc_lvgl::last_frame() else { return "No screenshot here" };
+    let (w, h) = (sys.display.width() as usize, sys.display.height() as usize);
+    let mut name = *b"/SHOT0000.BMP";
+    let mut n = 0u32;
+    loop {
+        for i in 0..4 {
+            name[5 + i] = b'0' + (n / 10u32.pow(3 - i as u32) % 10) as u8;
+        }
+        let path = core::str::from_utf8(&name).unwrap_or("/SHOT0000.BMP");
+        let mut one = [0u8; 1];
+        if sys.storage.read(path, 0, &mut one).is_err() {
+            break;
+        }
+        n += 1;
+        if n > 9999 {
+            return "Too many screenshots";
+        }
+    }
+    let path = core::str::from_utf8(&name).unwrap_or("/SHOT0000.BMP");
+    let mut hd = [0u8; 70];
+    let size = 70 + w * h * 2;
+    hd[0..2].copy_from_slice(b"BM");
+    hd[2..6].copy_from_slice(&(size as u32).to_le_bytes());
+    hd[10..14].copy_from_slice(&70u32.to_le_bytes());
+    hd[14..18].copy_from_slice(&56u32.to_le_bytes()); // BITMAPV3INFOHEADER: includes the masks
+    hd[18..22].copy_from_slice(&(w as i32).to_le_bytes());
+    hd[22..26].copy_from_slice(&(-(h as i32)).to_le_bytes()); // top-down
+    hd[26..28].copy_from_slice(&1u16.to_le_bytes());
+    hd[28..30].copy_from_slice(&16u16.to_le_bytes());
+    hd[30..34].copy_from_slice(&3u32.to_le_bytes()); // BI_BITFIELDS
+    hd[34..38].copy_from_slice(&((w * h * 2) as u32).to_le_bytes());
+    hd[54..58].copy_from_slice(&0xF800u32.to_le_bytes());
+    hd[58..62].copy_from_slice(&0x07E0u32.to_le_bytes());
+    hd[62..66].copy_from_slice(&0x001Fu32.to_le_bytes());
+    // SAFETY: the display's current frame, `w * h` pixels; pixels are little-endian u16 in memory already.
+    let body = unsafe { core::slice::from_raw_parts(fb as *const u8, w * h * 2) };
+    match sys.storage.write_file_parts(path, &hd, body) {
+        Ok(()) => "Screenshot saved",
+        Err(_) => "Cannot write to card",
     }
 }

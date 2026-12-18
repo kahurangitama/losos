@@ -166,6 +166,24 @@ impl<'a> Sys<'a> {
         (self.0.dir_each)(self.0.ctx, dir.as_ptr(), dir.len(), cb, &mut f as *mut _ as *mut core::ffi::c_void);
     }
 
+    fn has_write(&self) -> bool {
+        self.has(core::mem::offset_of!(SysApi, dir_make) + core::mem::size_of::<usize>())
+    }
+
+    /// Create or replace a file (8.3 name, existing folder). False if the OS or card cannot write.
+    pub fn write_file(&self, path: &str, data: &[u8]) -> bool {
+        self.has_write() && (self.0.file_write)(self.0.ctx, path.as_ptr(), path.len(), data.as_ptr(), data.len()) == 0
+    }
+
+    /// Delete a file or an empty folder.
+    pub fn remove_file(&self, path: &str) -> bool {
+        self.has_write() && (self.0.file_remove)(self.0.ctx, path.as_ptr(), path.len()) == 0
+    }
+
+    pub fn make_dir(&self, path: &str) -> bool {
+        self.has_write() && (self.0.dir_make)(self.0.ctx, path.as_ptr(), path.len()) == 0
+    }
+
     pub fn read_file(&self, path: &str, offset: u32, buf: &mut [u8]) -> Option<usize> {
         let n = (self.0.file_read)(self.0.ctx, path.as_ptr(), path.len(), offset, buf.as_mut_ptr(), buf.len());
         (n >= 0).then_some(n as usize)

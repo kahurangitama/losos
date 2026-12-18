@@ -1,9 +1,10 @@
-//! Read-only FAT32 and FAT12 reader: MBR or superfloppy, case-insensitive paths. Files can be addressed by their 8.3 name or
+//! FAT32 and FAT12 reader (FAT32 also writes, see `write.rs`): MBR or superfloppy, case-insensitive paths. Files can be addressed by their 8.3 name or
 //! their long (VFAT) name; `list`/`list_ex` report 8.3 names, `list_long` reports long ones. One 512-byte sector
 //! cache and a cursor for sequential reads of one file, no allocation.
 #![no_std]
 
 mod mount;
+mod write;
 pub mod sprd;
 
 pub use mount::Mounted;
@@ -21,6 +22,12 @@ pub struct Fat<B> {
     root_lba: u32,
     root_sectors: u32,
     clusters: u32,
+    nfats: u32,
+    fat_sz: u32,
+    /// where the next search for a free cluster starts
+    next_free: u32,
+    /// date and time written into new directory entries (DOS format)
+    stamp: (u16, u16),
     cache: [u8; 512],
     cache_lba: u32,
     cache_ok: bool,
@@ -117,7 +124,7 @@ const EOC: u32 = 0x0FFF_FFF8;
 
 impl<B: BlockDevice> Fat<B> {
     pub fn new(dev: B) -> Result<Self, Error> {
-        let mut f = Fat { dev, fat12: false, root_lba: 0, root_sectors: 0, part_lba: 0, spc: 0, fat_lba: 0, data_lba: 0, root: 0, clusters: 0, cache: [0; 512], cache_lba: 0, cache_ok: false, cursor: Cursor { path: [0; CURSOR_PATH], path_len: 0, first: 0, size: 0, index: 0, cluster: 0 } };
+        let mut f = Fat { dev, fat12: false, root_lba: 0, root_sectors: 0, part_lba: 0, spc: 0, fat_lba: 0, data_lba: 0, root: 0, clusters: 0, nfats: 0, fat_sz: 0, next_free: 2, stamp: (0x5021, 0), cache: [0; 512], cache_lba: 0, cache_ok: false, cursor: Cursor { path: [0; CURSOR_PATH], path_len: 0, first: 0, size: 0, index: 0, cluster: 0 } };
         f.sector(0)?;
         // MBR (no BPB jump byte at 0 and a partition type of FAT32) -> follow the first partition.
         if f.cache[0] != 0xEB && f.cache[0] != 0xE9 && f.cache[510] == 0x55 && f.cache[511] == 0xAA {
@@ -144,6 +151,7 @@ impl<B: BlockDevice> Fat<B> {
         if f.spc == 0 || !f.spc.is_power_of_two() || fat_sz == 0 {
             return Err(Error::Unsupported);
         }
+        (f.nfats, f.fat_sz) = (nfats, fat_sz);
         f.fat_lba = f.part_lba + reserved;
         f.root_lba = f.fat_lba + nfats * fat_sz;
         f.data_lba = f.root_lba + f.root_sectors;
@@ -330,6 +338,21 @@ impl<B: BlockDevice> Storage for Fat<B> {
             free += (self.next_cluster(c).ok()? == 0) as u32;
         }
         Some((total, Some((free as u64 * self.spc as u64 / 2) as u32)))
+    }
+
+    fn write_file_parts(&mut self, path: &str, head: &[u8], data: &[u8]) -> Result<(), Error> {
+        self.write_parts_at(path, head, data)
+    }
+    fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), Error> {
+        self.write_file_at(path, data)
+    }
+
+    fn remove(&mut self, path: &str) -> Result<(), Error> {
+        self.remove_at(path)
+    }
+
+    fn mkdir(&mut self, path: &str) -> Result<(), Error> {
+        self.mkdir_at(path)
     }
 
     fn read(&mut self, path: &str, offset: u32, out: &mut [u8]) -> Result<usize, Error> {

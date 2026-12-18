@@ -25,3 +25,11 @@ confirmed with you; all of it is easy to change.
    switch back *to*: the list just relaunches. A real switcher needs apps that can keep their memory while another runs.
 7. **Screenshot (`*` + OK) shows a toast only** until SD card writing exists.
 8. **Control panel: Power bank row says "Not available yet"** until the GPIO is found (needs the phone, see research notes).
+
+## 9. SD card writing (2026-12-18)
+- Added FAT32 write support (create/replace/delete/mkdir, 8.3 names for new files) and `SdCard::write_block` (CMD24 PIO).
+  Verified only in the emulator (image passes `fsck_msdos` apart from a stale FSInfo free-cluster count) - **not tested on the phone**.
+  Suggest: first phone test = `*`+OK on Home (saves `/SHOTnnnn.BMP`), then check the card on a computer.
+- Writes are refused in the extra (internal) volume; only the SD card is written.
+- Decision: screenshots are 16-bit top-down BMP so the frame buffer is copied without conversion.
+- Question: FSInfo free count is left stale (fsck warns, nothing breaks). Update it?

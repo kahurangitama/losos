@@ -37,6 +37,9 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             dir_list_long: dir_list_long::<D, K, S, P>,
             ui: ui::<D, K, S, P>,
             dir_each: dir_each::<D, K, S, P>,
+            file_write: file_write::<D, K, S, P>,
+            file_remove: file_remove::<D, K, S, P>,
+            dir_make: dir_make::<D, K, S, P>,
         }
     }
 }
@@ -304,4 +307,28 @@ extern "C" fn dir_each<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut
         Ok(()) => 0,
         Err(_) => -1,
     }
+}
+
+fn path_arg<'a>(path: *const u8, plen: usize) -> Option<&'a str> {
+    let p = core::str::from_utf8(unsafe { core::slice::from_raw_parts(path, plen) }).ok()?;
+    safe_path(p).then_some(p)
+}
+
+extern "C" fn file_write<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, path: *const u8, plen: usize, data: *const u8, len: usize) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let Some(p) = path_arg(path, plen) else { return -1 };
+    let d: &[u8] = if len == 0 { &[] } else { unsafe { core::slice::from_raw_parts(data, len) } };
+    if s.storage.write_file(p, d).is_ok() { 0 } else { -1 }
+}
+
+extern "C" fn file_remove<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, path: *const u8, plen: usize) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let Some(p) = path_arg(path, plen) else { return -1 };
+    if s.storage.remove(p).is_ok() { 0 } else { -1 }
+}
+
+extern "C" fn dir_make<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, path: *const u8, plen: usize) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let Some(p) = path_arg(path, plen) else { return -1 };
+    if s.storage.mkdir(p).is_ok() { 0 } else { -1 }
 }

@@ -99,6 +99,15 @@ pub struct SysApi {
     /// Call `f(user, name, name_len, size, flags)` once per entry of `dir`, with the same names and flags as
     /// `dir_list_long` but in a single pass over the directory. Returns 0, or <0 if it cannot be read.
     pub dir_each: extern "C" fn(ctx: *mut c_void, dir: *const u8, dir_len: usize, f: DirEachFn, user: *mut c_void) -> i32,
+
+    // ---- appended; check `size` first. Only a writable card supports these. ----
+    /// Create or replace the file at `path` (absolute, 8.3 name in an existing folder) with `data`.
+    /// Returns 0, or <0 (no card, read-only volume, no space, bad name).
+    pub file_write: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize, data: *const u8, len: usize) -> i32,
+    /// Delete a file or an empty folder. Returns 0 or <0.
+    pub file_remove: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize) -> i32,
+    /// Create a folder. Returns 0 or <0.
+    pub dir_make: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize) -> i32,
 }
 
 pub type DirEachFn = extern "C" fn(user: *mut c_void, name: *const u8, name_len: usize, size: u32, flags: u32);
