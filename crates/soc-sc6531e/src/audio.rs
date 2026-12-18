@@ -555,6 +555,8 @@ pub fn open(rate_hz: u32) -> bool {
     speaker(true);
     (s.rate, s.data, s.running, s.phase, s.prev) = (rate_hz, 0, false, 0, 0);
     (s.staged, s.staged_at) = (0, 0);
+    // SAFETY: single-threaded.
+    unsafe { DRY = 0 };
     true
 }
 
@@ -658,7 +660,19 @@ pub fn write(pcm: &[i16]) -> usize {
 }
 
 /// Resample `data` into the other buffer behind the unplayed rest (`left` samples) and move the DMA over to it.
+/// Times the DMA had played everything when more arrived (an audible gap), since `open`.
+static mut DRY: u32 = 0;
+
+pub fn dry() -> u32 {
+    // SAFETY: single-threaded.
+    unsafe { DRY }
+}
+
 fn push(s: &mut State, left: usize, data: &[i16]) {
+    if s.running && left == 0 {
+        // SAFETY: single-threaded.
+        unsafe { DRY += 1 };
+    }
     let (old, new) = (s.cur, s.cur ^ 1);
     // Where the unplayed rest begins in the old buffer; it becomes the start of the new one.
     let from = s.data - left;
