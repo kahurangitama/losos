@@ -447,6 +447,7 @@ impl Shell {
         self.menu_box = None;
         self.scroll = 0;
         self.toast = None;
+        draw::forget_battery_fill();
         let root = ui.clear();
         root.fill(bg(), 0).gradient(bg_bottom());
         match screen {
@@ -603,6 +604,7 @@ impl Shell {
     /// Call regularly: expires the toast and keeps the clock current.
     pub fn tick<H: Host>(&mut self, ui: &mut Ui, host: &H, now_ms: u32) {
         self.now = now_ms;
+        draw::charge_animation(now_ms);
         self.update_notices(ui, host);
         self.check_alarm(ui, host);
         self.editor.tick(now_ms);

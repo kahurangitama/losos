@@ -74,7 +74,7 @@ static mut BENCH_CONTACTS: Contacts = Contacts::new();
 const REPEAT_DELAY_MS: u32 = 400;
 /// Settings are saved once they have stopped changing for this long.
 const SAVE_DELAY_MS: u32 = 800;
-const BATTERY_MS: u32 = 5000;
+const BATTERY_MS: u32 = 2000;
 const JACK_MS: u32 = 500;
 const REPEAT_MS: u32 = 110;
 /// How long Up (control panel) or Call (recent apps) is held on Home.
@@ -175,7 +175,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         if now.wrapping_sub(measured_at) >= if hardware_page { 1000 } else { BATTERY_MS } {
             measured_at = now;
             let changed = measure(sys, &mut shell);
-            if hardware_page || (changed && matches!(shell.screen(), Screen::Home | Screen::Lock)) {
+            if hardware_page || (changed && matches!(shell.screen(), Screen::Home | Screen::Lock | Screen::Menu)) {
                 shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), shell.screen(), 0);
             }
         }

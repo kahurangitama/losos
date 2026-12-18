@@ -76,6 +76,32 @@ pub fn themed(rgb: u32) -> u32 {
 // UI runs on one thread; the target has no atomics.
 static mut BATTERY: Option<(u8, bool)> = None;
 static mut HEADSET: bool = false;
+/// The battery's fill bar while charging, so that `charge_animation` can grow it without rebuilding the screen.
+static mut FILL: Option<Obj> = None;
+static mut FILL_STEP: u32 = u32::MAX;
+
+/// Forget the fill bar: its screen is being replaced.
+pub fn forget_battery_fill() {
+    unsafe {
+        FILL = None;
+        FILL_STEP = u32::MAX;
+    }
+}
+
+/// Charging animation: the fill climbs from the current level to full in four steps, then starts again.
+pub fn charge_animation(now_ms: u32) {
+    // SAFETY: UI runs on one thread.
+    unsafe {
+        let (Some(fill), Some((percent, true))) = (FILL, BATTERY) else { return };
+        let step = now_ms / 450 % 5;
+        if step == FILL_STEP {
+            return;
+        }
+        FILL_STEP = step;
+        let level = percent as u32 + (100 - percent as u32) * step / 4;
+        fill.resize(((level * 15 + 50) / 100).max(1) as i32, 7);
+    }
+}
 
 /// Whether a headset is plugged in (the status bar shows a speaker glyph). Returns whether it changed.
 pub fn set_headset(on: bool) -> bool {
@@ -107,8 +133,10 @@ pub fn status_bar(root: Obj) {
         _ => TEXT,
     };
     let w = (percent as i32 * 15 + 50) / 100;
-    if w > 0 {
-        b.rect(1, 1, w, 7).fill(color, 1);
+    if w > 0 || charging {
+        let fill = b.rect(1, 1, w.max(1), 7).fill(color, 1);
+        // SAFETY: UI runs on one thread.
+        unsafe { FILL = charging.then_some(fill) };
     }
     root.rect(228, 9, 2, 5).fill(TEXT, 1);
 }
