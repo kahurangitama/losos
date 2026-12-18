@@ -75,6 +75,7 @@ const REPEAT_DELAY_MS: u32 = 400;
 /// Settings are saved once they have stopped changing for this long.
 const SAVE_DELAY_MS: u32 = 800;
 const BATTERY_MS: u32 = 5000;
+const JACK_MS: u32 = 500;
 const REPEAT_MS: u32 = 110;
 /// How long Up (control panel) or Call (recent apps) is held on Home.
 const LONG_PRESS_MS: u32 = 600;
@@ -123,6 +124,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     measure(sys, &mut shell);
     shell.set_power_bank_supported(sys.platform.power_bank_supported());
     let mut measured_at = sys.platform.millis();
+    let mut jack_at = measured_at;
     let mut saver = Saver::new(&shell);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
     shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Home, 0);
@@ -157,6 +159,17 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             shell.hardware.flash = sys.platform.probe_flash();
             if shell.hardware.flash.is_some() {
                 shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Hardware, 0);
+            }
+        }
+        if now.wrapping_sub(jack_at) >= JACK_MS {
+            jack_at = now;
+            shell.hardware.jack = sys.platform.jack_raw();
+            let plugged = shell.headset_plugged();
+            if draw::set_headset(plugged) {
+                shell.toast(&ui, if plugged { "Headset connected" } else { "Headset removed" });
+                if matches!(shell.screen(), Screen::Home | Screen::Lock) {
+                    shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), shell.screen(), 0);
+                }
             }
         }
         if now.wrapping_sub(measured_at) >= if hardware_page { 1000 } else { BATTERY_MS } {

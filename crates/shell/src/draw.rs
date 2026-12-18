@@ -75,6 +75,12 @@ pub fn themed(rgb: u32) -> u32 {
 
 // UI runs on one thread; the target has no atomics.
 static mut BATTERY: Option<(u8, bool)> = None;
+static mut HEADSET: bool = false;
+
+/// Whether a headset is plugged in (the status bar shows a speaker glyph). Returns whether it changed.
+pub fn set_headset(on: bool) -> bool {
+    unsafe { core::mem::replace(&mut *core::ptr::addr_of_mut!(HEADSET), on) != on }
+}
 
 /// What the status bar shows: charge in percent and whether power is connected. Returns whether it changed.
 pub fn set_battery(value: Option<(u8, bool)>) -> bool {
@@ -86,6 +92,9 @@ pub fn status_bar(root: Obj) {
     let mut time = [0; 5];
     if let Some(t) = crate::clock::get(sc_lvgl::now_ms()) {
         root.label(12, 4, 52, Font::S12, TEXT, Align::Left, t.time(&mut time));
+    }
+    if unsafe { HEADSET } {
+        root.label(128, 3, 16, Font::S12, TEXT, Align::Center, sc_lvgl::sym::VOLUME);
     }
     let Some((percent, charging)) = (unsafe { BATTERY }) else { return };
     let mut t = Text::new();

@@ -52,6 +52,9 @@ impl Platform for Sc6531ePlatform {
     fn rtc_seconds(&self) -> Option<u32> {
         crate::power::rtc_seconds()
     }
+    fn jack_raw(&mut self) -> Option<(u8, u8)> {
+        Some(crate::power::jack_raw())
+    }
     fn battery_registers(&mut self) -> Option<[u16; 4]> {
         Some(crate::power::battery_registers())
     }

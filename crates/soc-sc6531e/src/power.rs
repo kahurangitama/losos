@@ -225,6 +225,13 @@ fn sample() -> Option<[u16; 7]> {
     Some(samples)
 }
 
+/// EIC pad inputs (APB `0x8a001000`, EIC0-1 come from pads) and the analog die's EIC inputs 16-23 (ADI `0x82001200`, datasheet
+/// 5.18: 17 = power key, 18 = charger interrupt, 19 = power button, 20 = headset button, 21 = headset detect, 22 = charger
+/// over-voltage). Read as they are: which level means "plugged" is shown on the Hardware page until it is known.
+pub fn jack_raw() -> (u8, u8) {
+    (rd(0x8a00_1000) as u8 & 0xf, adi_read(0x8200_1200) as u8)
+}
+
 /// Registers that tell why there is no reading: module enable, clock enable, converter control, interrupt status.
 pub fn battery_registers() -> [u16; 4] {
     #[cfg(feature = "adc-capture")]

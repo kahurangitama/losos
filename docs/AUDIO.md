@@ -323,8 +323,13 @@ Limitations of the current driver:
   `AUDIO_RATES`, relevant if that list grows).
 - One stream, no mixing: no system sounds on top of an app's audio.
 
-Not started: headphone output and jack detection (mixer bits are known, detect is bit 1 of `0x8a001000`), microphone, FM radio,
-call audio.
+Headset detection (2026-12-19, **polarity not yet confirmed on a phone**): the OS polls the chip's EIC inputs every 500 ms
+(`power::jack_raw`: pad inputs `0x8a001000` and the analog die's inputs 16-23 at ADI `0x82001200`; datasheet 5.18: 20 = headset
+button, 21 = headset detect, 18 = charger interrupt). It treats analog input 21 high as "plugged", shows a speaker glyph in the status bar,
+toasts on change, and prints both raw bytes on Settings > About > Hardware ("Jack inputs"). Nothing is rerouted yet: the headphone
+mixer bits are always on, so a headset plays together with the loudspeaker unless Settings > Phone settings > Speaker is Off.
+
+Not started: a proper headphone mode (speaker off when plugged), the headset button, microphone, FM radio, call audio.
 
 # Audio sweep (lab)
 

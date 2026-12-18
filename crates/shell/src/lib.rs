@@ -140,6 +140,8 @@ pub struct Hardware {
     /// Shown in place of the ADC reading when there is none.
     pub battery_registers: Option<[u16; 4]>,
     pub rtc: Option<u32>,
+    /// See `Platform::jack_raw`.
+    pub jack: Option<(u8, u8)>,
     /// Speaker amplifier selector reading (shown on the Hardware page).
     pub pa_reading: Option<u16>,
     /// DMA channels that have link lists (bit n-1 = channel n), see `Platform::dma_full_channels`.
@@ -418,6 +420,11 @@ impl Shell {
 
     pub fn speaker_off(&self) -> bool {
         self.speaker_off
+    }
+
+    /// Whether the headset detector reads "plugged" (analog-die EIC input 21, high = plugged: to be confirmed on a phone).
+    pub fn headset_plugged(&self) -> bool {
+        self.hardware.jack.is_some_and(|(_, ana)| ana & 0x20 != 0)
     }
 
     pub fn volume(&self) -> u8 {
@@ -1206,7 +1213,7 @@ impl Shell {
         title(root, "Hardware");
         let h = self.hardware;
         let mut rows: [(&str, Text); 9] = core::array::from_fn(|_| ("", Text::new()));
-        for (row, name) in rows.iter_mut().zip(["Battery", "ADC reading", "Power cable", "Clock chip", "Clock", "Flash", "Saving", "Speaker ADC", "DMA full ch."]) {
+        for (row, name) in rows.iter_mut().zip(["Battery", "ADC reading", "Power cable", "Clock chip", "Clock", "Flash", "Saving", "Speaker ADC", "Jack inputs"]) {
             row.0 = name;
         }
         match h.battery {
@@ -1246,12 +1253,10 @@ impl Shell {
             Some(v) => write!(rows[7].1, "{v}  (amp {})", if v > 0xbff { "B" } else { "A" }),
             None => rows[7].1.write_str("No reading"),
         };
-        match h.dma_full {
-            Some(0) => rows[8].1.write_str("none"),
-            Some(m) => (1..=32).filter(|n| m >> (n - 1) & 1 != 0).try_for_each(|n| write!(rows[8].1, "{n} ")),
+        let _ = match h.jack {
+            Some((pad, ana)) => write!(rows[8].1, "{pad:x} {ana:02x}  headset {}", if ana & 0x20 != 0 { "yes" } else { "no" }),
             None => rows[8].1.write_str("No reading"),
-        }
-        .ok();
+        };
         let card = root.rect(8, 54, 224, 9 * 26).fill_opa(card(), 140, 10);
         for (i, (k, v)) in rows.iter().enumerate() {
             let y = i as i32 * 26;
