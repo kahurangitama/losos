@@ -2,7 +2,7 @@
 //! phone and a world-time view needs a wall-clock call in the app API; neither exists yet, see todo.md.)
 #![cfg_attr(not(test), no_std)]
 
-use sc_sdk::ui::{align, font, Obj, Ui};
+use sc_sdk::ui::{align, font, Obj, Ui, WallTime};
 use sc_sdk::*;
 
 const TEXT: u32 = 0xf1f5f9;
@@ -55,6 +55,38 @@ fn timer_text(ms: u32) -> Buf<5> {
 enum Tab {
     Stopwatch,
     Timer,
+    World,
+}
+
+impl Tab {
+    fn next(self, back: bool) -> Tab {
+        match (self, back) {
+            (Tab::Stopwatch, false) | (Tab::World, true) => Tab::Timer,
+            (Tab::Timer, false) | (Tab::Stopwatch, true) => Tab::World,
+            _ => Tab::Stopwatch,
+        }
+    }
+}
+
+/// Cities for the world clock: name and offset from UTC in minutes (standard time; daylight saving is not applied).
+const CITIES: [(&str, i32); 12] = [
+    ("UTC", 0),
+    ("London", 0),
+    ("Berlin", 60),
+    ("Kyiv", 120),
+    ("Moscow", 180),
+    ("Dubai", 240),
+    ("Delhi", 330),
+    ("Beijing", 480),
+    ("Tokyo", 540),
+    ("Sydney", 600),
+    ("New York", -300),
+    ("Los Angeles", -480),
+];
+
+/// `clock` (seconds since 2000-01-01, read as the home city's local time) as the time in `city`.
+fn city_time(clock: i64, home: usize, city: usize) -> WallTime {
+    WallTime::from_seconds(clock + (CITIES[city].1 - CITIES[home].1) as i64 * 60)
 }
 
 const LAPS: usize = 5;
@@ -151,16 +183,51 @@ struct Screen {
 }
 
 fn tabs(page: Obj, tab: Tab) {
-    for (i, (name, t)) in [("Stopwatch", Tab::Stopwatch), ("Timer", Tab::Timer)].into_iter().enumerate() {
-        let x = 10 + i as i32 * 110;
+    for (i, (name, t)) in [("Stopwatch", Tab::Stopwatch), ("Timer", Tab::Timer), ("World", Tab::World)].into_iter().enumerate() {
+        let x = 6 + i as i32 * 76;
         let on = tab == t;
-        page.label(x, 58, 100, font::S14, if on { ACCENT } else { SUB }, align::CENTER, name);
-        page.rect(x + 20, 80, 60, 2).fill(if on { ACCENT } else { CARD }, 1);
+        page.label(x, 58, 76, font::S14, if on { ACCENT } else { SUB }, align::CENTER, name);
+        page.rect(x + 12, 80, 52, 2).fill(if on { ACCENT } else { CARD }, 1);
     }
+}
+
+struct World {
+    sel: usize,
+    /// the city the phone's clock is set to
+    home: usize,
+}
+
+const WORLD_ROWS: usize = 5;
+
+fn world(ui: Ui, w: &World) -> Obj {
+    let page = ui.page("Clock", "Home", "Back");
+    tabs(page, Tab::World);
+    let Some(clock) = ui.wall_seconds() else {
+        page.label(10, 130, 220, font::S14, SUB, align::CENTER, "Set the clock first");
+        page.label(10, 152, 220, font::S12, SUB, align::CENTER, "Settings > Phone settings");
+        return page;
+    };
+    let first = w.sel.saturating_sub(WORLD_ROWS - 1).min(CITIES.len() - WORLD_ROWS);
+    for (k, i) in (first..first + WORLD_ROWS).enumerate() {
+        let y = 92 + k as i32 * 38;
+        let r = page.rect(10, y, 220, 34).fill(if i == w.sel { 0x109590 } else { CARD }, 8);
+        let t = city_time(clock, w.home, i);
+        r.label(10, 9, 110, font::S14, TEXT, align::LEFT, CITIES[i].0);
+        let mut b = Buf::<8>::new();
+        b.two(t.hour as u32);
+        b.push(":");
+        b.two(t.minute as u32);
+        r.label(110, 6, 100, font::S18, TEXT, align::RIGHT, b.as_str());
+        if i == w.home {
+            r.label(64, 11, 50, font::S12, ACCENT, align::LEFT, "home");
+        }
+    }
+    page
 }
 
 fn open(ui: Ui, tab: Tab, sw: &Stopwatch, tm: &Timer, now: u32) -> Screen {
     let (left, right) = match tab {
+        Tab::World => ("Home", "Back"),
         Tab::Stopwatch if sw.since.is_some() => ("Lap", "Back"),
         Tab::Stopwatch => ("Reset", "Back"),
         Tab::Timer => ("Reset", "Back"),
@@ -195,6 +262,7 @@ fn update(s: &Screen, tab: Tab, sw: &Stopwatch, tm: &Timer, now: u32) {
                 l.set_text(t.as_str());
             }
         }
+        Tab::World => {}
         Tab::Timer => {
             s.big.set_text(timer_text(tm.left_ms(now)).as_str());
             s.small.set_text(if tm.done {
@@ -220,10 +288,12 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
     let mut sw = Stopwatch { since: None, before: 0, laps: [0; LAPS], lap_count: 0, total_laps: 0 };
     let mut tm = Timer { digits: 0, until: None, left: 0, done: false };
     let mut tab = Tab::Stopwatch;
+    let mut w = World { sel: 0, home: 0 };
     let mut screen = open(ui, tab, &sw, &tm, sys.millis());
+    let mut minute = ui.wall_seconds().map(|s| s / 60);
     loop {
         let running = sw.since.is_some() || tm.until.is_some();
-        let ev = sys.poll_event(if running { 40 } else { u32::MAX });
+        let ev = sys.poll_event(if running { 40 } else if tab == Tab::World { 1000 } else { u32::MAX });
         let now = sys.millis();
         let mut rebuild = false;
         match ev {
@@ -231,7 +301,19 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
             Some(e) if e.kind == EV_KEY_DOWN => match (e.key, tab) {
                 (key::SOFT_R, _) => return 0,
                 (key::LEFT | key::RIGHT, _) => {
-                    tab = if tab == Tab::Stopwatch { Tab::Timer } else { Tab::Stopwatch };
+                    tab = tab.next(e.key == key::LEFT);
+                    rebuild = true;
+                }
+                (key::UP, Tab::World) => {
+                    w.sel = (w.sel + CITIES.len() - 1) % CITIES.len();
+                    rebuild = true;
+                }
+                (key::DOWN, Tab::World) => {
+                    w.sel = (w.sel + 1) % CITIES.len();
+                    rebuild = true;
+                }
+                (key::OK | key::SOFT_L, Tab::World) => {
+                    w.home = w.sel;
                     rebuild = true;
                 }
                 (key::OK, Tab::Stopwatch) => {
@@ -261,9 +343,16 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
         if tm.expired(now) {
             rebuild = true;
         }
-        if rebuild {
+        let now_minute = ui.wall_seconds().map(|s| s / 60);
+        if tab == Tab::World && now_minute != minute {
+            rebuild = true;
+        }
+        minute = now_minute;
+        if rebuild && tab == Tab::World {
+            world(ui, &w);
+        } else if rebuild {
             screen = open(ui, tab, &sw, &tm, now);
-        } else {
+        } else if tab != Tab::World {
             update(&screen, tab, &sw, &tm, now);
         }
     }
@@ -313,5 +402,16 @@ mod tests {
         s.toggle(1100);
         assert_eq!(s.elapsed(9999), 1000);
         assert_eq!((s.laps[0], s.lap_count), (500, 1));
+    }
+
+    #[test]
+    fn world_time_shifts_by_offsets() {
+        // 2026-01-01 12:00 at home in Berlin is 20:00 in Tokyo and 06:00 in New York
+        let clock = 26 * 365 * 86_400 + 6 * 86_400 + 12 * 3600; // 26 years with 7 leap days (2000..=2024) up to 2026-01-01
+        let home = 2;
+        let at = |c| city_time(clock, home, c);
+        assert_eq!(at(2).hour, 12);
+        assert_eq!(at(8).hour, 20);
+        assert_eq!(at(10).hour, 6);
     }
 }

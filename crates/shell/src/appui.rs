@@ -22,7 +22,12 @@ static API: UiApi = UiApi {
     set_text,
     ellipsis,
     page,
+    wall_clock,
 };
+
+extern "C" fn wall_clock() -> i64 {
+    crate::clock::get(sc_lvgl::now_ms()).map_or(-1, |t| t.to_minutes() as i64 * 60)
+}
 
 fn text<'a>(p: *const u8, len: usize) -> &'a str {
     if p.is_null() {

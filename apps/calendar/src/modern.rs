@@ -48,7 +48,8 @@ fn draw(ui: Ui, cur: Date) {
 }
 
 pub fn run(sys: &Sys, ui: Ui) -> i32 {
-    let mut cur = START;
+    // today, if the user has set the clock
+    let mut cur = ui.wall_time().map_or(START, |t| Date { y: t.year, m: t.month, d: t.day });
     draw(ui, cur);
     while let Some(ev) = sys.poll_event(u32::MAX) {
         if ev.kind == EV_QUIT {

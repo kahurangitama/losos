@@ -146,6 +146,10 @@ pub struct UiApi {
     pub ellipsis: extern "C" fn(label: UiObj, h: i32),
     /// Draw the standard page into `root`: background, status bar, title and soft-key labels.
     pub page: extern "C" fn(root: UiObj, title: *const u8, title_len: usize, left: *const u8, left_len: usize, right: *const u8, right_len: usize),
+
+    // ---- appended; check `size` first ----
+    /// Wall-clock time in seconds since 2000-01-01 00:00, or <0 if the user has not set the clock.
+    pub wall_clock: extern "C" fn() -> i64,
 }
 
 /// Sample rates every audio backend must accept (the hardware DAC supports more).

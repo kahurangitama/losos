@@ -12,7 +12,57 @@ pub struct Obj {
     raw: UiObj,
 }
 
+/// A calendar date and time of day.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct WallTime {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+
+impl WallTime {
+    /// From seconds since 2000-01-01 00:00 (the System API's wall clock).
+    pub fn from_seconds(s: i64) -> WallTime {
+        let days = s.div_euclid(86_400);
+        let rest = s.rem_euclid(86_400);
+        let (mut year, mut d) = (2000i64, days);
+        loop {
+            let len = if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 { 366 } else { 365 };
+            if d < len {
+                break;
+            }
+            d -= len;
+            year += 1;
+        }
+        let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+        let lengths = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        let mut month = 0;
+        while d >= lengths[month] {
+            d -= lengths[month];
+            month += 1;
+        }
+        WallTime { year: year as u16, month: month as u8 + 1, day: d as u8 + 1, hour: (rest / 3600) as u8, minute: (rest / 60 % 60) as u8, second: (rest % 60) as u8 }
+    }
+}
+
 impl Ui {
+    /// The wall-clock time in seconds since 2000-01-01, if this firmware provides it and the user has set the clock.
+    pub fn wall_seconds(&self) -> Option<i64> {
+        let api = self.0;
+        if (api.size as usize) < core::mem::offset_of!(UiApi, wall_clock) + core::mem::size_of::<usize>() {
+            return None;
+        }
+        let s = (api.wall_clock)();
+        (s >= 0).then_some(s)
+    }
+
+    pub fn wall_time(&self) -> Option<WallTime> {
+        self.wall_seconds().map(WallTime::from_seconds)
+    }
+
     pub(crate) fn new(api: &UiApi) -> Ui {
         // SAFETY: the OS keeps the table alive for longer than any app run.
         Ui(unsafe { &*(api as *const UiApi) })
@@ -70,5 +120,22 @@ impl Obj {
     pub fn ellipsis(self, h: i32) -> Obj {
         (self.api.ellipsis)(self.raw, h);
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wall_time_from_seconds() {
+        assert_eq!(WallTime::from_seconds(0), WallTime { year: 2000, month: 1, day: 1, hour: 0, minute: 0, second: 0 });
+        // 2000-02-29 is day 59 (leap year)
+        assert_eq!(WallTime::from_seconds(59 * 86_400 + 3661).day, 29);
+        assert_eq!(WallTime::from_seconds(60 * 86_400).month, 3);
+        // 2026-12-18 12:34:56
+        let days = (0..26).map(|y| if (2000 + y) % 4 == 0 { 366 } else { 365 }).sum::<i64>() + 334 + 17;
+        let t = WallTime::from_seconds(days * 86_400 + 12 * 3600 + 34 * 60 + 56);
+        assert_eq!((t.year, t.month, t.day, t.hour, t.minute, t.second), (2026, 12, 18, 12, 34, 56));
     }
 }

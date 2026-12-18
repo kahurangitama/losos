@@ -26,7 +26,7 @@ pub fn days_in_month(year: u16, month: u8) -> u8 {
 
 impl DateTime {
     /// Minutes since 2000-01-01 00:00.
-    fn to_minutes(self) -> u32 {
+    pub(crate) fn to_minutes(self) -> u32 {
         let mut days = 0u32;
         for y in 2000..self.year {
             days += if days_in_month(y, 2) == 29 { 366 } else { 365 };
