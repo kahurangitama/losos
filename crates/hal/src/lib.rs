@@ -266,9 +266,11 @@ pub trait Platform {
     fn dma_full_channels(&mut self) -> Option<u32> {
         None
     }
-    /// The jack and charger inputs as the chip sees them: (EIC pad inputs 0..=3, analog-die EIC inputs 16..=23). In the second
-    /// byte bit 5 is the headset detector, bit 4 the headset button, bit 2 the charger interrupt. `None` if the board cannot tell.
-    fn jack_raw(&mut self) -> Option<(u8, u8)> {
+    /// The jack and charger inputs as the chip sees them: [pad inputs 0..=3, analog-die inputs 16..=23] read with the input
+    /// sampling enabled, then the same two read with it disabled (what the data register shows depends on the mask register).
+    /// In the analog bytes bit 5 is the headset detector, bit 4 the headset button, bit 2 the charger interrupt. `None` if the
+    /// board cannot tell.
+    fn jack_raw(&mut self) -> Option<[u8; 4]> {
         None
     }
     /// Raw registers of the battery measurement, to show when [`Platform::battery`] fails.

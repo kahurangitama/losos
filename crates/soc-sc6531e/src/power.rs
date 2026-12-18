@@ -228,8 +228,22 @@ fn sample() -> Option<[u16; 7]> {
 /// EIC pad inputs (APB `0x8a001000`, EIC0-1 come from pads) and the analog die's EIC inputs 16-23 (ADI `0x82001200`, datasheet
 /// 5.18: 17 = power key, 18 = charger interrupt, 19 = power button, 20 = headset button, 21 = headset detect, 22 = charger
 /// over-voltage). Read as they are: which level means "plugged" is shown on the Hardware page until it is known.
-pub fn jack_raw() -> (u8, u8) {
-    (rd(0x8a00_1000) as u8 & 0xf, adi_read(0x8200_1200) as u8)
+///
+/// The data registers only show inputs whose bit in the mask register (`+4`) is set (datasheet: "input data sample or mask"; which
+/// way round is not certain), so both settings are read and the mask is put back as it was.
+pub fn jack_raw() -> [u8; 4] {
+    const PAD: usize = 0x8a00_1000;
+    const ANA: u32 = 0x8200_1200;
+    let (pad_mask, ana_mask) = (rd(PAD + 4), adi_read(ANA + 4));
+    wr(PAD + 4, 0xf);
+    adi_write(ANA + 4, 0xff);
+    let on = [rd(PAD) as u8 & 0xf, adi_read(ANA) as u8];
+    wr(PAD + 4, 0);
+    adi_write(ANA + 4, 0);
+    let off = [rd(PAD) as u8 & 0xf, adi_read(ANA) as u8];
+    wr(PAD + 4, pad_mask);
+    adi_write(ANA + 4, ana_mask);
+    [on[0], on[1], off[0], off[1]]
 }
 
 /// Registers that tell why there is no reading: module enable, clock enable, converter control, interrupt status.
