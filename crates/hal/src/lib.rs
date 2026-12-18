@@ -38,6 +38,9 @@ pub trait Display {
     fn set_window(&mut self, x0: u16, y0: u16, x1: u16, y1: u16);
     fn write_pixels(&mut self, px: &[u16]);
     fn set_backlight(&mut self, level: u8);
+    /// Audio lab: change how the panel itself runs (0 = normal, 1 = display off, 2 = column inversion, 3 = faster frame rate),
+    /// to find out whether the panel's refresh is heard in the speaker. Panels without such a switch ignore it.
+    fn panel_test(&mut self, _mode: u8) {}
     /// Present pending drawing. Immediate-mode displays (and the simulator) need nothing here;
     /// framebuffer-backed displays DMA the frame to the panel.
     fn flush(&mut self) {}

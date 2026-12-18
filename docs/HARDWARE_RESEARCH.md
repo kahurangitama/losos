@@ -296,3 +296,12 @@ boot, 4095 (amp B) on another**, so the stock ADC rule flips the amplifier betwe
 4. Also fixed: collecting writes was defeated by my own 40 ms "low" rule (the queue sat exactly at the threshold, so it pushed every ~20 ms); it is 15 ms now.
 Test: Level 0, then flip the three switches one at a time and say which one makes the buzz stop or change its pitch. Listen on the speaker, no recording needed (or record again).
 
+### Phone result of the switches (2026-12-18): keypad scan, backlight and loop change nothing
+The buzz stayed with every setting. New suspect: **the panel's own refresh.** The GC9307 frame rate is `47.62 kHz / (136 * (RTN1 + 4) + RTN2)`
+(datasheet 6.4.1, command E8h). The init sequence writes `E8 = 0x12, 0x00` (1-dot inversion, RTN1 = 2), which is **58.4 Hz**; the
+buzz measured 54.8 Hz in one video and ~57.5 Hz in another (the internal oscillator drifts with temperature and the panel
+is never refreshed by us at that rate, so it runs freely). Inversion toggles the whole panel's capacitance every frame: a classic source of a
+frame-rate whine in a shared supply. The Audio test page now has a **Panel** row instead of Loop: normal / off (`0x28`) /
+column inversion (DINV 0, `E8 = 0x02 0x00`, the quietest) / 87 Hz (`E8 = 0x10 0x00`). If the pitch follows the setting, the panel is
+the source and the fix is the frame-rate command in the init sequence.
+

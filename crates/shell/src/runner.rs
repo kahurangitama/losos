@@ -813,8 +813,8 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
     sys.platform.audio_set_volume(255);
     // 0 = bass and a tone, 1 = bass only (55 Hz bursts), 2 = tone only (440 Hz)
     let (mut signal, mut level) = (0u8, 4u8);
-    // lab switches: backlight (0 normal, 1 dim, 2 off) and how the loop waits (0 spins, 1 sleeps 4 ms between rounds)
-    let (mut light, mut waiting) = (0u8, 0u8);
+    // lab switches: backlight (0 normal, 1 dim, 2 off) and the panel itself (0 normal, 1 off, 2 column inversion, 3 87 Hz)
+    let (mut light, mut panel) = (0u8, 0u8);
     let full_light = (shell.backlight_percent() * 255 / 100) as u8;
     let mut sel = 0usize;
     let mut t = 0u32; // sample counter
@@ -826,7 +826,7 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
             rows[0] = (["Mixed", "Bass", "Tone"][signal as usize], 2, signal);
             rows[1] = ("Level", 8, level);
             rows[2] = (["Backlight", "Backlight dim", "Backlight off"][light as usize], 2, light);
-            rows[3] = (["Loop spins", "Loop sleeps"][waiting as usize], 1, waiting);
+            rows[3] = (["Panel", "Panel off", "Panel no invert", "Panel 87 Hz"][panel as usize], 3, panel);
             let n = sys.platform.audio_tune_count().min(8);
             for i in 0..n {
                 if let Some(r) = sys.platform.audio_tune_info(i) {
@@ -856,7 +856,7 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
         }
         let now = sys.platform.millis();
         ui.run(&mut sys.display, now);
-        let Some(e) = sys.next_event(if waiting == 1 { 4 } else { 0 }) else { continue };
+        let Some(e) = sys.next_event(0) else { continue };
         if e.kind == EV_QUIT {
             break;
         }
@@ -877,7 +877,10 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
                         light = (light as i32 + if up { 1 } else { -1 }).clamp(0, 2) as u8;
                         sys.display.set_backlight([full_light, full_light / 4, 0][light as usize]);
                     }
-                    3 => waiting = (waiting as i32 + if up { 1 } else { -1 }).clamp(0, 1) as u8,
+                    3 => {
+                        panel = (panel as i32 + if up { 1 } else { -1 }).clamp(0, 3) as u8;
+                        sys.display.panel_test(panel);
+                    }
                     i => {
                         if let Some((_, max, v)) = sys.platform.audio_tune_info(i - 4) {
                             let nv = (v as i32 + if up { 1 } else { -1 }).clamp(0, max as i32) as u8;
@@ -891,6 +894,7 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
         dirty = true;
     }
     sys.display.set_backlight(full_light);
+    sys.display.panel_test(0);
     sys.platform.audio_tune_set(7, 0); // keypad scan back to normal
     sys.platform.audio_close();
     shell.show(ui, &Board::<S>::new(mgr, book_ref(), pictures, None), Screen::Settings, 0);

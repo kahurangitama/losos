@@ -344,6 +344,26 @@ impl Display for LcdcDisplay {
     fn set_backlight(&mut self, level: u8) {
         set_backlight_percent(level as u32 * 100 / 255)
     }
+    fn panel_test(&mut self, mode: u8) {
+        self.wait_done();
+        let lcm = Lcm { cs: self.cs };
+        lcm.set_mode(1);
+        // GC9307 frame rate (E8h): DINV (high nibble: 0 column, 1 one-dot inversion), RTN1 (low nibble), RTN2;
+        // rate = 47.62 kHz / (136 * (RTN1 + 4) + RTN2). The init sequence writes 0x12, 0x00 = 58 Hz with 1-dot inversion.
+        let (on, e8): (bool, [u8; 2]) = match mode {
+            1 => (false, [0x12, 0x00]),
+            2 => (true, [0x02, 0x00]),
+            3 => (true, [0x10, 0x00]), // 87 Hz
+            _ => (true, [0x12, 0x00]),
+        };
+        lcm.send(0, 0xe8);
+        for b in e8 {
+            lcm.send(1, b);
+        }
+        lcm.send(0, if on { 0x29 } else { 0x28 });
+        lcm.send(0, 0x2c);
+        lcm.set_mode(0x28);
+    }
     fn flush(&mut self) {
         // Nothing drawn: return at once, even if a presented frame is still being sent.
         if !self.dirty {
