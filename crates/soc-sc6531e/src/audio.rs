@@ -269,8 +269,8 @@ pub fn probe_dma_full() -> u32 {
 
 // ---- Live tuning of the output chain (Settings > Audio test). The defaults are what the driver always used. ----
 
-/// Amplifier choice: 0 = like stock (ADC), 1 = A, 2 = B.
-static mut T_PA: u8 = 0;
+/// Amplifier choice: 0 = like stock (ADC), 1 = A, 2 = B. B by default: the ADC reading was 2650 on one boot and 4095 on another, so the stock rule flipped the amplifier between boots.
+static mut T_PA: u8 = 2;
 /// Analog gain fields (see AUDIO_LOG.md): left/right nibbles, the muted-with-15 nibble, 2-bit, 3-bit.
 static mut T_GAIN: [u8; 4] = [4, 4, 0, 4];
 /// `DAHPCTL` choice: 0 = 24-bit, filter bypassed (driver default), 1 = stock's 0xd7f (6-band IIR and ALC on), 2 = 16-bit.
@@ -285,17 +285,22 @@ static mut T_PRIO: u8 = 0;
 const COAL_MS: [u32; 4] = [0, 32, 64, 100];
 const COAL_NAMES: [&str; 4] = ["Collect off", "Collect 32 ms", "Collect 64 ms", "Collect 100 ms"];
 
-const T_COUNT: usize = 9;
+/// Keypad scan clock divider for the four values of the "Keypad scan" knob (the driver uses 1). The scanner runs all the time
+/// (sleep is off) and the buzz in the video has a 54.8 Hz comb; if that is the scan, the comb moves with this divider.
+const KPD_CLKDIV: usize = 0x8700_0028;
+const KPD_DIV: [u32; 4] = [1, 0, 7, 31];
+static mut T_KPD: u8 = 0;
+
+const T_COUNT: usize = 8;
 const T_INFO: [(&str, u8); T_COUNT] = [
     ("PA amp", 2),
     ("Gain L/R", 15),
     ("Gain H", 15),
-    ("Gain 2", 3),
-    ("Gain 3", 7),
     ("DAC mode", 2),
     ("Digital", 3),
     ("Collect", 3),
     ("DMA prio", 3),
+    ("Keypad scan", 3),
 ];
 
 pub fn tune_count() -> usize {
@@ -308,14 +313,15 @@ pub fn tune_info(i: usize) -> Option<(&'static str, u8, u8)> {
     let v = unsafe {
         match i {
             0 => T_PA,
-            1..=4 => T_GAIN[match i { 1 => 0, 2 => 1, 3 => 2, _ => 3 }],
-            5 => T_OUT,
-            6 => T_DIGITAL,
-            7 => T_COAL,
-            _ => T_PRIO,
+            1 | 2 => T_GAIN[i - 1],
+            3 => T_OUT,
+            4 => T_DIGITAL,
+            5 => T_COAL,
+            6 => T_PRIO,
+            _ => T_KPD,
         }
     };
-    if i == 7 {
+    if i == 5 {
         name = COAL_NAMES[v as usize & 3];
     }
     Some((name, max, v))
@@ -352,26 +358,30 @@ pub fn tune_set(i: usize, v: u8) {
                     speaker(true);
                 }
             }
-            1..=4 => {
-                T_GAIN[match i { 1 => 0, 2 => 1, 3 => 2, _ => 3 }] = v;
+            1 | 2 => {
+                T_GAIN[i - 1] = v;
                 apply_tune_analog();
             }
-            5 => {
+            3 => {
                 T_OUT = v;
                 apply_tune_dac();
             }
-            6 => {
+            4 => {
                 T_DIGITAL = v;
                 apply_tune_dac();
             }
-            7 => {
+            5 => {
                 T_COAL = v;
                 if S.rate != 0 {
                     // what was collected under the old setting is played now
                     flush(&mut S);
                 }
             }
-            _ => T_PRIO = v,
+            6 => T_PRIO = v,
+            _ => {
+                T_KPD = v;
+                hw::wr(KPD_CLKDIV, KPD_DIV[v as usize & 3]);
+            }
         }
     }
 }
@@ -469,8 +479,8 @@ static mut S: State =
 /// Input samples collected before a push (the volume is applied when they are pushed).
 const STAGE: usize = 2048;
 static mut STAGE_BUF: [i16; STAGE] = [0; STAGE];
-/// Push whatever is collected when less than this (40 ms at the DAC rate) is left to play, so that collecting never starves the DAC.
-const LOW: usize = 3_840;
+/// Push whatever is collected when less than this (15 ms at the DAC rate) is left to play, so that collecting never starves the DAC.
+const LOW: usize = 1_440;
 
 fn base(i: usize) -> usize {
     unsafe { BUFS.0[i].as_ptr() as usize }

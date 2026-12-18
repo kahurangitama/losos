@@ -277,3 +277,22 @@ Changes (`audio.rs`):
 Test: Collect 64 ms with Write 16 ms (the app-style small writes), Level 4-6, move the menu: does the buzz stay away? Then Collect off to hear
 it again, then DMA prio 3 with Collect off: if prio alone also removes it, the cause is bus starvation, not the restarts.
 
+### The owner's video (IMG_6290.MOV, 5 min, 2026-12-18): what the audio says
+Audio extracted with `afconvert` and analysed with plain FFTs (the video itself is not in git). Readings on the same phone: **Speaker ADC 2650 (amp A) on one
+boot, 4095 (amp B) on another**, so the stock ADC rule flips the amplifier between boots; the OS now defaults to B (as at the first tests) and keeps
+"auto" as a choice.
+1. **The buzz is there with the input at zero.** With Level 0 (digital silence) the output is still a steady ~1.2 kHz buzz (rms ~250 against ~10 for the
+   quiet room). So it is not distortion of the test signal and not the DMA data.
+2. **It is a click train at 54.8 Hz**, with harmonics at 110 and 165 Hz, exciting the speaker's resonance around 0.8-1.4 kHz (that is why the pitch seems to
+   wander: the comb is wide, which lines are loudest changes). Envelope spectrum of the 700 Hz+ band, same 54.8 Hz line in every segment tried: Level 0 with
+   Write 16 ms / Collect 64 ms, Write 64 ms with Collect 100 ms, Write 64 ms with Collect off. **It does not move with the write size or the Collect
+   setting, so it is not the DMA restarts** (that idea is dropped). Only the Tone at Level 8 segment looked different (irregular, 12-28 Hz).
+3. **It only exists while the speaker amplifier is on** (the menu moments between tests are silent), so something periodic at 54.8 Hz (period 18.25 ms) in the
+   phone leaks into the amplifier. Candidates, with the cheap test for each, all in the Audio test page of this build:
+   - the **keypad scanner**: the driver runs it continuously (sleep off, `KPD_CLKDIV` 1); pressing keys changes the noise, which fits "changes when I move
+     through the menu". Test: "Keypad scan" 0..3 (divider 1, 0, 7, 31). If the comb moves (54.8 -> 109 -> 7 -> 1.7 Hz) the scanner is the source.
+   - the **backlight driver / panel refresh**: "Backlight" normal / dim / off.
+   - the **UI loop**: "Loop spins / sleeps" (the test loop busy-waits; sleeping 4 ms between rounds changes the CPU and bus activity).
+4. Also fixed: collecting writes was defeated by my own 40 ms "low" rule (the queue sat exactly at the threshold, so it pushed every ~20 ms); it is 15 ms now.
+Test: Level 0, then flip the three switches one at a time and say which one makes the buzz stop or change its pitch. Listen on the speaker, no recording needed (or record again).
+

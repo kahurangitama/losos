@@ -166,16 +166,16 @@ fn main() {
     sh.set_tune_rows(&[
         ("Mixed", 2, 0),
         ("Level", 8, 4),
-        ("Write 16 ms", 2, 0),
+        ("Backlight", 2, 0),
+        ("Loop spins", 1, 0),
         ("PA amp", 2, 0),
         ("Gain L/R", 15, 4),
         ("Gain H", 15, 4),
-        ("Gain 2", 3, 0),
-        ("Gain 3", 7, 4),
         ("DAC mode", 2, 0),
         ("Digital", 3, 0),
         ("Collect 64 ms", 3, 2),
         ("DMA prio", 3, 0),
+        ("Keypad scan", 3, 0),
     ]);
     sh.show(&mut ui, &fake, Screen::AudioTune, 11);
     snap(&mut sh, &mut ui, &mut fb, "audio_test");
