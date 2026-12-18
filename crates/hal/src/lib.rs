@@ -176,6 +176,14 @@ pub trait Platform {
     fn probe_flash(&mut self) -> Option<FlashProbe> {
         None
     }
+    /// Whether the board has a switch for the USB type A output (power bank mode).
+    fn power_bank_supported(&self) -> bool {
+        false
+    }
+    /// Switch the USB type A output. Returns false if it cannot. The caller has already checked the battery.
+    fn power_bank_set(&mut self, _on: bool) -> bool {
+        false
+    }
     fn millis(&self) -> u32;
     /// Sleep the core until an interrupt or `max_ms` elapses.
     fn idle(&mut self, max_ms: u32);

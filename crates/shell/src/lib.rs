@@ -9,6 +9,8 @@ mod editor;
 mod home;
 mod launcher;
 mod personal;
+mod powerbank;
+pub use powerbank::{may_start as power_bank_may_start, must_stop as power_bank_must_stop};
 mod pictures;
 mod runner;
 mod settings;
@@ -186,6 +188,11 @@ pub struct Shell {
     menu_order: [u8; 9],
     /// Arrow keys move the selected launcher entry.
     moving: bool,
+    /// The power bank output is on (the runner switches the pin and turns this off again when the battery is low).
+    power_bank: bool,
+    /// A switch request for the runner: Some(on).
+    power_bank_request: Option<bool>,
+    power_bank_supported: bool,
     /// The Date & time editor is editing the alarm (hour and minute only).
     alarm_edit: bool,
     alarm_on: bool,
@@ -295,6 +302,9 @@ impl Shell {
             menu_layout: 0,
             menu_order: [0, 1, 2, 3, 4, 5, 6, 7, 8],
             moving: false,
+            power_bank: false,
+            power_bank_request: None,
+            power_bank_supported: false,
             alarm_edit: false,
             alarm_on: false,
             alarm_h: 7,

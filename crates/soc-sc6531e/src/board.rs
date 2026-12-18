@@ -1,6 +1,6 @@
 //! Registers that could decide whether the battery voltage reaches the ADC: analog-die configuration and GPIOs. Our
 //! firmware saves them (`adc-capture`), and the `adcfind` hook compares them with what the vendor firmware has.
-use crate::hw::{adi_read, apb_power_on, rd};
+use crate::hw::{adi_read, apb_power_on, clr, rd, set};
 
 /// Analog-die register ranges, as `(first address, registers)`: pin control, then audio/global/power/charger.
 const ANALOG: [(u32, usize); 2] = [(0x8200_1100, 32), (0x8200_1380, 144)];
@@ -44,6 +44,20 @@ pub fn analog_address(mut i: usize) -> u32 {
         i -= n;
     }
     0
+}
+
+/// Drive GPIO `pin` (bank = pin / 16, 16 bits per bank; datasheet 5.17: DATA, DMSK, DIR at +0, +4, +8) as an output.
+/// The pin's function must already be GPIO (pin mux); nothing here changes it.
+pub fn gpio_out(pin: usize, high: bool) {
+    let (base, bit) = (0x8a00_0000 + pin / 16 * 0x80, 1u32 << (pin % 16));
+    apb_power_on(0x80_0080);
+    set(base + 4, bit); // DMSK: the bit may be written
+    set(base + 8, bit); // DIR: output
+    if high {
+        set(base, bit);
+    } else {
+        clr(base, bit);
+    }
 }
 
 pub fn gpio_address(i: usize) -> usize {

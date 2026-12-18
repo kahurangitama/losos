@@ -30,6 +30,25 @@ impl Notice {
     }
 }
 
+/// Take the pending power bank switch request, if any.
+impl Shell {
+    pub fn take_power_bank_request(&mut self) -> Option<bool> {
+        self.power_bank_request.take()
+    }
+    pub fn set_power_bank(&mut self, on: bool) {
+        self.power_bank = on;
+    }
+    pub fn power_bank_is_on(&self) -> bool {
+        self.power_bank
+    }
+    pub fn set_power_bank_supported(&mut self, yes: bool) {
+        self.power_bank_supported = yes;
+    }
+    pub fn battery_now(&self) -> Option<sc_hal::Battery> {
+        self.hardware.battery
+    }
+}
+
 /// Rows of the control panel.
 const CONTROL: [&str; 4] = ["Volume", "Brightness", "Profile", "Power bank"];
 
@@ -218,8 +237,11 @@ impl Shell {
                 2 => {
                     r.label(100, 11, 112, Font::S14, SUB, Align::Right, PROFILES[self.profile].0);
                 }
-                _ => {
+                _ if !self.power_bank_supported => {
                     r.label(100, 11, 112, Font::S12, SUB, Align::Right, "Not available yet");
+                }
+                _ => {
+                    r.label(100, 11, 112, Font::S14, if self.power_bank { accent() } else { SUB }, Align::Right, if self.power_bank { "On" } else { "Off" });
                 }
             }
             if i + 1 < CONTROL.len() {
@@ -240,6 +262,7 @@ impl Shell {
             }
             1 => self.brightness = (self.brightness as i32 + delta).clamp(1, 8) as u32,
             2 => self.profile = (self.profile as i32 + delta).rem_euclid(PROFILES.len() as i32) as usize,
+            3 if self.power_bank_supported => self.power_bank_request = Some(delta > 0),
             _ => {}
         }
     }

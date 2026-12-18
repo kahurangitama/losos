@@ -19,6 +19,12 @@ const UART0_TX: usize = 0x8300_0000;
 
 pub use crate::hw::{delay_ms, millis};
 
+/// GPIO (bank * 16 + bit) that enables the USB type A boost converter. **Unknown**: find it by switching power bank
+/// mode on in the stock firmware, taking over with the hook and diffing the GPIO banks (`board::Snapshot`), then put
+/// the number here. Until then the Control panel says "Not available yet" and nothing is ever driven.
+const POWER_BANK_PIN: Option<usize> = None;
+const POWER_BANK_ACTIVE_HIGH: bool = true;
+
 pub struct Sc6531ePlatform;
 impl Platform for Sc6531ePlatform {
     fn millis(&self) -> u32 {
@@ -47,6 +53,18 @@ impl Platform for Sc6531ePlatform {
     }
     fn battery_registers(&mut self) -> Option<[u16; 4]> {
         Some(crate::power::battery_registers())
+    }
+    fn power_bank_supported(&self) -> bool {
+        POWER_BANK_PIN.is_some()
+    }
+    fn power_bank_set(&mut self, on: bool) -> bool {
+        match POWER_BANK_PIN {
+            Some(pin) => {
+                crate::board::gpio_out(pin, on == POWER_BANK_ACTIVE_HIGH);
+                true
+            }
+            None => false,
+        }
     }
     fn battery(&mut self) -> Option<Battery> {
         crate::power::battery()
