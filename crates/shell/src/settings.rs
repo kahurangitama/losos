@@ -5,7 +5,7 @@ use crate::{clock, Shell, BACKLIGHT_TIMES, FONT_SIZES, LOCK_TIMES, MENU_LAYOUTS,
 const VERSION: u8 = 1;
 const PATH: usize = 160;
 /// Enough for [`Shell::encode_settings`].
-pub const ENCODED_MAX: usize = 24 + PATH + 9;
+pub const ENCODED_MAX: usize = 24 + PATH + 12;
 
 /// Where the wallpaper came from: `#2` for a built-in one, a path for a picture, empty if none was chosen.
 #[derive(Clone, Copy)]
@@ -55,13 +55,16 @@ impl Shell {
         // the launcher order follows the path (older saves end after the path)
         let end = 24 + path.len();
         out[end..end + 9].copy_from_slice(&self.menu_order);
-        end + 9
+        out[end + 9] = self.alarm_on as u8;
+        out[end + 10] = self.alarm_h;
+        out[end + 11] = self.alarm_m;
+        end + 12
     }
 
     /// Apply saved settings. Values this version does not know are clamped; anything unreadable is ignored.
     pub(crate) fn decode_settings(&mut self, data: &[u8]) {
         let path_end = 24 + data.get(23).copied().unwrap_or(0) as usize;
-        if data.len() < 24 || data[0] != VERSION || (data.len() != path_end && data.len() != path_end + 9) {
+        if data.len() < 24 || data[0] != VERSION || data.len() < path_end || !matches!(data.len() - path_end, 0 | 9 | 12) {
             return;
         }
         let index = |v: u8, len: usize| (v as usize).min(len - 1);
@@ -80,12 +83,17 @@ impl Shell {
         });
         self.wallpaper_source = core::str::from_utf8(&data[24..path_end]).map_or(Source::NONE, Source::new);
         self.menu_order = [0, 1, 2, 3, 4, 5, 6, 7, 8];
-        if data.len() == path_end + 9 {
-            let o = &data[path_end..];
+        self.alarm_on = false;
+        if data.len() >= path_end + 9 {
+            let o = &data[path_end..path_end + 9];
             // only a permutation of 0..9 is a launcher order
             if (0..9u8).all(|v| o.contains(&v)) {
                 self.menu_order.copy_from_slice(o);
             }
+        }
+        if data.len() == path_end + 12 {
+            self.alarm_on = data[path_end + 9] == 1;
+            (self.alarm_h, self.alarm_m) = (data[path_end + 10].min(23), data[path_end + 11].min(59));
         }
     }
 
@@ -122,6 +130,7 @@ mod tests {
         a.volumes = [5, 2, 1];
         (a.profile, a.backlight_time, a.lock_time, a.font_size) = (2, 4, 0, 1);
         a.menu_layout = 1;
+        (a.alarm_on, a.alarm_h, a.alarm_m) = (true, 6, 45);
         a.menu_order = [3, 1, 2, 0, 4, 5, 6, 8, 7];
         a.clock_offset = Some((-12345, 999));
         a.wallpaper_source = Source::new("/Photos/beach.jpg");
@@ -131,12 +140,13 @@ mod tests {
         b.decode_settings(&buf[..n]);
         assert_eq!((b.brightness, b.volumes, b.profile, b.backlight_time, b.lock_time, b.font_size), (3, [5, 2, 1], 2, 4, 0, 1));
         assert_eq!(b.menu_layout, 1);
+        assert_eq!((b.alarm_on, b.alarm_h, b.alarm_m), (true, 6, 45));
         assert_eq!(b.menu_order, [3, 1, 2, 0, 4, 5, 6, 8, 7]);
         // a save from before the order existed keeps the default one, and a broken order is dropped
         let mut old = Shell::new();
-        old.decode_settings(&buf[..n - 9]);
+        old.decode_settings(&buf[..n - 12]);
         assert_eq!(old.menu_order, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
-        buf[n - 1] = 3;
+        buf[n - 4] = 3;
         old.decode_settings(&buf[..n]);
         assert_eq!(old.menu_order, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(b.clock_offset, Some((-12345, 999)));

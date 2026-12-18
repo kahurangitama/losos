@@ -47,6 +47,7 @@ impl Shell {
         self.font_size = 0;
         self.menu_layout = 0;
         self.menu_order = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+        self.alarm_on = false;
         set_theme(0);
         sc_lvgl::set_large_text(false);
         self.set_wallpaper(MOUNTAINS, BUILT_IN[0]);
@@ -140,7 +141,26 @@ impl Shell {
             DateTime => match k {
                 key::LEFT | key::RIGHT => {
                     self.field_fresh = true;
-                    self.show(ui, host, DateTime, (self.sel + if k == key::RIGHT { 1 } else { 4 }) % 5)
+                    let n = if self.alarm_edit { 2 } else { 5 };
+                    self.show(ui, host, DateTime, (self.sel + if k == key::RIGHT { 1 } else { n - 1 }) % n)
+                }
+                key::STAR if self.alarm_edit => {
+                    self.alarm_edit = false;
+                    self.alarm_on = false;
+                    self.show(ui, host, Settings, 1);
+                    self.toast(ui, "Alarm off")
+                }
+                _ if ok && self.alarm_edit => {
+                    self.alarm_edit = false;
+                    (self.alarm_h, self.alarm_m) = (self.edit.hour.min(23), self.edit.minute.min(59));
+                    self.alarm_on = true;
+                    self.alarm_last = None;
+                    self.show(ui, host, Settings, 1);
+                    self.toast(ui, "Alarm on")
+                }
+                _ if back && self.alarm_edit => {
+                    self.alarm_edit = false;
+                    self.show(ui, host, Settings, 1)
                 }
                 key::UP | key::DOWN => {
                     adjust(&mut self.edit, self.sel, k == key::UP);
@@ -276,7 +296,7 @@ impl Shell {
     }
 
     pub(crate) fn date_time(&mut self, root: Obj) {
-        title(root, "Date & time");
+        title(root, if self.alarm_edit { "Alarm" } else { "Date & time" });
         let t = self.edit;
         // field: x, y, width, value, digits
         let fields: [(i32, i32, i32, u16, usize); 5] = [
@@ -287,14 +307,20 @@ impl Shell {
             (140, 168, 80, t.year, 4),
         ];
         root.label(0, 58, 240, Font::S12, SUB, Align::Center, "Time");
-        root.label(0, 148, 240, Font::S12, SUB, Align::Center, "Day   /   Month   /   Year");
+        if !self.alarm_edit {
+            root.label(0, 148, 240, Font::S12, SUB, Align::Center, "Day   /   Month   /   Year");
+        }
         root.label(114, 88, 12, Font::S28, TEXT, Align::Center, ":");
-        for (i, (x, y, w, v, digits)) in fields.into_iter().enumerate() {
+        for (i, (x, y, w, v, digits)) in fields.into_iter().enumerate().take(if self.alarm_edit { 2 } else { 5 }) {
             let on = i == self.sel;
             let b = root.rect(x, y, w, 52).fill(if on { sel() } else { card() }, 10).border(accent(), on as i32);
             let mut s = Text::new();
             let _ = if digits == 4 { write!(s, "{v:04}") } else { write!(s, "{v:02}") };
             b.label(0, 10, w, Font::S28, TEXT, Align::Center, s.as_str());
+        }
+        if self.alarm_edit {
+            root.label(0, 160, 240, Font::S12, SUB, Align::Center, if self.alarm_on { "The alarm is on" } else { "The alarm is off" });
+            root.label(0, 200, 240, Font::S12, SUB, Align::Center, "* turns the alarm off");
         }
         root.label(0, 244, 240, Font::S12, SUB, Align::Center, "Type, or use Up and Down");
         root.label(0, 260, 240, Font::S12, SUB, Align::Center, "Left and Right change field");

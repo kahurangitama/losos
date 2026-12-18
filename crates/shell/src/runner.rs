@@ -126,6 +126,9 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         let now = sys.platform.millis();
         shell.tick(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, now);
         shell.note_clock(sys.platform.rtc_seconds());
+        if shell.take_alarm_ring() {
+            sys.wake_screen();
+        }
         if let Some(message) = saver.tick(sys, &mut shell, now) {
             shell.toast(&ui, message);
         }

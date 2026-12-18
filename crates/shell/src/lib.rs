@@ -186,6 +186,15 @@ pub struct Shell {
     menu_order: [u8; 9],
     /// Arrow keys move the selected launcher entry.
     moving: bool,
+    /// The Date & time editor is editing the alarm (hour and minute only).
+    alarm_edit: bool,
+    alarm_on: bool,
+    alarm_h: u8,
+    alarm_m: u8,
+    /// Minute (since 2000) the alarm last rang in, so that it rings once.
+    alarm_last: Option<u32>,
+    /// Set when the alarm goes off; the runner lights the screen and clears it.
+    alarm_ring: bool,
     /// What Info shows: a `MENU` entry, or an app (index into the host's list).
     info_entry: Option<usize>,
     info_app: Option<usize>,
@@ -237,8 +246,9 @@ const SLIDE_PX: i32 = 28;
 const SLIDE_MS: u32 = 150;
 const FADE_MS: u32 = 110;
 const MENU: [&str; 9] = ["Phone", "Contacts", "Messages", "Music", "Camera", "Gallery", "Files", "Settings", "Tools"];
-const SETTINGS: [(Icon, &str); 8] = [
+const SETTINGS: [(Icon, &str); 9] = [
     (Icon::Sun, "Display"),
+    (Icon::Sym(sym::AUDIO), "Alarm"),
     (Icon::Sym(sym::VOLUME), "Sound"),
     (Icon::Person, "Profiles"),
     (Icon::Sym(sym::WIFI), "Connectivity"),
@@ -285,6 +295,12 @@ impl Shell {
             menu_layout: 0,
             menu_order: [0, 1, 2, 3, 4, 5, 6, 7, 8],
             moving: false,
+            alarm_edit: false,
+            alarm_on: false,
+            alarm_h: 7,
+            alarm_m: 0,
+            alarm_last: None,
+            alarm_ring: false,
             info_entry: None,
             info_app: None,
             wallpaper: wallpaper::MOUNTAINS,
@@ -515,6 +531,7 @@ impl Shell {
     pub fn tick<H: Host>(&mut self, ui: &mut Ui, host: &H, now_ms: u32) {
         self.now = now_ms;
         self.update_notices(ui, host);
+        self.check_alarm(ui, host);
         self.editor.tick(now_ms);
         let minute = clock::get(now_ms).map(|t| t.minute);
         if minute != self.shown_minute {
@@ -588,6 +605,10 @@ impl Shell {
                 }
                 key::OK if self.notice_target().is_some() => match self.notice_target() {
                     Some(home::NoticeKind::LowBattery) => self.show(ui, host, Hardware, 0),
+                    Some(home::NoticeKind::Alarm) => {
+                        self.drop_notice(home::NoticeKind::Alarm);
+                        self.show(ui, host, Home, 0)
+                    }
                     _ => {
                         self.edit = clock::get(self.now).unwrap_or(clock::DEFAULT);
                         self.field_fresh = true;
@@ -815,6 +836,12 @@ impl Shell {
                 _ if ok => {
                     self.settings_sel = self.sel;
                     match SETTINGS[self.sel].1 {
+                        "Alarm" => {
+                            self.alarm_edit = true;
+                            self.edit = clock::DateTime { hour: self.alarm_h, minute: self.alarm_m, ..clock::DEFAULT };
+                            self.field_fresh = true;
+                            self.show(ui, host, DateTime, 0)
+                        }
                         "Display" => self.show(ui, host, Display, 0),
                         "Sound" => self.show(ui, host, Volume, 0),
                         "Profiles" => self.show(ui, host, Profiles, self.profile),

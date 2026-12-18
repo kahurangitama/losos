@@ -45,3 +45,15 @@ confirmed with you; all of it is easy to change.
 ## 11. Flash kit (2026-12-18)
 - `out/adc-kit/3-our-os.bin` was rebuilt: it has everything above (Home screens, control panel, shortcuts, SD writing, Music, launcher). The firmware now ends at 0x1994d4, so the copied range is 0x100000..0x19a000 (the rest was checked equal to the stock dump).
 - SD writing is the riskiest new part for the card (not for the phone flash). Back up the card before the first test, and try `*`+OK on Home first.
+
+## 12. Alarm (2026-12-18)
+- Settings > Alarm: set hour and minute, OK turns it on, `*` in the editor turns it off. Saved with the settings (3 more bytes; old saves load).
+- When the clock reaches the time, once: an "Alarm HH:MM" notice appears on Home and the screen lights up. **No sound yet**: audio still buzzes (see HARDWARE_RESEARCH.md). It only rings while the phone is running (no RTC wake from power-off). Not tested with a real clock: the emulator has none, only the editor was checked.
+- Question: should the alarm also play a tone as soon as the buzzing is fixed, or vibrate? The board has no vibration motor that I know of.
+
+## 13. Not done, and why (2026-12-18)
+- Video player: design is Motion-JPEG AVI, video only at first (the baseline JPEG decoder of Music's album art can be reused; expect a few frames per second at 240x180), audio after the buzzing is fixed. Not started: it needs the phone to judge speed.
+- Real browser: needs a network stack (Wi-Fi/cellular) - not possible. Books reads local `.html` instead.
+- USB mass storage, power bank, FM, Bluetooth, camera, cellular, IrDA: all need the physical phone for register traces or a try-and-see cycle, so I only did the research notes (`docs/HARDWARE_RESEARCH.md`). Cellular must never touch NV/IMEI data.
+- Shortcuts inside apps and an app switcher: the OS only starts and stops apps, there is no suspended state. Needs kernel work (keep an app's RAM) that I did not want to land unattended.
+- Books remembering its page needs SD writing proven on the phone first.

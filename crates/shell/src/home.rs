@@ -14,6 +14,7 @@ pub const RECENT: usize = 5;
 pub enum NoticeKind {
     LowBattery,
     ClockUnset,
+    Alarm,
 }
 
 #[derive(Clone, Copy)]
@@ -99,6 +100,30 @@ impl Shell {
         if self.notice_count() != before && self.screen == crate::Screen::Home {
             self.show(ui, host, crate::Screen::Home, 0);
         }
+    }
+
+    /// Ring (once per minute it is due) when the clock reaches the alarm time.
+    pub(crate) fn check_alarm<H: Host>(&mut self, ui: &mut sc_lvgl::Ui, host: &H) {
+        if !self.alarm_on {
+            return;
+        }
+        let Some(t) = clock::get(self.now) else { return };
+        let minute = t.to_minutes();
+        if t.hour == self.alarm_h && t.minute == self.alarm_m && self.alarm_last != Some(minute) {
+            self.alarm_last = Some(minute);
+            self.alarm_ring = true;
+            let mut s = Text::new();
+            let _ = write!(s, "Alarm {:02}:{:02}", self.alarm_h, self.alarm_m);
+            self.post_notice(NoticeKind::Alarm, s.as_str());
+            if matches!(self.screen, crate::Screen::Home) {
+                self.show(ui, host, crate::Screen::Home, 0);
+            }
+        }
+    }
+
+    /// True once after the alarm went off.
+    pub fn take_alarm_ring(&mut self) -> bool {
+        core::mem::take(&mut self.alarm_ring)
     }
 
     /// Notices as cards at the bottom of Home. The selected one is outlined.

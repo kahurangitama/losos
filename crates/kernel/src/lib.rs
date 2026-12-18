@@ -111,6 +111,16 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         self.backlight.last_key_ms = self.platform.millis();
     }
 
+    /// Turn the backlight on if it timed out (an alarm, say) and restart the idle timers.
+    pub fn wake_screen(&mut self) {
+        let b = &mut self.backlight;
+        b.last_key_ms = self.platform.millis();
+        if let Some(set) = b.set.filter(|_| b.off) {
+            set(b.percent);
+            b.off = false;
+        }
+    }
+
     /// Time since a key was last pressed or released.
     pub fn idle_ms(&self) -> u32 {
         self.platform.millis().wrapping_sub(self.backlight.last_key_ms)
