@@ -1,6 +1,6 @@
 #![no_std]
 
-use sc_abi::{find_resource, meta_size, Header, Meta, HEADER_SIZE, ICON_BYTES, ICON_RES_ID, META_MAX, STR_MAX};
+use sc_abi::{find_resource, meta_size, Header, Meta, HEADER_SIZE, ICON_RES_BASE, ICON_SIDES, icon_bytes, META_MAX, STR_MAX};
 use sc_hal::{Display, Keypad, Platform, Storage};
 use sc_kernel::{LoadError, System};
 
@@ -52,15 +52,15 @@ impl FileName {
 #[derive(Clone, Copy)]
 pub struct AppInfo {
     pub name: [u8; NAME_LEN],
-    /// Absolute file offset of the icon pixels (`ICON_BYTES` of RGB565), 0 = the app ships no icon.
-    icon_off: u32,
+    /// Absolute file offsets of the icons, in `ICON_SIDES` order; all 0 = the app ships no icons.
+    icon_off: [u32; ICON_SIDES.len()],
     id: [u8; NAME_LEN],
     id_len: u8,
     file: FileName,
 }
 
 impl AppInfo {
-    const EMPTY: Self = Self { name: [0; NAME_LEN], icon_off: 0, id: [0; NAME_LEN], id_len: 0, file: FileName::EMPTY };
+    const EMPTY: Self = Self { name: [0; NAME_LEN], icon_off: [0; ICON_SIDES.len()], id: [0; NAME_LEN], id_len: 0, file: FileName::EMPTY };
 
     pub fn name(&self) -> &str {
         let end = self.name.iter().position(|&c| c == 0).unwrap_or(NAME_LEN);
@@ -101,12 +101,18 @@ fn read_info<S: Storage>(st: &mut S, f: &FileName, file_size: u32) -> Option<App
     info.id_len = m.id.len() as u8;
     if hdr.has_resources() {
         let section = lay.res_off;
-        let found = find_resource(hdr.total_size - section, ICON_RES_ID, |o, b| st.read(path, section + o, b) == Ok(b.len())).ok()?;
-        if let Some((off, size)) = found {
-            if size as usize != ICON_BYTES {
-                return None;
+        for (i, side) in ICON_SIDES.into_iter().enumerate() {
+            let found = find_resource(hdr.total_size - section, ICON_RES_BASE + i as u16, |o, b| st.read(path, section + o, b) == Ok(b.len())).ok()?;
+            if let Some((off, size)) = found {
+                if size as usize != icon_bytes(side) {
+                    return None;
+                }
+                info.icon_off[i] = section + off;
             }
-            info.icon_off = section + off;
+        }
+        // An app ships every size or none: a half set would make tiles look different from layout to layout.
+        if info.icon_off.iter().any(|&o| o == 0) {
+            info.icon_off = [0; ICON_SIDES.len()];
         }
     }
     Some(info)
@@ -171,15 +177,16 @@ impl AppManager {
         rep
     }
 
-    /// Read the icon of app `index` into `buf`. Returns false (buffer untouched) if the app has no
-    /// icon or the read fails; the caller then shows the label only.
-    pub fn read_icon<S: Storage>(&self, st: &mut S, index: usize, buf: &mut [u8; ICON_BYTES]) -> bool {
+    /// Read the icon of app `index` whose side is `side` (one of `ICON_SIDES`) into `buf`, which must be exactly
+    /// `icon_bytes(side)` long. Returns false (buffer untouched) if the app ships no icons or the read fails.
+    pub fn read_icon<S: Storage>(&self, st: &mut S, index: usize, side: usize, buf: &mut [u8]) -> bool {
         let Some(app) = self.apps().get(index) else { return false };
-        if app.icon_off == 0 {
+        let Some(i) = ICON_SIDES.iter().position(|&s| s == side) else { return false };
+        if app.icon_off[i] == 0 || buf.len() != icon_bytes(side) {
             return false;
         }
         let mut pb = [0u8; PATH_CAP];
-        st.read(app.file.path(&mut pb), app.icon_off, buf) == Ok(ICON_BYTES)
+        st.read(app.file.path(&mut pb), app.icon_off[i], buf) == Ok(buf.len())
     }
 
     pub fn launch<D: Display, K: Keypad, S: Storage, P: Platform>(

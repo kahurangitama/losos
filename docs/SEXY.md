@@ -79,9 +79,25 @@ the caller returns). An app opening an intent that resolves to itself gets `ERR_
 Directory header `{u16 count; u16 entry_size = 12}`, then entries `{u16 id; u8 type; u8 flags = 0; u32 offset; u32 size}`,
 offsets relative to the start of the resource section, ids unique and sorted ascending (binary search). Types: 1 bitmap,
 2 audio, 3 font, 4 binary, 5 text. Each entry must lie within the section; the directory is validated on first access.
-Reserved id `0xFFFF` = icon, type 1 (bitmap): exactly 32x32 RGB565 little-endian (2048 bytes), read by the launcher
-on demand (not cached) without loading code. Colour key `0xF81F` = transparent; opaque pixels never use it.
-An app without an icon resource shows only its name in the launcher.
+Reserved ids `0xFFF0..=0xFFFF` are icons, type 1 (bitmap). An app that ships icons ships all five sizes, each one
+square, RGB565 little-endian, row-major, **fully opaque**:
+
+| id | side | bytes |
+|----|------|-------|
+| `0xFFF0` | 24 | 1152 |
+| `0xFFF1` | 32 | 2048 |
+| `0xFFF2` | 48 | 4608 |
+| `0xFFF3` | 64 | 8192 |
+| `0xFFF4` | 128 | 32768 |
+
+The icon is the whole tile: it fills the tile edge to edge. There is no colour key (`0xF81F` is an ordinary colour) and
+no custom shape; the shell clips the rounded corners itself (radius about 22% of the side), so the corner pixels are
+never seen. The shell never scales an icon: each layout asks for the side it draws (3x3 grid 64, 4x4 grid 48, large
+icon 128, list 32; 24 is for screens with fewer pixels), so a screen with different tile sizes only changes that table.
+The launcher reads the icons it needs from the package on demand, without loading code. A package with some but not
+all five sizes is treated as having none. An app without icons shows a letter on a coloured tile. Launcher entries
+that are part of the OS (Phone, Contacts, Messages, Settings) are drawn by the shell; everything that depends on
+hardware, such as a camera, is an app and ships its own icons.
 A package with no resources at all has flag bit 0 clear and no resource section.
 
 ## 7. Intents
@@ -110,7 +126,7 @@ required RAM, arch, format version, load address. Re-parses its own output with 
       "name": "Calculator",             // required
       "vendor": "sc6531e",              // optional
       "schemes": ["calc"],              // optional, intent schemes handled
-      "icon": "icon.png",               // optional, 32x32 PNG, alpha < 128 = transparent
+      "icons": "icons",                 // optional, directory with 24.png 32.png 48.png 64.png 128.png: exact sizes, opaque
       "resources": [ { "id": 1, "type": "binary", "file": "data.bin" } ]   // optional; types bitmap|audio|font|binary|text
     }
 
@@ -125,7 +141,7 @@ The device FAT reader sees 8.3 aliases only, where `name.sexy` is `NAME.SEX`; th
 ## 10. Status and open items
 
 Implemented: header/metadata/resource-directory parsing and validation (+ unit tests), loader, appmgr scanning
-(`/apps/*.sexy`, duplicate ids, icon resource), `metadata.json` per app, 32x32 RGB565 icons, `mkapp` packaging with self-check and size report, `launch_uri` passed
+(`/apps/*.sexy`, duplicate ids, icon resource), `metadata.json` per app, the five opaque icon sizes, `mkapp` packaging with self-check and size report, `launch_uri` passed
 as the second entry argument (empty for menu launches), simulator end-to-end tests.
 
 Not yet implemented:

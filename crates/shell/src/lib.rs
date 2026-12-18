@@ -39,6 +39,11 @@ pub trait Host {
     fn picture_name(&self, _index: usize) -> &str {
         ""
     }
+    /// Read the icon of app `index` whose side is `side` (24, 32, 48, 64 or 128; RGB565 little-endian, opaque) into
+    /// `out`, which is exactly `side * side * 2` bytes. False if the app ships no icons; its tile is then a letter.
+    fn app_icon(&self, _index: usize, _side: usize, _out: &mut [u8]) -> bool {
+        false
+    }
 }
 
 /// What About phone shows about storage, as `(total, free)` in KiB.
@@ -55,7 +60,7 @@ const VOLUMES: [u8; 9] = [0, 12, 24, 40, 64, 96, 140, 190, 255];
 /// Name and initial number of volume bars.
 const PROFILES: [(&str, usize); 3] = [("General", 8), ("Quiet", 3), ("Silent", 0)];
 const FONT_SIZES: [&str; 2] = ["Normal", "Large"];
-const MENU_LAYOUTS: [&str; 3] = ["Grid", "List", "Large icon"];
+const MENU_LAYOUTS: [&str; 4] = ["Grid 3x3", "List", "Large icon", "Grid 4x4"];
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
@@ -86,7 +91,6 @@ pub enum Screen {
     EditContact,
     DeleteContact,
     Hardware,
-    Tools,
     Settings,
     Display,
     Brightness,
@@ -180,10 +184,14 @@ pub struct Shell {
     backlight_time: usize,
     lock_time: usize,
     font_size: usize,
-    /// 0 = grid, 1 = list (see `MENU_LAYOUTS`)
+    /// Index into `MENU_LAYOUTS`: 0 = grid 3x3, 1 = list, 2 = large icon, 3 = grid 4x4
     menu_layout: usize,
-    /// Launcher order: position -> entry of `MENU`.
-    menu_order: [u8; 9],
+    /// Launcher tiles in display order. An id below `BUILTIN.len()` is a built-in entry, above it an app of the host's list.
+    tiles: [u8; MAX_TILES],
+    tile_count: usize,
+    /// The saved launcher order as name hashes (`tile_hash`); tiles that are not in it follow in the default order.
+    saved_order: [u16; MAX_TILES],
+    saved_len: usize,
     /// Arrow keys move the selected launcher entry.
     moving: bool,
     /// The Date & time editor is editing the alarm (hour and minute only).
@@ -195,7 +203,7 @@ pub struct Shell {
     alarm_last: Option<u32>,
     /// Set when the alarm goes off; the runner lights the screen and clears it.
     alarm_ring: bool,
-    /// What Info shows: a `MENU` entry, or an app (index into the host's list).
+    /// What Info shows: a `BUILTIN` entry, or an app (index into the host's list).
     info_entry: Option<usize>,
     info_app: Option<usize>,
     wallpaper: &'static [u8],
@@ -218,6 +226,8 @@ pub struct Shell {
     list: Option<Obj>,
     /// Menu title, which shows the name of the selected tile.
     menu_title: Option<Obj>,
+    /// The selection box of the launcher grid; it glides under the tiles from one to the next.
+    menu_box: Option<Obj>,
     row_h: i32,
     list_h: i32,
     scroll: i32,
@@ -245,7 +255,10 @@ pub struct Shell {
 const SLIDE_PX: i32 = 28;
 const SLIDE_MS: u32 = 150;
 const FADE_MS: u32 = 110;
-const MENU: [&str; 9] = ["Phone", "Contacts", "Messages", "Music", "Camera", "Gallery", "Files", "Settings", "Tools"];
+/// The launcher entries that are part of the OS. Every app on the SD card gets a tile of its own after them.
+/// Entries every phone has. Anything that depends on hardware (a camera, a radio) is an app.
+const BUILTIN: [&str; 4] = ["Phone", "Contacts", "Messages", "Settings"];
+const MAX_TILES: usize = MAX_ROWS;
 const SETTINGS: [(Icon, &str); 9] = [
     (Icon::Sun, "Display"),
     (Icon::Sym(sym::AUDIO), "Alarm"),
@@ -293,7 +306,10 @@ impl Shell {
             lock_time: 2,
             font_size: 0,
             menu_layout: 0,
-            menu_order: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+            tiles: [0; MAX_TILES],
+            tile_count: 0,
+            saved_order: [0; MAX_TILES],
+            saved_len: 0,
             moving: false,
             alarm_edit: false,
             alarm_on: false,
@@ -323,6 +339,7 @@ impl Shell {
             recycle: true,
             list: None,
             menu_title: None,
+            menu_box: None,
             row_h: 0,
             list_h: 0,
             scroll: 0,
@@ -340,6 +357,12 @@ impl Shell {
             animate: true,
             bench: Bench::default(),
         }
+    }
+
+    /// Choose the launcher layout (index into `MENU_LAYOUTS`). For previews and tests.
+    #[doc(hidden)]
+    pub fn set_menu_layout(&mut self, layout: usize) {
+        self.menu_layout = layout.min(MENU_LAYOUTS.len() - 1);
     }
 
     pub fn screen(&self) -> Screen {
@@ -377,13 +400,14 @@ impl Shell {
         self.row_text = [None; POOL];
         self.list = None;
         self.menu_title = None;
+        self.menu_box = None;
         self.scroll = 0;
         self.toast = None;
         let root = ui.clear();
         root.fill(bg(), 0).gradient(bg_bottom());
         match screen {
             Screen::Home => self.home(root),
-            Screen::Menu => self.menu(root),
+            Screen::Menu => self.menu(root, host),
             Screen::Widgets => self.widgets_screen(root),
             Screen::Control => self.control_screen(root),
             Screen::Recents => self.recents_screen(root, host),
@@ -403,7 +427,6 @@ impl Shell {
             Screen::PhoneSettings => self.phone_settings(root),
             Screen::DateTime => self.date_time(root),
             Screen::Reset => self.reset_screen(root),
-            Screen::Tools => self.tools(root, host),
             Screen::Settings => self.settings(root),
             Screen::Display => self.display(root),
             Screen::Brightness => self.brightness_screen(root),
@@ -440,8 +463,11 @@ impl Shell {
         }
         let Some(r) = self.rows[slot] else { return };
         let on = i == self.sel;
-        if self.screen == Screen::Menu && self.menu_layout == 0 {
+        if self.screen == Screen::Menu && self.grid_cols() != 0 {
             r.fill_opa(sel(), if on { 70 } else { 0 }, 16).border(accent(), if on { 2 } else { 0 });
+        } else if self.screen == Screen::Menu && self.menu_layout == 1 {
+            // the launcher list has one highlight that glides under the rows
+            r.fill_opa(sel(), 0, 11).border(accent(), 0);
         } else {
             r.fill_opa(sel(), if on { 255 } else { 0 }, 8).gradient(sel_bottom()).border(accent(), if on { 1 } else { 0 });
         }
@@ -468,18 +494,19 @@ impl Shell {
         self.style_row(old);
         self.populate(host);
         self.style_row(i);
-        if self.animate && old != i {
+        if self.screen == Screen::Menu && self.menu_layout != 2 {
+            self.move_box(old, i);
+        } else if self.animate && old != i {
             // the highlight fades from the old row to the new one
-            let full = if self.screen == Screen::Menu && self.menu_layout == 0 { 70 } else { 255 };
             if let Some(r) = self.row_obj(old) {
-                r.fade_fill(full, 0, FADE_MS);
+                r.fade_fill(255, 0, FADE_MS);
             }
             if let Some(r) = self.row_obj(i) {
-                r.fade_fill(0, full, FADE_MS);
+                r.fade_fill(0, 255, FADE_MS);
             }
         }
         if let Some(t) = self.menu_title {
-            t.set_text(MENU[self.menu_order[i.min(8)] as usize]);
+            t.set_text(self.tile_name(host, self.tiles[i.min(self.tile_count.saturating_sub(1))]));
         }
         self.reveal(self.animate);
     }
@@ -593,7 +620,7 @@ impl Shell {
                 }
                 key::RIGHT => {
                     self.slide = SLIDE_PX;
-                    self.show(ui, host, Menu, 0)
+                    self.show(ui, host, Menu, self.menu_start(host))
                 }
                 key::UP => {
                     self.move_notice(-1);
@@ -615,7 +642,7 @@ impl Shell {
                         self.show(ui, host, DateTime, 0)
                     }
                 },
-                key::SOFT_L | key::OK => self.show(ui, host, Menu, 0),
+                key::SOFT_L | key::OK => self.show(ui, host, Menu, self.menu_start(host)),
                 key::SOFT_R => self.open_contacts(ui, host),
                 _ if k == key::CALL || dial_char(k).is_some() => {
                     self.number_len = 0;
@@ -686,17 +713,19 @@ impl Shell {
                 None => {}
             },
             Menu if self.moving => {
-                let grid = self.menu_layout == 0; // list and large icon move one place at a time
+                // grids move a whole row at a time with Up/Down; the list and the large icon one place
+                let step = self.grid_cols().max(1);
                 let to = match k {
                     key::LEFT => self.sel.checked_sub(1),
                     key::RIGHT => Some(self.sel + 1),
-                    key::UP => self.sel.checked_sub(if grid { 3 } else { 1 }),
-                    key::DOWN => Some(self.sel + if grid { 3 } else { 1 }),
+                    key::UP => self.sel.checked_sub(step),
+                    key::DOWN => Some(self.sel + step),
                     _ => None,
                 };
                 match to {
-                    Some(t) if t < 9 => {
-                        self.menu_order.swap(self.sel, t);
+                    Some(t) if t < self.tile_count => {
+                        self.tiles.swap(self.sel, t);
+                        self.remember_order(host);
                         self.menu_sel = t;
                         self.show(ui, host, Menu, t);
                     }
@@ -709,19 +738,16 @@ impl Shell {
                     None => {}
                 }
             }
-            Menu if self.menu_layout == 2 && matches!(k, key::LEFT | key::RIGHT | key::UP | key::DOWN) => {
-                let next = if matches!(k, key::LEFT | key::UP) { (self.sel + 8) % 9 } else { (self.sel + 1) % 9 };
-                self.show(ui, host, Menu, next);
-            }
             Menu => match k {
-                key::LEFT => self.step(host, -1),
-                key::RIGHT => self.step(host, 1),
-                key::UP => self.step(host, if self.menu_layout == 0 { -3 } else { -1 }),
-                key::DOWN => self.step(host, if self.menu_layout == 0 { 3 } else { 1 }),
+                key::LEFT | key::RIGHT | key::UP | key::DOWN => self.menu_move(ui, host, k),
                 _ if back => self.show(ui, host, Home, 0),
                 _ if ok => {
                     self.menu_sel = self.sel;
-                    match MENU[self.menu_order[self.sel] as usize] {
+                    let id = self.tiles[self.sel.min(self.tile_count.saturating_sub(1))] as usize;
+                    if id >= BUILTIN.len() {
+                        return Action::Launch(id - BUILTIN.len());
+                    }
+                    match BUILTIN[id] {
                         "Phone" => {
                             self.number_len = 0;
                             self.dial_from_home = false;
@@ -729,11 +755,6 @@ impl Shell {
                         }
                         "Contacts" => self.open_contacts(ui, host),
                         "Settings" => self.show(ui, host, Settings, 0),
-                        "Tools" => self.show(ui, host, Tools, 0),
-                        name @ ("Music" | "Gallery" | "Files") => match find_app(host, name) {
-                            Some(i) => return Action::Launch(i),
-                            None => self.toast(ui, "App is not on the SD card"),
-                        },
                         _ => self.toast(ui, "Not available yet"),
                     }
                 }
@@ -800,12 +821,9 @@ impl Shell {
             MenuOptions => match k {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
-                _ if back => {
-                    let to = if self.info_app.is_some() { Tools } else { Menu };
-                    self.show(ui, host, to, self.menu_sel)
-                }
+                _ if back => self.show(ui, host, Menu, self.menu_sel),
                 _ if ok => {
-                    if self.sel == 0 && self.info_app.is_none() {
+                    if self.sel == 0 {
                         self.moving = true;
                         self.show(ui, host, Menu, self.menu_sel);
                         self.toast(ui, "Arrows move it, OK drops it");
@@ -816,17 +834,7 @@ impl Shell {
                 _ => {}
             },
             AppInfo => match k {
-                _ if back || ok => {
-                    let to = if self.info_app.is_some() { Tools } else { Menu };
-                    self.show(ui, host, to, self.menu_sel)
-                }
-                _ => {}
-            },
-            Tools => match k {
-                key::UP => self.step(host, -1),
-                key::DOWN => self.step(host, 1),
-                _ if back => self.show(ui, host, Menu, self.menu_sel),
-                _ if ok && self.count > 0 => return Action::Launch(self.sel),
+                _ if back || ok => self.show(ui, host, Menu, self.menu_sel),
                 _ => {}
             },
             Settings => match k {
@@ -957,57 +965,6 @@ impl Shell {
         softkeys(root, "Menu", "Contacts");
     }
 
-    fn menu(&mut self, root: Obj) {
-        if self.menu_layout == 1 {
-            return self.menu_list(root);
-        }
-        if self.menu_layout == 2 {
-            return self.menu_big(root);
-        }
-        self.menu_title = Some(title(root, MENU[self.menu_order[self.sel.min(8)] as usize]));
-        root.rect(12, 50, 216, 1).fill(line(), 0);
-        for (i, (top, bottom, ic)) in self.menu_tiles().into_iter().enumerate() {
-            let (x, y) = (10 + (i as i32 % 3) * 75, 58 + (i as i32 / 3) * 78);
-            self.rows[i] = Some(root.rect(x, y, 70, 70));
-            let t = root.rect(x + 7, y + 7, 56, 56).fill(top, 14).gradient(bottom);
-            icon(t, ic, 16, 16, TEXT);
-        }
-        self.count = 9;
-        softkeys(root, "Select", "Back");
-    }
-
-    /// Colours (top, bottom) and glyph of each launcher entry, in `MENU` order.
-    fn menu_tiles(&self) -> [(u32, u32, Icon); 9] {
-        let base = [
-            (0x2fb457, 0x157a35, Icon::Sym(sym::CALL)),
-            (0xd98a3d, 0xa65c1c, Icon::People),
-            (0xf7a823, 0xd17d08, Icon::Sym(sym::ENVELOPE)),
-            (0xe0447e, 0xa81f55, Icon::Sym(sym::AUDIO)),
-            (0x8b55e6, 0x5b2fb0, Icon::Camera),
-            (0x2f8cf0, 0x1558b8, Icon::Sym(sym::IMAGE)),
-            (0xf2b032, 0xc98410, Icon::Sym(sym::DIRECTORY)),
-            (0x66717e, 0x3d4650, Icon::Sym(sym::SETTINGS)),
-            (0x5a6573, 0x343c46, Icon::Grid),
-        ];
-        core::array::from_fn(|i| base[self.menu_order[i] as usize])
-    }
-
-    /// The launcher as a list: a small coloured tile and the name on each row.
-    fn menu_list(&mut self, root: Obj) {
-        title(root, "Menu");
-        let l = self.make_list(root, 54, 234, 39);
-        for (i, (top, bottom, ic)) in self.menu_tiles().into_iter().enumerate() {
-            let r = l.rect(2, i as i32 * 39 + 1, 219, 36);
-            let t = r.rect(8, 4, 28, 28).fill(top, 8).gradient(bottom);
-            icon(t, ic, 2, 2, TEXT);
-            r.label(48, 10, 150, Font::S14, TEXT, Align::Left, MENU[self.menu_order[i] as usize]);
-            r.label(192, 11, 18, Font::S12, TEXT, Align::Right, sym::RIGHT);
-            self.rows[i] = Some(r);
-        }
-        self.count = MENU.len();
-        softkeys(root, "Select", "Back");
-    }
-
     fn make_list(&mut self, root: Obj, y: i32, h: i32, row_h: i32) -> Obj {
         let l = root.rect(6, y, 228, h).scrollable();
         self.list = Some(l);
@@ -1088,22 +1045,6 @@ impl Shell {
         }
         self.count = 4;
         softkeys(root, "Select", "Back");
-    }
-
-    fn tools<H: Host>(&mut self, root: Obj, host: &H) {
-        title(root, "Tools");
-        let l = self.make_list(root, 56, 234, 39);
-        self.count = host.app_count().min(MAX_ROWS);
-        if self.count == 0 {
-            root.label(0, 140, 240, Font::S14, SUB, Align::Center, "No apps on the SD card");
-        }
-        for i in 0..self.count {
-            let r = l.rect(2, i as i32 * 39 + 1, 219, 36);
-            icon(r, Icon::Grid, 12, 6, TEXT);
-            r.label(48, 10, 165, Font::S14, TEXT, Align::Left, host.app_name(i));
-            self.rows[i] = Some(r);
-        }
-        softkeys(root, "Open", "Back");
     }
 
     fn settings(&mut self, root: Obj) {
@@ -1312,6 +1253,3 @@ fn contact_label<H: Host>(host: &H, entry: u16) -> &str {
     }
 }
 
-fn find_app<H: Host>(host: &H, name: &str) -> Option<usize> {
-    (0..host.app_count()).find(|&i| host.app_name(i).eq_ignore_ascii_case(name))
-}

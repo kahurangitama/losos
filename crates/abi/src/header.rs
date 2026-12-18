@@ -27,12 +27,19 @@ pub const STR_MAX: usize = 47;
 pub const MAX_SCHEMES: usize = 8;
 pub const SCHEME_MAX: usize = 16;
 
-pub const ICON_SIZE: usize = 32; // 32x32, RGB565 little-endian, row-major
-pub const ICON_BYTES: usize = ICON_SIZE * ICON_SIZE * 2;
-/// Transparent colour key inside icons (opaque pixels never use it).
-pub const ICON_KEY: u16 = 0xF81F;
-/// Reserved resource id of the application icon (type `RES_BITMAP`, `ICON_BYTES` long).
-pub const ICON_RES_ID: u16 = 0xFFFF;
+/// Icon sides an app ships, smallest first. Every icon is opaque square RGB565 little-endian, row-major; the shell never
+/// scales them, it picks the one that matches the tile.
+pub const ICON_SIDES: [usize; 5] = [24, 32, 48, 64, 128];
+/// Resource id of the icon with side `ICON_SIDES[i]` is `ICON_RES_BASE + i` (type `RES_BITMAP`). The ids from here up are reserved.
+pub const ICON_RES_BASE: u16 = 0xFFF0;
+/// Size in bytes of an icon of the given side.
+pub const fn icon_bytes(side: usize) -> usize {
+    side * side * 2
+}
+/// Resource id of the icon of `side`, if that is one of `ICON_SIDES`.
+pub fn icon_res_id(side: usize) -> Option<u16> {
+    ICON_SIDES.iter().position(|&s| s == side).map(|i| ICON_RES_BASE + i as u16)
+}
 
 pub const RES_BITMAP: u8 = 1;
 pub const RES_AUDIO: u8 = 2;
@@ -469,8 +476,9 @@ mod tests {
 
     #[test]
     fn resources_find_and_validate() {
-        let icon = [0xA5u8; ICON_BYTES];
-        let res = build_resources(&[(ICON_RES_ID, RES_BITMAP, &icon), (7, RES_TEXT, b"hello")]).unwrap();
+        let icon = [0xA5u8; icon_bytes(32)];
+        let id = icon_res_id(32).unwrap();
+        let res = build_resources(&[(id, RES_BITMAP, &icon), (7, RES_TEXT, b"hello")]).unwrap();
         let p = package(Some(&res));
         let h = Header::parse(&p, p.len() as u32).unwrap();
         let l = h.layout(meta_size([p[32], p[33]]).unwrap()).unwrap();
@@ -482,7 +490,7 @@ mod tests {
             }
             None => false,
         };
-        let (o, s) = find_resource(sect.len() as u32, ICON_RES_ID, rd).unwrap().unwrap();
+        let (o, s) = find_resource(sect.len() as u32, id, rd).unwrap().unwrap();
         assert_eq!(&sect[o as usize..(o + s) as usize], &icon);
         let (o, s) = find_resource(sect.len() as u32, 7, rd).unwrap().unwrap();
         assert_eq!(&sect[o as usize..(o + s) as usize], b"hello");
@@ -499,5 +507,13 @@ mod tests {
         };
         assert!(find_resource(bad.len() as u32, 7, rdb).is_err());
         assert!(build_resources(&[(1, RES_BINARY, b"a"), (1, RES_BINARY, b"b")]).is_err());
+    }
+
+    #[test]
+    fn icon_ids_are_distinct_and_reserved() {
+        let ids: [u16; 5] = ICON_SIDES.map(|s| icon_res_id(s).unwrap());
+        assert_eq!(ids, [0xFFF0, 0xFFF1, 0xFFF2, 0xFFF3, 0xFFF4]);
+        assert_eq!(icon_res_id(40), None);
+        assert_eq!(icon_bytes(64), 8192);
     }
 }

@@ -9,8 +9,8 @@ fn sdcard(tag: &str) -> PathBuf {
     d
 }
 
-fn spec(id: &str, name: &str, icon: Option<Vec<u8>>) -> mkapp::AppSpec {
-    mkapp::AppSpec { id: id.into(), name: name.into(), vendor: "test".into(), icon, ..Default::default() }
+fn spec(id: &str, name: &str, icons: Option<Vec<Vec<u8>>>) -> mkapp::AppSpec {
+    mkapp::AppSpec { id: id.into(), name: name.into(), vendor: "test".into(), icons, ..Default::default() }
 }
 
 fn add_app_spec(sd: &PathBuf, file: &str, s: &mkapp::AppSpec) {
@@ -88,7 +88,7 @@ fn empty_apps_dir_is_harmless() {
 fn menu_shows_package_icon_and_no_icon_when_absent() {
     let sd = sdcard("icons");
     let green = 0x07E0u16.to_le_bytes();
-    let own: Vec<u8> = (0..sc_abi::ICON_BYTES / 2).flat_map(|_| green).collect();
+    let own: Vec<Vec<u8>> = sc_abi::ICON_SIDES.iter().map(|&side| (0..side * side).flat_map(|_| green).collect()).collect();
     add_app_spec(&sd, "a.sexy", &spec("com.test.alpha", "Alpha", Some(own)));
     add_app(&sd, "b.sexy", "Beta"); // no icon: only the label is drawn
     let s = run(sd, parse_script("snap").unwrap());
@@ -103,7 +103,7 @@ fn menu_shows_package_icon_and_no_icon_when_absent() {
 
 #[test]
 fn bad_icon_size_is_rejected_by_the_packer() {
-    assert!(mkapp::sim_app(&spec("com.test.x", "X", Some(vec![0; 10])), 0).is_err());
+    assert!(mkapp::sim_app(&spec("com.test.x", "X", Some(vec![vec![0; 10]; 5])), 0).is_err());
 }
 
 fn add_native(sd: &PathBuf, file: &str, id: &str, name: &str, index: u32) {

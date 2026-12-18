@@ -6,15 +6,21 @@ fn root() -> &'static Path {
 }
 
 #[test]
-fn every_app_metadata_json_loads_and_icons_convert() {
-    for app in ["calculator", "calendar", "counter", "keys", "files", "nes"] {
-        let s = AppSpec::load(&root().join("apps").join(app).join("metadata.json")).unwrap_or_else(|e| panic!("{app}: {e}"));
+fn every_app_metadata_json_loads_and_ships_all_icon_sizes() {
+    let mut n = 0;
+    for e in std::fs::read_dir(root().join("apps")).unwrap() {
+        let dir = e.unwrap().path();
+        let app = dir.file_name().unwrap().to_str().unwrap().to_string();
+        let s = AppSpec::load(&dir.join("metadata.json")).unwrap_or_else(|e| panic!("{app}: {e}"));
         assert_eq!(s.id, format!("com.sc6531e.{app}"));
-        assert!(s.icon.as_ref().is_none_or(|i| i.len() == sc_abi::ICON_BYTES));
+        let icons = s.icons.unwrap_or_else(|| panic!("{app} ships no icons"));
+        assert_eq!(icons.len(), sc_abi::ICON_SIDES.len());
+        for (i, side) in icons.iter().zip(sc_abi::ICON_SIDES) {
+            assert_eq!(i.len(), sc_abi::icon_bytes(side), "{app} {side}");
+        }
+        n += 1;
     }
-    // Apps without an icon entry show only their label in the launcher.
-    assert!(AppSpec::load(&root().join("apps/counter/metadata.json")).unwrap().icon.is_none());
-    assert!(AppSpec::load(&root().join("apps/calculator/metadata.json")).unwrap().icon.is_some());
+    assert!(n >= 10);
 }
 
 #[test]
@@ -28,8 +34,9 @@ fn json_validation() {
         r#"{"id":"Com.X","name":"A"}"#,                      // uppercase id
         r#"{"id":"a","name":"A","colour":"red"}"#,           // unknown key (typo protection)
         r#"{"id":"a","name":"A","schemes":["SMS"]}"#,        // scheme charset
-        r#"{"id":"a","name":"A","icon":"missing.png"}"#,     // file not found
-        r#"{"id":"a","name":"A","resources":[{"id":65535,"type":"binary","file":"x"}]}"#, // reserved icon id
+        r#"{"id":"a","name":"A","icons":"missing"}"#,        // directory not found
+        r#"{"id":"a","name":"A","icon":"icon.png"}"#,        // the old single icon is gone
+        r#"{"id":"a","name":"A","resources":[{"id":65520,"type":"binary","file":"x"}]}"#, // reserved icon id
         r#"{"id":"a","name":"A","resources":[{"id":1,"type":"video","file":"x"}]}"#,
         "not json",
     ] {
@@ -37,15 +44,30 @@ fn json_validation() {
     }
 }
 
+fn tiny_png(side: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let mut out = vec![];
+    let mut enc = png::Encoder::new(&mut out, side, side);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut w = enc.write_header().unwrap();
+    w.write_image_data(&rgba.repeat((side * side) as usize)).unwrap();
+    drop(w);
+    out
+}
+
 #[test]
 fn png_icon_conversion() {
-    let png = std::fs::read(root().join("apps/calculator/icon.png")).unwrap();
-    let icon = mkapp::png_to_icon(&png).unwrap();
-    assert_eq!(icon.len(), 2048);
-    let px: Vec<u16> = icon.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-    assert!(px.iter().any(|&p| p == mkapp::img::ICON_KEY), "transparent corners become the colour key");
-    assert!(px.iter().any(|&p| p != mkapp::img::ICON_KEY), "opaque pixels survive");
-    assert!(mkapp::png_to_icon(b"not a png").is_err());
+    let icon = mkapp::png_to_icon(&tiny_png(24, [0xF8, 0x00, 0xF8, 255]), 24).unwrap();
+    assert_eq!(icon.len(), 24 * 24 * 2);
+    // 0xF81F is an ordinary colour now
+    assert!(icon.chunks_exact(2).all(|c| u16::from_le_bytes([c[0], c[1]]) == 0xF81F));
+    assert!(mkapp::png_to_icon(b"not a png", 24).is_err());
+}
+
+#[test]
+fn icons_must_be_exact_and_opaque() {
+    assert!(mkapp::png_to_icon(&tiny_png(32, [1, 2, 3, 255]), 24).is_err(), "wrong size is never resized");
+    assert!(mkapp::png_to_icon(&tiny_png(24, [1, 2, 3, 254]), 24).is_err(), "no transparency");
 }
 
 #[test]

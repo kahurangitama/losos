@@ -5,7 +5,7 @@ Status legend: [ ] open, [~] partly done, [x] done.
 ## Real hardware (Ergo E281)
 - [ ] **Idle power**: `Platform::idle` is a busy-wait on the 1 ms counter. Wire INTC + timer IRQ (or at least `wfi` with a
       wake-up source) so the CPU sleeps between key polls.
-- [ ] **Side keys**: matrix idx 30/31 report as `EXT_A`/`EXT_B`; confirm which is camera and which is FM (use the Keys app).
+- [x] **Side keys** (Ergo E281): `EXT_A` = FM, `EXT_B` = Camera (confirmed by the owner). Not wired to anything yet.
 - [ ] **No RTC in the System API**: Calendar starts on a hard-coded date. Add a `time()` call backed by the analog-die RTC.
 - [ ] **Watchdog**: not touched (stock firmware starts it ~1.9 s into boot). Confirm the phone never resets on its own in long runs.
 - [ ] **Backlight**: assumed analog-die white LED driver; works on the E281 (screen visible). Brightness steps/auto-off not implemented.
@@ -33,6 +33,16 @@ Done: own no-heap core (`crates/nes`: 6502 + scanline PPU, mappers 0/1/2/3/4/7/1
 - [ ] Accuracy: sprite-0 hit/NMI timing is line-granular; mid-line scroll tricks, 8-sprite overflow bug, emphasis bits, DMC DMA stalls not modelled.
 - [ ] More mappers (MMC2/MMC5/VRC, 9, 10, 19, 23/25, 69...). ROM size cap 640 KB (arena is 1 MiB).
 - [ ] Save states, pause menu, scaling/cropping options.
+
+## Game Boy / Game Boy Color emulator app (v1 done, host- and emulator-verified; not yet tried on the phone)
+Done: `crates/gb` (CPU, PPU, APU, MBC1/2/3/5, ROM bank cache fed from the SD card), `apps/gb` (ROM list with long names, 1.5x / 1x view, frame skip, FPS readout,
+battery saves in `/saves`). Host: Blargg cpu_instrs + instr_timing pass, dmg-acid2 and cgb-acid2 are pixel-correct, unit tests for MBC1 paging beyond the cache, audio pitch, saves.
+Emulator (`sc6531efm`, unthrottled `bench` build): ~53 emulated frames/s on cpu_instrs (a flat-out CPU stress ROM; 59.7 is full speed), ~78 on dmg-acid2.
+- [ ] **Measure speed on the phone** (fps readout under the picture: `e` = emulation ms per frame, `b` = blit ms). If a busy game is below 55 fps: run the SM83 core on local registers (pc/sp/a/f in locals, like the NES core), render the 1.5x image straight from the PPU.
+- [ ] **Check saves on the phone** (the emulator's SD card is read-only, so `write_file` was never exercised): play a game with battery RAM, leave, start again.
+- [ ] **Listen to the sound** on the phone (host test only checks pitch of a pulse wave).
+- [ ] DMG colour palettes (the CGB boot ROM colours known titles by header hash), pause menu / save states, key remapping, LCD ghosting filter.
+- [ ] Mid-instruction timing (Blargg mem_timing), OAM/STAT edge cases, MBC1 multicarts, HuC1/HuC3, MBC7, camera.
 
 ## File browser + USB mass storage
 Done: `apps/files` (read-only: folders first, sizes, hex viewer; `dir_list` System API call appended to the ABI) and `crates/usb-msc`
@@ -71,3 +81,9 @@ Done: UI animations (screen slide, selection fade, toast); Calculator, Calendar 
 - Open: FSInfo free count is not updated after writes (fsck warns, harmless); long file names cannot be created (8.3 only); Books does not remember the page yet; FAT16 cards are read-only.
 - Open: Video player, real browser, alarm (needs an RTC alarm and working audio), USB mass storage, power bank, FM, Bluetooth, camera, cellular, IrDA (see docs/HARDWARE_RESEARCH.md).
 - Open: shortcuts inside apps (system layer in the kernel event loop), real app switcher (apps only start and end).
+
+## App icons
+- Done: `.sexy` ships 24/32/48/64/128 opaque icons (ids 0xFFF0..0xFFF4), mkapp `"icons": "<dir>"`, launcher draws them unscaled, Camera removed from the built-in tiles.
+- The repo apps' icons are placeholders made from the old 32x32 art (books, calculator and clock share one picture); counter and keys are a letter. Draw real ones.
+- A Camera app (side key EXT_B) for phones that have a camera.
+- A 128x160 layout: only the layout-to-size table (24/32 for the grids, 64 for the large icon) changes.

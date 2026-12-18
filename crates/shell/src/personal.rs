@@ -46,7 +46,7 @@ impl Shell {
         self.lock_time = fresh.lock_time;
         self.font_size = 0;
         self.menu_layout = 0;
-        self.menu_order = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+        self.saved_len = 0;
         self.alarm_on = false;
         set_theme(0);
         sc_lvgl::set_large_text(false);

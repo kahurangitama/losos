@@ -34,16 +34,58 @@ impl Display for Fb {
     fn set_backlight(&mut self, _: u8) {}
 }
 
-struct Fake(Box<Contacts>);
+/// The apps of `out/apps/*.sexy` with the icons they ship, so that the screens show the real pictures.
+struct Fake(Box<Contacts>, Vec<(String, Vec<u8>)>);
+
+impl Fake {
+    fn load_apps() -> Vec<(String, Vec<u8>)> {
+        use sc_abi::{Header, Meta, HEADER_SIZE};
+        let mut apps = vec![];
+        let Ok(dir) = fs::read_dir("out/apps") else { return apps };
+        for e in dir.flatten() {
+            let p = e.path();
+            if p.extension().is_none_or(|x| x != "sexy") {
+                continue;
+            }
+            let b = fs::read(&p).unwrap();
+            let h = Header::parse(&b, b.len() as u32).unwrap();
+            let msize = sc_abi::meta_size([b[HEADER_SIZE], b[HEADER_SIZE + 1]]).unwrap();
+            let name = Meta::parse(&b[HEADER_SIZE..HEADER_SIZE + msize as usize]).unwrap().name.to_string();
+            let res = h.layout(msize).unwrap().res_off as usize;
+            apps.push((name, b[res..].to_vec()));
+        }
+        apps.sort();
+        apps
+    }
+}
+
 impl Host for Fake {
     fn app_count(&self) -> usize {
-        7
+        self.1.len()
     }
     fn app_name(&self, i: usize) -> &str {
-        ["Calculator", "Calendar", "Counter", "Files", "Keys", "Music", "NES"][i]
+        &self.1[i].0
     }
     fn contacts(&self) -> &Contacts {
         &self.0
+    }
+    fn app_icon(&self, i: usize, side: usize, out: &mut [u8]) -> bool {
+        let sect = &self.1[i].1;
+        let rd = |o: u32, b: &mut [u8]| match sect.get(o as usize..o as usize + b.len()) {
+            Some(s) => {
+                b.copy_from_slice(s);
+                true
+            }
+            None => false,
+        };
+        let Some(id) = sc_abi::icon_res_id(side) else { return false };
+        match sc_abi::find_resource(sect.len() as u32, id, rd) {
+            Ok(Some((o, n))) if n as usize == out.len() => {
+                out.copy_from_slice(&sect[o as usize..(o + n) as usize]);
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -51,7 +93,7 @@ fn main() {
     let dir = env::args().nth(1).expect("usage: preview <outdir>");
     let mut ui = unsafe { Ui::init() };
     let mut fb = Fb { px: vec![0; 240 * 320], win: (0, 0, 239, 319), at: (0, 0) };
-    let mut fake = Fake(Box::new(Contacts::new()));
+    let mut fake = Fake(Box::new(Contacts::new()), Fake::load_apps());
     for (name, number) in [("Alex Chen", "5550101"), ("Anna Li", "5550102"), ("Daniel Wu", "5550103"), ("Maria Gomez", "5550104"), ("Support", "5550105")] {
         fake.0.add(name, number);
     }
@@ -70,16 +112,55 @@ fn main() {
         ("brightness", Screen::Brightness, 0),
         ("about", Screen::About, 0),
     ];
-    for (name, screen, sel) in shots {
-        sh.show(&mut ui, &fake, screen, sel);
+    let mut snap = |sh: &mut Shell, ui: &mut Ui, fb: &mut Fb, name: &str| {
+        // let animations (the selection box glide) finish, except in the shot that wants to catch one
+        if !name.ends_with("glide") {
+            for _ in 0..4 {
+                now += 100;
+                ui.refresh_now(fb, now);
+            }
+        }
         ui.invalidate();
         now += 100;
-        ui.refresh_now(&mut fb, now);
+        ui.refresh_now(fb, now);
         let mut out = b"P6 240 320 255\n".to_vec();
         for p in &fb.px {
             let (r, g, b) = ((p >> 11) as u8, (p >> 5 & 63) as u8, (p & 31) as u8);
             out.extend([r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2]);
         }
         fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
+        let _ = sh;
+    };
+    // the launcher: opened from Home (centre tile selected), next page, 4x4 grid, list, large icon
+    use sc_abi::key;
+    sh.show(&mut ui, &fake, Screen::Home, 0);
+    sh.key(&mut ui, &mut fake, key::RIGHT);
+    snap(&mut sh, &mut ui, &mut fb, "menu_open");
+    for _ in 0..3 {
+        sh.key(&mut ui, &mut fake, key::DOWN);
+    }
+    snap(&mut sh, &mut ui, &mut fb, "menu_page2");
+    sh.set_menu_layout(3);
+    sh.show(&mut ui, &fake, Screen::Home, 0);
+    sh.key(&mut ui, &mut fake, key::RIGHT);
+    snap(&mut sh, &mut ui, &mut fb, "menu4_open");
+    for _ in 0..9 {
+        sh.key(&mut ui, &mut fake, key::RIGHT);
+    }
+    snap(&mut sh, &mut ui, &mut fb, "menu4_page2");
+    sh.key(&mut ui, &mut fake, key::DOWN);
+    snap(&mut sh, &mut ui, &mut fb, "menu4_glide");
+    sh.set_menu_layout(1);
+    sh.show(&mut ui, &fake, Screen::Menu, 6);
+    snap(&mut sh, &mut ui, &mut fb, "menu_list");
+    sh.key(&mut ui, &mut fake, key::DOWN);
+    snap(&mut sh, &mut ui, &mut fb, "menu_list_glide");
+    snap(&mut sh, &mut ui, &mut fb, "menu_list_next");
+    sh.set_menu_layout(2);
+    sh.show(&mut ui, &fake, Screen::Menu, 9);
+    snap(&mut sh, &mut ui, &mut fb, "menu_big");
+    for (name, screen, sel) in shots {
+        sh.show(&mut ui, &fake, screen, sel);
+        snap(&mut sh, &mut ui, &mut fb, name);
     }
 }

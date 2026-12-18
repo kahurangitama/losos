@@ -1,0 +1,19 @@
+[package]
+name = "app-gb"
+version.workspace = true
+edition.workspace = true
+description = "Game Boy / Game Boy Color emulator app: picks a .gb/.gbc ROM from /roms, saves cartridge RAM to /saves"
+
+[dependencies]
+sc-sdk.workspace = true
+sc-gb = { path = "../../crates/gb" }
+
+[features]
+device = []
+# profiling build: no frame pacing, no frame skipping
+bench = []
+
+[[bin]]
+name = "gb"
+path = "src/bin/gb.rs"
+required-features = ["device"]

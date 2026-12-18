@@ -94,18 +94,22 @@ lv_obj_t *ui_label(lv_obj_t *parent, int x, int y, int w, int font, uint32_t rgb
 }
 void ui_text(lv_obj_t *l, const char *text) { lv_label_set_text(l, text); }
 
-/* One full-screen RGB565 image; pixels stay where they are (flash). */
+/* An RGB565 image; pixels stay where they are (flash or RAM). The descriptors come from a ring: a screen uses at
+   most a wallpaper and 36 icons, and the ones of the screen before it are deleted when a new one is built. */
+#define IMAGE_RING 64
 lv_obj_t *ui_image(lv_obj_t *parent, int w, int h, const uint8_t *px) {
-    static lv_image_dsc_t dsc;
-    dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
-    dsc.header.cf = LV_COLOR_FORMAT_RGB565;
-    dsc.header.w = w;
-    dsc.header.h = h;
-    dsc.header.stride = w * 2;
-    dsc.data_size = (uint32_t)w * h * 2;
-    dsc.data = px;
+    static lv_image_dsc_t ring[IMAGE_RING];
+    static unsigned next;
+    lv_image_dsc_t *d = &ring[next++ % IMAGE_RING];
+    d->header.magic = LV_IMAGE_HEADER_MAGIC;
+    d->header.cf = LV_COLOR_FORMAT_RGB565;
+    d->header.w = w;
+    d->header.h = h;
+    d->header.stride = w * 2;
+    d->data_size = (uint32_t)w * h * 2;
+    d->data = px;
     lv_obj_t *i = lv_image_create(parent);
-    lv_image_set_src(i, &dsc);
+    lv_image_set_src(i, d);
     return i;
 }
 
@@ -179,4 +183,11 @@ void ui_slide_children_y(lv_obj_t *parent, int n, int dy, int ms) {
     }
 }
 void ui_slide_y(lv_obj_t *o, int dy, int ms) { run_anim(o, set_translate_y, dy, 0, ms); }
+/* The object was just moved by (-dx, -dy) relative to where it is drawn: glide it over, continuing from where a
+   running glide is now. */
+void ui_slide_from(lv_obj_t *o, int dx, int dy, int ms) {
+    int cx = lv_obj_get_style_translate_x(o, LV_PART_MAIN), cy = lv_obj_get_style_translate_y(o, LV_PART_MAIN);
+    run_anim(o, set_translate_x, dx + cx, 0, ms);
+    run_anim(o, set_translate_y, dy + cy, 0, ms);
+}
 void ui_fade_fill(lv_obj_t *o, int from, int to, int ms) { run_anim(o, set_bg_opa, from, to, ms); }

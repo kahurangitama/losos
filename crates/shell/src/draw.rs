@@ -120,7 +120,6 @@ pub enum Icon {
     Sym(&'static str),
     Person,
     People,
-    Camera,
     Grid,
     Sun,
     Info,
@@ -143,11 +142,6 @@ pub fn icon(p: Obj, i: Icon, x: i32, y: i32, c: u32) {
             b.rect(0, 13, 17, 9).fill(c, 5);
             b.rect(15, 4, 7, 7).fill(c, 4);
             b.rect(19, 13, 5, 9).fill(c, 3);
-        }
-        Icon::Camera => {
-            let body = b.rect(0, 4, 24, 19).fill_opa(c, 0, 5).border(c, 2);
-            body.rect(5, 2, 10, 10).fill_opa(c, 0, 5).border(c, 2);
-            b.rect(7, 0, 10, 5).fill(c, 2);
         }
         Icon::Grid => {
             for k in 0..4 {

@@ -2,5 +2,5 @@
   "id": "com.sc6531e.calendar",
   "name": "Calendar",
   "vendor": "sc6531e",
-  "icon": "icon.png"
+  "icons": "icons"
 }

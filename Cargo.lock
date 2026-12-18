@@ -59,6 +59,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-gb"
+version = "0.1.0"
+dependencies = [
+ "sc-gb",
+ "sc-sdk",
+]
+
+[[package]]
 name = "app-keys"
 version = "0.1.0"
 dependencies = [
@@ -278,6 +286,10 @@ version = "0.1.0"
 dependencies = [
  "sc-hal",
 ]
+
+[[package]]
+name = "sc-gb"
+version = "0.1.0"
 
 [[package]]
 name = "sc-gfx"

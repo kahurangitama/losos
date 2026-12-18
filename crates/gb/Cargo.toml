@@ -1,0 +1,5 @@
+[package]
+name = "sc-gb"
+version.workspace = true
+edition.workspace = true
+description = "Game Boy / Game Boy Color emulator core: SM83 + scanline PPU + APU + MBC1/2/3/5. no_std, no heap, ROM banks paged from a RomSource."

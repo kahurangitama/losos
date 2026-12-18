@@ -73,6 +73,10 @@ arena at load, then the CP15 I/D caches are synced.
   (`docs/AUDIO.md`) works in the simulator and on the E281 speaker.
 - The Calendar has no RTC (starts on a fixed date).
 
+## Writing apps
+
+The System API for app authors (events, drawing, widgets, files, audio, limits): `docs/APP_API.md`. Package format: `docs/SEXY.md`.
+
 ## NES app
 
 `apps/music` plays MP3, AAC and WAV from the SD card, with tags, album art and M3U playlists (`docs/MUSIC.md`).
@@ -82,6 +86,20 @@ The emulator itself is `crates/nes` (`sc-nes`, `no_std`, no heap, own implementa
 Controls: arrows or 2/4/6/8 = d-pad, OK / 5 / 3 = A, 0 / 1 = B, Soft-L / 9 = Start, Soft-R / 7 = Select, `*` or End = back to the list.
 Put test ROMs in an image with `make sdimg ROMS="/path/a.nes=GAME1.NES /path/b.nes=GAME2.NES"`. ROMs are never committed.
 Host check: `cargo run -p sc-nes --release --example dump -- game.nes out/frame 300 300 08:100:5` writes PPM frames (buttons as `mask_hex:start_frame:frames`).
+
+## Game Boy app
+
+`apps/gb` runs Game Boy and Game Boy Color ROMs (`.gb`, `.gbc`) from `/roms` on the SD card (long file names work; the list is shared with the NES app's folder, each app shows only its own extensions).
+The emulator is `crates/gb` (`sc-gb`, `no_std`, no heap, own implementation, built in ARM state at `opt-level=3` like the NES core): SM83 CPU, scanline PPU for DMG and CGB
+(BG, window, 8x8/8x16 sprites, CGB palettes, VRAM/WRAM banks, HDMA, double speed), 4-channel APU (mono, 22.05 kHz through the System audio API), MBC1/2/3/5.
+ROM banks are paged from the card into a 24-bank (384 KB) cache, so ROMs larger than RAM work (the first visit to a bank costs one SD read).
+Battery RAM (and the MBC3 clock) is saved to `/saves/<NAME><HASH>.SAV` two seconds after the last change and when leaving; it is loaded again on start.
+Controls: arrows or 2/4/6/8 = d-pad, OK / 5 / 3 = A, 0 / 1 = B, Soft-L / 9 = Start, Soft-R / 7 = Select, `#` = 1.5x (240x216, smoothed) or 1x, `*` or End = back to the list.
+Checked on the host with Blargg's `cpu_instrs` and `instr_timing` (all pass) and `dmg-acid2` / `cgb-acid2` (pixel-correct); the test ROMs are not in the repository:
+`GB_TEST_ROMS=/dir cargo test -p sc-gb --release` runs them from `$GB_TEST_ROMS` (default `/tmp/gbtest_dl`) and skips what is missing.
+`cargo run -p sc-gb --release --example shot -- game.gb 300 out.ppm` runs a ROM headless and saves the last frame.
+Not done: DMG games are shown with a fixed green palette (no CGB boot colourisation), no link cable, no MBC6/7, HuC1/3, MMM01 or camera, MBC1 multicarts,
+mid-instruction memory timing (Blargg `mem_timing` fails), no save states or pause menu, sound is point-sampled (high notes alias slightly).
 
 ## File browser and USB storage (in progress)
 

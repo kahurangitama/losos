@@ -5,7 +5,7 @@ pub mod flash;
 pub mod pinmap;
 pub mod plan;
 
-use sc_abi::{build_resources, Header, Meta, FLAG_RESOURCES, FLAG_SIM_NATIVE, HEADER_SIZE, ICON_BYTES, ICON_RES_ID, RES_AUDIO, RES_BINARY, RES_BITMAP, RES_FONT, RES_TEXT};
+use sc_abi::{build_resources, Header, Meta, FLAG_RESOURCES, FLAG_SIM_NATIVE, HEADER_SIZE, ICON_RES_BASE, ICON_SIDES, icon_bytes, RES_AUDIO, RES_BINARY, RES_BITMAP, RES_FONT, RES_TEXT};
 use std::path::Path;
 
 pub use img::png_to_icon;
@@ -18,8 +18,8 @@ pub use img::png_to_icon;
 ///   "name": "Calculator",                // required, 1..=47 bytes
 ///   "vendor": "example",                 // optional
 ///   "schemes": ["calc"],                 // optional: intent schemes the app handles
-///   "icon": "icon.png",                  // optional, 32x32 PNG (alpha < 128 = transparent); none = label only
-///   "resources": [ { "id": 1, "type": "binary", "file": "data.bin" } ]   // optional; ids 0xFFFF reserved
+///   "icons": "icons",                    // optional directory with 24.png 32.png 48.png 64.png 128.png, all opaque
+///   "resources": [ { "id": 1, "type": "binary", "file": "data.bin" } ]   // optional; ids 0xFFF0 and up reserved
 /// }
 /// ```
 /// Relative paths are resolved against the directory of the JSON file.
@@ -29,8 +29,8 @@ pub struct AppSpec {
     pub name: String,
     pub vendor: String,
     pub schemes: Vec<String>,
-    /// 32x32 RGB565 icon bytes (`ICON_BYTES`), if the app has one.
-    pub icon: Option<Vec<u8>>,
+    /// RGB565 icons, one per `ICON_SIDES` entry in that order, if the app has any. All five or none.
+    pub icons: Option<Vec<Vec<u8>>>,
     /// Extra resources `(id, type, data)`.
     pub resources: Vec<(u16, u8, Vec<u8>)>,
 }
@@ -52,7 +52,7 @@ impl AppSpec {
         use serde_json::Value;
         let v: Value = serde_json::from_str(text).map_err(|e| format!("metadata.json: {e}"))?;
         let obj = v.as_object().ok_or("metadata.json: top level must be an object")?;
-        const KNOWN: [&str; 6] = ["id", "name", "vendor", "schemes", "icon", "resources"];
+        const KNOWN: [&str; 6] = ["id", "name", "vendor", "schemes", "icons", "resources"];
         if let Some(k) = obj.keys().find(|k| !KNOWN.contains(&k.as_str())) {
             return Err(format!("metadata.json: unknown key '{k}'"));
         }
@@ -71,15 +71,20 @@ impl AppSpec {
             }
         }
         let read = |rel: &str| std::fs::read(base.join(rel)).map_err(|e| format!("{}: {e}", base.join(rel).display()));
-        if let Some(i) = obj.get("icon") {
-            let rel = i.as_str().ok_or("metadata.json: 'icon' must be a string path")?;
-            spec.icon = Some(png_to_icon(&read(rel)?).map_err(|e| format!("{rel}: {e}"))?);
+        if let Some(i) = obj.get("icons") {
+            let dir = i.as_str().ok_or("metadata.json: 'icons' must be a directory path")?;
+            let mut all = vec![];
+            for side in ICON_SIDES {
+                let rel = format!("{dir}/{side}.png");
+                all.push(png_to_icon(&read(&rel)?, side).map_err(|e| format!("{rel}: {e}"))?);
+            }
+            spec.icons = Some(all);
         }
         if let Some(rs) = obj.get("resources") {
             for r in rs.as_array().ok_or("metadata.json: 'resources' must be an array")? {
                 let id = r.get("id").and_then(Value::as_u64).and_then(|x| u16::try_from(x).ok()).ok_or("resource: 'id' must be 0..=65535")?;
-                if id == ICON_RES_ID {
-                    return Err("resource id 0xFFFF is reserved for the icon".into());
+                if id >= ICON_RES_BASE {
+                    return Err("resource ids from 0xFFF0 up are reserved for the icons".into());
                 }
                 let kind = res_type(r.get("type").and_then(Value::as_str).ok_or("resource: missing 'type'")?)?;
                 let file = r.get("file").and_then(Value::as_str).ok_or("resource: missing 'file'")?;
@@ -127,11 +132,16 @@ fn pack(spec: &AppSpec, x: Exec) -> Result<(Vec<u8>, Report), String> {
     let merr = |e| format!("metadata: {e:?}");
     let meta_bytes = Meta::build(&spec.id, &spec.name, &spec.vendor, &spec.scheme_refs()).map_err(merr)?;
     let mut items: Vec<(u16, u8, &[u8])> = vec![];
-    if let Some(icon) = &spec.icon {
-        if icon.len() != ICON_BYTES {
-            return Err(format!("icon must be {ICON_BYTES} bytes of RGB565"));
+    if let Some(icons) = &spec.icons {
+        if icons.len() != ICON_SIDES.len() {
+            return Err("an app ships all of the icon sizes or none".into());
         }
-        items.push((ICON_RES_ID, RES_BITMAP, icon));
+        for (i, (icon, side)) in icons.iter().zip(ICON_SIDES).enumerate() {
+            if icon.len() != icon_bytes(side) {
+                return Err(format!("the {side}x{side} icon must be {} bytes of RGB565", icon_bytes(side)));
+            }
+            items.push((ICON_RES_BASE + i as u16, RES_BITMAP, icon));
+        }
     }
     for (id, kind, d) in &spec.resources {
         items.push((*id, *kind, d));

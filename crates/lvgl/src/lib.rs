@@ -38,6 +38,7 @@ extern "C" {
     fn ui_slide_in(p: Raw, n: i32, dx: i32, ms: i32);
     fn ui_slide_y(o: Raw, dy: i32, ms: i32);
     fn ui_slide_children_y(p: Raw, n: i32, dy: i32, ms: i32);
+    fn ui_slide_from(o: Raw, dx: i32, dy: i32, ms: i32);
     fn ui_fade_fill(o: Raw, from: i32, to: i32, ms: i32);
     fn ui_set_large_text(on: i32);
     fn ui_app_screen() -> Raw;
@@ -173,6 +174,10 @@ impl Obj {
     pub fn slide_in_y(self, dy: i32, ms: u32) {
         unsafe { ui_slide_y(self.0, dy, ms as i32) }
     }
+    /// After `set_pos` moved the object by `(-dx, -dy)`: glide it from its old place to the new one.
+    pub fn slide_from(self, dx: i32, dy: i32, ms: u32) {
+        unsafe { ui_slide_from(self.0, dx, dy, ms as i32) }
+    }
     /// Animate the fill opacity.
     pub fn fade_fill(self, from: u8, to: u8, ms: u32) {
         unsafe { ui_fade_fill(self.0, from as i32, to as i32, ms as i32) }
@@ -225,7 +230,8 @@ impl Obj {
     pub fn set_text(self, text: &str) {
         with_cstr(text, |t| unsafe { ui_text(self.0, t) })
     }
-    /// `px` is little-endian RGB565, `w * h * 2` bytes. Only one image can exist at a time.
+    /// `px` is little-endian RGB565, `w * h * 2` bytes; it must stay unchanged while the image exists. A screen can hold up
+    /// to 64 images (the descriptors are reused in a ring). Rounded corners: `fill_opa(0, 0, radius)` on the result.
     pub fn image(self, w: u16, h: u16, px: &'static [u8]) -> Obj {
         assert!(px.len() == w as usize * h as usize * 2);
         Obj(unsafe { ui_image(self.0, w as i32, h as i32, px.as_ptr()) })

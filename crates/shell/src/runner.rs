@@ -20,13 +20,21 @@ pub struct Hooks {
     pub cpu_info: fn() -> [u32; 3],
 }
 
-struct Board<'a> {
+struct Board<'a, S: Storage> {
     apps: &'a AppManager,
     contacts: &'a Contacts,
     pictures: &'a Pictures,
+    /// Where app icons are read from when a screen with tiles is built; `None` where no such screen can come up.
+    storage: Option<core::cell::RefCell<&'a mut S>>,
 }
 
-impl Host for Board<'_> {
+impl<'a, S: Storage> Board<'a, S> {
+    fn new(apps: &'a AppManager, contacts: &'a Contacts, pictures: &'a Pictures, storage: Option<&'a mut S>) -> Self {
+        Self { apps, contacts, pictures, storage: storage.map(core::cell::RefCell::new) }
+    }
+}
+
+impl<S: Storage> Host for Board<'_, S> {
     fn app_count(&self) -> usize {
         self.apps.apps().len()
     }
@@ -44,6 +52,12 @@ impl Host for Board<'_> {
     }
     fn picture_name(&self, index: usize) -> &str {
         self.pictures.name(index)
+    }
+    fn app_icon(&self, index: usize, side: usize, out: &mut [u8]) -> bool {
+        match &self.storage {
+            Some(st) => self.apps.read_icon(&mut **st.borrow_mut(), index, side, out),
+            None => false,
+        }
     }
 }
 
@@ -109,7 +123,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     let mut measured_at = sys.platform.millis();
     let mut saver = Saver::new(&shell);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
-    shell.show(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, Screen::Home, 0);
+    shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Home, 0);
     // (key, time of the next auto-repeat)
     let mut held: Option<(u16, u32)> = None;
     // `*` is held back until its release so that `*` + another key can be a system shortcut: None = up, Some(used)
@@ -121,10 +135,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         sys.set_volume(shell.volume());
         if shell.screen() != Screen::Lock && shell.lock_after_ms() != 0 && sys.idle_ms() >= shell.lock_after_ms() {
             held = None;
-            shell.show(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, Screen::Lock, 0);
+            shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Lock, 0);
         }
         let now = sys.platform.millis();
-        shell.tick(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, now);
+        shell.tick(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), now);
         shell.note_clock(sys.platform.rtc_seconds());
         if shell.take_alarm_ring() {
             sys.wake_screen();
@@ -139,14 +153,14 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         } else if shell.hardware.flash.is_none() {
             shell.hardware.flash = sys.platform.probe_flash();
             if shell.hardware.flash.is_some() {
-                shell.show(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, Screen::Hardware, 0);
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Hardware, 0);
             }
         }
         if now.wrapping_sub(measured_at) >= if hardware_page { 1000 } else { BATTERY_MS } {
             measured_at = now;
             let changed = measure(sys, &mut shell);
             if hardware_page || (changed && matches!(shell.screen(), Screen::Home | Screen::Lock)) {
-                shell.show(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, shell.screen(), 0);
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), shell.screen(), 0);
             }
         }
         ui.run(&mut sys.display, now);
@@ -158,7 +172,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             Some(e) if e.kind == EV_QUIT => {
                 held = None;
                 long = None;
-                let host = Board { apps: &mgr, contacts: book_ref(), pictures };
+                let host = Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage));
                 // End on Home clears the selected notification instead
                 if shell.screen() == Screen::Home && shell.clear_selected_notice() {
                     shell.show(&mut ui, &host, Screen::Home, 0);
@@ -188,12 +202,14 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                         _ => {}
                     }
                 } else if (shell.screen() == Screen::Home && matches!(e.key, key::UP | key::CALL))
-                    || (matches!(shell.screen(), Screen::Menu | Screen::Tools) && e.key == key::OK && !shell.is_moving())
+                    || (shell.screen() == Screen::Menu && e.key == key::OK && !shell.is_moving())
                 {
                     long = Some((e.key, now.wrapping_add(LONG_PRESS_MS)));
                 } else {
                     pressed = Some(e.key);
-                    held = matches!(e.key, key::UP | key::DOWN).then_some((e.key, now.wrapping_add(REPEAT_DELAY_MS)));
+                    // Up/Down repeat everywhere; Left/Right only where they move a selection (the launcher)
+                    let repeats = matches!(e.key, key::UP | key::DOWN) || (matches!(e.key, key::LEFT | key::RIGHT) && shell.screen() == Screen::Menu);
+                    held = repeats.then_some((e.key, now.wrapping_add(REPEAT_DELAY_MS)));
                 }
             }
             Some(e) if e.kind == EV_KEY_UP => {
@@ -217,7 +233,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 if let Some((k, at)) = long {
                     if now.wrapping_sub(at) < u32::MAX / 2 {
                         long = None;
-                        let host = Board { apps: &mgr, contacts: book_ref(), pictures };
+                        let host = Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage));
                         if k == key::OK {
                             shell.open_options(&mut ui, &host);
                         } else if k == key::UP {
@@ -236,7 +252,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             }
         }
         let Some(k) = pressed else { continue };
-        let action = shell.key(&mut ui, &mut Board { apps: &mgr, contacts: book_ref(), pictures }, k);
+        let action = shell.key(&mut ui, &mut Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), k);
         match action {
             Action::None => {}
             Action::Launch(i) => {
@@ -259,12 +275,12 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                         fake.add("Benchmark contact", "5550100");
                     }
                 }
-                benchmark(sys, &mut ui, &mut shell, &mut Board { apps: &mgr, contacts: fake, pictures }, hooks);
+                benchmark(sys, &mut ui, &mut shell, &mut Board::<S>::new(&mgr, fake, pictures, None), hooks);
                 sys.touch();
             }
             Action::PreviewWallpaper(n) => {
                 held = None;
-                let host = Board { apps: &mgr, contacts: book_ref(), pictures };
+                let host = Board::<S>::new(&mgr, book_ref(), pictures, None);
                 let frame = match n.checked_sub(wallpaper::BUILT_IN.len()) {
                     None => {
                         let frame = scratch(sys).0;
@@ -301,7 +317,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                         shell.wallpaper_source = settings::Source::new(pictures.path(i));
                     }
                 }
-                shell.show(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, Screen::Home, 0);
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Home, 0);
             }
             Action::SaveContact => {
                 held = None;
@@ -313,7 +329,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                     Some(i) => {
                         let message = save_book(sys, &mut shell).unwrap_or("Contact saved");
                         shell.query_len = 0;
-                        shell.show(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, Screen::Contacts, i + 1);
+                        shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Contacts, i + 1);
                         shell.toast(&ui, message);
                     }
                     None => shell.toast(&ui, if full { "The contact list is full" } else { "Enter a name or a number" }),
@@ -324,7 +340,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 // SAFETY: as above.
                 unsafe { (*core::ptr::addr_of_mut!(CONTACTS)).remove(i) };
                 let message = save_book(sys, &mut shell).unwrap_or("Contact deleted");
-                shell.show(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, Screen::Contacts, 0);
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Contacts, 0);
                 shell.toast(&ui, message);
             }
             Action::ImportContacts => {
@@ -547,7 +563,7 @@ fn render_copy<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<
 /// changed rows transferred, and direct rendering on top of that. All rows but "per frame" are latency: from the key
 /// press until the panel has the last pixel. "Scroll: per frame" is throughput: frames back to back, where drawing may
 /// overlap with the transfer of the previous frame.
-fn benchmark<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui, shell: &mut Shell, host: &mut Board, hooks: Hooks) {
+fn benchmark<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui, shell: &mut Shell, host: &mut Board<S>, hooks: Hooks) {
     fn present<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui) {
         ui.refresh_now(&mut sys.display, sys.platform.millis());
         sys.display.flush();

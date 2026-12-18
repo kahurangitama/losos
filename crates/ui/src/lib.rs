@@ -1,7 +1,10 @@
 //! The launcher: a grid of discovered apps. Contains no application logic.
 #![no_std]
 
-use sc_abi::{key, EV_KEY_DOWN, ICON_BYTES, ICON_KEY, ICON_SIZE};
+use sc_abi::{icon_bytes, key, EV_KEY_DOWN};
+
+/// This launcher draws the 32x32 icon.
+const ICON_SIZE: usize = 32;
 use sc_appmgr::AppManager;
 use sc_gfx::{draw_text, fill_rect, glyph, rgb, text_width, FONT_H, FONT_W, WHITE};
 use sc_hal::{Display, Keypad, Platform, Storage};
@@ -74,8 +77,8 @@ fn draw_cell<D: Display, S: Storage>(d: &mut D, st: &mut S, l: &Layout, mgr: &Ap
     };
     let app = &mgr.apps()[i];
     // Apps that ship no icon show only their label.
-    let mut ib = [0u8; ICON_BYTES];
-    let has_icon = mgr.read_icon(st, i, &mut ib);
+    let mut ib = [0u8; icon_bytes(ICON_SIZE)];
+    let has_icon = mgr.read_icon(st, i, ICON_SIZE, &mut ib);
 
     let name = app.name().as_bytes();
     let name = &name[..name.len().min(CW / FONT_W as usize)];
@@ -92,10 +95,7 @@ fn draw_cell<D: Display, S: Storage>(d: &mut D, st: &mut S, l: &Layout, mgr: &Ap
         if has_icon && (ICON_Y..ICON_Y + ICON_SIZE).contains(&r) {
             let src = &ib[(r - ICON_Y) * ICON_SIZE * 2..][..ICON_SIZE * 2];
             for (c, px) in src.chunks_exact(2).enumerate() {
-                let p = u16::from_le_bytes([px[0], px[1]]);
-                if p != ICON_KEY {
-                    row[icon_x + c] = p;
-                }
+                row[icon_x + c] = u16::from_le_bytes([px[0], px[1]]);
             }
         }
         if (LABEL_Y..LABEL_Y + FONT_H as usize).contains(&r) {
