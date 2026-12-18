@@ -23,8 +23,24 @@ static API: UiApi = UiApi {
     ellipsis,
     page,
     wall_clock,
+    image,
+    resize,
+    set_pos,
 };
 
+extern "C" fn image(p: UiObj, x: i32, y: i32, w: i32, h: i32, px: *const u16) -> UiObj {
+    // SAFETY: the app guarantees `w * h` pixels that outlive the object (see `UiApi::image`).
+    let px: &'static [u8] = unsafe { core::slice::from_raw_parts(px as *const u8, w.max(0) as usize * h.max(0) as usize * 2) };
+    let i = o(p).image(w as u16, h as u16, px);
+    i.set_pos(x, y);
+    i.raw()
+}
+extern "C" fn resize(p: UiObj, w: i32, h: i32) {
+    o(p).resize(w, h)
+}
+extern "C" fn set_pos(p: UiObj, x: i32, y: i32) {
+    o(p).set_pos(x, y)
+}
 extern "C" fn wall_clock() -> i64 {
     crate::clock::get(sc_lvgl::now_ms()).map_or(-1, |t| t.to_minutes() as i64 * 60)
 }

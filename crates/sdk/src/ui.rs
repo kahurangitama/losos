@@ -117,6 +117,17 @@ impl Obj {
     pub fn set_text(self, text: &str) {
         (self.api.set_text)(self.raw, text.as_ptr(), text.len())
     }
+    /// Show `w * h` RGB565 pixels at (x, y). The pixels must stay valid while the object exists; one image at a time.
+    pub fn image(self, x: i32, y: i32, w: i32, h: i32, px: &[u16]) -> Obj {
+        assert!(px.len() >= (w * h) as usize);
+        Obj { api: self.api, raw: (self.api.image)(self.raw, x, y, w, h, px.as_ptr()) }
+    }
+    pub fn resize(self, w: i32, h: i32) {
+        (self.api.resize)(self.raw, w, h)
+    }
+    pub fn set_pos(self, x: i32, y: i32) {
+        (self.api.set_pos)(self.raw, x, y)
+    }
     pub fn ellipsis(self, h: i32) -> Obj {
         (self.api.ellipsis)(self.raw, h);
         self

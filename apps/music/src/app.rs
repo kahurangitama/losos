@@ -5,7 +5,11 @@ use crate::library::{Library, MAX_TRACKS};
 use crate::src::{SdFile, Src};
 use crate::tags::{self, Cover, CoverKind, Tags};
 use core::ptr::addr_of_mut;
+use sc_sdk::ui::Ui;
 use sc_sdk::*;
+
+#[path = "modern.rs"]
+mod modern;
 
 const BG: u16 = rgb(14, 14, 20);
 const FG: u16 = rgb(240, 240, 245);
@@ -95,6 +99,9 @@ struct App<'a> {
     dec: &'static mut Decoder,
     art: &'static mut cover::Image,
     st: &'static mut State,
+    /// The widget toolkit, if this firmware has it (the pixel screens are the fallback).
+    ui: Option<Ui>,
+    w: modern::Widgets,
 }
 
 fn clipped(s: &str, chars: usize) -> &str {
@@ -634,7 +641,7 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
     let Some(sys) = (unsafe { Sys::from_raw(api) }) else { return -1 };
     // SAFETY: the app is single-threaded and entered once per load; these are only reached through `app`.
     let mut app = unsafe {
-        App { sys, lib: &mut *addr_of_mut!(LIB), dec: &mut *addr_of_mut!(DEC), art: &mut *addr_of_mut!(ART), st: &mut *addr_of_mut!(ST) }
+        App { sys, lib: &mut *addr_of_mut!(LIB), dec: &mut *addr_of_mut!(DEC), art: &mut *addr_of_mut!(ART), st: &mut *addr_of_mut!(ST), ui: sys.ui(), w: modern::NO_WIDGETS }
     };
     if !sys.has_audio() || !sys.has_extended_api() {
         app.centered(150, "Update the OS to use Music", FG);
@@ -652,14 +659,19 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
         }
         if app.st.dirty {
             app.st.dirty = false;
-            if app.st.screen == Screen::Playing {
-                app.draw_playing();
-            } else {
-                app.draw_list();
+            match (app.st.screen == Screen::Playing, app.ui) {
+                (true, Some(ui)) => app.draw_playing_ui(ui),
+                (true, None) => app.draw_playing(),
+                (false, Some(ui)) => app.draw_list_ui(ui),
+                (false, None) => app.draw_list(),
             }
         }
         if app.st.screen == Screen::Playing {
-            app.draw_progress();
+            if app.ui.is_some() {
+                app.draw_progress_ui();
+            } else {
+                app.draw_progress();
+            }
         }
         let shown = (app.st.path_len, app.st.loaded, app.current());
         let busy = app.pump();

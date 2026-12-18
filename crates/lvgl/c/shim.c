@@ -138,6 +138,8 @@ void ui_app_end(void) {
 }
 
 void ui_set_y(lv_obj_t *o, int y) { lv_obj_set_y(o, y); }
+void ui_set_size(lv_obj_t *o, int w, int h) { lv_obj_set_size(o, w, h); }
+void ui_set_pos(lv_obj_t *o, int x, int y) { lv_obj_set_pos(o, x, y); }
 
 /* ---- animations. All are ease-out and replace one already running on the same object and property. */
 static void set_translate_x(void *o, int32_t v) { lv_obj_set_style_translate_x(o, v, 0); }

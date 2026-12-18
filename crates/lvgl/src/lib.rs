@@ -32,6 +32,8 @@ extern "C" {
     fn ui_text(o: Raw, text: *const c_char);
     fn ui_ellipsis(o: Raw, h: i32);
     fn ui_set_y(o: Raw, y: i32);
+    fn ui_set_size(o: Raw, w: i32, h: i32);
+    fn ui_set_pos(o: Raw, x: i32, y: i32);
     fn ui_child_count(o: Raw) -> i32;
     fn ui_slide_in(p: Raw, n: i32, dx: i32, ms: i32);
     fn ui_slide_y(o: Raw, dy: i32, ms: i32);
@@ -180,6 +182,12 @@ impl Obj {
         unsafe { ui_clean(self.0) }
     }
     /// Limit a label to height `h`; text that does not fit ends in "...".
+    pub fn resize(self, w: i32, h: i32) {
+        unsafe { ui_set_size(self.0, w, h) }
+    }
+    pub fn set_pos(self, x: i32, y: i32) {
+        unsafe { ui_set_pos(self.0, x, y) }
+    }
     pub fn ellipsis(self, h: i32) -> Obj {
         unsafe { ui_ellipsis(self.0, h) };
         self
