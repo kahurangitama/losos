@@ -203,3 +203,26 @@ passes the host tests and the emulator boot.
 ## IrDA
 - The datasheet lists IrDA support in the UART block (6.2) but the E281 pin list shows no IR LED/receiver pins, and the stock firmware
   has no IR strings. Conclusion unchanged: not supported on this phone.
+
+## Buzzing, new evidence (owner, 2026-12-18) and the Audio test page
+Observation: the same in Music and NES, so the fault is in the shared output path. Music plays but **very quiet at maximum volume**,
+with **loud buzzing that comes and goes and seems tied to the bass** (not a constant buzz).
+
+What that points to, most likely first:
+1. **Output stage overloaded by large excursions** - the symptom that follows bass is typical of an amplifier that clips or hits
+   its protection when the signal swings far, while a quiet signal looks fine. Candidates: the wrong speaker amplifier mode (A/B,
+   see the ADC rule above), or analog gain fields set so that the DAC is driven hard into an attenuated stage.
+2. **The signal is much smaller than assumed.** `audio.rs` limits the maximum to a quarter of full scale ("the bypassed gain stage
+   multiplies by 4"). If the real gain is not 4 (stock plays with the 6-band IIR and ALC on, `DAHPCTL` 0xd7f, which also
+   normalises level), music is simply 12-24 dB too quiet. The analog gain fields (`B+0x24`, `B+0x18[8:6]`) are set to a middle
+   value (4); one of them is known to be a mute at 15, so **they may be attenuations where 0 is loudest**.
+3. **Supply sag**: class-D current at bass peaks pulling the battery rail or the 26 MHz oscillator LDO (`0x8200_1478`, ramped to 0x4b)
+   and upsetting the DAC clock. A sag would also explain "random".
+4. Buffer glitches would sound like ticks at buffer boundaries, not bass-related; less likely.
+
+**Settings > Audio test** (branch `hw-audio-tune`, merged in `hw-drafts`) plays a looping test signal (55 Hz bass bursts plus a 440 Hz
+tone, or either alone) and lets you change, live while it plays: PA amplifier (auto/A/B), the four analog gain fields, the DAC mode
+(24-bit bypass / stock IIR+ALC / 16-bit), and digital gain (software shift 10/9/8, or shift 8 plus 6 dB in the VBC). Suggested
+order: 1) Bass only at level 4: does the buzz appear? 2) Flip PA amp A/B. 3) Lower "Gain L/R" toward 0 (louder if it is an
+attenuation) with the signal at a low level first. 4) DAC mode 1. 5) Digital 1..3. Note which combination is loud and clean.
+Start with a low level: the Level row goes 0-8 and 8 is near full scale.
