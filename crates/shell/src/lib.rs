@@ -55,7 +55,7 @@ const VOLUMES: [u8; 9] = [0, 12, 24, 40, 64, 96, 140, 190, 255];
 /// Name and initial number of volume bars.
 const PROFILES: [(&str, usize); 3] = [("General", 8), ("Quiet", 3), ("Silent", 0)];
 const FONT_SIZES: [&str; 2] = ["Normal", "Large"];
-const MENU_LAYOUTS: [&str; 2] = ["Grid", "List"];
+const MENU_LAYOUTS: [&str; 3] = ["Grid", "List", "Large icon"];
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
@@ -665,7 +665,7 @@ impl Shell {
                 None => {}
             },
             Menu if self.moving => {
-                let grid = self.menu_layout == 0;
+                let grid = self.menu_layout == 0; // list and large icon move one place at a time
                 let to = match k {
                     key::LEFT => self.sel.checked_sub(1),
                     key::RIGHT => Some(self.sel + 1),
@@ -687,6 +687,10 @@ impl Shell {
                     }
                     None => {}
                 }
+            }
+            Menu if self.menu_layout == 2 && matches!(k, key::LEFT | key::RIGHT | key::UP | key::DOWN) => {
+                let next = if matches!(k, key::LEFT | key::UP) { (self.sel + 8) % 9 } else { (self.sel + 1) % 9 };
+                self.show(ui, host, Menu, next);
             }
             Menu => match k {
                 key::LEFT => self.step(host, -1),
@@ -929,6 +933,9 @@ impl Shell {
     fn menu(&mut self, root: Obj) {
         if self.menu_layout == 1 {
             return self.menu_list(root);
+        }
+        if self.menu_layout == 2 {
+            return self.menu_big(root);
         }
         self.menu_title = Some(title(root, MENU[self.menu_order[self.sel.min(8)] as usize]));
         root.rect(12, 50, 216, 1).fill(line(), 0);

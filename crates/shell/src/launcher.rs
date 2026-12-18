@@ -23,6 +23,27 @@ impl Shell {
         self.show(ui, host, crate::Screen::MenuOptions, 0);
     }
 
+    /// One big tile per screen; the arrow keys page through the entries.
+    pub(crate) fn menu_big(&mut self, root: Obj) {
+        let e = self.menu_order[self.sel.min(8)] as usize;
+        title(root, "Menu");
+        let (top, bottom, ic) = self.menu_tiles()[self.sel.min(8)];
+        let tile = root.rect(50, 64, 140, 140).fill(top, 30).gradient(bottom);
+        match ic {
+            Icon::Sym(s) => {
+                tile.label(0, 40, 140, Font::S48, TEXT, Align::Center, s);
+            }
+            other => icon(tile, other, 58, 58, TEXT),
+        }
+        root.label(0, 218, 240, Font::S28, TEXT, Align::Center, MENU[e]);
+        for i in 0..9 {
+            let on = i == self.sel;
+            root.rect(66 + i as i32 * 12, 262, 8, 8).fill(if on { accent() } else { line() }, 4);
+        }
+        self.count = 9;
+        softkeys(root, "Select", "Back");
+    }
+
     pub fn is_moving(&self) -> bool {
         self.moving
     }
