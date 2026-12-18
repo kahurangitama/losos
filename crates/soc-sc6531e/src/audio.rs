@@ -39,16 +39,37 @@ fn stock_vbc_on() {
     hw::delay_ms(2);
 }
 
-/// Speaker power amplifier (stock's "state 4", vendor 0x48f2e).
+/// Which speaker amplifier the board has, chosen like stock does at boot (vendor 0x486f6): an ADC reading above
+/// `PA_THRESHOLD` means B ("state 4", vendor 0x48f2e), otherwise A ("state 3", vendor 0x4845c). Until this was added
+/// B was hard-coded (the only one that clicked in the first tests). Read once; B if the converter does not answer.
+fn pa_is_b() -> bool {
+    static mut CHOICE: Option<bool> = None;
+    // SAFETY: single-threaded.
+    unsafe {
+        if let Some(c) = core::ptr::addr_of!(CHOICE).read() {
+            return c;
+        }
+        let b = crate::power::speaker_select_reading().map_or(true, |v| v > crate::power::PA_THRESHOLD);
+        core::ptr::addr_of_mut!(CHOICE).write(Some(b));
+        b
+    }
+}
+
 fn speaker(on: bool) {
+    let b_mode = pa_is_b();
     if on {
-        fld(true, B + 0x28, 1 << 11);
+        fld(b_mode, B + 0x28, 1 << 11);
         fld(false, B + 0x28, 1 << 10);
-        fld(false, B + 0x28, 1 << 6);
+        fld(!b_mode, B + 0x28, 1 << 6);
         fld(true, B + 0x14, 1 << 10); // vendor 0x48e96
         fld(false, B + 0x14, 1 << 10);
     }
-    fld(on, B + 0x20, 1);
+    if b_mode {
+        fld(on, B + 0x20, 1);
+    } else {
+        fld(on, B, 0x580);
+        fld(on, B + 0x20, 2);
+    }
 }
 
 // ---- Replica of the stock analog-codec bring-up (vendor ps.bin 0x4852c init, 0x485ee power-up) ----

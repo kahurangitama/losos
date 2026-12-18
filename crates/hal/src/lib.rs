@@ -188,6 +188,10 @@ pub trait Platform {
     fn battery(&mut self) -> Option<Battery> {
         None
     }
+    /// The ADC reading stock uses to pick the speaker amplifier (above 3071 = amplifier B).
+    fn speaker_select_reading(&mut self) -> Option<u16> {
+        None
+    }
     /// Raw registers of the battery measurement, to show when [`Platform::battery`] fails.
     fn battery_registers(&mut self) -> Option<[u16; 4]> {
         None

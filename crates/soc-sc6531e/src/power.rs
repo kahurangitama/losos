@@ -40,10 +40,20 @@ const CHARGER_PRESENT: u32 = 1 << 2;
 
 /// One conversion: the register sequence of the vendor firmware's routine at 0x1139c, called with (2, 0).
 fn convert() -> Option<u16> {
+    convert_channel(VBAT_CHANNEL, false)
+}
+
+/// The same routine with the vendor's two arguments (channel, second argument): a second argument of 1 clears the
+/// channel-control bit 5 that 0 sets.
+fn convert_channel(channel: u32, flag: bool) -> Option<u16> {
     adi_write_or(ADC_INT_CLEAR, 1);
     adi_write(ADC_CHANNEL, adi_read(ADC_CHANNEL) & !0x1f);
-    adi_write_or(ADC_CHANNEL, VBAT_CHANNEL);
-    adi_write_or(ADC_CHANNEL, 1 << 5);
+    adi_write_or(ADC_CHANNEL, channel);
+    if flag {
+        adi_write(ADC_CHANNEL, adi_read(ADC_CHANNEL) & !(1 << 5));
+    } else {
+        adi_write_or(ADC_CHANNEL, 1 << 5);
+    }
     adi_write_or(ADC_CHANNEL, 1 << 6);
     adi_write_or(ADC, 2); // start
     let t = millis();
@@ -237,3 +247,29 @@ pub fn battery() -> Option<Battery> {
     let percent = percent(millivolts, if charging { &CHARGING } else { &DISCHARGING });
     Some(Battery { percent, millivolts, raw, calibration: (calibration.at_4200, calibration.at_3600), charging })
 }
+
+/// The reading stock uses at boot to decide which speaker amplifier this board has (vendor 0x486f6): channel 6,
+/// five conversions averaged, repeated up to five times until they agree (spread under a tenth of the smallest). Above
+/// [`PA_THRESHOLD`] the board has amplifier B, otherwise A.
+pub fn speaker_select_reading() -> Option<u16> {
+    enable();
+    let mut sum = 0u32;
+    for _ in 0..5 {
+        let (mut lo, mut hi) = (u32::MAX, 0u32);
+        sum = 0;
+        for _ in 0..5 {
+            let v = convert_channel(6, true)? as u32;
+            sum += v;
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        // stock: spread within a tenth of the smallest value
+        if hi == lo || lo / (hi - lo) >= 10 {
+            break;
+        }
+    }
+    Some((sum / 5) as u16)
+}
+
+/// Stock: average above this selects amplifier B (vendor 0x4879a compares with 0xbff).
+pub const PA_THRESHOLD: u16 = 0xbff;
