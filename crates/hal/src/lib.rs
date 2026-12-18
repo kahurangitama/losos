@@ -149,6 +149,14 @@ pub struct McuTiming {
 /// 512-byte-sector block device (SD card).
 pub trait BlockDevice {
     fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), Error>;
+    /// Read `out.len() / 512` consecutive blocks (a whole number of them). Devices with a multi-block command override this;
+    /// one command per run is much faster on SD cards than one per block.
+    fn read_blocks(&mut self, lba: u32, out: &mut [u8]) -> Result<(), Error> {
+        for (i, b) in out.chunks_exact_mut(512).enumerate() {
+            self.read_block(lba + i as u32, b.try_into().map_err(|_| Error::Io)?)?;
+        }
+        Ok(())
+    }
     /// Write one 512-byte block. Read-only devices keep this default.
     fn write_block(&mut self, _lba: u32, _buf: &[u8; 512]) -> Result<(), Error> {
         Err(Error::Unsupported)

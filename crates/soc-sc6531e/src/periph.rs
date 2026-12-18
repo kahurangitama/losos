@@ -261,6 +261,8 @@ pub struct SdCard {
     rca: u32,
     /// Capacity from the CSD (standard SDHCI layout: the 136-bit response without its CRC byte), 0 = unknown.
     csd_blocks: u32,
+    /// CMD18 works (cleared after the first failure)
+    multi_ok: bool,
 }
 
 fn sw_reset_all() {
@@ -311,7 +313,7 @@ impl SdCard {
         wr(SD_INT_EN, t & !(1 << 20));
         wr(SD_CTRL2, (rd(SD_CTRL2) & !(15 << 16)) | 14 << 16); // data timeout
         wr(SD_INT_EN, t);
-        SdCard { ready: false, sdhc: false, rca: 0, csd_blocks: 0 }
+        SdCard { ready: false, sdhc: false, rca: 0, csd_blocks: 0, multi_ok: true }
     }
 
     /// Run one command. Returns (interrupt status, response word 0).
@@ -412,24 +414,24 @@ impl SdCard {
     }
 }
 
-impl BlockDevice for SdCard {
-
-    fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), Error> {
+impl SdCard {
+    /// One read command (CMD17 or CMD18), PIO.
+    fn read_run(&mut self, lba: u32, buf: &mut [u8], cmd: u32, trmode: u32, blocks: usize) -> Result<(), Error> {
         if !self.ready {
             self.init()?;
         }
-        wr(SD_BLK, 1 << 16 | 7 << 12 | 512);
+        wr(SD_BLK, (blocks as u32) << 16 | 7 << 12 | 512);
         let arg = if self.sdhc { lba } else { lba * 512 };
-        // CMD17, PIO. Do not use `cmd()`: the data must be drained before the line reset.
+        // Do not use `cmd()`: the data must be drained before the line reset.
         set(SD_CTRL2, 4);
         spin_until(|| rd(SD_CTRL2) & 2 != 0);
         clr(SD_INT_EN, INT_ALL);
         wr(SD_INT, INT_ALL);
         set(SD_INT_EN, INT_ALL & !(1 << 3));
         wr(SD_ARG, arg);
-        wr(SD_CMD, ((17 << 8 | R_48 | DATA) << 16) | 1 << 4);
+        wr(SD_CMD, ((cmd << 8 | R_48 | DATA) << 16) | trmode);
         let mut res = Ok(());
-        for i in 0..128 {
+        for i in 0..blocks * 128 {
             if let Err(e) = Self::wait_buf_ready() {
                 res = Err(e);
                 break;
@@ -455,6 +457,35 @@ impl BlockDevice for SdCard {
             self.ready = false; // re-run identification next time
         }
         res
+    }
+}
+
+impl BlockDevice for SdCard {
+
+    fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), Error> {
+        self.read_run(lba, buf, 17, 1 << 4, 1)
+    }
+    fn read_blocks(&mut self, lba: u32, out: &mut [u8]) -> Result<(), Error> {
+        let n = out.len() / 512;
+        if n >= 2 && self.multi_ok {
+            // CMD18 for `n` blocks (block count enabled, no automatic stop), then CMD12 ourselves. If the card or the
+            // controller does not take it, remember that and go on with single blocks (a failed transfer makes `ready`
+            // false, so the card is identified again).
+            if self.read_run(lba, out, 18, 1 << 5 | 1 << 4 | 1 << 1, n).is_ok() {
+                let (st, _) = Self::cmd(12, 0, R_48_BUSY, 0);
+                if st & INT_ERR != 0 || st & INT_CMD_DONE == 0 {
+                    // the data is good, but the card is in an unknown state: identify it again, singles from now on
+                    self.ready = false;
+                    self.multi_ok = false;
+                }
+                return Ok(());
+            }
+            self.multi_ok = false;
+        }
+        for (i, b) in out.chunks_exact_mut(512).enumerate() {
+            self.read_block(lba + i as u32, b.try_into().map_err(|_| Error::Io)?)?;
+        }
+        Ok(())
     }
     fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), Error> {
         if !self.ready {

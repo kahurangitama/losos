@@ -48,6 +48,8 @@ struct Cursor {
 }
 
 const CURSOR_PATH: usize = 192;
+/// Most sectors read with one command (8 KiB).
+const MAX_RUN: usize = 16;
 /// Longest long name we report or match, in UTF-8 bytes.
 const NAME_CAP: usize = 255;
 
@@ -404,6 +406,15 @@ impl<B: BlockDevice> Storage for Fat<B> {
             (self.cursor.index, self.cursor.cluster) = (index, c);
             while pos < cbytes && done < want {
                 let lba = self.cluster_lba(c) + pos / 512;
+                // whole sectors that stay inside this cluster: straight into the caller's buffer, one multi-block command
+                let run = ((want - done) / 512).min(((cbytes - pos) / 512) as usize).min(MAX_RUN);
+                if pos % 512 == 0 && run >= 2 {
+                    self.cache_ok = false;
+                    self.dev.read_blocks(lba, &mut out[done..done + run * 512])?;
+                    done += run * 512;
+                    pos += (run * 512) as u32;
+                    continue;
+                }
                 self.sector(lba)?;
                 let so = (pos % 512) as usize;
                 let n = (512 - so).min(want - done);
@@ -536,5 +547,52 @@ mod tests {
             assert_eq!(n, len.min(1400 - off));
             assert_eq!(b[..n], data[off..off + n], "offset {off}");
         }
+    }
+
+    /// Counts how many reads arrive as runs of several sectors.
+    struct Counting {
+        d: Vec<u8>,
+        runs: usize,
+    }
+    impl BlockDevice for Counting {
+        fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), Error> {
+            buf.copy_from_slice(&self.d[lba as usize * 512..][..512]);
+            Ok(())
+        }
+        fn read_blocks(&mut self, lba: u32, out: &mut [u8]) -> Result<(), Error> {
+            self.runs += 1;
+            out.copy_from_slice(&self.d[lba as usize * 512..][..out.len()]);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn multi_sector_reads_match_and_are_used() {
+        // 4 sectors per cluster; root = cluster 2 (sectors 2..6), the file = clusters 3, 4 (sectors 6..14)
+        let mut d = vec![0u8; 512 * 40];
+        d[0] = 0xeb;
+        d[11..13].copy_from_slice(&512u16.to_le_bytes());
+        d[13] = 4;
+        d[14..16].copy_from_slice(&1u16.to_le_bytes());
+        d[16] = 1;
+        d[32..36].copy_from_slice(&40u32.to_le_bytes());
+        d[36..40].copy_from_slice(&1u32.to_le_bytes());
+        d[44..48].copy_from_slice(&2u32.to_le_bytes());
+        d[510] = 0x55;
+        d[511] = 0xaa;
+        for (c, next) in [(2u32, 0x0fff_ffffu32), (3, 4), (4, 0x0fff_ffff)] {
+            d[512 + c as usize * 4..][..4].copy_from_slice(&next.to_le_bytes());
+        }
+        let data: Vec<u8> = (0..4096 - 100).map(|i| (i * 13 + i / 512) as u8).collect();
+        d[2 * 512..][..32].copy_from_slice(&short_entry(b"SONG    MP3", 3, data.len() as u32));
+        d[6 * 512..][..data.len()].copy_from_slice(&data);
+        let mut f = Fat::new(Counting { d, runs: 0 }).unwrap();
+        for (off, len) in [(0, 4096 - 100), (0, 2048), (512, 1536), (100, 3000), (1024, 513), (2048, 600), (7, 8000)] {
+            let mut b = vec![0u8; len];
+            let n = f.read("/SONG.MP3", off as u32, &mut b).unwrap();
+            assert_eq!(n, len.min(data.len() - off));
+            assert_eq!(b[..n], data[off..off + n], "offset {off} len {len}");
+        }
+        assert!(f.dev.runs >= 4, "multi-sector path not used: {}", f.dev.runs);
     }
 }
