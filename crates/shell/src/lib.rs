@@ -130,6 +130,8 @@ pub struct Hardware {
     /// Shown in place of the ADC reading when there is none.
     pub battery_registers: Option<[u16; 4]>,
     pub rtc: Option<u32>,
+    /// Speaker amplifier selector reading (shown on the Hardware page).
+    pub pa_reading: Option<u16>,
     pub saving: Saving,
     pub flash: Option<sc_hal::FlashProbe>,
 }
@@ -1232,8 +1234,8 @@ impl Shell {
     fn hardware_screen(&mut self, root: Obj) {
         title(root, "Hardware");
         let h = self.hardware;
-        let mut rows: [(&str, Text); 7] = core::array::from_fn(|_| ("", Text::new()));
-        for (row, name) in rows.iter_mut().zip(["Battery", "ADC reading", "Power cable", "Clock chip", "Clock", "Flash", "Saving"]) {
+        let mut rows: [(&str, Text); 8] = core::array::from_fn(|_| ("", Text::new()));
+        for (row, name) in rows.iter_mut().zip(["Battery", "ADC reading", "Power cable", "Clock chip", "Clock", "Flash", "Saving", "Speaker ADC"]) {
             row.0 = name;
         }
         match h.battery {
@@ -1269,13 +1271,17 @@ impl Shell {
             (None, Saving::Damaged) => "Saved data is damaged",
             (None, Saving::Failed) => "Last save failed",
         });
-        let card = root.rect(8, 56, 224, 7 * 31).fill_opa(card(), 140, 10);
+        let _ = match h.pa_reading {
+            Some(v) => write!(rows[7].1, "{v}  (amp {})", if v > 0xbff { "B" } else { "A" }),
+            None => rows[7].1.write_str("No reading"),
+        };
+        let card = root.rect(8, 54, 224, 8 * 28).fill_opa(card(), 140, 10);
         for (i, (k, v)) in rows.iter().enumerate() {
-            let y = i as i32 * 31;
-            card.label(10, y + 8, 100, Font::S12, TEXT, Align::Left, k);
-            card.label(84, y + 8, 130, Font::S12, TEXT, Align::Right, v.as_str());
+            let y = i as i32 * 28;
+            card.label(10, y + 7, 100, Font::S12, TEXT, Align::Left, k);
+            card.label(84, y + 7, 130, Font::S12, TEXT, Align::Right, v.as_str());
             if i + 1 < rows.len() {
-                card.rect(10, y + 30, 204, 1).fill(line(), 0);
+                card.rect(10, y + 27, 204, 1).fill(line(), 0);
             }
         }
         softkeys(root, "OK", "Back");

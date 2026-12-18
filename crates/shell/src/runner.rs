@@ -444,6 +444,9 @@ fn measure<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     shell.hardware.battery = sys.platform.battery();
     shell.hardware.battery_registers = if shell.hardware.battery.is_none() { sys.platform.battery_registers() } else { None };
     shell.hardware.rtc = sys.platform.rtc_seconds();
+    if shell.hardware.pa_reading.is_none() {
+        shell.hardware.pa_reading = sys.platform.speaker_select_reading();
+    }
     draw::set_battery(shell.hardware.battery.map(|b| (b.percent, b.charging)))
 }
 

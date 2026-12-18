@@ -49,6 +49,9 @@ impl Platform for Sc6531ePlatform {
     fn battery_registers(&mut self) -> Option<[u16; 4]> {
         Some(crate::power::battery_registers())
     }
+    fn speaker_select_reading(&mut self) -> Option<u16> {
+        crate::power::speaker_select_reading()
+    }
     fn battery(&mut self) -> Option<Battery> {
         crate::power::battery()
     }
