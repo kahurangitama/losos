@@ -1,0 +1,57 @@
+//! Launcher extras: the options sheet opened by holding OK (Move, Info) and the app info page.
+use crate::draw::*;
+use crate::{Host, Shell, MENU};
+use sc_lvgl::{Align, Font, Obj};
+
+impl Shell {
+    /// Hold OK on a launcher entry (Menu) or an app (Tools).
+    pub fn open_options<H: Host>(&mut self, ui: &mut sc_lvgl::Ui, host: &H) {
+        match self.screen {
+            crate::Screen::Menu => {
+                self.menu_sel = self.sel;
+                self.info_entry = Some(self.menu_order[self.sel] as usize);
+                self.info_app = None;
+            }
+            crate::Screen::Tools if self.count > 0 => {
+                self.info_app = Some(self.sel);
+                self.info_entry = None;
+                self.show(ui, host, crate::Screen::AppInfo, 0);
+                return;
+            }
+            _ => return,
+        }
+        self.show(ui, host, crate::Screen::MenuOptions, 0);
+    }
+
+    pub fn is_moving(&self) -> bool {
+        self.moving
+    }
+
+    pub(crate) fn menu_options_screen(&mut self, root: Obj) {
+        title(root, "Options");
+        for (i, t) in ["Move", "Info"].into_iter().enumerate() {
+            let r = root.rect(8, 54 + i as i32 * 39, 224, 36);
+            r.label(14, 10, 190, Font::S14, TEXT, Align::Left, t);
+            self.rows[i] = Some(r);
+        }
+        self.count = 2;
+        softkeys(root, "Select", "Back");
+    }
+
+    pub(crate) fn app_info_screen<H: Host>(&mut self, root: Obj, host: &H) {
+        let (name, kind, detail) = match (self.info_entry, self.info_app) {
+            (_, Some(i)) => (host.app_name(i), "App on the SD card", host.app_id(i)),
+            (Some(e), _) => (MENU[e], if matches!(MENU[e], "Music" | "Gallery" | "Files") { "App on the SD card" } else { "Built into the OS" }, ""),
+            _ => ("", "", ""),
+        };
+        title(root, "Info");
+        let card = root.rect(8, 60, 224, 130).fill_opa(card(), 140, 10);
+        card.label(10, 14, 204, Font::S18, TEXT, Align::Center, name).ellipsis(24);
+        card.label(10, 48, 204, Font::S12, SUB, Align::Center, kind);
+        if !detail.is_empty() {
+            card.label(10, 72, 204, Font::S12, accent(), Align::Center, detail).ellipsis(30);
+        }
+        card.label(10, 104, 204, Font::S12, SUB, Align::Center, "Hold OK in the menu for options");
+        softkeys(root, "", "Back");
+    }
+}

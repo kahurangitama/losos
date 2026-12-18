@@ -33,6 +33,9 @@ impl Host for Board<'_> {
     fn app_name(&self, index: usize) -> &str {
         self.apps.apps()[index].name()
     }
+    fn app_id(&self, index: usize) -> &str {
+        self.apps.apps()[index].id()
+    }
     fn contacts(&self) -> &Contacts {
         self.contacts
     }
@@ -181,7 +184,9 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                         }
                         _ => {}
                     }
-                } else if shell.screen() == Screen::Home && matches!(e.key, key::UP | key::CALL) {
+                } else if (shell.screen() == Screen::Home && matches!(e.key, key::UP | key::CALL))
+                    || (matches!(shell.screen(), Screen::Menu | Screen::Tools) && e.key == key::OK && !shell.is_moving())
+                {
                     long = Some((e.key, now.wrapping_add(LONG_PRESS_MS)));
                 } else {
                     pressed = Some(e.key);
@@ -210,7 +215,9 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                     if now.wrapping_sub(at) < u32::MAX / 2 {
                         long = None;
                         let host = Board { apps: &mgr, contacts: book_ref(), pictures };
-                        if k == key::UP {
+                        if k == key::OK {
+                            shell.open_options(&mut ui, &host);
+                        } else if k == key::UP {
                             shell.open_control(&mut ui, &host);
                         } else {
                             shell.open_recents(&mut ui, &host);

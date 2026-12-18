@@ -7,6 +7,7 @@ mod contacts;
 mod draw;
 mod editor;
 mod home;
+mod launcher;
 mod personal;
 mod pictures;
 mod runner;
@@ -26,6 +27,10 @@ use sc_lvgl::{sym, Align, Font, Obj, Ui};
 pub trait Host {
     fn app_count(&self) -> usize;
     fn app_name(&self, index: usize) -> &str;
+    /// The app's unique id, shown on its info page.
+    fn app_id(&self, _index: usize) -> &str {
+        ""
+    }
     fn contacts(&self) -> &Contacts;
     /// Pictures that can be used as a wallpaper.
     fn picture_count(&self) -> usize {
@@ -98,6 +103,9 @@ pub enum Screen {
     Reset,
     About,
     Results,
+    /// Hold OK on a launcher entry: Move / Info.
+    MenuOptions,
+    AppInfo,
 }
 
 /// Outcome of the last attempt to load or save settings and contacts.
@@ -174,6 +182,13 @@ pub struct Shell {
     font_size: usize,
     /// 0 = grid, 1 = list (see `MENU_LAYOUTS`)
     menu_layout: usize,
+    /// Launcher order: position -> entry of `MENU`.
+    menu_order: [u8; 9],
+    /// Arrow keys move the selected launcher entry.
+    moving: bool,
+    /// What Info shows: a `MENU` entry, or an app (index into the host's list).
+    info_entry: Option<usize>,
+    info_app: Option<usize>,
     wallpaper: &'static [u8],
     wallpaper_name: Text,
     wallpaper_sel: usize,
@@ -268,6 +283,10 @@ impl Shell {
             lock_time: 2,
             font_size: 0,
             menu_layout: 0,
+            menu_order: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+            moving: false,
+            info_entry: None,
+            info_app: None,
             wallpaper: wallpaper::MOUNTAINS,
             wallpaper_name: {
                 let mut t = Text::new();
@@ -374,6 +393,8 @@ impl Shell {
             Screen::Brightness => self.brightness_screen(root),
             Screen::About => self.about(root, host),
             Screen::Results => self.results(root),
+            Screen::MenuOptions => self.menu_options_screen(root),
+            Screen::AppInfo => self.app_info_screen(root, host),
         }
         let content = root.child_count();
         status_bar(root);
@@ -442,7 +463,7 @@ impl Shell {
             }
         }
         if let Some(t) = self.menu_title {
-            t.set_text(MENU[i]);
+            t.set_text(MENU[self.menu_order[i.min(8)] as usize]);
         }
         self.reveal(self.animate);
     }
@@ -643,6 +664,30 @@ impl Shell {
                 None if ok => self.toast(ui, "Calls are not available yet"),
                 None => {}
             },
+            Menu if self.moving => {
+                let grid = self.menu_layout == 0;
+                let to = match k {
+                    key::LEFT => self.sel.checked_sub(1),
+                    key::RIGHT => Some(self.sel + 1),
+                    key::UP => self.sel.checked_sub(if grid { 3 } else { 1 }),
+                    key::DOWN => Some(self.sel + if grid { 3 } else { 1 }),
+                    _ => None,
+                };
+                match to {
+                    Some(t) if t < 9 => {
+                        self.menu_order.swap(self.sel, t);
+                        self.menu_sel = t;
+                        self.show(ui, host, Menu, t);
+                    }
+                    Some(_) => {}
+                    None if ok || back => {
+                        self.moving = false;
+                        self.show(ui, host, Menu, self.sel);
+                        self.toast(ui, "Order saved");
+                    }
+                    None => {}
+                }
+            }
             Menu => match k {
                 key::LEFT => self.step(host, -1),
                 key::RIGHT => self.step(host, 1),
@@ -651,7 +696,7 @@ impl Shell {
                 _ if back => self.show(ui, host, Home, 0),
                 _ if ok => {
                     self.menu_sel = self.sel;
-                    match MENU[self.sel] {
+                    match MENU[self.menu_order[self.sel] as usize] {
                         "Phone" => {
                             self.number_len = 0;
                             self.dial_from_home = false;
@@ -726,6 +771,31 @@ impl Shell {
                 editor::Outcome::Save => return Action::SaveContact,
                 editor::Outcome::Cancel if self.editor.contact().is_some() => self.show(ui, host, Contact, 2),
                 editor::Outcome::Cancel => self.show(ui, host, Contacts, 0),
+            },
+            MenuOptions => match k {
+                key::UP => self.step(host, -1),
+                key::DOWN => self.step(host, 1),
+                _ if back => {
+                    let to = if self.info_app.is_some() { Tools } else { Menu };
+                    self.show(ui, host, to, self.menu_sel)
+                }
+                _ if ok => {
+                    if self.sel == 0 && self.info_app.is_none() {
+                        self.moving = true;
+                        self.show(ui, host, Menu, self.menu_sel);
+                        self.toast(ui, "Arrows move it, OK drops it");
+                    } else {
+                        self.show(ui, host, AppInfo, 0)
+                    }
+                }
+                _ => {}
+            },
+            AppInfo => match k {
+                _ if back || ok => {
+                    let to = if self.info_app.is_some() { Tools } else { Menu };
+                    self.show(ui, host, to, self.menu_sel)
+                }
+                _ => {}
             },
             Tools => match k {
                 key::UP => self.step(host, -1),
@@ -860,7 +930,7 @@ impl Shell {
         if self.menu_layout == 1 {
             return self.menu_list(root);
         }
-        self.menu_title = Some(title(root, MENU[self.sel]));
+        self.menu_title = Some(title(root, MENU[self.menu_order[self.sel.min(8)] as usize]));
         root.rect(12, 50, 216, 1).fill(line(), 0);
         for (i, (top, bottom, ic)) in self.menu_tiles().into_iter().enumerate() {
             let (x, y) = (10 + (i as i32 % 3) * 75, 58 + (i as i32 / 3) * 78);
@@ -874,7 +944,7 @@ impl Shell {
 
     /// Colours (top, bottom) and glyph of each launcher entry, in `MENU` order.
     fn menu_tiles(&self) -> [(u32, u32, Icon); 9] {
-        [
+        let base = [
             (0x2fb457, 0x157a35, Icon::Sym(sym::CALL)),
             (0xd98a3d, 0xa65c1c, Icon::People),
             (0xf7a823, 0xd17d08, Icon::Sym(sym::ENVELOPE)),
@@ -884,7 +954,8 @@ impl Shell {
             (0xf2b032, 0xc98410, Icon::Sym(sym::DIRECTORY)),
             (0x66717e, 0x3d4650, Icon::Sym(sym::SETTINGS)),
             (0x5a6573, 0x343c46, Icon::Grid),
-        ]
+        ];
+        core::array::from_fn(|i| base[self.menu_order[i] as usize])
     }
 
     /// The launcher as a list: a small coloured tile and the name on each row.
@@ -895,7 +966,7 @@ impl Shell {
             let r = l.rect(2, i as i32 * 39 + 1, 219, 36);
             let t = r.rect(8, 4, 28, 28).fill(top, 8).gradient(bottom);
             icon(t, ic, 2, 2, TEXT);
-            r.label(48, 10, 150, Font::S14, TEXT, Align::Left, MENU[i]);
+            r.label(48, 10, 150, Font::S14, TEXT, Align::Left, MENU[self.menu_order[i] as usize]);
             r.label(192, 11, 18, Font::S12, TEXT, Align::Right, sym::RIGHT);
             self.rows[i] = Some(r);
         }
