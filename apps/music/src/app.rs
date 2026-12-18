@@ -79,6 +79,14 @@ struct State {
     shown_second: u32,
     toast: &'static str,
     toast_until: u32,
+    /// playback health, shown under the progress bar: queue should run empty at `end_ms`
+    end_ms: u32,
+    armed: bool,
+    dry: u32,
+    late_max: u32,
+    dec_max: u32,
+    loop_max: u32,
+    last_pump: u32,
 }
 
 static mut LIB: Library = Library::new();
@@ -91,6 +99,7 @@ static mut ST: State = State {
     loaded: false, paused: false, path: [0; 512], path_len: 0, size: 0, tags: Tags::new(), has_cover: false,
     error: "", failures: 0, ended: None, pcm: [0; FRAME_MAX], pcm_at: 0, pcm_len: 0,
     dirty: true, shown_second: 0, toast: "", toast_until: 0,
+    end_ms: 0, armed: false, dry: 0, late_max: 0, dec_max: 0, loop_max: 0, last_pump: 0,
 };
 
 struct App<'a> {
@@ -154,6 +163,7 @@ impl App<'_> {
         (self.st.loaded, self.st.paused, self.st.ended, self.st.error) = (false, false, None, "");
         (self.st.pcm_at, self.st.pcm_len, self.st.shown_second, self.st.dirty) = (0, 0, u32::MAX, true);
         self.sys.audio_close();
+        (self.st.armed, self.st.dry, self.st.late_max, self.st.dec_max, self.st.loop_max) = (false, 0, 0, 0, 0);
         let path = core::str::from_utf8(&self.st.path[..self.st.path_len]).unwrap_or("");
         let mut f = SdFile { sys: self.sys, path, size: self.st.size };
         self.st.tags = tags::read(&mut f);
@@ -246,9 +256,17 @@ impl App<'_> {
         if !self.st.loaded || self.st.paused {
             return false;
         }
+        let now = self.sys.millis();
+        if self.st.last_pump != 0 {
+            self.st.loop_max = self.st.loop_max.max(now.wrapping_sub(self.st.last_pump));
+        }
+        self.st.last_pump = now;
         if self.st.pcm_at == self.st.pcm_len {
             let path = core::str::from_utf8(&self.st.path[..self.st.path_len]).unwrap_or("");
-            match self.dec.read(&mut SdFile { sys: self.sys, path, size: self.st.size }, &mut self.st.pcm) {
+            let t0 = self.sys.millis();
+            let got = self.dec.read(&mut SdFile { sys: self.sys, path, size: self.st.size }, &mut self.st.pcm);
+            self.st.dec_max = self.st.dec_max.max(self.sys.millis().wrapping_sub(t0));
+            match got {
                 Some(n) => (self.st.pcm_at, self.st.pcm_len) = (0, n),
                 None => {
                     self.st.ended = Some(self.sys.millis().wrapping_add(200));
@@ -266,6 +284,21 @@ impl App<'_> {
         }
         let n = self.sys.audio_write(&self.st.pcm[self.st.pcm_at..self.st.pcm_len]);
         self.st.pcm_at += n;
+        if n > 0 {
+            // when will what we have queued run out? (not before it has all been played)
+            let now = self.sys.millis();
+            let ms = (n as u64 * 1000 / self.dec.info.rate.max(1) as u64) as u32;
+            let behind = now.wrapping_sub(self.st.end_ms);
+            if self.st.armed && behind != 0 && behind < u32::MAX / 2 {
+                self.st.dry += 1;
+                self.st.late_max = self.st.late_max.max(behind);
+                self.st.end_ms = now;
+            }
+            if !self.st.armed {
+                (self.st.armed, self.st.end_ms) = (true, now);
+            }
+            self.st.end_ms = self.st.end_ms.wrapping_add(ms);
+        }
         n > 0
     }
 

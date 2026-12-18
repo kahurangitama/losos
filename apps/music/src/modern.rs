@@ -20,9 +20,10 @@ pub struct Widgets {
     pub fill: Option<Obj>,
     pub now: Option<Obj>,
     pub total: Option<Obj>,
+    pub dbg: Option<Obj>,
 }
 
-pub const NO_WIDGETS: Widgets = Widgets { fill: None, now: None, total: None };
+pub const NO_WIDGETS: Widgets = Widgets { fill: None, now: None, total: None, dbg: None };
 
 /// A little text builder for the info line.
 struct Line {
@@ -160,6 +161,7 @@ impl App<'_> {
         self.w.fill = Some(root.rect(16, 271, 1, 4).fill(PINK, 2));
         self.w.now = Some(root.label(16, 277, 90, font::S12, SUB, align::LEFT, "0:00"));
         self.w.total = Some(root.label(134, 277, 90, font::S12, SUB, align::RIGHT, "0:00"));
+        self.w.dbg = Some(root.label(6, 288, 228, font::S12, 0xffb020, align::CENTER, ""));
         self.st.shown_second = u32::MAX;
     }
 
@@ -181,6 +183,18 @@ impl App<'_> {
         let mut b2 = [0u8; 8];
         if let Some(l) = self.w.total {
             l.set_text(clock(if self.st.loaded { dur / 1000 } else { 0 }, &mut b2));
+        }
+        if let Some(l) = self.w.dbg {
+            let mut t = Line { b: [0; 64], n: 0 };
+            t.push("dry ");
+            t.num(self.st.dry);
+            t.push(" late ");
+            t.num(self.st.late_max);
+            t.push(" dec ");
+            t.num(self.st.dec_max);
+            t.push(" loop ");
+            t.num(self.st.loop_max);
+            l.set_text(t.as_str());
         }
     }
 }
