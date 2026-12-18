@@ -36,7 +36,10 @@ const ADC_INT_RAW: u32 = ADC + 0x5c;
 const VBAT_CHANNEL: u32 = 2;
 
 const CHARGER_STATUS: u32 = 0x8200_155c;
-const CHARGER_PRESENT: u32 = 1 << 2;
+/// CHGR_STATUS (datasheet 13.1.1.88): bit 4 = constant-voltage phase, 3 = charger voltage ready (> 4.3 V), 2 = charger present
+/// (> 3.3 V), 1 and 0 = battery / charger over-voltage. Any of the first three means power is connected. (Before 2026-12-19 only bit 2
+/// counted, and a phone on a charger showed nothing.)
+const CHARGER_PRESENT: u32 = 0b1_1100;
 
 /// One conversion: the register sequence of the vendor firmware's routine at 0x1139c, called with (2, 0).
 fn convert() -> Option<u16> {
@@ -243,9 +246,10 @@ pub fn battery() -> Option<Battery> {
     let raw = samples[3];
     let calibration = calibration();
     let millivolts = calibration.millivolts(raw);
-    let charging = adi_read(CHARGER_STATUS) & CHARGER_PRESENT != 0;
+    let status = adi_read(CHARGER_STATUS);
+    let charging = status & CHARGER_PRESENT != 0;
     let percent = percent(millivolts, if charging { &CHARGING } else { &DISCHARGING });
-    Some(Battery { percent, millivolts, raw, calibration: (calibration.at_4200, calibration.at_3600), charging })
+    Some(Battery { percent, millivolts, raw, calibration: (calibration.at_4200, calibration.at_3600), charging, charger: status as u16 })
 }
 
 /// The reading stock uses at boot to decide which speaker amplifier this board has (vendor 0x486f6): channel 6,

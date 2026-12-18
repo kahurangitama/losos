@@ -1213,7 +1213,7 @@ impl Shell {
             Some(b) => {
                 let _ = write!(rows[0].1, "{} mV, {}%", b.millivolts, b.percent);
                 let _ = write!(rows[1].1, "{}  ({}/{})", b.raw, b.calibration.0, b.calibration.1);
-                let _ = rows[2].1.write_str(if b.charging { "Connected" } else { "Not connected" });
+                let _ = write!(rows[2].1, "{} ({:02x})", if b.charging { "Connected" } else { "Not connected" }, b.charger);
             }
             None => {
                 let _ = rows[0].1.write_str("No reading");

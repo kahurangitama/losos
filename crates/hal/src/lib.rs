@@ -181,6 +181,8 @@ pub struct Battery {
     pub calibration: (u16, u16),
     /// a charger or USB power is connected
     pub charging: bool,
+    /// the charger status register as read (CHGR_STATUS), shown on the Hardware page
+    pub charger: u16,
 }
 
 /// Misc CPU / board services.
