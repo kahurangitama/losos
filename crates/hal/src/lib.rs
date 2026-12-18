@@ -242,6 +242,11 @@ pub trait Platform {
     fn speaker_select_reading(&mut self) -> Option<u16> {
         None
     }
+    /// Which DMA channels (bit `n - 1` for channel `n`) have the link-list registers of a "full" channel. Probed
+    /// without starting anything; `None` if the board cannot tell.
+    fn dma_full_channels(&mut self) -> Option<u32> {
+        None
+    }
     /// Raw registers of the battery measurement, to show when [`Platform::battery`] fails.
     fn battery_registers(&mut self) -> Option<[u16; 4]> {
         None

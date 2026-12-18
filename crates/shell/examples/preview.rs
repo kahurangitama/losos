@@ -159,6 +159,24 @@ fn main() {
     sh.set_menu_layout(2);
     sh.show(&mut ui, &fake, Screen::Menu, 9);
     snap(&mut sh, &mut ui, &mut fb, "menu_big");
+    sh.hardware.pa_reading = Some(3412);
+    sh.hardware.dma_full = Some(0xf000_0000);
+    sh.show(&mut ui, &fake, Screen::Hardware, 0);
+    snap(&mut sh, &mut ui, &mut fb, "hardware");
+    sh.set_tune_rows(&[
+        ("Mixed", 2, 0),
+        ("Level", 8, 4),
+        ("Write 16 ms", 2, 0),
+        ("PA amp", 2, 0),
+        ("Gain L/R", 15, 4),
+        ("Gain H", 15, 4),
+        ("Gain 2", 3, 0),
+        ("Gain 3", 7, 4),
+        ("DAC mode", 2, 0),
+        ("Digital", 3, 0),
+    ]);
+    sh.show(&mut ui, &fake, Screen::AudioTune, 9);
+    snap(&mut sh, &mut ui, &mut fb, "audio_test");
     for (name, screen, sel) in shots {
         sh.show(&mut ui, &fake, screen, sel);
         snap(&mut sh, &mut ui, &mut fb, name);

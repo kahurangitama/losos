@@ -246,6 +246,27 @@ fn codec_on() {
     apply_tune_dac();
 }
 
+/// Which of the 32 DMA channels are "full" channels (datasheet 5.7: only those have wrap mode and link lists, which a gapless
+/// ring buffer needs). A full channel keeps the link-list enable bit (CFG bit 4); on a standard channel it reads 0. Only idle
+/// channels are touched, and the bit is put back, so nothing is started. Bit `n - 1` = channel `n`.
+pub fn probe_dma_full() -> u32 {
+    const LLIST_EN: u32 = 1 << 4;
+    let mut found = 0;
+    for n in 1..=32usize {
+        let cfg = 0x2010_1000 + (n - 1) * 0x40 + CFG;
+        let before = hw::rd(cfg);
+        if before & 1 != 0 {
+            continue; // enabled: somebody is using it
+        }
+        hw::wr(cfg, before | LLIST_EN);
+        if hw::rd(cfg) & LLIST_EN != 0 {
+            found |= 1 << (n - 1);
+        }
+        hw::wr(cfg, before);
+    }
+    found
+}
+
 // ---- Live tuning of the output chain (Settings > Audio test). The defaults are what the driver always used. ----
 
 /// Amplifier choice: 0 = like stock (ADC), 1 = A, 2 = B.

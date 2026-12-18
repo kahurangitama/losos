@@ -141,6 +141,8 @@ pub struct Hardware {
     pub rtc: Option<u32>,
     /// Speaker amplifier selector reading (shown on the Hardware page).
     pub pa_reading: Option<u16>,
+    /// DMA channels that have link lists (bit n-1 = channel n), see `Platform::dma_full_channels`.
+    pub dma_full: Option<u32>,
     pub saving: Saving,
     pub flash: Option<sc_hal::FlashProbe>,
 }
@@ -1195,8 +1197,8 @@ impl Shell {
     fn hardware_screen(&mut self, root: Obj) {
         title(root, "Hardware");
         let h = self.hardware;
-        let mut rows: [(&str, Text); 8] = core::array::from_fn(|_| ("", Text::new()));
-        for (row, name) in rows.iter_mut().zip(["Battery", "ADC reading", "Power cable", "Clock chip", "Clock", "Flash", "Saving", "Speaker ADC"]) {
+        let mut rows: [(&str, Text); 9] = core::array::from_fn(|_| ("", Text::new()));
+        for (row, name) in rows.iter_mut().zip(["Battery", "ADC reading", "Power cable", "Clock chip", "Clock", "Flash", "Saving", "Speaker ADC", "DMA full ch."]) {
             row.0 = name;
         }
         match h.battery {
@@ -1236,13 +1238,19 @@ impl Shell {
             Some(v) => write!(rows[7].1, "{v}  (amp {})", if v > 0xbff { "B" } else { "A" }),
             None => rows[7].1.write_str("No reading"),
         };
-        let card = root.rect(8, 54, 224, 8 * 28).fill_opa(card(), 140, 10);
+        match h.dma_full {
+            Some(0) => rows[8].1.write_str("none"),
+            Some(m) => (1..=32).filter(|n| m >> (n - 1) & 1 != 0).try_for_each(|n| write!(rows[8].1, "{n} ")),
+            None => rows[8].1.write_str("No reading"),
+        }
+        .ok();
+        let card = root.rect(8, 54, 224, 9 * 26).fill_opa(card(), 140, 10);
         for (i, (k, v)) in rows.iter().enumerate() {
-            let y = i as i32 * 28;
-            card.label(10, y + 7, 100, Font::S12, TEXT, Align::Left, k);
-            card.label(84, y + 7, 130, Font::S12, TEXT, Align::Right, v.as_str());
+            let y = i as i32 * 26;
+            card.label(10, y + 6, 100, Font::S12, TEXT, Align::Left, k);
+            card.label(84, y + 6, 130, Font::S12, TEXT, Align::Right, v.as_str());
             if i + 1 < rows.len() {
-                card.rect(10, y + 27, 204, 1).fill(line(), 0);
+                card.rect(10, y + 25, 204, 1).fill(line(), 0);
             }
         }
         softkeys(root, "OK", "Back");

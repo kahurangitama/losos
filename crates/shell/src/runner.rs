@@ -487,6 +487,9 @@ fn measure<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     if shell.hardware.pa_reading.is_none() {
         shell.hardware.pa_reading = sys.platform.speaker_select_reading();
     }
+    if shell.hardware.dma_full.is_none() {
+        shell.hardware.dma_full = sys.platform.dma_full_channels();
+    }
     draw::set_battery(shell.hardware.battery.map(|b| (b.percent, b.charging)))
 }
 
@@ -794,7 +797,7 @@ fn usb_session<D: Display, K: Keypad, S: Storage, P: Platform>(
 }
 
 /// Audio test page: play a looping test signal and let the user change the output settings while it plays.
-/// Rows 0 and 1 are the signal and its level; the rest are the platform's knobs.
+/// Rows 0, 1 and 2 are the signal, its level and how much is written at a time; the rest are the platform's knobs.
 fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
     sys: &mut System<D, K, S, P>,
     ui: &mut Ui,
@@ -810,6 +813,9 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
     sys.platform.audio_set_volume(255);
     // 0 = bass and a tone, 1 = bass only (55 Hz bursts), 2 = tone only (440 Hz)
     let (mut signal, mut level) = (0u8, 4u8);
+    // samples per `audio_write`: 256 << chunk_k (16, 32 or 64 ms). Every write restarts the DMA on the phone, so if the
+    // buzz is a glitch at those restarts it gets rarer (and the pitch of the glitch lower) with bigger chunks.
+    let mut chunk_k = 0u8;
     let mut sel = 0usize;
     let mut t = 0u32; // sample counter
     let mut dirty = true;
@@ -819,20 +825,21 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
             let mut rows = [("", 0u8, 0u8); 10];
             rows[0] = (["Mixed", "Bass", "Tone"][signal as usize], 2, signal);
             rows[1] = ("Level", 8, level);
-            let n = sys.platform.audio_tune_count().min(8);
+            rows[2] = (["Write 16 ms", "Write 32 ms", "Write 64 ms"][chunk_k as usize], 2, chunk_k);
+            let n = sys.platform.audio_tune_count().min(7);
             for i in 0..n {
                 if let Some(r) = sys.platform.audio_tune_info(i) {
-                    rows[2 + i] = r;
+                    rows[3 + i] = r;
                 }
             }
-            rows[0].0 = ["Mixed", "Bass", "Tone"][signal as usize];
-            shell.set_tune_rows(&rows[..2 + n]);
+            shell.set_tune_rows(&rows[..3 + n]);
             shell.show(ui, &Board::<S>::new(mgr, book_ref(), pictures, None), Screen::AudioTune, sel);
         }
         // keep the queue full: bursts of 55 Hz bass (0.4 s on, 0.2 s off) and a steady 440 Hz tone
-        let mut buf = [0i16; 256];
-        while sys.platform.audio_space() >= buf.len() {
-            for s in buf.iter_mut() {
+        let mut buf = [0i16; 1024];
+        let chunk = 256usize << chunk_k;
+        while sys.platform.audio_space() >= chunk {
+            for s in buf[..chunk].iter_mut() {
                 let on = (t % (RATE * 6 / 10)) < RATE * 4 / 10;
                 let bass = if on { sine(t.wrapping_mul(55 * (u32::MAX / RATE))) } else { 0 };
                 let tone = sine(t.wrapping_mul(440 * (u32::MAX / RATE)));
@@ -844,7 +851,7 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
                 *s = (v * level as i32 / 5).clamp(-32768, 32767) as i16;
                 t = t.wrapping_add(1);
             }
-            sys.platform.audio_write(&buf);
+            sys.platform.audio_write(&buf[..chunk]);
         }
         let now = sys.platform.millis();
         ui.run(&mut sys.display, now);
@@ -855,7 +862,7 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
         if e.kind != EV_KEY_DOWN {
             continue;
         }
-        let rows = 2 + sys.platform.audio_tune_count().min(8);
+        let rows = 3 + sys.platform.audio_tune_count().min(7);
         match e.key {
             key::SOFT_R => break,
             key::UP => sel = (sel + rows - 1) % rows,
@@ -865,10 +872,11 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
                 match sel {
                     0 => signal = (signal + if up { 1 } else { 2 }) % 3,
                     1 => level = (level as i32 + if up { 1 } else { -1 }).clamp(0, 8) as u8,
+                    2 => chunk_k = (chunk_k as i32 + if up { 1 } else { -1 }).clamp(0, 2) as u8,
                     i => {
-                        if let Some((_, max, v)) = sys.platform.audio_tune_info(i - 2) {
+                        if let Some((_, max, v)) = sys.platform.audio_tune_info(i - 3) {
                             let nv = (v as i32 + if up { 1 } else { -1 }).clamp(0, max as i32) as u8;
-                            sys.platform.audio_tune_set(i - 2, nv);
+                            sys.platform.audio_tune_set(i - 3, nv);
                         }
                     }
                 }

@@ -58,6 +58,9 @@ impl Platform for Sc6531ePlatform {
     fn speaker_select_reading(&mut self) -> Option<u16> {
         crate::power::speaker_select_reading()
     }
+    fn dma_full_channels(&mut self) -> Option<u32> {
+        Some(crate::audio::probe_dma_full())
+    }
     fn audio_tune_count(&self) -> usize {
         crate::audio::tune_count()
     }

@@ -226,3 +226,35 @@ tone, or either alone) and lets you change, live while it plays: PA amplifier (a
 order: 1) Bass only at level 4: does the buzz appear? 2) Flip PA amp A/B. 3) Lower "Gain L/R" toward 0 (louder if it is an
 attenuation) with the signal at a low level first. 4) DAC mode 1. 5) Digital 1..3. Note which combination is loud and clean.
 Start with a low level: the Level row goes 0-8 and 8 is near full scale.
+
+## Buzzing: next suspect is the DMA restart on every write (2026-12-18, analysis only, nothing tested on the phone)
+The driver (`audio.rs` `write`) builds a new buffer and **stops and restarts both DMA channels on every `audio_write`**: 60 times a
+second for NES, about every 16 ms in the Audio test page. Two things make that a good suspect for "buzz that follows the bass":
+1. It reads each channel's position from `SRC` after stopping it and continues from there. If the DMA has already pulled words into its
+   internal FIFO (INCR8 bursts, fragment 160 samples) that never reached the VBC, every restart skips or repeats a few to a few dozen
+   samples. That is a step in the waveform; its size grows with the signal level and slope, so a loud bass line steps hard and a quiet
+   tone hardly at all. A 60 Hz train of steps is a buzz.
+2. The 440 Hz tone and the bass tone in the test page go through the same restarts, so if restarts were harmless the tone would be clean.
+The datasheet (5.7) says only **full** DMA channels have address wrap and link lists (`WRAP_PTR`/`WRAP_TO`, `LLIST_PTR`, `LLIST_END`); the
+two channels used here (3 and 4) are standard ones, which is why the ring buffer test in AUDIO_LOG.md ended in a wrap error. A link list
+that points at itself would play a ring buffer with no CPU involvement and no restart at all, which is the proper fix.
+
+New in this build (no behaviour change to normal playback):
+- **Hardware page > "DMA full ch."**: probes all 32 channels (idle ones only, bit put back) and lists those that keep the link-list enable
+  bit (CFG bit 4). "none" means the SoC has no usable full channel and a ring needs an interrupt handler instead (the OS has no IRQ yet).
+- **Settings > Audio test > "Write 16/32/64 ms"**: how much the test signal writes at a time. Fewer, larger writes mean fewer restarts.
+
+Test script (about 10 minutes, start with Level 2, the speaker was damaged once by loud test tones):
+1. Hardware page: note "Speaker ADC" (A or B) and "DMA full ch." (which numbers, or none).
+2. Audio test: Signal = Bass, Level 4, Write 16 ms. Listen. Then Write 32 ms, then 64 ms. **Write down whether the buzz gets rarer, lower in pitch
+   or disappears.** If it changes with the write size, restarts are the cause. If it does not change at all, go on with 3.
+3. Signal = Tone (440 Hz), Level 4, Write 16 ms: is the tone clean? A rough or "ticking" tone also points at restarts.
+4. If still buzzing: PA amp 1 vs 2, Gain L/R toward 0 (louder if it is an attenuation) at Level 2 first, DAC mode 1, Digital 1..3.
+Report which combination is loud and clean.
+
+What I would do with each answer:
+- Write size changes the buzz, and "DMA full ch." lists channels: switch the VBC requests to a full channel and play a two-buffer ring with a
+  self-pointing link list (nodes have the layout of the channel registers, `LLIST_END` clear, `REQ_MODE` = link list). No restarts.
+- Write size changes the buzz, and no full channel: write an IRQ handler (vector, INTC enable, DMA block-done interrupt re-arming the
+  other half), as stock does.
+- Write size does not change anything: the DMA is innocent, go on with the analog gain and PA suspects above.
