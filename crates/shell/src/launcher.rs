@@ -340,6 +340,41 @@ impl Shell {
         self.show(ui, host, crate::Screen::MenuOptions, 0);
     }
 
+    pub fn set_usb_line(&mut self, line: &'static str) {
+        self.usb_line = line;
+    }
+
+    pub(crate) fn usb_screen(&mut self, root: Obj) {
+        title(root, "USB storage");
+        let card = root.rect(8, 60, 224, 150).fill_opa(card(), 140, 10);
+        card.label(10, 16, 204, Font::S16, TEXT, Align::Center, "SD card");
+        card.label(10, 52, 204, Font::S14, accent(), Align::Center, self.usb_line).ellipsis(40);
+        card.label(10, 100, 204, Font::S12, SUB, Align::Center, "Plug in the USB cable.");
+        card.label(10, 118, 204, Font::S12, SUB, Align::Center, "The phone leaves the card alone.");
+        softkeys(root, "", "Stop");
+    }
+
+    /// Rows of the Audio test page: (name, largest value, value).
+    pub fn set_tune_rows(&mut self, rows: &[(&'static str, u8, u8)]) {
+        self.tune_len = rows.len().min(self.tune_rows.len());
+        self.tune_rows[..self.tune_len].copy_from_slice(&rows[..self.tune_len]);
+    }
+
+    pub(crate) fn tune_screen(&mut self, root: Obj) {
+        title(root, "Audio test");
+        for i in 0..self.tune_len {
+            let (name, max, v) = self.tune_rows[i];
+            let y = 52 + i as i32 * 25;
+            let on = i == self.sel;
+            let r = root.rect(6, y, 228, 23).fill_opa(sel(), if on { 255 } else { 0 }, 8);
+            r.label(8, 4, 110, Font::S12, TEXT, Align::Left, name);
+            let mut t = crate::draw::Text::new();
+            let _ = core::fmt::Write::write_fmt(&mut t, format_args!("< {v} / {max} >"));
+            r.label(110, 4, 110, Font::S12, if on { TEXT } else { SUB }, Align::Right, t.as_str());
+        }
+        softkeys(root, "", "Stop");
+    }
+
     pub fn is_moving(&self) -> bool {
         self.moving
     }

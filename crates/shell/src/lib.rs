@@ -9,6 +9,8 @@ mod editor;
 mod home;
 mod launcher;
 mod personal;
+mod powerbank;
+pub use powerbank::{may_start as power_bank_may_start, must_stop as power_bank_must_stop};
 mod pictures;
 mod runner;
 mod settings;
@@ -77,6 +79,11 @@ pub enum Action {
     DeleteContact(usize),
     /// Add the contacts from the vCard files that are not in the book yet.
     ImportContacts,
+    /// Give the SD card to a computer over USB until the user stops it; the host shows progress with
+    /// [`Shell::set_usb_line`].
+    UsbStorage,
+    /// Play a test signal and tune the output chain live; the host runs it (see `Shell::set_tune_rows`).
+    AudioTest,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -110,6 +117,8 @@ pub enum Screen {
     /// Hold OK on a launcher entry: Move / Info.
     MenuOptions,
     AppInfo,
+    Usb,
+    AudioTune,
 }
 
 /// Outcome of the last attempt to load or save settings and contacts.
@@ -130,6 +139,8 @@ pub struct Hardware {
     /// Shown in place of the ADC reading when there is none.
     pub battery_registers: Option<[u16; 4]>,
     pub rtc: Option<u32>,
+    /// Speaker amplifier selector reading (shown on the Hardware page).
+    pub pa_reading: Option<u16>,
     pub saving: Saving,
     pub flash: Option<sc_hal::FlashProbe>,
 }
@@ -194,6 +205,14 @@ pub struct Shell {
     saved_len: usize,
     /// Arrow keys move the selected launcher entry.
     moving: bool,
+    usb_line: &'static str,
+    tune_rows: [(&'static str, u8, u8); 10],
+    tune_len: usize,
+    /// The power bank output is on (the runner switches the pin and turns this off again when the battery is low).
+    power_bank: bool,
+    /// A switch request for the runner: Some(on).
+    power_bank_request: Option<bool>,
+    power_bank_supported: bool,
     /// The Date & time editor is editing the alarm (hour and minute only).
     alarm_edit: bool,
     alarm_on: bool,
@@ -255,16 +274,18 @@ pub struct Shell {
 const SLIDE_PX: i32 = 28;
 const SLIDE_MS: u32 = 150;
 const FADE_MS: u32 = 110;
-/// The launcher entries that are part of the OS. Every app on the SD card gets a tile of its own after them.
 /// Entries every phone has. Anything that depends on hardware (a camera, a radio) is an app.
+/// The launcher entries that are part of the OS; every app on the SD card gets a tile of its own after them.
 const BUILTIN: [&str; 4] = ["Phone", "Contacts", "Messages", "Settings"];
 const MAX_TILES: usize = MAX_ROWS;
-const SETTINGS: [(Icon, &str); 9] = [
+const SETTINGS: [(Icon, &str); 11] = [
     (Icon::Sun, "Display"),
     (Icon::Sym(sym::AUDIO), "Alarm"),
     (Icon::Sym(sym::VOLUME), "Sound"),
     (Icon::Person, "Profiles"),
     (Icon::Sym(sym::WIFI), "Connectivity"),
+    (Icon::Sym(sym::SD_CARD), "USB storage"),
+    (Icon::Sym(sym::VOLUME), "Audio test"),
     (Icon::Sym(sym::SETTINGS), "Phone settings"),
     (Icon::Info, "About phone"),
     (Icon::Sym(sym::LOOP), "UI benchmark"),
@@ -311,6 +332,12 @@ impl Shell {
             saved_order: [0; MAX_TILES],
             saved_len: 0,
             moving: false,
+            usb_line: "",
+            tune_rows: [("", 0, 0); 10],
+            tune_len: 0,
+            power_bank: false,
+            power_bank_request: None,
+            power_bank_supported: false,
             alarm_edit: false,
             alarm_on: false,
             alarm_h: 7,
@@ -434,6 +461,8 @@ impl Shell {
             Screen::Results => self.results(root),
             Screen::MenuOptions => self.menu_options_screen(root),
             Screen::AppInfo => self.app_info_screen(root, host),
+            Screen::Usb => self.usb_screen(root),
+            Screen::AudioTune => self.tune_screen(root),
         }
         let content = root.child_count();
         status_bar(root);
@@ -833,6 +862,7 @@ impl Shell {
                 }
                 _ => {}
             },
+            Usb | AudioTune => {}
             AppInfo => match k {
                 _ if back || ok => self.show(ui, host, Menu, self.menu_sel),
                 _ => {}
@@ -844,6 +874,8 @@ impl Shell {
                 _ if ok => {
                     self.settings_sel = self.sel;
                     match SETTINGS[self.sel].1 {
+                        "USB storage" => return Action::UsbStorage,
+                        "Audio test" => return Action::AudioTest,
                         "Alarm" => {
                             self.alarm_edit = true;
                             self.edit = clock::DateTime { hour: self.alarm_h, minute: self.alarm_m, ..clock::DEFAULT };
@@ -1163,8 +1195,8 @@ impl Shell {
     fn hardware_screen(&mut self, root: Obj) {
         title(root, "Hardware");
         let h = self.hardware;
-        let mut rows: [(&str, Text); 7] = core::array::from_fn(|_| ("", Text::new()));
-        for (row, name) in rows.iter_mut().zip(["Battery", "ADC reading", "Power cable", "Clock chip", "Clock", "Flash", "Saving"]) {
+        let mut rows: [(&str, Text); 8] = core::array::from_fn(|_| ("", Text::new()));
+        for (row, name) in rows.iter_mut().zip(["Battery", "ADC reading", "Power cable", "Clock chip", "Clock", "Flash", "Saving", "Speaker ADC"]) {
             row.0 = name;
         }
         match h.battery {
@@ -1200,13 +1232,17 @@ impl Shell {
             (None, Saving::Damaged) => "Saved data is damaged",
             (None, Saving::Failed) => "Last save failed",
         });
-        let card = root.rect(8, 56, 224, 7 * 31).fill_opa(card(), 140, 10);
+        let _ = match h.pa_reading {
+            Some(v) => write!(rows[7].1, "{v}  (amp {})", if v > 0xbff { "B" } else { "A" }),
+            None => rows[7].1.write_str("No reading"),
+        };
+        let card = root.rect(8, 54, 224, 8 * 28).fill_opa(card(), 140, 10);
         for (i, (k, v)) in rows.iter().enumerate() {
-            let y = i as i32 * 31;
-            card.label(10, y + 8, 100, Font::S12, TEXT, Align::Left, k);
-            card.label(84, y + 8, 130, Font::S12, TEXT, Align::Right, v.as_str());
+            let y = i as i32 * 28;
+            card.label(10, y + 7, 100, Font::S12, TEXT, Align::Left, k);
+            card.label(84, y + 7, 130, Font::S12, TEXT, Align::Right, v.as_str());
             if i + 1 < rows.len() {
-                card.rect(10, y + 30, 204, 1).fill(line(), 0);
+                card.rect(10, y + 27, 204, 1).fill(line(), 0);
             }
         }
         softkeys(root, "OK", "Back");

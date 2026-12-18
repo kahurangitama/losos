@@ -422,6 +422,7 @@ version = "0.1.0"
 dependencies = [
  "sc-abi",
  "sc-hal",
+ "sc-usb-msc",
 ]
 
 [[package]]

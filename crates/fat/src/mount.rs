@@ -63,6 +63,15 @@ impl<A: Storage, B: Storage> Storage for Mounted<A, B> {
             _ => self.main.read(path, offset, buf),
         }
     }
+    fn raw_device(&mut self) -> Option<&mut dyn sc_hal::BlockDevice> {
+        self.main.raw_device()
+    }
+    fn remount(&mut self) {
+        self.main.remount();
+        if let Some(e) = &mut self.extra {
+            e.remount();
+        }
+    }
     fn space(&mut self, path: &str) -> Option<(u32, Option<u32>)> {
         match (self.inner(path), &mut self.extra) {
             (Some(p), Some(e)) => e.space(p),

@@ -115,6 +115,13 @@ pub trait Storage {
     fn mkdir(&mut self, _path: &str) -> Result<(), Error> {
         Err(Error::Unsupported)
     }
+    /// The card itself, for handing it to a USB host. While someone else writes to it the OS must not use the
+    /// filesystem; call [`Storage::remount`] afterwards.
+    fn raw_device(&mut self) -> Option<&mut dyn BlockDevice> {
+        None
+    }
+    /// Forget everything cached about the volume (it was changed behind our back).
+    fn remount(&mut self) {}
 }
 
 /// Command/data bus an LCD controller is attached to (SPI, 8080 parallel, SoC LCM block...).
@@ -146,6 +153,10 @@ pub trait BlockDevice {
     fn write_block(&mut self, _lba: u32, _buf: &[u8; 512]) -> Result<(), Error> {
         Err(Error::Unsupported)
     }
+    /// Number of 512-byte blocks, if the device can tell.
+    fn block_count(&mut self) -> Option<u32> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -162,6 +173,18 @@ pub struct Battery {
 }
 
 /// Misc CPU / board services.
+/// What [`Platform::usb_poll`] saw.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UsbState {
+    Unavailable,
+    /// No host is talking to us (no cable, or it is only a charger).
+    Idle,
+    /// A host reset and addressed us, but has not selected the configuration yet.
+    Enumerating,
+    /// The host has the disk.
+    Ready,
+}
+
 pub trait Platform {
     /// Read the OS's saved record `slot` (see [`records`]) into `buf` and return its length, 0 if nothing has been
     /// saved yet. `Error::Unsupported` means there is nowhere to save to.
@@ -176,6 +199,33 @@ pub trait Platform {
     fn probe_flash(&mut self) -> Option<FlashProbe> {
         None
     }
+    /// Live tuning of the audio output chain, for the Audio test page: number of knobs.
+    fn audio_tune_count(&self) -> usize {
+        0
+    }
+    /// Name, largest value and current value of knob `i`.
+    fn audio_tune_info(&self, _i: usize) -> Option<(&'static str, u8, u8)> {
+        None
+    }
+    fn audio_tune_set(&mut self, _i: usize, _v: u8) {}
+    /// Start acting as a USB mass-storage device. False if there is no USB device controller.
+    fn usb_open(&mut self) -> bool {
+        false
+    }
+    /// Serve the host for a moment (call often). `disk` is the card.
+    fn usb_poll(&mut self, _disk: &mut dyn BlockDevice) -> UsbState {
+        UsbState::Unavailable
+    }
+    /// Stop being a USB device.
+    fn usb_close(&mut self) {}
+    /// Whether the board has a switch for the USB type A output (power bank mode).
+    fn power_bank_supported(&self) -> bool {
+        false
+    }
+    /// Switch the USB type A output. Returns false if it cannot. The caller has already checked the battery.
+    fn power_bank_set(&mut self, _on: bool) -> bool {
+        false
+    }
     fn millis(&self) -> u32;
     /// Sleep the core until an interrupt or `max_ms` elapses.
     fn idle(&mut self, max_ms: u32);
@@ -186,6 +236,10 @@ pub trait Platform {
     }
     /// Measure the battery. `None` if the board cannot.
     fn battery(&mut self) -> Option<Battery> {
+        None
+    }
+    /// The ADC reading stock uses to pick the speaker amplifier (above 3071 = amplifier B).
+    fn speaker_select_reading(&mut self) -> Option<u16> {
         None
     }
     /// Raw registers of the battery measurement, to show when [`Platform::battery`] fails.

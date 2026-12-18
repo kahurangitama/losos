@@ -39,16 +39,42 @@ fn stock_vbc_on() {
     hw::delay_ms(2);
 }
 
-/// Speaker power amplifier (stock's "state 4", vendor 0x48f2e).
+/// Which speaker amplifier the board has, chosen like stock does at boot (vendor 0x486f6): an ADC reading above
+/// `PA_THRESHOLD` means B ("state 4", vendor 0x48f2e), otherwise A ("state 3", vendor 0x4845c). Until this was added
+/// B was hard-coded (the only one that clicked in the first tests). Read once; B if the converter does not answer.
+fn pa_is_b() -> bool {
+    static mut CHOICE: Option<bool> = None;
+    // SAFETY: single-threaded.
+    unsafe {
+        match T_PA {
+            1 => return false,
+            2 => return true,
+            _ => {}
+        }
+        if let Some(c) = core::ptr::addr_of!(CHOICE).read() {
+            return c;
+        }
+        let b = crate::power::speaker_select_reading().map_or(true, |v| v > crate::power::PA_THRESHOLD);
+        core::ptr::addr_of_mut!(CHOICE).write(Some(b));
+        b
+    }
+}
+
 fn speaker(on: bool) {
+    let b_mode = pa_is_b();
     if on {
-        fld(true, B + 0x28, 1 << 11);
+        fld(b_mode, B + 0x28, 1 << 11);
         fld(false, B + 0x28, 1 << 10);
-        fld(false, B + 0x28, 1 << 6);
+        fld(!b_mode, B + 0x28, 1 << 6);
         fld(true, B + 0x14, 1 << 10); // vendor 0x48e96
         fld(false, B + 0x14, 1 << 10);
     }
-    fld(on, B + 0x20, 1);
+    if b_mode {
+        fld(on, B + 0x20, 1);
+    } else {
+        fld(on, B, 0x580);
+        fld(on, B + 0x20, 2);
+    }
 }
 
 // ---- Replica of the stock analog-codec bring-up (vendor ps.bin 0x4852c init, 0x485ee power-up) ----
@@ -209,8 +235,7 @@ fn codec_on() {
     fld(true, B + 0x20, 0x1ba4);
     fld(true, 0x8200_12b8, 0x1f);
     fld(true, 0x8200_12b0, 0x14);
-    rmw(B + 0x24, 0xc000, 0x0444);
-    rmw(B + 0x18, !0x1ff, 0x112);
+    apply_tune_analog();
     aud_wr(0x10, 0x100);
     aud_wr(0x14, 8);
     aud_wr(0x38, 0x9999);
@@ -218,8 +243,87 @@ fn codec_on() {
     aud_wr(0x00, 5);
     aud_wr(0x0c, (hw::rd((AUD + 0x0c) as usize) & !0xf) | 3);
     hw::set(AUDIO_CTL, 0x160);
-    hw::wr((VBC + 0x44) as usize, 0x1818); // filter and digital gain bypassed
-    hw::wr((VBC + 0x48) as usize, 0x017f); // 24-bit output
+    apply_tune_dac();
+}
+
+// ---- Live tuning of the output chain (Settings > Audio test). The defaults are what the driver always used. ----
+
+/// Amplifier choice: 0 = like stock (ADC), 1 = A, 2 = B.
+static mut T_PA: u8 = 0;
+/// Analog gain fields (see AUDIO_LOG.md): left/right nibbles, the muted-with-15 nibble, 2-bit, 3-bit.
+static mut T_GAIN: [u8; 4] = [4, 4, 0, 4];
+/// `DAHPCTL` choice: 0 = 24-bit, filter bypassed (driver default), 1 = stock's 0xd7f (6-band IIR and ALC on), 2 = 16-bit.
+static mut T_OUT: u8 = 0;
+/// 0..=2 = software shift 10, 9, 8; 3 = shift 8 and +6 dB in the VBC.
+static mut T_DIGITAL: u8 = 0;
+
+const T_COUNT: usize = 7;
+const T_INFO: [(&str, u8); T_COUNT] =
+    [("PA amp", 2), ("Gain L/R", 15), ("Gain H", 15), ("Gain 2", 3), ("Gain 3", 7), ("DAC mode", 2), ("Digital", 3)];
+
+pub fn tune_count() -> usize {
+    T_COUNT
+}
+
+pub fn tune_info(i: usize) -> Option<(&'static str, u8, u8)> {
+    let (name, max) = *T_INFO.get(i)?;
+    // SAFETY: single-threaded.
+    let v = unsafe {
+        match i {
+            0 => T_PA,
+            1..=4 => T_GAIN[match i { 1 => 0, 2 => 1, 3 => 2, _ => 3 }],
+            5 => T_OUT,
+            _ => T_DIGITAL,
+        }
+    };
+    Some((name, max, v))
+}
+
+fn apply_tune_dac() {
+    // SAFETY: single-threaded.
+    let (out, digital) = unsafe { (T_OUT, T_DIGITAL) };
+    hw::wr((VBC + 0x44) as usize, if digital == 3 { 0xa0a0 } else { 0x1818 }); // 0xa0a0 = both channels +6 dB
+    hw::wr((VBC + 0x48) as usize, [0x017f, 0x0d7f, 0x007f][out.min(2) as usize]);
+}
+
+fn apply_tune_analog() {
+    // SAFETY: single-threaded.
+    let g = unsafe { T_GAIN };
+    let (lr, h, two, three) = (g[0] as u32, g[1] as u32, g[2] as u32, g[3] as u32);
+    rmw(B + 0x24, 0xc000, two << 12 | h << 8 | lr << 4 | lr);
+    rmw(B + 0x18, !0x1ff, three << 6 | 0x12);
+}
+
+pub fn tune_set(i: usize, v: u8) {
+    let Some((_, max, _)) = tune_info(i) else { return };
+    let v = v.min(max);
+    // SAFETY: single-threaded.
+    unsafe {
+        match i {
+            0 => {
+                let was_on = S.rate != 0;
+                if was_on {
+                    speaker(false);
+                }
+                T_PA = v;
+                if was_on {
+                    speaker(true);
+                }
+            }
+            1..=4 => {
+                T_GAIN[match i { 1 => 0, 2 => 1, 3 => 2, _ => 3 }] = v;
+                apply_tune_analog();
+            }
+            5 => {
+                T_OUT = v;
+                apply_tune_dac();
+            }
+            _ => {
+                T_DIGITAL = v;
+                apply_tune_dac();
+            }
+        }
+    }
 }
 
 /// Once per boot: clocks, and the analog-die setup the stock firmware does while booting. Without the latter (most
@@ -403,8 +507,10 @@ pub fn write(pcm: &[i16]) -> usize {
     let step = (s.rate << 16) / DAC_RATE;
     // full volume = a quarter of full scale: the VBC's bypassed gain stage multiplies by 4
     let gain = s.volume as i32;
+    // SAFETY: single-threaded.
+    let shift = 10 - unsafe { T_DIGITAL }.min(2) as i32;
     for &x in &pcm[..take] {
-        let x = x as i32 * gain >> 10;
+        let x = x as i32 * gain >> shift;
         let d = x - s.prev;
         while s.phase < 0x1_0000 && n < QUEUE {
             out[n] = (s.prev + (d * (s.phase >> 2) as i32 >> 14)) as i16;
