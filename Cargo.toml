@@ -19,6 +19,7 @@ version = "0.1.0"
 sc-abi = { path = "crates/abi" }
 sc-sdk = { path = "crates/sdk" }
 sc-hal = { path = "crates/hal" }
+sc-usb-msc = { path = "crates/usb-msc" }
 sc-fat = { path = "crates/fat" }
 sc-gfx = { path = "crates/gfx" }
 sc-kernel = { path = "crates/kernel" }

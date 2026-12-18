@@ -8,6 +8,7 @@ build = "build.rs"
 [dependencies]
 sc-abi.workspace = true
 sc-hal.workspace = true
+sc-usb-msc.workspace = true
 
 [features]
 adc-capture = []

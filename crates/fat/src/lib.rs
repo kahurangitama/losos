@@ -311,6 +311,17 @@ impl<B: BlockDevice> Fat<B> {
 }
 
 impl<B: BlockDevice> Storage for Fat<B> {
+    fn raw_device(&mut self) -> Option<&mut dyn BlockDevice> {
+        // the cached sector may be stale as soon as the host writes
+        self.cache_ok = false;
+        Some(&mut self.dev)
+    }
+    fn remount(&mut self) {
+        self.cache_ok = false;
+        self.cursor.path_len = 0;
+        self.cursor.index = 0;
+        self.next_free = 2;
+    }
     fn list(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32)) -> Result<(), Error> {
         self.list_ex(dir, &mut |n, s, d| {
             if !d {

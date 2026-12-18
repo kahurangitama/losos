@@ -339,6 +339,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 shell.toast(&ui, message);
                 sys.touch();
             }
+            Action::UsbStorage => {
+                held = None;
+                usb_session(sys, &mut ui, &mut shell, &mut mgr, pictures);
+            }
             Action::DisplayTest => {
                 held = None;
                 display_test(sys);
@@ -698,4 +702,50 @@ fn screenshot<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D
         Ok(()) => "Screenshot saved",
         Err(_) => "Cannot write to card",
     }
+}
+
+/// Serve the SD card to a USB host until the user stops (Stop / End). The filesystem is not touched meanwhile.
+fn usb_session<D: Display, K: Keypad, S: Storage, P: Platform>(
+    sys: &mut System<D, K, S, P>,
+    ui: &mut Ui,
+    shell: &mut Shell,
+    mgr: &mut AppManager,
+    pictures: &Pictures,
+) {
+    if !sys.platform.usb_open() {
+        shell.toast(ui, "No USB on this phone");
+        return;
+    }
+    let mut state = None;
+    loop {
+        let st = match sys.storage.raw_device() {
+            Some(d) => sys.platform.usb_poll(d),
+            None => sc_hal::UsbState::Unavailable,
+        };
+        if state != Some(st) {
+            state = Some(st);
+            shell.set_usb_line(match st {
+                sc_hal::UsbState::Unavailable => "No card",
+                sc_hal::UsbState::Idle => "Waiting for a computer",
+                sc_hal::UsbState::Enumerating => "Connecting...",
+                sc_hal::UsbState::Ready => "Connected",
+            });
+            shell.show(ui, &Board { apps: mgr, contacts: book_ref(), pictures }, Screen::Usb, 0);
+        }
+        let now = sys.platform.millis();
+        ui.run(&mut sys.display, now);
+        match sys.next_event(0) {
+            Some(e) if e.kind == EV_QUIT || (e.kind == EV_KEY_DOWN && e.key == key::SOFT_R) => break,
+            _ => {}
+        }
+        if st == sc_hal::UsbState::Unavailable {
+            break;
+        }
+    }
+    sys.platform.usb_close();
+    // the host may have changed anything: start over with the card
+    sys.storage.remount();
+    mgr.scan(&mut sys.storage);
+    shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
+    shell.show(ui, &Board { apps: mgr, contacts: book_ref(), pictures }, Screen::Settings, 0);
 }

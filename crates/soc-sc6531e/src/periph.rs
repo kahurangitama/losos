@@ -20,6 +20,7 @@ const UART0_TX: usize = 0x8300_0000;
 pub use crate::hw::{delay_ms, millis};
 
 pub struct Sc6531ePlatform;
+static mut USB: crate::usb::UsbMsc = crate::usb::UsbMsc::new();
 impl Platform for Sc6531ePlatform {
     fn millis(&self) -> u32 {
         millis()
@@ -50,6 +51,19 @@ impl Platform for Sc6531ePlatform {
     }
     fn battery(&mut self) -> Option<Battery> {
         crate::power::battery()
+    }
+    fn usb_open(&mut self) -> bool {
+        // SAFETY: single-threaded; only the platform touches it.
+        unsafe { (*core::ptr::addr_of_mut!(USB)).open() };
+        true
+    }
+    fn usb_poll(&mut self, disk: &mut dyn BlockDevice) -> sc_hal::UsbState {
+        // SAFETY: as above.
+        unsafe { (*core::ptr::addr_of_mut!(USB)).poll(disk) }
+    }
+    fn usb_close(&mut self) {
+        // SAFETY: as above.
+        unsafe { (*core::ptr::addr_of_mut!(USB)).close() }
     }
     fn sync_code(&mut self, start: *const u8, len: usize) {
         crate::cpu::sync_code(start, len)
@@ -212,6 +226,8 @@ pub struct SdCard {
     ready: bool,
     sdhc: bool,
     rca: u32,
+    /// Capacity from the CSD (standard SDHCI layout: the 136-bit response without its CRC byte), 0 = unknown.
+    csd_blocks: u32,
 }
 
 fn sw_reset_all() {
@@ -262,7 +278,7 @@ impl SdCard {
         wr(SD_INT_EN, t & !(1 << 20));
         wr(SD_CTRL2, (rd(SD_CTRL2) & !(15 << 16)) | 14 << 16); // data timeout
         wr(SD_INT_EN, t);
-        SdCard { ready: false, sdhc: false, rca: 0 }
+        SdCard { ready: false, sdhc: false, rca: 0, csd_blocks: 0 }
     }
 
     /// Run one command. Returns (interrupt status, response word 0).
@@ -335,7 +351,8 @@ impl SdCard {
         Self::ok(Self::cmd(2, 0, R_136, 0))?; // CID
         let rca = Self::ok(Self::cmd(3, 0, R_48, 0))? >> 16;
         self.rca = rca;
-        Self::ok(Self::cmd(9, rca << 16, R_136, 0))?; // CSD (not parsed)
+        Self::ok(Self::cmd(9, rca << 16, R_136, 0))?; // CSD
+        self.csd_blocks = csd_blocks([rd(SD_RESP), rd(SD_RESP + 4), rd(SD_RESP + 8), rd(SD_RESP + 12)]);
         // 48 MHz / 2 for transfers (clock is off between commands, so the divider can change)
         wr(SD_CTRL2, (rd(SD_CTRL2) & !(0xff << 8)) | 1 << 8);
         Self::ok(Self::cmd(7, rca << 16, R_48_BUSY, 0))?;
@@ -475,5 +492,49 @@ impl BlockDevice for SdCard {
             self.ready = false;
         }
         res
+    }
+
+    /// Highest readable block + 1, found by bisection (the CSD is not parsed: its layout on this host is unconfirmed).
+    fn block_count(&mut self) -> Option<u32> {
+        let mut b = [0u8; 512];
+        if self.ready || self.read_block(0, &mut b).is_ok() {
+            // trust the CSD only if the last block it promises can be read
+            let n = self.csd_blocks;
+            if n > 2048 && self.read_block(n - 1, &mut b).is_ok() && self.read_block(n, &mut b).is_err() {
+                return Some(n);
+            }
+        }
+        self.read_block(0, &mut b).ok()?;
+        let (mut ok, mut bad) = (0u32, 1u32);
+        // grow until a read fails (cards are up to 2^32 blocks; 32 doublings at most)
+        while self.read_block(bad, &mut b).is_ok() {
+            ok = bad;
+            bad = bad.checked_mul(2)?;
+        }
+        while bad - ok > 1 {
+            let mid = ok + (bad - ok) / 2;
+            if self.read_block(mid, &mut b).is_ok() {
+                ok = mid;
+            } else {
+                bad = mid;
+            }
+        }
+        Some(ok + 1)
+    }
+}
+
+/// Blocks announced by a CSD, from the four response words (`r[0]` = bits 31..0 of the response after the CRC byte was
+/// dropped, as in SD Host Controller registers). 0 if it does not look like one.
+fn csd_blocks(r: [u32; 4]) -> u32 {
+    let v: u128 = r[0] as u128 | (r[1] as u128) << 32 | (r[2] as u128) << 64 | (r[3] as u128) << 96;
+    let bits = |hi: u32, lo: u32| ((v >> (lo - 8)) & ((1u128 << (hi - lo + 1)) - 1)) as u32;
+    match bits(127, 126) {
+        1 => (bits(69, 48) + 1).saturating_mul(1024), // CSD v2 (SDHC/SDXC): (C_SIZE + 1) * 512 KiB
+        0 => {
+            let (c_size, mult, read_bl) = (bits(73, 62), bits(49, 47), bits(83, 80));
+            let blocks = (c_size as u64 + 1) << (mult + 2);
+            ((blocks << read_bl) / 512).min(u32::MAX as u64) as u32
+        }
+        _ => 0,
     }
 }

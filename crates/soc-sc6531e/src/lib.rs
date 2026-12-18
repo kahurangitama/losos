@@ -12,6 +12,7 @@ pub mod lcd;
 mod nor;
 pub mod periph;
 pub mod power;
+pub mod usb;
 
 use core::arch::global_asm;
 

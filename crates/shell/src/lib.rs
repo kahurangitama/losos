@@ -72,6 +72,9 @@ pub enum Action {
     DeleteContact(usize),
     /// Add the contacts from the vCard files that are not in the book yet.
     ImportContacts,
+    /// Give the SD card to a computer over USB until the user stops it; the host shows progress with
+    /// [`Shell::set_usb_line`].
+    UsbStorage,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -106,6 +109,7 @@ pub enum Screen {
     /// Hold OK on a launcher entry: Move / Info.
     MenuOptions,
     AppInfo,
+    Usb,
 }
 
 /// Outcome of the last attempt to load or save settings and contacts.
@@ -186,6 +190,7 @@ pub struct Shell {
     menu_order: [u8; 9],
     /// Arrow keys move the selected launcher entry.
     moving: bool,
+    usb_line: &'static str,
     /// The Date & time editor is editing the alarm (hour and minute only).
     alarm_edit: bool,
     alarm_on: bool,
@@ -246,12 +251,13 @@ const SLIDE_PX: i32 = 28;
 const SLIDE_MS: u32 = 150;
 const FADE_MS: u32 = 110;
 const MENU: [&str; 9] = ["Phone", "Contacts", "Messages", "Music", "Camera", "Gallery", "Files", "Settings", "Tools"];
-const SETTINGS: [(Icon, &str); 9] = [
+const SETTINGS: [(Icon, &str); 10] = [
     (Icon::Sun, "Display"),
     (Icon::Sym(sym::AUDIO), "Alarm"),
     (Icon::Sym(sym::VOLUME), "Sound"),
     (Icon::Person, "Profiles"),
     (Icon::Sym(sym::WIFI), "Connectivity"),
+    (Icon::Sym(sym::SD_CARD), "USB storage"),
     (Icon::Sym(sym::SETTINGS), "Phone settings"),
     (Icon::Info, "About phone"),
     (Icon::Sym(sym::LOOP), "UI benchmark"),
@@ -295,6 +301,7 @@ impl Shell {
             menu_layout: 0,
             menu_order: [0, 1, 2, 3, 4, 5, 6, 7, 8],
             moving: false,
+            usb_line: "",
             alarm_edit: false,
             alarm_on: false,
             alarm_h: 7,
@@ -411,6 +418,7 @@ impl Shell {
             Screen::Results => self.results(root),
             Screen::MenuOptions => self.menu_options_screen(root),
             Screen::AppInfo => self.app_info_screen(root, host),
+            Screen::Usb => self.usb_screen(root),
         }
         let content = root.child_count();
         status_bar(root);
@@ -815,6 +823,7 @@ impl Shell {
                 }
                 _ => {}
             },
+            Usb => {}
             AppInfo => match k {
                 _ if back || ok => {
                     let to = if self.info_app.is_some() { Tools } else { Menu };
@@ -836,6 +845,7 @@ impl Shell {
                 _ if ok => {
                     self.settings_sel = self.sel;
                     match SETTINGS[self.sel].1 {
+                        "USB storage" => return Action::UsbStorage,
                         "Alarm" => {
                             self.alarm_edit = true;
                             self.edit = clock::DateTime { hour: self.alarm_h, minute: self.alarm_m, ..clock::DEFAULT };

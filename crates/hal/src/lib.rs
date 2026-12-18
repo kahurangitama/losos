@@ -115,6 +115,13 @@ pub trait Storage {
     fn mkdir(&mut self, _path: &str) -> Result<(), Error> {
         Err(Error::Unsupported)
     }
+    /// The card itself, for handing it to a USB host. While someone else writes to it the OS must not use the
+    /// filesystem; call [`Storage::remount`] afterwards.
+    fn raw_device(&mut self) -> Option<&mut dyn BlockDevice> {
+        None
+    }
+    /// Forget everything cached about the volume (it was changed behind our back).
+    fn remount(&mut self) {}
 }
 
 /// Command/data bus an LCD controller is attached to (SPI, 8080 parallel, SoC LCM block...).
@@ -146,6 +153,10 @@ pub trait BlockDevice {
     fn write_block(&mut self, _lba: u32, _buf: &[u8; 512]) -> Result<(), Error> {
         Err(Error::Unsupported)
     }
+    /// Number of 512-byte blocks, if the device can tell.
+    fn block_count(&mut self) -> Option<u32> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -162,6 +173,18 @@ pub struct Battery {
 }
 
 /// Misc CPU / board services.
+/// What [`Platform::usb_poll`] saw.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UsbState {
+    Unavailable,
+    /// No host is talking to us (no cable, or it is only a charger).
+    Idle,
+    /// A host reset and addressed us, but has not selected the configuration yet.
+    Enumerating,
+    /// The host has the disk.
+    Ready,
+}
+
 pub trait Platform {
     /// Read the OS's saved record `slot` (see [`records`]) into `buf` and return its length, 0 if nothing has been
     /// saved yet. `Error::Unsupported` means there is nowhere to save to.
@@ -176,6 +199,16 @@ pub trait Platform {
     fn probe_flash(&mut self) -> Option<FlashProbe> {
         None
     }
+    /// Start acting as a USB mass-storage device. False if there is no USB device controller.
+    fn usb_open(&mut self) -> bool {
+        false
+    }
+    /// Serve the host for a moment (call often). `disk` is the card.
+    fn usb_poll(&mut self, _disk: &mut dyn BlockDevice) -> UsbState {
+        UsbState::Unavailable
+    }
+    /// Stop being a USB device.
+    fn usb_close(&mut self) {}
     fn millis(&self) -> u32;
     /// Sleep the core until an interrupt or `max_ms` elapses.
     fn idle(&mut self, max_ms: u32);

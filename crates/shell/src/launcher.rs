@@ -44,6 +44,20 @@ impl Shell {
         softkeys(root, "Select", "Back");
     }
 
+    pub fn set_usb_line(&mut self, line: &'static str) {
+        self.usb_line = line;
+    }
+
+    pub(crate) fn usb_screen(&mut self, root: Obj) {
+        title(root, "USB storage");
+        let card = root.rect(8, 60, 224, 150).fill_opa(card(), 140, 10);
+        card.label(10, 16, 204, Font::S16, TEXT, Align::Center, "SD card");
+        card.label(10, 52, 204, Font::S14, accent(), Align::Center, self.usb_line).ellipsis(40);
+        card.label(10, 100, 204, Font::S12, SUB, Align::Center, "Plug in the USB cable.");
+        card.label(10, 118, 204, Font::S12, SUB, Align::Center, "The phone leaves the card alone.");
+        softkeys(root, "", "Stop");
+    }
+
     pub fn is_moving(&self) -> bool {
         self.moving
     }
