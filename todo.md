@@ -64,3 +64,10 @@ Done: UI animations (screen slide, selection fade, toast); Calculator, Calendar 
 - [ ] Launcher: layout setting, reordering, app info on hold OK, see `docs/UX.md`.
 - [ ] Navigation: Home Left/Right screens, notifications, global chords, control panel, app switcher: `docs/UX.md` (proposal).
 - [ ] Hardware items (SD write, USB storage, power bank, audio buzzing, FM, Bluetooth, camera, cellular, IrDA): `docs/HARDWARE_RESEARCH.md`.
+
+
+## Status 2026-12-18 (second part)
+- Done: SD writing (FAT32 + CMD24, emulator-verified only), screenshots (`*`+OK on Home), Files delete (`#`), Music on widgets, launcher Move/Info, large-icon layout, Books reads .html.
+- Open: FSInfo free count is not updated after writes (fsck warns, harmless); long file names cannot be created (8.3 only); Books does not remember the page yet; FAT16 cards are read-only.
+- Open: Video player, real browser, alarm (needs an RTC alarm and working audio), USB mass storage, power bank, FM, Bluetooth, camera, cellular, IrDA (see docs/HARDWARE_RESEARCH.md).
+- Open: shortcuts inside apps (system layer in the kernel event loop), real app switcher (apps only start and end).

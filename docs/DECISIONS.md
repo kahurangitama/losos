@@ -33,3 +33,15 @@ confirmed with you; all of it is easy to change.
 - Writes are refused in the extra (internal) volume; only the SD card is written.
 - Decision: screenshots are 16-bit top-down BMP so the frame buffer is copied without conversion.
 - Question: FSInfo free count is left stale (fsck warns, nothing breaks). Update it?
+
+## 10. Music, launcher and Books (2026-12-18)
+- Music now draws with the widget toolkit (same keys and screens as before; the pixel version stays as the fallback when the OS has no toolkit). `UiApi` grew `image`, `resize`, `set_pos`. Album art uses `image` (only one image at a time).
+- Launcher: hold OK on an entry opens Options (Move / Info). Move: arrows swap the entry with its neighbour, OK or Back drops it; the order is saved with the settings (9 extra bytes after the wallpaper path; old saves still load). In Tools, hold OK shows Info.
+- Info shows name, whether it is built in, and the app id. **Question:** `.sexy` metadata has no version/author fields. Adding them means a format change; I did not do it (`docs/SEXY.md` is append-only). Suggest a new optional metadata section.
+- Menu layouts are now Grid / List / Large icon (Settings > Phone settings > Menu layout). 4x4 not done: there are only 9 entries, so it would be a grid with empty cells. Revisit when the Tools apps can be pinned to the menu.
+- Books also opens `.html` and `.htm` (tags stripped, entities decoded, script/style dropped). This is the "Browser" for now: there is no network stack, so a real browser is not possible yet.
+- Files: `#` deletes the selected file after a confirmation page (card only; the internal volume is read-only).
+
+## 11. Flash kit (2026-12-18)
+- `out/adc-kit/3-our-os.bin` was rebuilt: it has everything above (Home screens, control panel, shortcuts, SD writing, Music, launcher). The firmware now ends at 0x1994d4, so the copied range is 0x100000..0x19a000 (the rest was checked equal to the stock dump).
+- SD writing is the riskiest new part for the card (not for the phone flash). Back up the card before the first test, and try `*`+OK on Home first.
