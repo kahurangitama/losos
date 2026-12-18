@@ -1,0 +1,246 @@
+//! The screens around Home: notifications on Home, the widget screen to its left, the control panel (slides down from
+//! the top) and the recent apps. See `docs/UX.md`.
+use crate::draw::*;
+use crate::{clock, Host, Shell, PROFILES};
+use core::fmt::Write;
+use sc_lvgl::{sym, Align, Font, Obj};
+
+pub const NOTICES: usize = 6;
+/// Notifications shown on Home at once.
+const VISIBLE: usize = 3;
+pub const RECENT: usize = 5;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum NoticeKind {
+    LowBattery,
+    ClockUnset,
+}
+
+#[derive(Clone, Copy)]
+pub struct Notice {
+    pub kind: NoticeKind,
+    text: [u8; 40],
+    len: usize,
+}
+
+impl Notice {
+    fn text(&self) -> &str {
+        core::str::from_utf8(&self.text[..self.len]).unwrap_or("")
+    }
+}
+
+/// Rows of the control panel.
+const CONTROL: [&str; 4] = ["Volume", "Brightness", "Profile", "Power bank"];
+
+impl Shell {
+    /// Add a notice (newest first), replacing one of the same kind. The oldest is dropped when the list is full.
+    pub fn post_notice(&mut self, kind: NoticeKind, text: &str) {
+        self.drop_notice(kind);
+        let mut n = Notice { kind, text: [0; 40], len: text.len().min(40) };
+        n.text[..n.len].copy_from_slice(&text.as_bytes()[..n.len]);
+        self.notices.copy_within(0..NOTICES - 1, 1);
+        self.notices[0] = Some(n);
+        self.notice_sel = None;
+    }
+
+    pub fn drop_notice(&mut self, kind: NoticeKind) {
+        if let Some(i) = self.notices.iter().position(|n| n.is_some_and(|n| n.kind == kind)) {
+            self.notices.copy_within(i + 1.., i);
+            self.notices[NOTICES - 1] = None;
+            self.notice_sel = None;
+        }
+    }
+
+    pub fn notice_count(&self) -> usize {
+        self.notices.iter().take_while(|n| n.is_some()).count()
+    }
+
+    /// End on Home: clear the selected notice. False if none was selected.
+    pub fn clear_selected_notice(&mut self) -> bool {
+        let Some(i) = self.notice_sel.take() else { return false };
+        if i < self.notice_count() {
+            self.notices.copy_within(i + 1.., i);
+            self.notices[NOTICES - 1] = None;
+        }
+        true
+    }
+
+    /// Up (-1) / Down (+1) on Home moves through the notices; Up from the first one deselects.
+    pub(crate) fn move_notice(&mut self, delta: i32) {
+        let n = self.notice_count() as i32;
+        if n == 0 {
+            return;
+        }
+        let cur = self.notice_sel.map_or(-1, |i| i as i32);
+        let next = (cur + delta).clamp(-1, n - 1);
+        self.notice_sel = (next >= 0).then_some(next as usize);
+    }
+
+    /// Keep the system notices in step with the battery and the clock.
+    pub(crate) fn update_notices<H: Host>(&mut self, ui: &mut sc_lvgl::Ui, host: &H) {
+        let before = self.notice_count();
+        if let Some(b) = self.hardware.battery {
+            if b.percent <= 15 && !b.charging && !self.low_battery_posted {
+                self.low_battery_posted = true;
+                let mut t = Text::new();
+                let _ = write!(t, "Battery low: {}%", b.percent);
+                self.post_notice(NoticeKind::LowBattery, t.as_str());
+            } else if (b.charging || b.percent > 20) && self.low_battery_posted {
+                self.low_battery_posted = false;
+                self.drop_notice(NoticeKind::LowBattery);
+            }
+        }
+        if clock::get(self.now).is_some() {
+            self.drop_notice(NoticeKind::ClockUnset);
+        } else if !self.clock_notice_posted {
+            self.clock_notice_posted = true;
+            self.post_notice(NoticeKind::ClockUnset, "Clock not set - press OK to set it");
+        }
+        if self.notice_count() != before && self.screen == crate::Screen::Home {
+            self.show(ui, host, crate::Screen::Home, 0);
+        }
+    }
+
+    /// Notices as cards at the bottom of Home. The selected one is outlined.
+    pub(crate) fn notice_cards(&self, root: Obj) {
+        let n = self.notice_count();
+        let first = self.notice_sel.map_or(0, |s| (s + 1).saturating_sub(VISIBLE));
+        for (k, i) in (first..n.min(first + VISIBLE)).enumerate() {
+            let Some(notice) = self.notices[i] else { continue };
+            let card = root.rect(10, 200 + k as i32 * 30, 220, 26).fill_opa(0x0b1420, 190, 8);
+            if self.notice_sel == Some(i) {
+                card.border(accent(), 1);
+            }
+            card.label(10, 5, 200, Font::S12, TEXT, Align::Left, notice.text()).ellipsis(15);
+        }
+        if n > VISIBLE {
+            let mut t = Text::new();
+            let _ = write!(t, "+{} more", n - VISIBLE.min(n));
+            root.label(0, 284 - 3, 236, Font::S12, TEXT, Align::Right, t.as_str());
+        }
+    }
+
+    /// Where OK on the selected notice goes.
+    pub(crate) fn notice_target(&self) -> Option<NoticeKind> {
+        self.notice_sel.and_then(|i| self.notices[i]).map(|n| n.kind)
+    }
+
+    pub(crate) fn widgets_screen(&mut self, root: Obj) {
+        title(root, "Widgets");
+        let card = |y: i32, h: i32| root.rect(10, y, 220, h).fill(card(), 12);
+        let c = card(54, 84);
+        match clock::get(self.now) {
+            Some(t) => {
+                c.label(0, 8, 220, Font::S28, TEXT, Align::Center, t.time(&mut [0; 5]));
+                c.label(0, 52, 220, Font::S14, SUB, Align::Center, t.date(&mut [0; 11]));
+            }
+            None => {
+                c.label(0, 12, 220, Font::S28, TEXT, Align::Center, "--:--");
+                c.label(0, 54, 220, Font::S12, SUB, Align::Center, "Clock is not set");
+            }
+        }
+        let c = card(146, 56);
+        c.label(14, 8, 100, Font::S12, SUB, Align::Left, "Battery");
+        let mut t = Text::new();
+        match self.hardware.battery {
+            Some(b) => {
+                let _ = write!(t, "{}%{}", b.percent, if b.charging { "  charging" } else { "" });
+            }
+            None => {
+                let _ = t.write_str("No reading");
+            }
+        }
+        c.label(14, 26, 190, Font::S16, TEXT, Align::Left, t.as_str());
+        let c = card(210, 56);
+        c.label(14, 8, 100, Font::S12, SUB, Align::Left, "SD card");
+        let mut t = Text::new();
+        match self.info.card {
+            Some((total, Some(free))) => {
+                let _ = write!(t, "{} MB free of {} MB", free / 1024, total / 1024);
+            }
+            Some((total, None)) => {
+                let _ = write!(t, "{} MB", total / 1024);
+            }
+            None => {
+                let _ = t.write_str("No card");
+            }
+        }
+        c.label(14, 26, 200, Font::S14, TEXT, Align::Left, t.as_str());
+        softkeys(root, "", "Home");
+    }
+
+    /// Volume bars (0..=8) change by `delta`; returns the new value.
+    pub fn change_volume(&mut self, delta: i32) -> usize {
+        let v = &mut self.volumes[self.profile];
+        *v = (*v as i32 + delta).clamp(0, 8) as usize;
+        *v
+    }
+
+    pub(crate) fn control_screen(&mut self, root: Obj) {
+        title(root, "Control panel");
+        for (i, name) in CONTROL.into_iter().enumerate() {
+            let y = 54 + i as i32 * 39;
+            let r = root.rect(8, y, 224, 36);
+            r.label(14, 10, 100, Font::S14, TEXT, Align::Left, name);
+            match i {
+                0 | 1 => {
+                    let level = if i == 0 { self.volumes[self.profile] as u32 } else { self.brightness };
+                    for b in 0..8u32 {
+                        let on = b < level;
+                        r.rect(104 + b as i32 * 14, 12, 11, 12).fill(if on { accent() } else { off() }, 3);
+                    }
+                }
+                2 => {
+                    r.label(100, 11, 112, Font::S14, SUB, Align::Right, PROFILES[self.profile].0);
+                }
+                _ => {
+                    r.label(100, 11, 112, Font::S12, SUB, Align::Right, "Not available yet");
+                }
+            }
+            if i + 1 < CONTROL.len() {
+                root.rect(18, y + 37, 206, 1).fill(line(), 0);
+            }
+            self.rows[i] = Some(r);
+        }
+        self.count = CONTROL.len();
+        let _ = sym::OK;
+        softkeys(root, "", "Close");
+    }
+
+    /// Left/Right on a control panel row.
+    pub(crate) fn control_adjust(&mut self, delta: i32) {
+        match self.sel {
+            0 => {
+                self.change_volume(delta);
+            }
+            1 => self.brightness = (self.brightness as i32 + delta).clamp(1, 8) as u32,
+            2 => self.profile = (self.profile as i32 + delta).rem_euclid(PROFILES.len() as i32) as usize,
+            _ => {}
+        }
+    }
+
+    /// Remember a launched app, most recent first.
+    pub(crate) fn push_recent(&mut self, app: usize) {
+        let at = self.recent[..self.recent_len].iter().position(|&a| a == app).unwrap_or(self.recent_len.min(RECENT - 1));
+        self.recent.copy_within(0..at, 1);
+        self.recent[0] = app;
+        self.recent_len = (self.recent_len + 1).min(RECENT).max(at + 1);
+    }
+
+    pub(crate) fn recents_screen<H: Host>(&mut self, root: Obj, host: &H) {
+        title(root, "Recent apps");
+        let n = self.recent_len.min(host.app_count().max(self.recent_len));
+        if n == 0 {
+            root.label(0, 130, 240, Font::S14, SUB, Align::Center, "No recent apps");
+        }
+        for i in 0..n {
+            let y = 54 + i as i32 * 39;
+            let r = root.rect(8, y, 224, 36);
+            icon(r, Icon::Grid, 10, 7, TEXT);
+            r.label(44, 10, 170, Font::S14, TEXT, Align::Left, host.app_name(self.recent[i])).ellipsis(18);
+            self.rows[i] = Some(r);
+        }
+        self.count = n;
+        softkeys(root, if n > 0 { "Open" } else { "" }, "Back");
+    }
+}

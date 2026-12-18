@@ -6,6 +6,7 @@ mod clock;
 mod contacts;
 mod draw;
 mod editor;
+mod home;
 mod personal;
 mod pictures;
 mod runner;
@@ -72,6 +73,9 @@ pub enum Action {
 pub enum Screen {
     Home,
     Menu,
+    Widgets,
+    Control,
+    Recents,
     Contacts,
     Contact,
     EditContact,
@@ -197,6 +201,16 @@ pub struct Shell {
     toast_until: u32,
     /// Where the next screen slides in from (pixels, sign = side), set by a key press; 0 = no transition.
     slide: i32,
+    /// the next transition is vertical (the control panel dropping down)
+    slide_vertical: bool,
+    notices: [Option<home::Notice>; home::NOTICES],
+    notice_sel: Option<usize>,
+    /// launched apps, most recent first
+    recent: [usize; home::RECENT],
+    recent_len: usize,
+    /// the low-battery notice was posted and the battery has not recovered since
+    low_battery_posted: bool,
+    clock_notice_posted: bool,
     now: u32,
     /// Smooth list scrolling. The benchmark turns it off to time complete frames.
     pub animate: bool,
@@ -280,6 +294,13 @@ impl Shell {
             toast: None,
             toast_until: 0,
             slide: 0,
+            slide_vertical: false,
+            notices: [None; home::NOTICES],
+            notice_sel: None,
+            recent: [0; home::RECENT],
+            recent_len: 0,
+            low_battery_posted: false,
+            clock_notice_posted: false,
             now: 0,
             animate: true,
             bench: Bench::default(),
@@ -310,6 +331,7 @@ impl Shell {
 
     pub fn show<H: Host>(&mut self, ui: &mut Ui, host: &H, screen: Screen, sel: usize) {
         let slide = core::mem::take(&mut self.slide);
+        let vertical = core::mem::take(&mut self.slide_vertical);
         let changed = screen != self.screen;
         self.screen = screen;
         self.sel = sel;
@@ -327,6 +349,9 @@ impl Shell {
         match screen {
             Screen::Home => self.home(root),
             Screen::Menu => self.menu(root),
+            Screen::Widgets => self.widgets_screen(root),
+            Screen::Control => self.control_screen(root),
+            Screen::Recents => self.recents_screen(root, host),
             Screen::Contacts => self.contacts(root, host),
             Screen::Contact => self.contact_screen(root, host),
             Screen::EditContact => self.edit_contact_screen(root),
@@ -357,7 +382,11 @@ impl Shell {
         }
         self.reveal(false);
         if self.animate && changed && slide != 0 {
-            root.slide_children_in(content, slide, SLIDE_MS);
+            if vertical {
+                root.slide_children_in_y(content, slide, SLIDE_MS);
+            } else {
+                root.slide_children_in(content, slide, SLIDE_MS);
+            }
         }
     }
 
@@ -464,6 +493,7 @@ impl Shell {
     /// Call regularly: expires the toast and keeps the clock current.
     pub fn tick<H: Host>(&mut self, ui: &mut Ui, host: &H, now_ms: u32) {
         self.now = now_ms;
+        self.update_notices(ui, host);
         self.editor.tick(now_ms);
         let minute = clock::get(now_ms).map(|t| t.minute);
         if minute != self.shown_minute {
@@ -483,6 +513,29 @@ impl Shell {
     }
 
     pub fn key<H: Host>(&mut self, ui: &mut Ui, host: &mut H, k: u16) -> Action {
+        let action = self.key_inner(ui, host, k);
+        if let Action::Launch(i) = action {
+            self.push_recent(i);
+        }
+        action
+    }
+
+    /// Open the control panel: it drops down from the top.
+    pub fn open_control<H: Host>(&mut self, ui: &mut Ui, host: &H) {
+        if self.animate {
+            self.slide = -40;
+            self.slide_vertical = true;
+        }
+        self.show(ui, host, Screen::Control, 0);
+    }
+
+    /// Open the recent apps.
+    pub fn open_recents<H: Host>(&mut self, ui: &mut Ui, host: &H) {
+        self.slide = if self.animate { SLIDE_PX } else { 0 };
+        self.show(ui, host, Screen::Recents, 0);
+    }
+
+    fn key_inner<H: Host>(&mut self, ui: &mut Ui, host: &mut H, k: u16) -> Action {
         use Screen::*;
         let ok = k == key::OK || k == key::SOFT_L || k == key::CALL;
         let back = k == key::SOFT_R;
@@ -496,6 +549,30 @@ impl Shell {
         };
         match self.screen {
             Home => match k {
+                key::LEFT => {
+                    self.slide = -SLIDE_PX;
+                    self.show(ui, host, Widgets, 0)
+                }
+                key::RIGHT => {
+                    self.slide = SLIDE_PX;
+                    self.show(ui, host, Menu, 0)
+                }
+                key::UP => {
+                    self.move_notice(-1);
+                    self.show(ui, host, Home, 0)
+                }
+                key::DOWN => {
+                    self.move_notice(1);
+                    self.show(ui, host, Home, 0)
+                }
+                key::OK if self.notice_target().is_some() => match self.notice_target() {
+                    Some(home::NoticeKind::LowBattery) => self.show(ui, host, Hardware, 0),
+                    _ => {
+                        self.edit = clock::get(self.now).unwrap_or(clock::DEFAULT);
+                        self.field_fresh = true;
+                        self.show(ui, host, DateTime, 0)
+                    }
+                },
                 key::SOFT_L | key::OK => self.show(ui, host, Menu, 0),
                 key::SOFT_R => self.open_contacts(ui, host),
                 _ if k == key::CALL || dial_char(k).is_some() => {
@@ -507,6 +584,36 @@ impl Shell {
                     self.dial_from_home = true;
                     self.show(ui, host, Dial, 0)
                 }
+                _ => {}
+            },
+            Widgets => match k {
+                key::RIGHT | key::SOFT_R | key::OK => {
+                    self.slide = SLIDE_PX;
+                    self.show(ui, host, Home, 0)
+                }
+                _ => {}
+            },
+            Control => match k {
+                key::UP => self.step(host, -1),
+                key::DOWN => self.step(host, 1),
+                key::LEFT | key::RIGHT => {
+                    self.control_adjust(if k == key::LEFT { -1 } else { 1 });
+                    self.show(ui, host, Control, self.sel)
+                }
+                _ if back => {
+                    self.slide = 0;
+                    self.show(ui, host, Home, 0)
+                }
+                _ => {}
+            },
+            Recents => match k {
+                key::UP => self.step(host, -1),
+                key::DOWN => self.step(host, 1),
+                _ if back => {
+                    self.slide = -SLIDE_PX;
+                    self.show(ui, host, Home, 0)
+                }
+                _ if ok && self.count > 0 => return Action::Launch(self.recent[self.sel]),
                 _ => {}
             },
             Lock => match k {
@@ -745,6 +852,7 @@ impl Shell {
     fn home(&mut self, root: Obj) {
         root.image(240, 320, self.wallpaper);
         self.clock_face(root);
+        self.notice_cards(root);
         softkeys(root, "Menu", "Contacts");
     }
 

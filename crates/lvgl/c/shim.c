@@ -168,5 +168,13 @@ void ui_slide_in(lv_obj_t *parent, int n, int dx, int ms) {
         run_anim(c, set_translate_x, dx, 0, ms);
     }
 }
+/* Same as ui_slide_in, but from above or below. */
+void ui_slide_children_y(lv_obj_t *parent, int n, int dy, int ms) {
+    for (int i = 0; i < n && i < (int)lv_obj_get_child_count(parent); i++) {
+        lv_obj_t *c = lv_obj_get_child(parent, i);
+        if (lv_obj_get_style_y(c, 0) >= 292 || lv_obj_get_style_height(c, 0) >= 300) continue;
+        run_anim(c, set_translate_y, dy, 0, ms);
+    }
+}
 void ui_slide_y(lv_obj_t *o, int dy, int ms) { run_anim(o, set_translate_y, dy, 0, ms); }
 void ui_fade_fill(lv_obj_t *o, int from, int to, int ms) { run_anim(o, set_bg_opa, from, to, ms); }

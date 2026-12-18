@@ -35,6 +35,7 @@ extern "C" {
     fn ui_child_count(o: Raw) -> i32;
     fn ui_slide_in(p: Raw, n: i32, dx: i32, ms: i32);
     fn ui_slide_y(o: Raw, dy: i32, ms: i32);
+    fn ui_slide_children_y(p: Raw, n: i32, dy: i32, ms: i32);
     fn ui_fade_fill(o: Raw, from: i32, to: i32, ms: i32);
     fn ui_set_large_text(on: i32);
     fn ui_app_screen() -> Raw;
@@ -152,6 +153,10 @@ impl Obj {
     /// Slide the first `n` children in from `dx` pixels to the side. The softkey bar and full-screen backgrounds stay.
     pub fn slide_children_in(self, n: usize, dx: i32, ms: u32) {
         unsafe { ui_slide_in(self.0, n as i32, dx, ms as i32) }
+    }
+    /// Like [`Obj::slide_children_in`], but vertically.
+    pub fn slide_children_in_y(self, n: usize, dy: i32, ms: u32) {
+        unsafe { ui_slide_children_y(self.0, n as i32, dy, ms as i32) }
     }
     /// Slide in from `dy` pixels below (or above, if negative).
     pub fn slide_in_y(self, dy: i32, ms: u32) {

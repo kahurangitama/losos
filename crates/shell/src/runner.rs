@@ -58,6 +58,8 @@ const REPEAT_DELAY_MS: u32 = 400;
 const SAVE_DELAY_MS: u32 = 800;
 const BATTERY_MS: u32 = 5000;
 const REPEAT_MS: u32 = 110;
+/// How long Up (control panel) or Call (recent apps) is held on Home.
+const LONG_PRESS_MS: u32 = 600;
 
 /// Home screen loop. Never returns.
 pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, hooks: Hooks) -> ! {
@@ -107,6 +109,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     shell.show(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, Screen::Home, 0);
     // (key, time of the next auto-repeat)
     let mut held: Option<(u16, u32)> = None;
+    // `*` is held back until its release so that `*` + another key can be a system shortcut: None = up, Some(used)
+    let mut star: Option<bool> = None;
+    // Up or Call pressed on Home, and when it counts as a long press; a short press is delivered on release
+    let mut long: Option<(u16, u32)> = None;
     loop {
         sys.set_backlight_policy(hooks.backlight, shell.backlight_percent(), shell.backlight_timeout_ms());
         sys.set_volume(shell.volume());
@@ -145,20 +151,71 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         match ev {
             Some(e) if e.kind == EV_QUIT => {
                 held = None;
-                if shell.screen() != Screen::Lock {
-                    shell.show(&mut ui, &Board { apps: &mgr, contacts: book_ref(), pictures }, Screen::Home, 0);
+                long = None;
+                let host = Board { apps: &mgr, contacts: book_ref(), pictures };
+                // End on Home clears the selected notification instead
+                if shell.screen() == Screen::Home && shell.clear_selected_notice() {
+                    shell.show(&mut ui, &host, Screen::Home, 0);
+                } else if shell.screen() != Screen::Lock {
+                    shell.show(&mut ui, &host, Screen::Home, 0);
                 }
             }
             Some(e) if e.kind == EV_KEY_DOWN => {
-                pressed = Some(e.key);
-                held = matches!(e.key, key::UP | key::DOWN).then_some((e.key, now.wrapping_add(REPEAT_DELAY_MS)));
+                if e.key == key::STAR && star.is_none() {
+                    star = Some(false);
+                } else if let Some(used) = star.as_mut() {
+                    // a shortcut: `*` + Up/Down = volume, `*` + OK = screenshot
+                    match e.key {
+                        key::UP | key::DOWN => {
+                            *used = true;
+                            let v = shell.change_volume(if e.key == key::UP { 1 } else { -1 });
+                            let mut t = [0u8; 10];
+                            t[..7].copy_from_slice(b"Volume ");
+                            t[7] = b'0' + v as u8;
+                            shell.toast(&ui, core::str::from_utf8(&t[..8]).unwrap_or(""));
+                        }
+                        key::OK => {
+                            *used = true;
+                            shell.toast(&ui, "Screenshots need SD writing");
+                        }
+                        _ => {}
+                    }
+                } else if shell.screen() == Screen::Home && matches!(e.key, key::UP | key::CALL) {
+                    long = Some((e.key, now.wrapping_add(LONG_PRESS_MS)));
+                } else {
+                    pressed = Some(e.key);
+                    held = matches!(e.key, key::UP | key::DOWN).then_some((e.key, now.wrapping_add(REPEAT_DELAY_MS)));
+                }
             }
             Some(e) if e.kind == EV_KEY_UP => {
                 if held.is_some_and(|h| h.0 == e.key) {
                     held = None;
                 }
+                if e.key == key::STAR {
+                    if star == Some(false) {
+                        pressed = Some(key::STAR);
+                    }
+                    star = None;
+                }
+                if let Some((k, _)) = long {
+                    if k == e.key {
+                        long = None;
+                        pressed = Some(k);
+                    }
+                }
             }
             _ => {
+                if let Some((k, at)) = long {
+                    if now.wrapping_sub(at) < u32::MAX / 2 {
+                        long = None;
+                        let host = Board { apps: &mgr, contacts: book_ref(), pictures };
+                        if k == key::UP {
+                            shell.open_control(&mut ui, &host);
+                        } else {
+                            shell.open_recents(&mut ui, &host);
+                        }
+                    }
+                }
                 if let Some((k, at)) = held {
                     if now.wrapping_sub(at) < u32::MAX / 2 {
                         pressed = Some(k);
