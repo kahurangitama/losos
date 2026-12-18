@@ -285,6 +285,37 @@ fn view(sys: &Sys, ui: Ui, path: &str, name: &str, size: u32) -> bool {
     }
 }
 
+/// Ask before deleting `name` (path in `full`). Returns Some(deleted) or None when the OS asked to quit.
+fn confirm_delete(sys: &Sys, ui: Ui, full: &str, name: &str) -> Option<bool> {
+    let title = Label::from_utf8(name.as_bytes());
+    let root = ui.page("Delete?", "Delete", "Cancel");
+    root.label(10, 110, 220, font::S16, TEXT, align::CENTER, title.as_str()).ellipsis(40);
+    root.label(10, 170, 220, font::S12, SUB, align::CENTER, "This cannot be undone");
+    loop {
+        let Some(ev) = sys.poll_event(u32::MAX) else { continue };
+        match (ev.kind, ev.key) {
+            (EV_QUIT, _) => return None,
+            (EV_KEY_DOWN, key::SOFT_L | key::OK) => {
+                if sys.remove_file(full) {
+                    return Some(true);
+                }
+                root.clear();
+                root.label(10, 130, 220, font::S14, TEXT, align::CENTER, "Cannot delete this");
+                root.label(10, 280, 220, font::S12, SUB, align::CENTER, "Press any key");
+                loop {
+                    match sys.poll_event(u32::MAX) {
+                        Some(e) if e.kind == EV_QUIT => return None,
+                        Some(e) if e.kind == EV_KEY_DOWN => return Some(false),
+                        _ => {}
+                    }
+                }
+            }
+            (EV_KEY_DOWN, key::SOFT_R | key::LEFT) => return Some(false),
+            _ => {}
+        }
+    }
+}
+
 static mut DIR: Dir = Dir { names: [[0; NAME]; MAX], lens: [0; MAX], sizes: [0; MAX], dirs: [false; MAX], count: 0 };
 
 const REPEAT_DELAY_MS: u32 = 400;
@@ -340,6 +371,24 @@ pub fn run(sys: &Sys, ui: Ui) -> i32 {
                     l = List::open(ui, &path, dir, i);
                 } else {
                     path.len = parent;
+                }
+            }
+            key::POUND if dir.count > 0 => {
+                let i = l.sel;
+                let parent = path.len;
+                if !path.push(dir.name(i)) {
+                    continue;
+                }
+                let done = confirm_delete(sys, ui, path.as_str(), dir.name(i));
+                path.len = parent;
+                match done {
+                    None => return 0,
+                    Some(deleted) => {
+                        if deleted {
+                            dir.scan(sys, path.as_str());
+                        }
+                        l = List::open(ui, &path, dir, i);
+                    }
                 }
             }
             key::LEFT | key::SOFT_R => match path.pop() {
