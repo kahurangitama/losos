@@ -134,3 +134,70 @@ below ends with the cheapest experiment.
 5. Headphone detect, then FM radio.
 6. Camera.
 7. Bluetooth, cellular (branches, long-running).
+
+---
+
+# Second pass (2026-12-18): what was decoded, and what was drafted
+
+Draft code lives on branches (nothing here ran on hardware). `hw-drafts` = the three branches below merged; it builds and
+passes the host tests and the emulator boot.
+
+## USB mass storage: branch `hw-usb-msc`
+- **A working reference exists**: `~/gigos/ref/spreadtrum_flash/custom_fdl/usbio.c` is the vendor download loader's polling
+  driver for this very chip (`USB_BASE 0x9000_0000` for SC6531E). It confirms the register names of datasheet 6.1 and adds what
+  the datasheet does not say:
+  - the top-level `INT_STS` bits that matter are 8 (endpoint 0), 10 (endpoint 2 OUT), 11 (endpoint 3 IN); reset-from-host is bit 3;
+  - endpoint 0 answers set-address / set-configuration in hardware; the CPU only gets the SETUP interrupt (`INT_CTRL_ENDP0` bit 8)
+    for GET_DESCRIPTOR and class requests, reads `REQ_SETUP_LOW/HIGH`, and sends the answer through the EP0 IN FIFO (`+0x80000`)
+    in one go after setting `MAX_PL_SZ` and `TR_SIZE_IN_ENDP0` to its length, then sets `DATA_READY` (bit 27);
+  - FIFOs take 32-bit words with the first byte in the most significant position; the OUT FIFO is read in pairs of words;
+    after reading an OUT packet `BUFF_READY` (bit 28 of `ENDP2_CTRL`) must be set again; an IN packet is done when
+    `INT_STS_ENDP3` bit 9 (TRANSFER_END) is set;
+  - the loader's endpoints: EP2 = bulk OUT, EP3 = bulk IN, 64-byte packets; its descriptors use addresses 0x83 and 0x02.
+- **Draft**: `crates/soc-sc6531e/src/usb.rs` (driver + `UsbMsc` glue to `crates/usb-msc`), `Platform::usb_open/usb_poll/usb_close`,
+  `Storage::raw_device/remount`, `SdCard::block_count` (CSD parse, verified against the card, else bisection), Settings >
+  USB storage (blocks the phone from the card until Stop/End).
+- **Unknown, to settle on the phone**: how stock powers the transceiver (`LDO_USB_REG0` analog `0x8200147c` bit 0 = power down; `PIN_CTRL_REG0`
+  bit 0 `USB_PORN`, base unconfirmed) and the AHB clock enable. The ROM did this for the loader, so the loader never needed to.
+  First test: open Settings > USB storage with the cable in and look at the three states (Waiting / Connecting / Connected);
+  `USB_STS` bits 9:7 give Default/Address/Configured. If the PC sees nothing, diff the clock/LDO registers against a stock takeover.
+- Not done: the internal "Phone memory" volume (not a block device), SD write caches (we write through), a safe eject notice.
+
+## Speaker amplifier choice: branch `hw-audio-pa`
+- Decoded vendor `0x486f6` exactly: ADC channel 6 (flag argument 1, which clears channel-control bit 5 where 0 sets it), five
+  samples averaged, repeated up to five times until `min / (max - min) >= 10`; **average above 0xbff -> amplifier B (state 4),
+  otherwise A (state 3)**. The OS used B always.
+- `audio.rs` now chooses like stock (B when the converter does not answer). The Hardware page shows the reading and the choice
+  ("Speaker ADC  3412  (amp B)"). **Test**: read that row first. If it says B, nothing changed and the buzzing has another cause
+  (next suspects: the 24-bit output bit `DAHPCTL` bit 8 that stock sets, the oscillator supply ramp, DMA buffer switching).
+  If it says A, the first sound in this OS finally uses the amplifier stock uses on this board.
+
+## Power bank: branch `hw-powerbank`
+- No USB host exists in the chip (datasheet 6.1: device only), so type A output = boost converter + one enable pin. The GPIO registers
+  are `0x8a00_0000 + bank * 0x80` with DATA/DMSK/DIR at +0/+4/+8 (16 pins per bank), already snapshotted by `board::Snapshot`.
+- Draft: the safety rules (`crates/shell/src/powerbank.rs`, tested: start only unplugged, >= 3.7 V and >= 25 %; stop at <= 3.3 V
+  under load, <= 8 %, charger present, or no reading), the Control panel row (On/Off), the runner loop that obeys them, and
+  `board::gpio_out`. `POWER_BANK_PIN` is `None` until the pin is found, so the row says "Not available yet" and nothing is driven.
+- To find the pin: stock menu -> power bank on, take over with the hook, diff the five GPIO banks' DATA against power bank off.
+  Put the number (bank * 16 + bit) in `periph.rs`. Check the pin mux as well if the diff shows a function change.
+
+## FM radio (research only)
+- FM register block at `0x400B_0000` (APB; datasheet 8.3, about 90 registers: `FM_CTRL` 0x00, `FM_EN` 0x04, `CHAN` 0x0c, `BAND_LMT`
+  0x1c, `BAND_SPACE` 0x20, `INT_EN/CLR/STS` 0x30/34/38, `HW_MUTE` 0x84, `IIS_CONFIG1-4` 0x108..0x114...). It needs the 64 MHz clock
+  (stock names it `CLK_64M_FM`) and talks to the RF front end through its own RF SPI master (`RFCTRL` 0x24).
+- Seek/tune is a hardware state machine: write the channel, set `FM_EN`, wait for the interrupt (`INT_STS`), read RSSI/status
+  registers (~50 ms per channel). The RF-side values (calibration, gain tables, AGC) are the unknown part: take them from stock's FM
+  init (ps.bin near `0x21070`, first routines write `FM_CTRL` and the RF SPI table) or a takeover trace while the radio plays.
+- Prerequisite: headset detect (EIC bit 1, see the audio notes) because the cable is the antenna.
+
+## Camera (research only)
+- Pins show a parallel CCIR interface: `CCIRD[7:0]`, `CCIRHS`, `CCIRVS`, `CMPCLK` (sensor clock out), `CAM_PD` (power down), `VCAM`
+  (sensor LDO), sensor control on I2C0 (`SCL0`/`SDA0`). DCAM block at `0x2020_0000`, interrupt 38.
+- Order stays: VCAM on, clock out, I2C ID read (sensor unknown), then DCAM capture into a buffer shown through the LCD.
+
+## Bluetooth, cellular (research only, unchanged)
+- No new facts that change the plan; both stay long-running branch projects (see above) and need the phone for every step.
+
+## IrDA
+- The datasheet lists IrDA support in the UART block (6.2) but the E281 pin list shows no IR LED/receiver pins, and the stock firmware
+  has no IR strings. Conclusion unchanged: not supported on this phone.
