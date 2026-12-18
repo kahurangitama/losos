@@ -74,15 +74,32 @@ pub fn set_speaker_allowed(on: bool) {
             speaker(false);
         }
         SPEAKER_OK = on;
+        if !on {
+            speaker_cut();
+        }
         if playing && on {
+            // the loudspeaker mixer bits were taken away while it was off
+            fld(true, B + 0x20, SPEAKER_MIX);
             speaker(true);
         }
     }
 }
 
+/// Loudspeaker mixer bits of `B+0x20` (stock's full speaker state `0x1ba4` minus the headphone and third mixers).
+const SPEAKER_MIX: u32 = 1 << 5 | 1 << 11 | 1 << 12;
+
+/// Everything that lets the DAC reach the loudspeaker, for both amplifier variants: their enables and the speaker mixer.
+/// The headphone mixer stays, so a headset still plays. Also needed when something else (stock's boot code) left the
+/// amplifier on.
+fn speaker_cut() {
+    fld(false, B + 0x20, 1 | 2 | SPEAKER_MIX);
+    fld(false, B, 0x580);
+}
+
 fn speaker(on: bool) {
     // SAFETY: single-threaded.
     if on && unsafe { !SPEAKER_OK } {
+        speaker_cut();
         return;
     }
     let b_mode = pa_is_b();
