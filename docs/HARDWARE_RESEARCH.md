@@ -17,7 +17,7 @@ below ends with the cheapest experiment.
 | USB mass storage | full-speed device, 5 endpoints (6.1) | logic done (`crates/usb-msc`), no driver | medium | low |
 | Power bank (USB-A) | no host/OTG: it is a boost converter on a GPIO | none | small once the pin is known | medium (battery) |
 | Audio buzzing | codec + class-D PA (ch. 11) | plays, buzzes | unknown | low |
-| FM radio | integrated FM core (ch. 8), antenna = headset wire | none | large | low |
+| FM radio | integrated FM core (ch. 8), works with or without a headset | none | large | low |
 | Bluetooth | separate Cortex-M4 subsystem needing firmware (ch. 7) | none | very large | low |
 | Camera | DCAM block + I2C sensor (ch. 5) | none | large | low |
 | Cellular (calls, SMS) | GSM/GPRS modem, DSP + RF | none | very large | medium |
@@ -74,11 +74,13 @@ below ends with the cheapest experiment.
 
 ## FM radio
 - Integrated FM receiver (76-108 MHz), digital core with its own register map (ch. 8.3, ~60+ registers), RF configured
-  over an internal RF SPI master, digital audio out over I2S to the audio block (IIS_CONFIG1-4). The headset cable is the
-  antenna, so FM works only with it plugged in: needs **headset detect** (bit 1 of `0x8a001000` per AUDIO.md).
+  over an internal RF SPI master, digital audio out over I2S to the audio block (IIS_CONFIG1-4). FM works with or
+  without a headset (corrected by the owner; an earlier version of this note wrongly said the headset cable is required as the
+  antenna). Headset detect (bit 1 of `0x8a001000` per AUDIO.md) is still useful, but only to route the audio to the headphones or the
+  speaker, not as a prerequisite for receiving.
 - Stock uses a 64 MHz clock named `CLK_64M_FM` and prints `<Fm Sts>`; those are the places to trace.
-- Order: headphone output + jack detect (prerequisite, also useful for music), then FM power/clock, tune + seek
-  following the datasheet's SEEK/TUNE description, route I2S into the audio path. Large, because RF register values
+- Order: FM power/clock first (no headset needed), tune + seek
+  following the datasheet's SEEK/TUNE description, route I2S into the audio path (speaker or headphones by jack detect). Large, because RF register values
   usually come from the vendor's tables; take them from the stock takeover trace.
 - Risk: low.
 
@@ -188,7 +190,7 @@ passes the host tests and the emulator boot.
 - Seek/tune is a hardware state machine: write the channel, set `FM_EN`, wait for the interrupt (`INT_STS`), read RSSI/status
   registers (~50 ms per channel). The RF-side values (calibration, gain tables, AGC) are the unknown part: take them from stock's FM
   init (ps.bin near `0x21070`, first routines write `FM_CTRL` and the RF SPI table) or a takeover trace while the radio plays.
-- Prerequisite: headset detect (EIC bit 1, see the audio notes) because the cable is the antenna.
+- No headset prerequisite: FM works with and without one. Jack detect (EIC bit 1, see the audio notes) only chooses the output.
 
 ## Camera (research only)
 - Pins show a parallel CCIR interface: `CCIRD[7:0]`, `CCIRHS`, `CCIRVS`, `CMPCLK` (sensor clock out), `CAM_PD` (power down), `VCAM`

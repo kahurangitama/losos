@@ -57,3 +57,13 @@ confirmed with you; all of it is easy to change.
 - USB mass storage, power bank, FM, Bluetooth, camera, cellular, IrDA: all need the physical phone for register traces or a try-and-see cycle, so I only did the research notes (`docs/HARDWARE_RESEARCH.md`). Cellular must never touch NV/IMEI data.
 - Shortcuts inside apps and an app switcher: the OS only starts and stops apps, there is no suspended state. Needs kernel work (keep an app's RAM) that I did not want to land unattended.
 - Books remembering its page needs SD writing proven on the phone first.
+
+## 14. Hardware drafts (2026-12-18, second session)
+- Branches: `hw-usb-msc`, `hw-audio-pa`, `hw-powerbank`, merged in `hw-drafts` (builds, host tests and emulator boot pass). `lvgl-ui` only got the docs
+  (`docs/HARDWARE_RESEARCH.md`, "Second pass"). Merge the branches when you are happy with them.
+- `out/adc-kit/4-drafts.bin` = `3-our-os.bin` plus the three drafts (same copy ranges, firmware ends 0x19aed4, rest checked equal to stock).
+  What it can do to the phone: the PA choice runs when audio starts (ADC read; falls back to the old behaviour if the converter does not answer);
+  USB storage only runs when you open Settings > USB storage; the power bank is inert (pin unknown). The phone's flash is never written by any of it.
+- Test order I suggest: (1) open Hardware, note "Speaker ADC"; (2) play a song, listen; (3) Settings > USB storage with the cable plugged: tell me which state it reaches.
+- Question: if the USB test shows nothing on the PC, are you OK doing one stock takeover trace for the USB LDO/clock registers? That is the cheapest way forward.
+- Not drafted: FM (needs RF init values from a trace), camera (sensor unknown), Bluetooth/cellular (need firmware blobs and a branch of their own), IrDA (no hardware).
