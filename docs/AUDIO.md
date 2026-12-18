@@ -325,3 +325,19 @@ Limitations of the current driver:
 
 Not started: headphone output and jack detection (mixer bits are known, detect is bit 1 of `0x8a001000`), microphone, FM radio,
 call audio.
+
+# Audio sweep (lab)
+
+Settings > Audio test > **Sweep** (OK or the left soft key) plays a fixed list of 25 output settings in a row (levels at the default
+analog gain, the analog Gain L/R from 0 to 15, Digital 0-3, DAC mode 0-2), 3.7 s each. Every step starts with a 1.5 kHz marker beep. The
+signal is a steady 55 Hz + 440 Hz mix (amplitudes 6:3). Any key stops the sweep and puts the three settings back. The screen is not redrawn
+while it runs. The list is `STEPS` in `crates/shell/src/sweep.rs` and in `tools/audio_sweep.py`; keep both equal.
+
+`tools/audio_sweep.py gen out.wav` writes the ideal sweep; `analyze rec.wav` cuts a recording (any format afconvert reads) at the
+markers and prints for each step the 55 Hz level, the distortion of the bass and of the tone, the 440-to-55 Hz ratio (ideal -6.0 dB),
+the other energy and the share of flat-topped samples (clipping). Best capture: a 3.5 mm cable from the headset jack into the computer's
+input; the recording gain does not matter, only the differences between steps do. Running it on `out/etalon/sweep_ideal.wav` gives the
+baseline (all distortion 0).
+
+The test signal's sine is an integer approximation (parabola bent towards a sine, error below 0.1 %). The first version was a plain parabola,
+about 5 % distorted, so bass tests before 2026-12-19 carried that much distortion of their own.

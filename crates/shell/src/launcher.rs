@@ -372,7 +372,7 @@ impl Shell {
             let _ = core::fmt::Write::write_fmt(&mut t, format_args!("< {v} / {max} >"));
             r.label(110, 2, 110, Font::S12, if on { TEXT } else { SUB }, Align::Right, t.as_str());
         }
-        softkeys(root, "", "Stop");
+        softkeys(root, "Sweep", "Stop");
     }
 
     pub fn is_moving(&self) -> bool {

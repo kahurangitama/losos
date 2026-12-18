@@ -1,5 +1,6 @@
 //! Connects the shell to a real [`System`]: keys, display, app launching, the benchmark.
 use crate::pictures::Pictures;
+use crate::sweep::{self, sine, Sweep};
 use crate::{contacts::ENCODED_MAX as BOOK_MAX, draw, settings, wallpaper, Action, Bench, Contacts, Host, Info, Saving, Screen, Shell, BENCH_CONFIGS};
 use sc_hal::records as store;
 use sc_abi::{key, EV_KEY_DOWN, EV_KEY_UP, EV_QUIT};
@@ -823,6 +824,9 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
     let mut t = 0u32; // sample counter
     let mut dirty = true;
     let mut skip_gap = false;
+    // the sweep (OK): steps through a fixed list of settings with a beep before each; see sweep.rs
+    let mut sweeping: Option<Sweep> = None;
+    let mut saved = [0u8; 3];
     loop {
         if dirty && frozen == 0 {
             dirty = false;
@@ -844,8 +848,27 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
         }
         // keep the queue full: bursts of 55 Hz bass (0.4 s on, 0.2 s off) and a steady 440 Hz tone
         let mut buf = [0i16; 1024];
-        let chunk = 256usize;
+        let chunk = sweep::CHUNK;
         while sys.platform.audio_space() >= chunk {
+            if let Some(sw) = sweeping.as_mut() {
+                if sw.done() {
+                    sweeping = None;
+                    for (k, i) in [1usize, 3, 4].into_iter().enumerate() {
+                        sys.platform.audio_tune_set(i, saved[k]);
+                    }
+                    dirty = true;
+                    break;
+                }
+                if sw.at_step_start() {
+                    let (_, gain, digital, dac) = sweep::STEPS[sw.step];
+                    sys.platform.audio_tune_set(1, gain);
+                    sys.platform.audio_tune_set(3, dac);
+                    sys.platform.audio_tune_set(4, digital);
+                }
+                sw.fill(&mut buf[..chunk]);
+                sys.platform.audio_write(&buf[..chunk]);
+                continue;
+            }
             for s in buf[..chunk].iter_mut() {
                 let on = (t % (RATE * 6 / 10)) < RATE * 4 / 10;
                 let bass = if on { sine(t.wrapping_mul(55 * (u32::MAX / RATE))) } else { 0 };
@@ -875,9 +898,24 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
         if e.kind != EV_KEY_DOWN {
             continue;
         }
+        if sweeping.take().is_some() {
+            // any key stops the sweep and puts the settings back
+            for (k, i) in [1usize, 3, 4].into_iter().enumerate() {
+                sys.platform.audio_tune_set(i, saved[k]);
+            }
+            dirty = true;
+            continue;
+        }
         let rows = 5 + sys.platform.audio_tune_count().min(7);
         match e.key {
             key::SOFT_R => break,
+            key::OK | key::SOFT_L if frozen == 0 => {
+                for (k, i) in [1usize, 3, 4].into_iter().enumerate() {
+                    saved[k] = sys.platform.audio_tune_info(i).map_or(0, |r| r.2);
+                }
+                sweeping = Some(Sweep::new());
+                continue;
+            }
             key::OK if frozen == 1 => {
                 frozen = 0;
                 dirty = true;
@@ -913,14 +951,4 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
     sys.platform.audio_tune_set(7, 0); // keypad scan back to normal
     sys.platform.audio_close();
     shell.show(ui, &Board::<S>::new(mgr, book_ref(), pictures, None), Screen::Settings, 0);
-}
-
-/// A sine of amplitude 16384 for a 32-bit phase (parabola approximation, integer only: the CPU has no FPU).
-fn sine(phase: u32) -> i32 {
-    let f = (phase >> 16) as i32; // 0..65535
-    if f < 32768 {
-        f * (32768 - f) >> 14
-    } else {
-        -((f - 32768) * (65536 - f) >> 14)
-    }
 }

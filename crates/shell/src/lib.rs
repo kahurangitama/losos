@@ -14,6 +14,7 @@ pub use powerbank::{may_start as power_bank_may_start, must_stop as power_bank_m
 mod pictures;
 mod runner;
 mod settings;
+mod sweep;
 mod wallpaper;
 
 pub use contacts::Contacts;
