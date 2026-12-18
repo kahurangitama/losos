@@ -258,3 +258,22 @@ What I would do with each answer:
 - Write size changes the buzz, and no full channel: write an IRQ handler (vector, INTC enable, DMA block-done interrupt re-arming the
   other half), as stock does.
 - Write size does not change anything: the DMA is innocent, go on with the analog gain and PA suspects above.
+
+### Phone results (owner, 2026-12-18) and what was done about them
+- **Speaker ADC 2650 -> amplifier A** (threshold 0xbff = 3071). Until now the OS drove B; the build with the ADC rule drives A on this phone.
+- **DMA full ch.: none.** The SoC has no full DMA channel here, so no link-list or wrap ring. A gapless stream needs an interrupt handler.
+- **Tone, write size**: buzz at 16 and 32 ms, none at 64 ms. So the buzz depends on how often the driver restarts the DMA.
+- **The buzz is random**: a different pitch and period each time, it comes and goes, changes when the menu is moved and is worse above
+  Level 2. Pitch and period following what the CPU is doing (UI redraws, write cadence) fits restarts / bus activity more than a fixed analog fault, and a
+  louder signal makes any glitch louder.
+
+Changes (`audio.rs`):
+1. **The driver now collects writes** (Audio test row "Collect off / 32 / 64 / 100 ms", default **64 ms**) in a 2048-sample stage and restarts
+   the DMA once per batch, or earlier when less than 40 ms is left to play. NES (a write per frame) restarted the DMA 60 times a second, it now does
+   it about 15 times a second, for every app, with the 64 ms that was clean in the test. "Collect off" is the old behaviour for comparison.
+   Cost: up to 64 ms more delay and 4 KB RAM; `audio_space` shrinks by what is collected.
+2. **"DMA prio" row** (0..3): the audio DMA channels ran at the lowest priority, and the LCD controller reads PSRAM at the same time as the UI
+   redraws. If a starved DMA is behind the random clicks, priority 3 stops them. Changes at the next restart.
+Test: Collect 64 ms with Write 16 ms (the app-style small writes), Level 4-6, move the menu: does the buzz stay away? Then Collect off to hear
+it again, then DMA prio 3 with Collect off: if prio alone also removes it, the cause is bus starvation, not the restarts.
+

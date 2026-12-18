@@ -822,11 +822,11 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
     loop {
         if dirty {
             dirty = false;
-            let mut rows = [("", 0u8, 0u8); 10];
+            let mut rows = [("", 0u8, 0u8); 12];
             rows[0] = (["Mixed", "Bass", "Tone"][signal as usize], 2, signal);
             rows[1] = ("Level", 8, level);
             rows[2] = (["Write 16 ms", "Write 32 ms", "Write 64 ms"][chunk_k as usize], 2, chunk_k);
-            let n = sys.platform.audio_tune_count().min(7);
+            let n = sys.platform.audio_tune_count().min(9);
             for i in 0..n {
                 if let Some(r) = sys.platform.audio_tune_info(i) {
                     rows[3 + i] = r;
@@ -862,7 +862,7 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
         if e.kind != EV_KEY_DOWN {
             continue;
         }
-        let rows = 3 + sys.platform.audio_tune_count().min(7);
+        let rows = 3 + sys.platform.audio_tune_count().min(9);
         match e.key {
             key::SOFT_R => break,
             key::UP => sel = (sel + rows - 1) % rows,

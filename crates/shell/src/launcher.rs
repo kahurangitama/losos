@@ -364,13 +364,13 @@ impl Shell {
         title(root, "Audio test");
         for i in 0..self.tune_len {
             let (name, max, v) = self.tune_rows[i];
-            let y = 50 + i as i32 * 24;
+            let y = 48 + i as i32 * 20;
             let on = i == self.sel;
-            let r = root.rect(6, y, 228, 22).fill_opa(sel(), if on { 255 } else { 0 }, 8);
-            r.label(8, 3, 110, Font::S12, TEXT, Align::Left, name);
+            let r = root.rect(6, y, 228, 19).fill_opa(sel(), if on { 255 } else { 0 }, 7);
+            r.label(8, 2, 110, Font::S12, TEXT, Align::Left, name);
             let mut t = crate::draw::Text::new();
             let _ = core::fmt::Write::write_fmt(&mut t, format_args!("< {v} / {max} >"));
-            r.label(110, 3, 110, Font::S12, if on { TEXT } else { SUB }, Align::Right, t.as_str());
+            r.label(110, 2, 110, Font::S12, if on { TEXT } else { SUB }, Align::Right, t.as_str());
         }
         softkeys(root, "", "Stop");
     }

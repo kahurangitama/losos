@@ -208,7 +208,7 @@ pub struct Shell {
     /// Arrow keys move the selected launcher entry.
     moving: bool,
     usb_line: &'static str,
-    tune_rows: [(&'static str, u8, u8); 10],
+    tune_rows: [(&'static str, u8, u8); 12],
     tune_len: usize,
     /// The power bank output is on (the runner switches the pin and turns this off again when the battery is low).
     power_bank: bool,
@@ -335,7 +335,7 @@ impl Shell {
             saved_len: 0,
             moving: false,
             usb_line: "",
-            tune_rows: [("", 0, 0); 10],
+            tune_rows: [("", 0, 0); 12],
             tune_len: 0,
             power_bank: false,
             power_bank_request: None,

@@ -277,26 +277,47 @@ static mut T_GAIN: [u8; 4] = [4, 4, 0, 4];
 static mut T_OUT: u8 = 0;
 /// 0..=2 = software shift 10, 9, 8; 3 = shift 8 and +6 dB in the VBC.
 static mut T_DIGITAL: u8 = 0;
+/// How much the driver collects before it restarts the DMA: 0 = every write (what it did at first), 1..=3 = 32, 64, 100 ms.
+static mut T_COAL: u8 = 2;
+/// DMA channel priority of the two audio channels, 0 (lowest, the old value) to 3 (highest).
+static mut T_PRIO: u8 = 0;
 
-const T_COUNT: usize = 7;
-const T_INFO: [(&str, u8); T_COUNT] =
-    [("PA amp", 2), ("Gain L/R", 15), ("Gain H", 15), ("Gain 2", 3), ("Gain 3", 7), ("DAC mode", 2), ("Digital", 3)];
+const COAL_MS: [u32; 4] = [0, 32, 64, 100];
+const COAL_NAMES: [&str; 4] = ["Collect off", "Collect 32 ms", "Collect 64 ms", "Collect 100 ms"];
+
+const T_COUNT: usize = 9;
+const T_INFO: [(&str, u8); T_COUNT] = [
+    ("PA amp", 2),
+    ("Gain L/R", 15),
+    ("Gain H", 15),
+    ("Gain 2", 3),
+    ("Gain 3", 7),
+    ("DAC mode", 2),
+    ("Digital", 3),
+    ("Collect", 3),
+    ("DMA prio", 3),
+];
 
 pub fn tune_count() -> usize {
     T_COUNT
 }
 
 pub fn tune_info(i: usize) -> Option<(&'static str, u8, u8)> {
-    let (name, max) = *T_INFO.get(i)?;
+    let (mut name, max) = *T_INFO.get(i)?;
     // SAFETY: single-threaded.
     let v = unsafe {
         match i {
             0 => T_PA,
             1..=4 => T_GAIN[match i { 1 => 0, 2 => 1, 3 => 2, _ => 3 }],
             5 => T_OUT,
-            _ => T_DIGITAL,
+            6 => T_DIGITAL,
+            7 => T_COAL,
+            _ => T_PRIO,
         }
     };
+    if i == 7 {
+        name = COAL_NAMES[v as usize & 3];
+    }
     Some((name, max, v))
 }
 
@@ -339,10 +360,18 @@ pub fn tune_set(i: usize, v: u8) {
                 T_OUT = v;
                 apply_tune_dac();
             }
-            _ => {
+            6 => {
                 T_DIGITAL = v;
                 apply_tune_dac();
             }
+            7 => {
+                T_COAL = v;
+                if S.rate != 0 {
+                    // what was collected under the old setting is played now
+                    flush(&mut S);
+                }
+            }
+            _ => T_PRIO = v,
         }
     }
 }
@@ -429,10 +458,19 @@ struct State {
     /// resampler: position between `prev` and the next input sample, 16.16
     phase: u32,
     prev: i32,
+    /// input samples collected in `STAGE_BUF` and not yet given to the DMA, and when the first of them arrived
+    staged: usize,
+    staged_at: u32,
 }
 
 static mut S: State =
-    State { powered: false, rate: 0, volume: 255, cur: 0, data: 0, running: false, phase: 0, prev: 0 };
+    State { powered: false, rate: 0, volume: 255, cur: 0, data: 0, running: false, phase: 0, prev: 0, staged: 0, staged_at: 0 };
+
+/// Input samples collected before a push (the volume is applied when they are pushed).
+const STAGE: usize = 2048;
+static mut STAGE_BUF: [i16; STAGE] = [0; STAGE];
+/// Push whatever is collected when less than this (40 ms at the DAC rate) is left to play, so that collecting never starves the DAC.
+const LOW: usize = 3_840;
 
 fn base(i: usize) -> usize {
     unsafe { BUFS.0[i].as_ptr() as usize }
@@ -465,6 +503,7 @@ pub fn open(rate_hz: u32) -> bool {
     codec_on();
     speaker(true);
     (s.rate, s.data, s.running, s.phase, s.prev) = (rate_hz, 0, false, 0, 0);
+    (s.staged, s.staged_at) = (0, 0);
     true
 }
 
@@ -480,6 +519,7 @@ pub fn close() {
         hw::wr(ch + INT, 0x1f00_0000);
     }
     (s.rate, s.data, s.running) = (0, 0, false);
+    (s.staged, s.staged_at) = (0, 0);
 }
 
 pub fn set_volume(volume: u8) {
@@ -493,12 +533,47 @@ fn room(s: &State, left: usize) -> usize {
     (QUEUE.saturating_sub(used) as u32 * s.rate / DAC_RATE).saturating_sub(1) as usize
 }
 
+/// Collected input samples that make a push worth it (0 = push every write).
+fn coalesce_min(s: &State) -> usize {
+    // SAFETY: single-threaded.
+    let ms = COAL_MS[unsafe { T_COAL } as usize & 3];
+    ((s.rate * ms / 1000) as usize).min(STAGE)
+}
+
+/// Give the collected samples to the DMA if there are enough of them, if they have waited as long as they should, or if the
+/// DMA is about to run dry.
+fn maybe_push(s: &mut State, left: usize) {
+    if s.staged == 0 {
+        return;
+    }
+    let min = coalesce_min(s);
+    // SAFETY: single-threaded.
+    let waited = hw::millis().wrapping_sub(s.staged_at) >= COAL_MS[unsafe { T_COAL } as usize & 3];
+    if min == 0 || s.staged >= min || waited || (s.running && left < LOW) {
+        flush(s);
+    }
+}
+
+fn flush(s: &mut State) {
+    if s.staged == 0 {
+        return;
+    }
+    let left = unplayed(s);
+    let n = s.staged;
+    // SAFETY: single-threaded; `push` reads the stage and never touches it.
+    let stage = unsafe { &STAGE_BUF[..n] };
+    push(s, left, stage);
+    s.staged = 0;
+}
+
 pub fn space() -> usize {
-    let s = unsafe { &S };
+    let s = unsafe { &mut S };
     if s.rate == 0 {
         return 0;
     }
-    room(s, unplayed(s))
+    let left = unplayed(s);
+    maybe_push(s, left);
+    room(s, left).saturating_sub(s.staged).min(STAGE - s.staged)
 }
 
 pub fn write(pcm: &[i16]) -> usize {
@@ -507,10 +582,32 @@ pub fn write(pcm: &[i16]) -> usize {
         return 0;
     }
     let left = unplayed(s);
-    let take = pcm.len().min(room(s, left));
+    let take = pcm.len().min(room(s, left).saturating_sub(s.staged));
     if take == 0 {
+        maybe_push(s, left);
         return 0;
     }
+    if coalesce_min(s) == 0 && s.staged == 0 {
+        push(s, left, &pcm[..take]);
+        return take;
+    }
+    let take = take.min(STAGE - s.staged);
+    if take == 0 {
+        maybe_push(s, left);
+        return 0;
+    }
+    if s.staged == 0 {
+        s.staged_at = hw::millis();
+    }
+    // SAFETY: single-threaded.
+    unsafe { STAGE_BUF[s.staged..s.staged + take].copy_from_slice(&pcm[..take]) };
+    s.staged += take;
+    maybe_push(s, left);
+    take
+}
+
+/// Resample `data` into the other buffer behind the unplayed rest (`left` samples) and move the DMA over to it.
+fn push(s: &mut State, left: usize, data: &[i16]) {
     let (old, new) = (s.cur, s.cur ^ 1);
     // Where the unplayed rest begins in the old buffer; it becomes the start of the new one.
     let from = s.data - left;
@@ -530,7 +627,7 @@ pub fn write(pcm: &[i16]) -> usize {
     let gain = s.volume as i32;
     // SAFETY: single-threaded.
     let shift = 10 - unsafe { T_DIGITAL }.min(2) as i32;
-    for &x in &pcm[..take] {
+    for &x in data {
         let x = x as i32 * gain >> shift;
         let d = x - s.prev;
         while s.phase < 0x1_0000 && n < QUEUE {
@@ -558,7 +655,7 @@ pub fn write(pcm: &[i16]) -> usize {
         hw::wr(ch + FRAG, 0x5030_0140);
         hw::wr(ch + BLK, len as u32 * 2);
         hw::wr(ch + INT, 0x1f00_0002);
-        hw::wr(ch + CFG, 0x0002_0001);
+        hw::wr(ch + CFG, 0x0002_0001 | (unsafe { T_PRIO } as u32) << 12);
     }
     if !s.running {
         hw::wr((VBC + 0x10) as usize, 0x9f9f);
@@ -566,5 +663,4 @@ pub fn write(pcm: &[i16]) -> usize {
         hw::wr((VBC + 0x18) as usize, 0xe000);
     }
     (s.cur, s.data, s.running) = (new, n, true);
-    take
 }

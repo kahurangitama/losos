@@ -174,8 +174,10 @@ fn main() {
         ("Gain 3", 7, 4),
         ("DAC mode", 2, 0),
         ("Digital", 3, 0),
+        ("Collect 64 ms", 3, 2),
+        ("DMA prio", 3, 0),
     ]);
-    sh.show(&mut ui, &fake, Screen::AudioTune, 9);
+    sh.show(&mut ui, &fake, Screen::AudioTune, 11);
     snap(&mut sh, &mut ui, &mut fb, "audio_test");
     for (name, screen, sel) in shots {
         sh.show(&mut ui, &fake, screen, sel);

@@ -87,7 +87,7 @@ while pos < track.len() {
 | | SC6531E (phone) | Simulator |
 |---|---|---|
 | Queue | 150 ms | 4096 samples |
-| Start-up latency | 50 ms of silence is put before the first samples, and again after an underrun | none |
+| Start-up latency | 50 ms of silence is put before the first samples, and again after an underrun; writes are collected for up to 64 ms before they are played (see below) | none |
 | Resampling | linear interpolation to 96 kHz | none |
 | Volume | software gain; 255 = about 1/4 of the 16-bit range, which is near full output because the VBC stage multiplies by 4 | recorded only |
 | First `audio_open` after boot | slower: powers up and calibrates the codec | instant |
@@ -308,6 +308,12 @@ Open:
 - **Which boot-time write enables sound** is not isolated (see above).
 - **Switching DMA buffers while running** is not verified in isolation. NES plays with it, but sound quality has only been heard
   on a damaged speaker. If a good speaker buzzes at all volumes, check this first.
+
+**Collecting writes (2026-12-18).** Every push stops and restarts both DMA channels, and on the phone that was audible: a buzz at the
+write cadence (16 and 32 ms writes buzzed, 64 ms did not). `write` therefore only collects samples in a 2048-sample stage and pushes them
+when 64 ms have arrived, 64 ms have passed, the stage is full, or less than 40 ms is left to play. `audio_space` reports what the stage and
+the queue can still take. The knob is Settings > Audio test > "Collect" (0 = old behaviour, 32/64/100 ms). The cause is not proven; see
+HARDWARE_RESEARCH.md. There is no full DMA channel on this chip (probed), so a restart-free ring needs an interrupt handler.
 
 Limitations of the current driver:
 
