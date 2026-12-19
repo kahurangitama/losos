@@ -43,7 +43,7 @@ confirmed with you; all of it is easy to change.
 - Files: `#` deletes the selected file after a confirmation page (card only; the internal volume is read-only).
 
 ## 11. Flash kit (2026-12-18)
-- `out/adc-kit/3-our-os.bin` was rebuilt: it has everything above (Home screens, control panel, shortcuts, SD writing, Music, launcher). The firmware now ends at 0x1994d4, so the copied range is 0x100000..0x19a000 (the rest was checked equal to the stock dump).
+- `build/adc-kit/3-our-os.bin` was rebuilt: it has everything above (Home screens, control panel, shortcuts, SD writing, Music, launcher). The firmware now ends at 0x1994d4, so the copied range is 0x100000..0x19a000 (the rest was checked equal to the stock dump).
 - SD writing is the riskiest new part for the card (not for the phone flash). Back up the card before the first test, and try `*`+OK on Home first.
 
 ## 12. Alarm (2026-12-18)
@@ -61,9 +61,19 @@ confirmed with you; all of it is easy to change.
 ## 14. Hardware drafts (2026-12-18, second session)
 - Branches: `hw-usb-msc`, `hw-audio-pa`, `hw-powerbank`, merged in `hw-drafts` (builds, host tests and emulator boot pass). `lvgl-ui` only got the docs
   (`docs/HARDWARE_RESEARCH.md`, "Second pass"). Merge the branches when you are happy with them.
-- `out/adc-kit/4-drafts.bin` = `3-our-os.bin` plus the three drafts (same copy ranges, firmware ends 0x19aed4, rest checked equal to stock).
+- `build/adc-kit/4-drafts.bin` = `3-our-os.bin` plus the three drafts (same copy ranges, firmware ends 0x19aed4, rest checked equal to stock).
   What it can do to the phone: the PA choice runs when audio starts (ADC read; falls back to the old behaviour if the converter does not answer);
   USB storage only runs when you open Settings > USB storage; the power bank is inert (pin unknown). The phone's flash is never written by any of it.
 - Test order I suggest: (1) open Hardware, note "Speaker ADC"; (2) play a song, listen; (3) Settings > USB storage with the cable plugged: tell me which state it reaches.
 - Question: if the USB test shows nothing on the PC, are you OK doing one stock takeover trace for the USB LDO/clock registers? That is the cheapest way forward.
 - Not drafted: FM (needs RF init values from a trace), camera (sensor unknown), Bluetooth/cellular (need firmware blobs and a branch of their own), IrDA (no hardware).
+
+## No SD card (2026-12-20)
+
+The phone boots and works without a card: `main.rs` no longer waits for one. The card is a `sc_fat::Removable` volume; if it does not
+mount (no card, or not FAT32) every operation on it fails like a missing folder (`Error::NotFound`), `Storage::card_missing()` is
+true, and the root still lists "Phone memory". Looking for an absent card takes about a second (CMD8 and ACMD41 time-outs), so it is
+tried at boot and then only when the user opens the launcher, at most every 20 s (`Storage::retry_mount`); when a card turns up the
+shell re-scans apps and pictures. Settings, contacts and the phone memory live in flash and do not need the card. Not done: a
+cheap card-detect (the SDHCI present-state register at +0x24, bits 16-18, may work on this board; read it on the phone first), and
+noticing a card that is removed while mounted (reads then fail with `Io`).

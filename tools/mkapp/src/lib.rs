@@ -18,7 +18,7 @@ pub use img::png_to_icon;
 ///   "name": "Calculator",                // required, 1..=47 bytes
 ///   "vendor": "example",                 // optional
 ///   "schemes": ["calc"],                 // optional: intent schemes the app handles
-///   "icons": "icons",                    // optional directory with 24.png 32.png 48.png 64.png 128.png, all opaque
+///   "icons": "icons",                    // optional directory with 24.png 32.png 48.png 64.png 128.png, RGBA, transparent outside the shape
 ///   "resources": [ { "id": 1, "type": "binary", "file": "data.bin" } ]   // optional; ids 0xFFF0 and up reserved
 /// }
 /// ```
@@ -29,7 +29,7 @@ pub struct AppSpec {
     pub name: String,
     pub vendor: String,
     pub schemes: Vec<String>,
-    /// RGB565 icons, one per `ICON_SIDES` entry in that order, if the app has any. All five or none.
+    /// RGB565+A8 icons, one per `ICON_SIDES` entry in that order, if the app has any. All five or none.
     pub icons: Option<Vec<Vec<u8>>>,
     /// Extra resources `(id, type, data)`.
     pub resources: Vec<(u16, u8, Vec<u8>)>,
@@ -138,7 +138,7 @@ fn pack(spec: &AppSpec, x: Exec) -> Result<(Vec<u8>, Report), String> {
         }
         for (i, (icon, side)) in icons.iter().zip(ICON_SIDES).enumerate() {
             if icon.len() != icon_bytes(side) {
-                return Err(format!("the {side}x{side} icon must be {} bytes of RGB565", icon_bytes(side)));
+                return Err(format!("the {side}x{side} icon must be {} bytes of RGB565 + A8", icon_bytes(side)));
             }
             items.push((ICON_RES_BASE + i as u16, RES_BITMAP, icon));
         }

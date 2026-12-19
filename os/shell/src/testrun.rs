@@ -1,0 +1,346 @@
+//! The host side of Settings > Tests: runs a test on the real hardware and fills the shell's table with what it measured.
+//! Every number comes from `Platform::millis` around real operations; nothing is an estimate.
+use crate::tests::{tenths, Table, TESTS};
+use crate::{Action, Shell};
+use core::fmt::Write;
+use sc_hal::{BusMode, ColorMode, Display, Keypad, Platform, Storage};
+use sc_kernel::System;
+
+/// SD bus modes in the order of the "SD bus mode" switch and of the speed table.
+pub const SD_MODES: [(&str, BusMode); 6] = [
+    ("1-bit (old)", BusMode { four_bit: false, dma: false, high_speed: false }),
+    ("4-bit", BusMode { four_bit: true, dma: false, high_speed: false }),
+    ("1-bit DMA", BusMode { four_bit: false, dma: true, high_speed: false }),
+    ("4-bit DMA", BusMode { four_bit: true, dma: true, high_speed: false }),
+    ("4-bit HS", BusMode { four_bit: true, dma: false, high_speed: true }),
+    ("4-bit HS DMA", BusMode { four_bit: true, dma: true, high_speed: true }),
+];
+
+fn index_of(name: &str) -> usize {
+    TESTS.iter().position(|t| t.0 == name).unwrap_or(0)
+}
+
+/// Make the list's switch rows show the real state.
+pub fn refresh_switches<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell) {
+    shell.set_test_value(index_of("Light sleep"), if sys.platform.sleep_on() { "On" } else { "Off" });
+    shell.set_test_value(index_of("Torch"), if sys.platform.torch_on() { "On" } else { "Off" });
+    shell.set_test_value(index_of("Watchdog"), if sys.platform.watchdog_on() { "On, 20 s" } else { "Off" });
+    let mode = sys.storage.raw_device().map(|d| d.bus_mode()).unwrap_or_default();
+    shell.set_test_value(index_of("SD bus mode"), SD_MODES.iter().find(|m| m.1 == mode).map(|m| m.0).unwrap_or("Custom"));
+}
+
+/// Run entry `i` of the list. Tests that make a table fill it and return `Action::None` with `true`; the others return the
+/// action that starts them. The bool says whether a table is ready to show.
+pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell, i: usize) -> (Action, bool) {
+    let mut t = core::mem::replace(&mut shell.table, Table::new());
+    let table = match TESTS[i].0 {
+        "SD card speed" => {
+            sd_speed(sys, &mut t);
+            true
+        }
+        "Colour depth" => {
+            colour_depth(sys, &mut t);
+            true
+        }
+        "Display speed" => {
+            display_speed(sys, &mut t);
+            true
+        }
+        "Idle and sleep" => {
+            idle_sleep(sys, &mut t);
+            true
+        }
+        "Light sleep" => {
+            let want = !sys.platform.sleep_on();
+            sys.platform.set_sleep(want);
+            false
+        }
+        "Torch" => {
+            let want = !sys.platform.torch_on();
+            sys.platform.set_torch(want);
+            false
+        }
+        "Watchdog" => {
+            let want = !sys.platform.watchdog_on();
+            sys.platform.set_watchdog(want);
+            false
+        }
+        "SD bus mode" => {
+            let cur = sys.storage.raw_device().map(|d| d.bus_mode()).unwrap_or_default();
+            let at = SD_MODES.iter().position(|m| m.1 == cur).unwrap_or(0);
+            // next mode the card really does; a mode that fails is skipped (the card is back in the plain one then)
+            for step in 1..=SD_MODES.len() {
+                let m = SD_MODES[(at + step) % SD_MODES.len()].1;
+                if sys.storage.raw_device().map(|d| d.set_bus_mode(m)).unwrap_or(false) {
+                    break;
+                }
+            }
+            false
+        }
+        _ => false,
+    };
+    shell.table = t;
+    let action = match TESTS[i].0 {
+        "Audio test" => Action::AudioTest,
+        "UI benchmark" => Action::Benchmark,
+        "Display test" => Action::DisplayTest,
+        "Colour gradients" => Action::ColorTest,
+        "Watchdog reset test" => {
+            watchdog_reset(sys);
+            Action::None
+        }
+        "Idle hold (power meter)" => {
+            idle_hold(sys, shell.backlight_percent());
+            Action::None
+        }
+        _ => Action::None,
+    };
+    refresh_switches(sys, shell);
+    (action, table)
+}
+
+fn sum(b: &[u8]) -> u32 {
+    b.chunks_exact(4).fold(0u32, |a, w| a.rotate_left(5) ^ u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+}
+
+fn sd_speed<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table) {
+    t.reset("SD card speed", ["Read", "Write", "Check"]);
+    const READ_KIB: usize = 128;
+    const WRITE_KIB: usize = 64;
+    const CHUNK: usize = 16384;
+    let (ptr, len) = {
+        let (_, arena) = sys.storage_and_scratch();
+        (arena.as_mut_ptr() as *mut u8, arena.len() * 4)
+    };
+    let off = ptr.align_offset(CHUNK);
+    if len < off + (READ_KIB + 2 * WRITE_KIB) * 1024 {
+        let _ = t.note[0].write_str("Not enough scratch memory");
+        return;
+    }
+    // SAFETY: the idle app arena; no app runs while the OS shows this page.
+    let buf = unsafe { core::slice::from_raw_parts_mut(ptr.add(off), (READ_KIB + 2 * WRITE_KIB) * 1024) };
+    let (rd_area, rest) = buf.split_at_mut(READ_KIB * 1024);
+    let (wr_src, wr_back) = rest.split_at_mut(WRITE_KIB * 1024);
+    let before = sys.storage.raw_device().map(|d| d.bus_mode()).unwrap_or_default();
+    let lba = match sys.storage.raw_device().and_then(|d| d.block_count()) {
+        Some(n) if n > 16384 + 256 => 8192,
+        _ => 0,
+    };
+    let mut reference = None;
+    let mut size_kb = 0u32;
+    for (name, mode) in SD_MODES {
+        let row = t.add(name);
+        let ok = sys.storage.raw_device().map(|d| d.set_bus_mode(mode)).unwrap_or(false);
+        if !ok {
+            for (c, v) in ["n/a", "n/a", "no"].into_iter().enumerate() {
+                let _ = row[c].write_str(v);
+            }
+            continue;
+        }
+        let mut good = true;
+        let t0 = sys.platform.millis();
+        for c in 0..READ_KIB * 1024 / CHUNK {
+            let dev = sys.storage.raw_device();
+            if dev.map(|d| d.read_blocks(lba + (c * CHUNK / 512) as u32, &mut rd_area[c * CHUNK..(c + 1) * CHUNK]).is_err()).unwrap_or(true) {
+                good = false;
+                break;
+            }
+        }
+        let ms = sys.platform.millis().wrapping_sub(t0).max(1);
+        let s = sum(rd_area);
+        let same = *reference.get_or_insert(s) == s;
+        let row = t.add_last();
+        let _ = write!(row[0], "{}", READ_KIB as u32 * 1000 / ms);
+        // write a file through the file system in this mode, then read it back
+        wr_src.copy_from_slice(&rd_area[..WRITE_KIB * 1024]);
+        let t0 = sys.platform.millis();
+        let w = sys.storage.write_file("/SDTEST.TMP", wr_src);
+        let ms = sys.platform.millis().wrapping_sub(t0).max(1);
+        let back = w.is_ok() && matches!(sys.storage.read("/SDTEST.TMP", 0, wr_back), Ok(n) if n == wr_back.len()) && wr_back[..] == wr_src[..];
+        if w.is_ok() {
+            let _ = write!(row[1], "{}", WRITE_KIB as u32 * 1000 / ms);
+        } else {
+            let _ = row[1].write_str("fail");
+        }
+        let _ = row[2].write_str(match (good && same, back) {
+            (true, true) => "OK",
+            (false, _) => "BAD rd",
+            (true, false) => "BAD wr",
+        });
+        size_kb = READ_KIB as u32;
+    }
+    let _ = sys.storage.remove("/SDTEST.TMP");
+    // one command per block, in the mode the loop ended in: shows what a command costs by itself
+    {
+        const BLOCKS: usize = 64;
+        let row = t.add("1 blk/cmd");
+        let mut one = [0u8; 512];
+        let t0 = sys.platform.millis();
+        let good = (0..BLOCKS as u32).all(|i| sys.storage.raw_device().map(|d| d.read_block(lba + i, &mut one).is_ok()).unwrap_or(false));
+        let ms = sys.platform.millis().wrapping_sub(t0).max(1);
+        if good {
+            let _ = write!(row[0], "{}", BLOCKS as u32 * 512 / ms * 1000 / 1024);
+            let _ = write!(row[1], "{}us", ms * 1000 / BLOCKS as u32);
+        } else {
+            let _ = row[0].write_str("fail");
+        }
+        let _ = row[2].write_str("per blk");
+        let dg = sys.storage.raw_device().map(|d| d.diag()).unwrap_or_default();
+        let row = t.add("Diag");
+        let _ = write!(row[0], "m{} f{}", dg[0] & 1, dg[0] >> 8);
+        let _ = write!(row[1], "e{:x}", dg[1] & 0xffff);
+        let _ = write!(row[2], "d{:x} c{:x}", dg[3], dg[2] & 0xff);
+    }
+    if let Some(d) = sys.storage.raw_device() {
+        if !d.set_bus_mode(before) {
+            d.set_bus_mode(BusMode::default());
+        }
+    }
+    let _ = write!(t.note[0], "Rd {} KiB @blk {}, wr {} KiB. KB/s", size_kb, lba, WRITE_KIB);
+    let _ = t.note[1].write_str("n/a: not possible. DMA: read only");
+}
+
+fn colour_depth<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table) {
+    use sc_gfx::{fill_rect, rgb};
+    t.reset("Colour depth", ["Bits", "KB", "ms"]);
+    let (w, h) = (sys.display.width(), sys.display.height());
+    let mut fps = [0u32; 2];
+    for (n, (mode, levels, bytes)) in [(ColorMode::Rgb565, "5/6/5", 2u32), (ColorMode::Rgb666, "6/6/6", 3u32)].into_iter().enumerate() {
+        let d = &mut sys.display;
+        d.set_color_mode(mode);
+        d.flush();
+        d.wait_idle();
+        const FRAMES: u32 = 8;
+        let t0 = sys.platform.millis();
+        for f in 0..FRAMES {
+            fill_rect(d, 0, 0, w, h, if f % 2 == 0 { rgb(20, 150, 144) } else { rgb(70, 80, 190) });
+            d.flush();
+            d.wait_idle();
+        }
+        let ms10 = sys.platform.millis().wrapping_sub(t0) * 10 / FRAMES;
+        let row = t.add(mode.name());
+        let _ = row[0].write_str(levels);
+        let _ = write!(row[1], "{}", w as u32 * h as u32 * bytes / 1024);
+        let _ = &row[0];
+        tenths(&mut row[2], ms10);
+        fps[n] = if ms10 > 0 { 10_000 / ms10 } else { 0 };
+    }
+    sys.display.set_color_mode(ColorMode::Rgb565);
+    let _ = write!(t.note[0], "{}x{}: {} fps 565, {} fps 666", w, h, fps[0], fps[1]);
+    let _ = t.note[1].write_str("Bits R/G/B, KB and ms per frame");
+}
+
+fn display_speed<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table) {
+    use sc_gfx::{fill_rect, rgb};
+    t.reset("Display speed", ["565", "666", "565 raw"]);
+    let (w, h) = (sys.display.width(), sys.display.height());
+    let rows: [(&str, u16); 4] = [("Full frame", h), ("Half", h / 2), ("1/8", h / 8), ("1/32", h / 32)];
+    for (name, band) in rows {
+        let row = t.add(name);
+        for (c, (mode, guard)) in [(ColorMode::Rgb565, true), (ColorMode::Rgb666, true), (ColorMode::Rgb565, false)].into_iter().enumerate() {
+            let d = &mut sys.display;
+            d.set_transfer_guard(guard);
+            d.set_color_mode(mode);
+            d.flush();
+            d.wait_idle();
+            const FRAMES: u32 = 10;
+            let t0 = sys.platform.millis();
+            for f in 0..FRAMES {
+                fill_rect(d, 0, 0, w, band, if f % 2 == 0 { rgb(20, 150, 144) } else { rgb(70, 80, 190) });
+                d.flush();
+                d.wait_idle();
+            }
+            tenths(&mut row[c], sys.platform.millis().wrapping_sub(t0) * 10 / FRAMES);
+        }
+    }
+    sys.display.set_transfer_guard(true);
+    sys.display.set_color_mode(ColorMode::Rgb565);
+    let _ = t.note[0].write_str("ms per flush of changed rows");
+    let _ = t.note[1].write_str("raw: transfer fix off, 565");
+}
+
+fn idle_sleep<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table) {
+    t.reset("Idle and sleep", ["Asked", "Got ms", "Mode"]);
+    let prev = sys.platform.sleep_on();
+    let mut probe_ok = true;
+    for (name, sleep, ask, n) in [("Busy-wait", false, 10u32, 20u32), ("Sleep", true, 10, 20), ("Sleep", true, 50, 10)] {
+        let row = t.add(name);
+        let _ = write!(row[0], "{} ms", ask);
+        if sleep && !sys.platform.set_sleep(true) {
+            probe_ok = false;
+            let _ = row[1].write_str("-");
+            let _ = row[2].write_str("no timer");
+            continue;
+        }
+        if !sleep {
+            sys.platform.set_sleep(false);
+        }
+        let t0 = sys.platform.millis();
+        for _ in 0..n {
+            sys.platform.idle(ask);
+        }
+        tenths(&mut row[1], sys.platform.millis().wrapping_sub(t0) * 10 / n);
+        let _ = row[2].write_str(if !sleep { "spin" } else if sys.platform.sleep_diag()[7] == 2 { "WFI sys" } else { "WFI gp" });
+    }
+    sys.platform.set_sleep(prev);
+    let row = t.add("Watchdog");
+    let _ = row[2].write_str(if sys.platform.watchdog_on() { "on" } else { "off" });
+    let g = sys.platform.sleep_diag();
+    let row = t.add("GP timer");
+    let _ = write!(row[0], "ld{}", g[0]);
+    let _ = write!(row[1], "{:x}", g[1] & 0xffff);
+    let _ = write!(row[2], "{:x}", g[2] & 0xffff);
+    let row = t.add("GP int/ctl");
+    let _ = write!(row[0], "{:x}", g[3] & 0xffff);
+    let _ = write!(row[1], "{:x}", g[4] & 0xffff);
+    let row = t.add("Wake src");
+    let _ = write!(row[0], "alm{}", g[6]);
+    let _ = row[2].write_str(["none", "GP tmr", "sys alm"][(g[7] as usize).min(2)]);
+    let _ = t.note[0].write_str(if probe_ok { "Got = ms per idle call" } else { "No wake-up source works" });
+    let _ = t.note[1].write_str("GP: load, VALUE 1st/2nd, INT, CTL");
+}
+
+/// Hold the phone idle with the screen dark, in the current sleep setting, until a key is pressed: a steady state to read a USB
+/// power meter in. (The battery voltage cannot show the difference: an idle current change of 10 mA moves it by about 1 mV.)
+fn idle_hold<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, backlight_percent: u32) {
+    sys.display.set_backlight(0);
+    let t0 = sys.platform.millis();
+    loop {
+        sys.platform.watchdog_feed();
+        sys.platform.idle(200);
+        // the first second belongs to the key that started the test
+        if sys.keypad.poll().map(|e| e.pressed).unwrap_or(false) && sys.platform.millis().wrapping_sub(t0) > 1000 {
+            break;
+        }
+    }
+    sys.display.set_backlight((backlight_percent * 255 / 100) as u8);
+}
+
+/// Stop feeding the watchdog and wait for it to reset the phone. Gives up after 40 s so a watchdog that does nothing cannot
+/// freeze the phone for good.
+fn watchdog_reset<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>) {
+    use sc_gfx::{draw_text, fill_rect, rgb};
+    let (bg, fg) = (rgb(8, 16, 28), rgb(240, 240, 240));
+    let d = &mut sys.display;
+    fill_rect(d, 0, 0, sc_lvgl::W, sc_lvgl::H, bg);
+    if !sys.platform.set_watchdog(true) {
+        draw_text(d, 8, 8, b"No watchdog on this phone", fg, bg);
+        d.flush();
+        d.wait_idle();
+        sys.platform.idle(2000);
+        return;
+    }
+    draw_text(d, 8, 8, b"Watchdog reset test", fg, bg);
+    draw_text(d, 8, 28, b"Stopped feeding it. The phone", fg, bg);
+    draw_text(d, 8, 42, b"should restart in about 20 s.", fg, bg);
+    d.flush();
+    d.wait_idle();
+    let t0 = sys.platform.millis();
+    while sys.platform.millis().wrapping_sub(t0) < 40_000 {}
+    fill_rect(&mut sys.display, 0, 0, sc_lvgl::W, sc_lvgl::H, bg);
+    draw_text(&mut sys.display, 8, 8, b"Watchdog did NOT reset the phone", rgb(255, 90, 90), bg);
+    sys.display.flush();
+    sys.display.wait_idle();
+    sys.platform.set_watchdog(false);
+    sys.platform.idle(3000);
+}

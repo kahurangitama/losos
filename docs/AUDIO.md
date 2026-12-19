@@ -22,12 +22,12 @@ not implemented.
 ## Layers
 
 ```
-app                     sc_sdk::Sys::audio_*                 crates/sdk/src/lib.rs
- |  SysApi function table (C ABI)                            crates/abi/src/sysapi.rs
-kernel shims            validates rate and pointer           crates/kernel/src/shims.rs
- |  sc_hal::Platform::audio_*                                crates/hal/src/lib.rs
-backend                 SC6531E: soc_sc6531e::audio          crates/soc-sc6531e/src/audio.rs
-                        simulator: SimPlatform               devices/sim/src/lib.rs
+app                     sc_sdk::Sys::audio_*                 os/sdk/src/lib.rs
+ |  SysApi function table (C ABI)                            os/abi/src/sysapi.rs
+kernel shims            validates rate and pointer           os/kernel/src/shims.rs
+ |  sc_hal::Platform::audio_*                                os/hal/src/lib.rs
+backend                 SC6531E: soc_sc6531e::audio          os/platform/sc6531/src/audio.rs
+                        simulator: SimPlatform               tools/sim/src/lib.rs
 ```
 
 ## Calls
@@ -336,12 +336,12 @@ Not started: a proper headphone mode (speaker off when plugged), the headset but
 Settings > Audio test > **Sweep** (OK or the left soft key) plays a fixed list of 25 output settings in a row (levels at the default
 analog gain, the analog Gain L/R from 0 to 15, Digital 0-3, DAC mode 0-2), 3.7 s each. Every step starts with a 1.5 kHz marker beep. The
 signal is a steady 55 Hz + 440 Hz mix (amplitudes 6:3). Any key stops the sweep and puts the three settings back. The screen is not redrawn
-while it runs. The list is `STEPS` in `crates/shell/src/sweep.rs` and in `tools/audio_sweep.py`; keep both equal.
+while it runs. The list is `STEPS` in `os/shell/src/sweep.rs` and in `tools/audio_sweep.py`; keep both equal.
 
 `tools/audio_sweep.py gen out.wav` writes the ideal sweep; `analyze rec.wav` cuts a recording (any format afconvert reads) at the
 markers and prints for each step the 55 Hz level, the distortion of the bass and of the tone, the 440-to-55 Hz ratio (ideal -6.0 dB),
 the other energy and the share of flat-topped samples (clipping). Best capture: a 3.5 mm cable from the headset jack into the computer's
-input; the recording gain does not matter, only the differences between steps do. Running it on `out/etalon/sweep_ideal.wav` gives the
+input; the recording gain does not matter, only the differences between steps do. Running it on `build/etalon/sweep_ideal.wav` gives the
 baseline (all distortion 0).
 
 The test signal's sine is an integer approximation (parabola bent towards a sine, error below 0.1 %). The first version was a plain parabola,

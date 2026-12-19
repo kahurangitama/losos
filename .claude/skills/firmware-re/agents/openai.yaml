@@ -1,0 +1,4 @@
+interface:
+  display_name: "SC6531E Firmware Reverse Engineering"
+  short_description: "Analyze, reconstruct, and develop SC6531E firmware"
+  default_prompt: "Use the firmware-re skill to investigate this SC6531E firmware task with reproducible evidence."

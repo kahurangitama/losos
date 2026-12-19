@@ -1,31 +1,31 @@
 [workspace]
 resolver = "2"
-members = ["crates/lvgl", "crates/shell", "crates/image", 
-  "crates/abi", "crates/sdk", "crates/nes", "crates/gb", "apps/gb", "apps/nes", "apps/files", "crates/usb-msc", "crates/hal", "crates/fat", "crates/gfx", "crates/kernel", "crates/appmgr", "crates/ui",
-  "crates/soc-sc6531e",
-  "crates/drv-lcd-st7789", "crates/drv-lcd-gc9307",
-  "devices/sim", "devices/e281", "devices/e281-hook",
+members = ["os/lvgl", "os/shell", "os/image", 
+  "os/abi", "os/sdk", "apps/nes/core", "apps/gb/core", "apps/gb", "apps/nes", "apps/files", "os/usb-msc", "os/hal", "os/fat", "os/gfx", "os/kernel", "os/appmgr", "os/ui",
+  "os/platform/sc6531",
+  "os/drivers/lcd/st7789", "os/drivers/lcd/gc9307",
+  "tools/sim", "vendor/ergo/e281", "vendor/ergo/e281-hook",
   "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/books", "apps/music", "apps/gallery",
   "tools/mkapp",
 ]
 # Firmware crates cross-compile; host tools/tests use the host target.
-default-members = ["crates/image", "crates/lvgl", "crates/shell", "crates/image", "crates/shell", "crates/fat", "crates/usb-msc", "crates/nes", "crates/gb", "apps/gb", "apps/nes", "apps/files", "crates/abi", "crates/sdk", "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/books", "apps/music", "apps/gallery", "crates/hal", "crates/gfx", "crates/kernel", "crates/appmgr", "crates/ui", "devices/sim", "tools/mkapp"]
+default-members = ["os/image", "os/lvgl", "os/shell", "os/image", "os/shell", "os/fat", "os/usb-msc", "apps/nes/core", "apps/gb/core", "apps/gb", "apps/nes", "apps/files", "os/abi", "os/sdk", "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/books", "apps/music", "apps/gallery", "os/hal", "os/gfx", "os/kernel", "os/appmgr", "os/ui", "tools/sim", "tools/mkapp"]
 
 [workspace.package]
 edition = "2021"
 version = "0.1.0"
 
 [workspace.dependencies]
-sc-abi = { path = "crates/abi" }
-sc-sdk = { path = "crates/sdk" }
-sc-hal = { path = "crates/hal" }
-sc-usb-msc = { path = "crates/usb-msc" }
-sc-fat = { path = "crates/fat" }
-sc-gfx = { path = "crates/gfx" }
-sc-kernel = { path = "crates/kernel" }
-sc-appmgr = { path = "crates/appmgr" }
-sc-ui = { path = "crates/ui" }
-sc-image = { path = "crates/image" }
+sc-abi = { path = "os/abi" }
+sc-sdk = { path = "os/sdk" }
+sc-hal = { path = "os/hal" }
+sc-usb-msc = { path = "os/usb-msc" }
+sc-fat = { path = "os/fat" }
+sc-gfx = { path = "os/gfx" }
+sc-kernel = { path = "os/kernel" }
+sc-appmgr = { path = "os/appmgr" }
+sc-ui = { path = "os/ui" }
+sc-image = { path = "os/image" }
 
 [profile.release]
 opt-level = "z"

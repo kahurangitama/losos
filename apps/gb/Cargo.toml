@@ -6,7 +6,7 @@ description = "Game Boy / Game Boy Color emulator app: picks a .gb/.gbc ROM from
 
 [dependencies]
 sc-sdk.workspace = true
-sc-gb = { path = "../../crates/gb" }
+sc-gb = { path = "core" }
 
 [features]
 device = []

@@ -1,7 +1,6 @@
-target/
-out/
-sdcard/
-devices/e281/src/pinmap.rs
+build/
+vendor/ergo/e281/src/pinmap.rs
 .DS_Store
 *.MOV
 *.mov
+.build_number

@@ -1,0 +1,27 @@
+use std::{env, fs, path::{Path, PathBuf}};
+fn main() {
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let mut memory = fs::read_to_string("memory.x").unwrap();
+    if env::var_os("CARGO_FEATURE_LVGL").is_some() {
+        // LVGL draws recursively and needs more stack
+        memory = memory.replace("_stack_size = 32K;", "_stack_size = 64K;");
+    }
+    fs::write(out.join("memory.x"), memory).unwrap();
+    // Version string of the boot splash: "<workspace version>[-<OS_TAG>].<build number, 4 digits>". The build number is the
+    // counter `tools/next_build.sh` keeps in `.build_number`; the tag is the environment variable OS_TAG (the Makefile sets
+    // `emu` for emulator images and passes TAG=... for the others).
+    let build: u32 = fs::read_to_string("../../../.build_number").ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+    let tag = env::var("OS_TAG").unwrap_or_default();
+    let tag = tag.trim();
+    let tag = if tag.is_empty() { String::new() } else { format!("-{tag}") };
+    println!("cargo:rustc-env=OS_VERSION={}{tag}.{build:04}", env::var("CARGO_PKG_VERSION").unwrap());
+    println!("cargo:rerun-if-changed=../../../.build_number");
+    println!("cargo:rerun-if-env-changed=OS_TAG");
+    println!("cargo:rustc-link-search={}", out.display());
+    println!("cargo:rustc-link-arg-bins=-Tlink.x");
+    println!("cargo:rerun-if-changed=memory.x");
+    println!("cargo:rerun-if-changed=src/pinmap.rs");
+    if !Path::new("src/pinmap.rs").exists() {
+        panic!("src/pinmap.rs is missing: it is generated from your own stock flash dump. Run `make pinmap` (see docs/BRINGUP.md).");
+    }
+}

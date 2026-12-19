@@ -1,0 +1,44 @@
+// Zed tasks. Run with: cmd-shift-p -> "task: spawn".
+// Flashing writes the whole 4 MiB image at offset 0 (never a partial range, see docs/BRINGUP.md).
+// Power the phone off, hold the boot key, plug in USB, THEN start a "Flash" task.
+// Override the tool location with UNIFLASH_DIR and the stock dump with STOCK_FLASH.
+[
+  {
+    "label": "Build firmware image (LVGL UI) -> build/flash_e281_lvgl.bin",
+    "command": "export PATH=$HOME/.rustup/toolchains/nightly-aarch64-apple-darwin/bin:$PATH && make flash-lvgl",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always",
+    "hide": "never"
+  },
+  {
+    "label": "Build firmware image (classic UI) -> build/flash_e281.bin",
+    "command": "export PATH=$HOME/.rustup/toolchains/nightly-aarch64-apple-darwin/bin:$PATH && make flash",
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "Flash phone: build LVGL image, then write it (4 MiB at 0)",
+    "command": "export PATH=$HOME/.rustup/toolchains/nightly-aarch64-apple-darwin/bin:$PATH && make flash-lvgl && ./tools/flash.sh build/flash_e281_lvgl.bin",
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "Flash phone: write an existing image (build/flash_e281_lvgl.bin)",
+    "command": "./tools/flash.sh build/flash_e281_lvgl.bin",
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "Flash phone: write the current file ($ZED_RELATIVE_FILE, must be a 4 MiB image)",
+    "command": "./tools/flash.sh \"$ZED_RELATIVE_FILE\"",
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "Dump phone flash -> build/phone_dump.bin (read only)",
+    "command": "mkdir -p build && ${UNIFLASH_DIR:-$HOME/Downloads/uniflash-master}/venv/bin/python ${UNIFLASH_DIR:-$HOME/Downloads/uniflash-master}/uniflash.py dump build/phone_dump.bin",
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  }
+]

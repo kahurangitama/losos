@@ -1,0 +1,13 @@
+# Embedded C/C++, driver and RTOS engineering
+
+- Follow the project toolchain and language standard. Use fixed-width integer types, explicit endian helpers, bounded loops, checked size arithmetic and documented ownership. Avoid undefined behavior from aliasing, unaligned accesses, signed overflow, shift widths and integer promotion. Validate on host and target compiler.
+- Separate portable logic (e.g. font decoding, bitmap composition, key state, media parsing) from platform I/O. Use injected interfaces for time, storage, bus, allocators and logs; provide fake backends for deterministic tests.
+- MMIO access: use the target's established volatile abstraction and verified width/alignment. Never casually widen a register write or read-modify-write a write-one-to-clear, read-to-clear or reserved field. Preserve reserved bits only when register semantics permit. Use appropriate ordering/cache maintenance and interrupts/locks based on the actual platform.
+- Bound polling loops using measured timeouts and watchdog-aware behavior. Propagate errors; do not silently turn timeouts into success or disable watchdogs as a fix.
+- ISR: do minimal work, acknowledge using verified semantics, avoid blocking/allocating unless explicitly supported, defer costly processing. Protect shared state and DMA buffers against races; `volatile` is not atomicity. Confirm interrupt mask restoration.
+- RTOS discovery: look for task creation, task-control blocks, runnable/wait lists, ticks, critical sections, context switches and queue use. Do not assign Nucleus or other RTOS identities from a lone string. Record scheduler behavior, priority convention, timeout units, stack sizes and allocator ownership.
+- Keep task-stack high-water, nested ISR stack and peak heap separate. Use bounded fixed buffers and arenas/pools when lifetime permits; profile fragmentation before choosing an allocator.
+- Use explicit clipping on rectangle rendering, signed coordinate handling and checked strides. For pixel conversion validate both byte order and channel order. For keypad debouncing use time/transition state rather than blocking sleeps.
+
+## Hardware abstraction and testing
+Define minimal interfaces such as bus_write(command/data), flush(rect,pixels,stride), monotonic_ticks(), storage_read(offset,len), and input_poll(). Return error codes, define transfer ownership and semantics of asynchronous completion. Mock return values, record exact operation sequences, and test boundary calls. Separate UI state changes from hardware service tasks; use backpressure or coalescing rather than unlimited queue growth.

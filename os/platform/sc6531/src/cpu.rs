@@ -1,0 +1,257 @@
+//! ARM926EJ-S CP15 operations (architecture-defined, not SoC specific).
+//!
+//! Implemented as ARM-state assembly because Thumb-1 has no coprocessor instructions, and the
+//! rest of the firmware is built as Thumb (`thumbv5te`) for code size.
+use core::arch::global_asm;
+
+global_asm!(
+    r#"
+    .section .text.sc_cpu,"ax"
+    .arm
+    .global sc_wfi
+    .type sc_wfi, %function
+sc_wfi:
+    mov r0, #0
+    mcr p15, 0, r0, c7, c0, 4      @ wait for interrupt
+    bx lr
+
+    @ void sc_sync_code(const void *start, size_t len)
+    .global sc_sync_code
+    .type sc_sync_code, %function
+sc_sync_code:
+    add r1, r0, r1                 @ end
+    bic r0, r0, #31                @ 32-byte D-cache lines
+1:  cmp r0, r1
+    bcs 2f
+    mcr p15, 0, r0, c7, c10, 1     @ clean D line by MVA
+    add r0, r0, #32
+    b 1b
+2:  mov r2, #0
+    mcr p15, 0, r2, c7, c10, 4     @ drain write buffer
+    mcr p15, 0, r2, c7, c5, 0      @ invalidate I-cache
+    bx lr
+
+    @ void sc_copy32(void *dst, const void *src, size_t blocks): copy blocks * 32 bytes (both 4-byte aligned)
+    .global sc_copy32
+    .type sc_copy32, %function
+sc_copy32:
+    push {{r4-r10}}
+1:  subs r2, r2, #1
+    bcc 2f
+    ldmia r1!, {{r3-r10}}
+    stmia r0!, {{r3-r10}}
+    b 1b
+2:  pop {{r4-r10}}
+    bx lr
+
+    @ void sc_clean_dcache(const void *start, size_t len): write dirty lines back (before a DMA reads them)
+    .global sc_clean_dcache
+    .type sc_clean_dcache, %function
+sc_clean_dcache:
+    add r1, r0, r1
+    bic r0, r0, #31
+1:  cmp r0, r1
+    bcs 2f
+    mcr p15, 0, r0, c7, c10, 1     @ clean D line by MVA
+    add r0, r0, #32
+    b 1b
+2:  mov r2, #0
+    mcr p15, 0, r2, c7, c10, 4     @ drain write buffer
+    bx lr
+
+    @ void sc_flush_inval_dcache(const void *start, size_t len): clean + invalidate the D lines of a range (before and after a DMA
+    @ that writes it). The range must be 32-byte aligned and a multiple of 32 bytes, or neighbours would be dropped unwritten.
+    .global sc_flush_inval_dcache
+    .type sc_flush_inval_dcache, %function
+sc_flush_inval_dcache:
+    add r1, r0, r1
+    bic r0, r0, #31
+1:  cmp r0, r1
+    bcs 2f
+    mcr p15, 0, r0, c7, c14, 1     @ clean and invalidate D line by MVA
+    add r0, r0, #32
+    b 1b
+2:  mov r2, #0
+    mcr p15, 0, r2, c7, c10, 4     @ drain write buffer
+    bx lr
+
+    @ void sc_mmu_on(uint32_t *ttb): invalidate D-cache + TLB, load the table, enable MMU + D-cache
+    .global sc_mmu_on
+    .type sc_mmu_on, %function
+sc_mmu_on:
+    mov r1, #0
+    mcr p15, 0, r1, c7, c6, 0      @ invalidate D-cache (it has never been on, nothing to lose)
+    mcr p15, 0, r1, c7, c10, 4     @ drain write buffer
+    mcr p15, 0, r1, c8, c7, 0      @ invalidate TLBs
+    mcr p15, 0, r0, c2, c0, 0      @ translation table base
+    mov r1, #1
+    mcr p15, 0, r1, c3, c0, 0      @ domain 0 = client
+    mrc p15, 0, r1, c1, c0, 0
+    orr r1, r1, #5                 @ M (MMU) | C (D-cache)
+    mcr p15, 0, r1, c1, c0, 0
+    nop
+    nop
+    nop
+    bx lr
+
+    @ void sc_mmu_resync(void): after a page-table change. Cleans + invalidates the D-cache (which also pushes the
+    @ new descriptor out to RAM, where the table walker reads it), then drops the TLB and the I-cache.
+    .global sc_mmu_resync
+    .type sc_mmu_resync, %function
+sc_mmu_resync:
+1:  mrc p15, 0, APSR_nzcv, c7, c14, 3    @ test, clean and invalidate D-cache
+    bne 1b
+    mov r0, #0
+    mcr p15, 0, r0, c7, c10, 4     @ drain write buffer
+    mcr p15, 0, r0, c8, c7, 0      @ invalidate TLBs
+    mcr p15, 0, r0, c7, c5, 0      @ invalidate I-cache
+    nop
+    nop
+    bx lr
+
+    @ uint32_t sc_cp15_control(void)
+    .global sc_cp15_control
+    .type sc_cp15_control, %function
+sc_cp15_control:
+    mrc p15, 0, r0, c1, c0, 0
+    bx lr
+
+    @ uint32_t sc_cp15_cache_type(void)
+    .global sc_cp15_cache_type
+    .type sc_cp15_cache_type, %function
+sc_cp15_cache_type:
+    mrc p15, 0, r0, c0, c0, 1
+    bx lr
+"#
+);
+
+extern "C" {
+    fn sc_mmu_resync();
+    fn sc_cp15_control() -> u32;
+    fn sc_cp15_cache_type() -> u32;
+    fn sc_copy32(dst: *mut u8, src: *const u8, blocks: usize);
+    fn sc_clean_dcache(start: *const u8, len: usize);
+    fn sc_mmu_on(ttb: *const u32);
+    fn sc_wfi();
+    fn sc_flush_inval_dcache(start: *const u8, len: usize);
+    fn sc_sync_code(start: *const u8, len: usize);
+}
+
+/// Make `[start, start+len)` executable after being written as data.
+pub fn sync_code(start: *const u8, len: usize) {
+    unsafe { sc_sync_code(start, len) }
+}
+
+/// Halt the core until an interrupt.
+pub fn wait_for_interrupt() {
+    unsafe { sc_wfi() }
+}
+
+/// Write back and drop the D-cache lines of `[start, start+len)`, which must be 32-byte aligned (both start and length):
+/// before and after a DMA engine writes that memory.
+pub fn flush_inval_dcache(start: *const u8, len: usize) {
+    debug_assert!(start as usize % 32 == 0 && len % 32 == 0);
+    unsafe { sc_flush_inval_dcache(start, len) }
+}
+
+/// Write back dirty D-cache lines covering `[start, start+len)` (needed before a DMA engine reads RAM).
+/// Harmless when the D-cache is off.
+pub fn clean_dcache(start: *const u8, len: usize) {
+    unsafe { sc_clean_dcache(start, len) }
+}
+
+#[repr(C, align(16384))]
+struct Ttb([u32; 4096]);
+static mut TTB: Ttb = Ttb([0; 4096]);
+
+/// Identity-map the address space and turn on the MMU and the data cache.
+///
+/// * `0x00000000..0x00400000` flash (execute in place): cacheable, write-through.
+/// * `0x04000000..0x04400000` PSRAM: cacheable, write-back.
+/// * everything else (peripherals, LCM windows, USB...): uncached, unbuffered.
+///
+/// Only DMA masters need care: the LCD controller reads the framebuffer, so the display driver cleans it
+/// (`clean_dcache`) before starting a transfer. Everything else is PIO.
+///
+/// # Safety
+/// Call once, early, from SVC mode with the D-cache and MMU off.
+pub unsafe fn enable_caches() {
+    let ttb = &mut *core::ptr::addr_of_mut!(TTB);
+    for (i, e) in ttb.0.iter_mut().enumerate() {
+        let base = (i as u32) << 20;
+        // section | bit 4 (ARMv5 SBO) | AP = 0b11 (full access), domain 0
+        let mut d = base | 0xc12;
+        if i < 4 {
+            d |= 0x8; // C
+        } else if (0x40..0x44).contains(&i) {
+            d |= 0xc; // C + B
+        }
+        *e = d;
+    }
+    sc_mmu_on(ttb.0.as_ptr());
+}
+
+/// Copy `src` into `dst` (same length). Uses burst loads/stores for the 4-byte aligned bulk, which
+/// is several times faster than the generic memcpy on this core.
+pub fn copy_u16(dst: &mut [u16], src: &[u16]) {
+    assert_eq!(dst.len(), src.len());
+    let bytes = dst.len() * 2;
+    let blocks = bytes / 32;
+    if blocks > 0 && (dst.as_ptr() as usize | src.as_ptr() as usize) & 3 == 0 {
+        unsafe { sc_copy32(dst.as_mut_ptr() as *mut u8, src.as_ptr() as *const u8, blocks) };
+        let done = blocks * 16;
+        dst[done..].copy_from_slice(&src[done..]);
+    } else {
+        dst.copy_from_slice(src);
+    }
+}
+
+/// CP15 control register (bit 0 MMU, bit 2 D-cache, bit 12 I-cache).
+pub fn control_register() -> u32 {
+    unsafe { sc_cp15_control() }
+}
+
+/// CP15 cache type register (encodes I- and D-cache sizes).
+pub fn cache_type() -> u32 {
+    unsafe { sc_cp15_cache_type() }
+}
+
+/// Whether the 1 MiB section at `rom` is currently served from the copy at `shadow` (see [`set_ram_exec`]).
+pub fn runs_from(rom: usize, shadow: usize) -> bool {
+    control_register() & 1 != 0 && unsafe { (*core::ptr::addr_of!(TTB)).0[rom >> 20] } & 0xfff0_0000 == shadow as u32
+}
+
+/// Drop everything cached, for when memory changed underneath the caches.
+pub fn invalidate_caches() {
+    unsafe { sc_mmu_resync() }
+}
+
+/// Execute from RAM (`on`) or in place from flash (`!on`).
+///
+/// XIP from SPI NOR makes every I-cache miss a serial flash read, which dominates anything with a working set larger
+/// than the cache. This copies `len` bytes of firmware at `rom` (1 MiB aligned) to `shadow` (1 MiB aligned, 1 MiB of
+/// otherwise unused PSRAM) and points the MMU section of `rom` at the copy. Addresses don't change, so it can be
+/// switched at any time, including by code that is itself being remapped.
+///
+/// Returns whether the firmware now runs from RAM. Refuses (and stays on flash) if the copy does not read back intact.
+///
+/// # Safety
+/// [`enable_caches`] must have been called, and nothing else may use `shadow..shadow + 1 MiB`.
+pub unsafe fn set_ram_exec(on: bool, rom: usize, len: usize, shadow: usize) -> bool {
+    const MIB: usize = 1 << 20;
+    let on = on && len <= MIB && rom % MIB == 0 && shadow % MIB == 0 && {
+        let words = len.div_ceil(4);
+        let src = core::slice::from_raw_parts(rom as *const u32, words);
+        let dst = core::slice::from_raw_parts_mut(shadow as *mut u32, words);
+        if control_register() & 1 != 0 && (*core::ptr::addr_of!(TTB)).0[rom / MIB] & 0xfff0_0000 == shadow as u32 {
+            true // already remapped: `src` reads the copy
+        } else {
+            dst.copy_from_slice(src);
+            src == dst
+        }
+    };
+    let desc = if on { shadow as u32 | 0xc1e } else { rom as u32 | 0xc1a };
+    core::ptr::write_volatile(&mut (*core::ptr::addr_of_mut!(TTB)).0[rom / MIB], desc);
+    sc_mmu_resync();
+    on
+}

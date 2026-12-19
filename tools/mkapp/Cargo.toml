@@ -10,5 +10,5 @@ serde_json = "1"
 sc-abi = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
-sc-fat = { path = "../../crates/fat" }
+sc-fat = { path = "../../os/fat" }
 sc-hal.workspace = true

@@ -1,7 +1,7 @@
 # Writing apps for the OS: the System API
 
 For app authors. An app is a native ARM program, packaged as a `.sexy` file, that the OS loads from the SD card (`/apps`).
-Apps are written in Rust against the `sc-sdk` crate (`crates/sdk`). They never touch hardware, the kernel or a driver:
+Apps are written in Rust against the `sc-sdk` crate (`os/sdk`). They never touch hardware, the kernel or a driver:
 everything goes through the **System API**, a table of C functions the OS hands to the app's entry point.
 
 Related documents: [SEXY.md](SEXY.md) (package format), [AUDIO.md](AUDIO.md) (sound in depth), [UX.md](UX.md) (look and feel).
@@ -49,7 +49,7 @@ apps/hello/
   Cargo.toml        depends on sc-sdk only; [features] device = []; a [[bin]] "hello" needing that feature
   build.rs          link args: -pie --no-dynamic-linker -N -z norelro -e app_main   (copy from apps/counter)
   metadata.json     { "id": "com.example.hello", "name": "Hello", "vendor": "me", "icons": "icons" }
-  icons/            optional: 24.png 32.png 48.png 64.png 128.png, exact sizes, opaque (the launcher never scales)
+  icons/            optional: 24.png 32.png 48.png 64.png 128.png, exact sizes, RGBA with the shape of the icon (transparent outside it; the launcher never scales or clips)
   src/lib.rs        app_main and the app logic (an rlib, so the simulator and host tests can use it)
   src/bin/hello.rs  #![no_std] #![no_main] extern crate app_hello;   (the device entry, nothing else)
 ```
@@ -61,11 +61,11 @@ Unknown keys in `metadata.json` are errors.
 
 1. Add `apps/hello` to the workspace `members` in `Cargo.toml`.
 2. Add `hello` to `APPS` in the `Makefile` (`FAST_APPS` for ARM-mode, optimised builds such as emulators and decoders).
-3. `make apps` builds `out/apps/hello.sexy`. `make sdimg` makes an SD image containing it. `make emu` runs the OS with that card.
+3. `make apps` builds `build/apps/hello.sexy`. `make sdimg` makes an SD image containing it. `make emu` runs the OS with that card.
 4. On a phone: copy `hello.sexy` to `/apps` on the card. The file name becomes an 8.3 alias (`HELLO.SEX`); both extensions are accepted.
    Nothing needs flashing for an app change.
 
-`make sim` and `make test` run apps natively on the host with the simulator device (`devices/sim`), which is the quickest loop for logic and layout.
+`make sim` and `make test` run apps natively on the host with the simulator device (`tools/sim`), which is the quickest loop for logic and layout.
 
 ## 2. Program model
 
@@ -297,7 +297,7 @@ These do not exist in the System API today; do not plan an app around them witho
 
 ## 12. Calling the raw ABI
 
-Only needed from a language other than Rust. The contract is `crates/abi/src/sysapi.rs`:
+Only needed from a language other than Rust. The contract is `os/abi/src/sysapi.rs`:
 
 ```c
 typedef int (*AppEntry)(const SysApi *api, const char *launch_uri);

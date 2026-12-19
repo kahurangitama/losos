@@ -25,17 +25,17 @@ drains the queue by DMA/interrupt, and a slow app simply underruns instead of be
 (`has_audio()` checks `SysApi::size`).
 
 Backends implement five defaulted methods on `sc_hal::Platform` (`audio_open/write/space/set_volume/close`). The default is
-"no audio", which is what `Sc6531ePlatform` (the phone) does today. The host simulator has a real backend (`devices/sim`):
+"no audio", which is what `Sc6531ePlatform` (the phone) does today. The host simulator has a real backend (`tools/sim`):
 a 4096-sample queue drained as virtual time passes, recording everything played, used by the end-to-end test.
 
-## NES APU (implemented, `crates/nes/src/apu.rs`)
+## NES APU (implemented, `apps/nes/core/src/apu.rs`)
 
 Pulse x2 (envelope, sweep, length), triangle (linear counter), noise (both LFSR modes), DMC (reads PRG ROM), frame counter
 (4/5-step, NTSC and PAL timing), non-linear mixer, DC blocker. Audio is rendered in bulk from the CPU's cycle count; no
 per-cycle work and no floating point at run time (tables are computed at compile time). With audio off the same state
 machine still runs, so games that poll `$4015` behave identically. Not modelled: APU IRQs reaching the CPU, DMC cycle
 stealing, band-limiting (high pulse notes alias slightly), PAL noise/DMC period tables (NTSC values are used).
-Host tests (`crates/nes/tests/apu.rs`) check pitch (440 Hz pulse, triangle), sample count per frame, length counters,
+Host tests (`apps/nes/core/tests/apu.rs`) check pitch (440 Hz pulse, triangle), sample count per frame, length counters,
 channel enables, DMC playback and the sound-off equivalence. Speed on the phone is not measured yet: my estimate is
 +3-4% of a frame's CPU time at 22.05 kHz.
 
@@ -188,7 +188,7 @@ bring `Aud_ana` to the vendor state (`380:ba00 384:840c 388:1200 390:380d 39c:02
 Goal: see which registers the *stock* firmware has set when it plays a sound, in particular whatever un-gates the
 VBC, which `audiolab` could not find.
 
-How it works (`devices/e281-hook`, `tools/mkapp/src/flash.rs::patch_adi_hook`):
+How it works (`vendor/ergo/e281-hook`, `tools/mkapp/src/flash.rs::patch_adi_hook`):
 
 - The stock firmware boots untouched. Only the vendor ADI-write routine at `0xa532` (10 bytes) is replaced by a
   jump to a stub in the free flash gap `0x3a38a0..0x3a8000`.
@@ -199,7 +199,7 @@ How it works (`devices/e281-hook`, `tools/mkapp/src/flash.rs::patch_adi_hook`):
 
 Use:
 
-1. `make flash-audiohook` → `out/flash_audiohook.bin` (needs `STOCK_FLASH=$HOME/gigos/flash_kit/backup_phone.bin`).
+1. `make flash-audiohook` → `build/flash_audiohook.bin` (needs `STOCK_FLASH=$HOME/gigos/flash_kit/backup_phone.bin`).
 2. Flash it with the usual USB flow, boot, let the phone start normally, then trigger a sound (alarm, ringtone
    preview, key tone).
 3. Photograph the frozen screen (scroll with UP/DOWN). For comparison photograph `audiolab` key `6` ("dump")
@@ -263,7 +263,7 @@ Result on the phone:
   (32 kHz in the datasheet) is written to AUD+0x0c. Why the mode has no effect is not known; the driver does not depend
   on it and resamples to 96 kHz.
 
-The driver is `crates/soc-sc6531e/src/audio.rs`, behind `Platform::audio_*`. Two buffers: each write builds the other one
+The driver is `os/platform/sc6531/src/audio.rs`, behind `Platform::audio_*`. Two buffers: each write builds the other one
 from the unplayed rest plus the new samples and moves both DMA channels over. Checked before the first flash by running
 NES + Zelda in an emulator patched to model the two DMA channels (music streams continuously), and by diffing its
 analog-die writes against the test 17 build. Moving a channel to a new buffer *while it is running* is the one operation

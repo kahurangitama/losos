@@ -1,7 +1,7 @@
 # LCD: what the SC6531E can do, and what limits us on the E281
 
 Sources: the SC6531E datasheet knowledge base (`~/gigos/doc_sc6531e/kb`, chapters 1.2.3.2 and 5.4), the GC9307 datasheet
-(`docs/GC9307.pdf`), and our driver (`crates/soc-sc6531e/src/lcd.rs`, `crates/drv-lcd-gc9307`). Statements marked
+(`docs/GC9307.pdf`), and our driver (`os/platform/sc6531/src/lcd.rs`, `os/drivers/lcd/gc9307`). Statements marked
 **(measured)** come from our own phone or emulator runs; **(estimate)** are arithmetic from the numbers here, not tested.
 
 ## 1. Summary
@@ -64,7 +64,7 @@ wired out on a given package is board-specific.
 | Panel interface | 8/9/16/18-bit i80 or serial; the board uses the 8-bit parallel form |
 | Pixel format we use | RGB565: COLMOD `0x05`, LCM mode `0x28` (8-bit, two bytes per pixel), image layer RGB565 |
 | Framebuffer | 240 x 320 x 2 = 150 KB in PSRAM; LVGL renders into two of them |
-| LCM write timing | `wlpw` 50 ns + `whpw` 50 ns per byte (`crates/drv-lcd-gc9307/src/lib.rs`) |
+| LCM write timing | `wlpw` 50 ns + `whpw` 50 ns per byte (`os/drivers/lcd/gc9307/src/lib.rs`) |
 | Full frame | 19 ms **(measured)**, about 8 MB/s |
 
 ### 3.1 Cost of other formats (estimates)
@@ -81,7 +81,7 @@ Partial updates (changed rows only) already hide most of this for the UI. Full-s
 
 ## 4. Limits in our software
 
-- **LVGL:** `LV_COLOR_DEPTH 16` in `crates/lvgl/c/lv_conf.h`. Higher depth means 32-bit framebuffers (2 x 307 KB) and slower blending: the ARM926
+- **LVGL:** `LV_COLOR_DEPTH 16` in `os/lvgl/c/lv_conf.h`. Higher depth means 32-bit framebuffers (2 x 307 KB) and slower blending: the ARM926
   has no SIMD.
 - **App API:** `blit`, `fill_rect`, `Obj::image` and `rgb()` are RGB565 (`docs/APP_API.md`). A wider format is an ABI addition.
 - **Image decoders** (wallpaper, album art, gallery) convert to RGB565 and do not dither, which shows as banding in gradients.
@@ -138,3 +138,17 @@ What it does not give us:
 Next experiment: add a Display test page that switches the image layer to the guessed RGB888/RGB666 values, LCM splitting to three
 parts and `COLMOD` to `0x06`, and shows a gradient. A wrong guess shows garbage on screen but cannot damage the phone (it touches only
 display registers; nothing is written to flash).
+
+## 9. RGB666 switch and colour test page (built, not yet run on the phone)
+
+- **Settings > Display > Colour mode** toggles RGB565 / RGB666 (`Display::set_color_mode`). Not saved: every boot starts in RGB565, so a bad 666 path can never lock the user out.
+- RGB666 mode writes `COLMOD = 0x06` and still uses the LCDC DMA: the CPU expands the changed rows of the 565 frame into the panel's byte
+  stream (R, G, B per pixel, six bits in D7..D2; GC9307 datasheet table 12, 8080-I 8-bit bus) in a small scratch buffer, packed as 16-bit words
+  (3 words per 2 pixels), and the DMA sends it as 360-pixel-wide RGB565 rows. The first version let the CPU write every byte to the bus and was
+  visibly laggy. Source pixels are still RGB565 (widened by repeating the top bit), so the UI gains nothing in colour.
+  The scratch is 2 x 32 rows (46 KB, made possible by halving LVGL's heap, see `docs/RAM.md`): a full frame is 10 DMA chunks, each paying the
+  0.3 ms "frame done" wait (estimate: 666 full frame about 32 ms against 19 ms in 565; not measured).
+  The LCDC 666/888 layer values (section 8) are still guessed and not used.
+- **Settings > Colour test** draws four ramps (grey, red, green, blue), each as a 565 strip above a 666 strip, straight to the panel
+  (`Display::color_ramp`). If 666 works, grey/red/blue bands are half as wide in the lower strip; green (6 bits in both) is the control and must match.
+- Verified: host tests, device-target build, Display page rendering. Pending on hardware: the 666 colours themselves, the DMA word packing, frame time in 666 mode.

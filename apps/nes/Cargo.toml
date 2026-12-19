@@ -6,7 +6,7 @@ description = "NES emulator app: picks a .nes ROM from /roms and runs it (2A03 A
 
 [dependencies]
 sc-sdk.workspace = true
-sc-nes = { path = "../../crates/nes" }
+sc-nes = { path = "core" }
 
 [features]
 device = []

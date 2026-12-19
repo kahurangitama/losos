@@ -58,16 +58,20 @@ fn tiny_png(side: u32, rgba: [u8; 4]) -> Vec<u8> {
 #[test]
 fn png_icon_conversion() {
     let icon = mkapp::png_to_icon(&tiny_png(24, [0xF8, 0x00, 0xF8, 255]), 24).unwrap();
-    assert_eq!(icon.len(), 24 * 24 * 2);
-    // 0xF81F is an ordinary colour now
-    assert!(icon.chunks_exact(2).all(|c| u16::from_le_bytes([c[0], c[1]]) == 0xF81F));
+    assert_eq!(icon.len(), 24 * 24 * 3);
+    let (rgb, alpha) = icon.split_at(24 * 24 * 2);
+    // 0xF81F is an ordinary colour
+    assert!(rgb.chunks_exact(2).all(|c| u16::from_le_bytes([c[0], c[1]]) == 0xF81F));
+    assert!(alpha.iter().all(|&a| a == 255));
     assert!(mkapp::png_to_icon(b"not a png", 24).is_err());
 }
 
 #[test]
-fn icons_must_be_exact_and_opaque() {
+fn icons_keep_their_alpha_and_must_be_exact() {
     assert!(mkapp::png_to_icon(&tiny_png(32, [1, 2, 3, 255]), 24).is_err(), "wrong size is never resized");
-    assert!(mkapp::png_to_icon(&tiny_png(24, [1, 2, 3, 254]), 24).is_err(), "no transparency");
+    let half = mkapp::png_to_icon(&tiny_png(24, [200, 100, 50, 128]), 24).unwrap();
+    assert!(half[24 * 24 * 2..].iter().all(|&a| a == 128), "alpha is stored, not rejected");
+    assert!(mkapp::png_to_icon(&tiny_png(24, [9, 9, 9, 0]), 24).is_err(), "an empty icon is an error");
 }
 
 #[test]

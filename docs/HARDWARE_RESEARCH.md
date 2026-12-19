@@ -5,7 +5,7 @@ firmware analysis (`~/gigos/analysis`: `strrefs.tsv`, `calls.tsv`) and what this
 **Nothing here was tested on hardware unless it says so.** "Risk" is the risk to the phone's flash/boot, not to the code.
 
 The method that worked for the battery ADC applies to most items below: boot the stock firmware, let it set the hardware
-up, and take over from it (`devices/e281-hook`, see `docs/BRINGUP.md`), then compare register state with ours and put
+up, and take over from it (`vendor/ergo/e281-hook`, see `docs/BRINGUP.md`), then compare register state with ours and put
 the differences back one at a time. It needs the phone and costs one flash round trip per experiment, so each item
 below ends with the cheapest experiment.
 
@@ -14,7 +14,7 @@ below ends with the cheapest experiment.
 | Item | Chip support | Status in this OS | Effort | Risk |
 |---|---|---|---|---|
 | SD card write | SDIO host, PIO + DMA (ch. 6.10) | read only | small | low (card data only) |
-| USB mass storage | full-speed device, 5 endpoints (6.1) | logic done (`crates/usb-msc`), no driver | medium | low |
+| USB mass storage | full-speed device, 5 endpoints (6.1) | logic done (`os/usb-msc`), no driver | medium | low |
 | Power bank (USB-A) | no host/OTG: it is a boost converter on a GPIO | none | small once the pin is known | medium (battery) |
 | Audio buzzing | codec + class-D PA (ch. 11) | plays, buzzes | unknown | low |
 | FM radio | integrated FM core (ch. 8), works with or without a headset | none | large | low |
@@ -27,7 +27,7 @@ below ends with the cheapest experiment.
 - The controller is a standard SD Host Controller (SDHCI 2.0 register layout, 1/4-bit, up to 48 MHz, PIO and DMA).
   The OS already reads blocks with it, so init, clocks and pins work.
 - Missing: single/multi block write (CMD24/CMD25) in `soc-sc6531e` plus `BlockDevice::write_block`, then FAT write in
-  `crates/fat` (create, extend, delete, rename; the FAT driver is read-only today). The emulator's SDHCI model is read
+  `os/fat` (create, extend, delete, rename; the FAT driver is read-only today). The emulator's SDHCI model is read
   only, so first extend it to accept writes and verify against an image with `fsck.vfat`.
 - Do it in this order: block write + emulator model, FAT write with host tests on image files, then one real write to a
   spare card. A write bug can corrupt the card's filesystem, never the phone's flash.
@@ -36,7 +36,7 @@ below ends with the cheapest experiment.
 ## USB mass storage (internal memory and SD over USB)
 - The controller is a USB 1.1 full-speed **device** only (12 Mbit/s, ~1 MB/s in practice): endpoint 0 handled in
   hardware; EP1 bulk/interrupt IN, EP2 OUT, EP3 IN, EP4 OUT, with FIFO and DMA (6.1). VBUS detect is interrupt 37.
-- `crates/usb-msc` already implements descriptors, Bulk-Only Transport and SCSI READ/WRITE/INQUIRY/CAPACITY/SENSE with
+- `os/usb-msc` already implements descriptors, Bulk-Only Transport and SCSI READ/WRITE/INQUIRY/CAPACITY/SENSE with
   host tests. The driver for the controller is the missing piece; `fpdoom`'s `usbio.c` (referenced in `todo.md`) shows the
   FIFO/endpoint sequence after the ROM bootloader already enumerated.
 - Cheapest experiment: a bring-up binary that prints the USB registers/interrupts on screen when the cable is plugged,
@@ -63,7 +63,7 @@ below ends with the cheapest experiment.
   writes have no audible effect and click, so volume is done in software; the first listening was on a damaged speaker
   and the doc says to re-check on a good one.
 - Strongest lead: stock has **two speaker-amplifier enables** and picks one by an ADC reading at boot (vendor 0x486f6; A =
-  state 3 at 0x4845c, B = state 4 at 0x48f2e, switch at 0x48d6c; see `devices/e281/src/bin/audiolab.rs`). Driving the
+  state 3 at 0x4845c, B = state 4 at 0x48f2e, switch at 0x48d6c; see `vendor/ergo/e281/src/bin/audiolab.rs`). Driving the
   wrong one for this board revision gives a distorted/buzzing output. The ADC now works, so read the same channel and
   choose like stock.
 - Other candidates, cheapest first: (1) DAC DC offset / gain staging, sweep the digital gain down and see if the buzz
@@ -156,7 +156,7 @@ passes the host tests and the emulator boot.
     after reading an OUT packet `BUFF_READY` (bit 28 of `ENDP2_CTRL`) must be set again; an IN packet is done when
     `INT_STS_ENDP3` bit 9 (TRANSFER_END) is set;
   - the loader's endpoints: EP2 = bulk OUT, EP3 = bulk IN, 64-byte packets; its descriptors use addresses 0x83 and 0x02.
-- **Draft**: `crates/soc-sc6531e/src/usb.rs` (driver + `UsbMsc` glue to `crates/usb-msc`), `Platform::usb_open/usb_poll/usb_close`,
+- **Draft**: `os/platform/sc6531/src/usb.rs` (driver + `UsbMsc` glue to `os/usb-msc`), `Platform::usb_open/usb_poll/usb_close`,
   `Storage::raw_device/remount`, `SdCard::block_count` (CSD parse, verified against the card, else bisection), Settings >
   USB storage (blocks the phone from the card until Stop/End).
 - **Unknown, to settle on the phone**: how stock powers the transceiver (`LDO_USB_REG0` analog `0x8200147c` bit 0 = power down; `PIN_CTRL_REG0`
@@ -177,7 +177,7 @@ passes the host tests and the emulator boot.
 ## Power bank: branch `hw-powerbank`
 - No USB host exists in the chip (datasheet 6.1: device only), so type A output = boost converter + one enable pin. The GPIO registers
   are `0x8a00_0000 + bank * 0x80` with DATA/DMSK/DIR at +0/+4/+8 (16 pins per bank), already snapshotted by `board::Snapshot`.
-- Draft: the safety rules (`crates/shell/src/powerbank.rs`, tested: start only unplugged, >= 3.7 V and >= 25 %; stop at <= 3.3 V
+- Draft: the safety rules (`os/shell/src/powerbank.rs`, tested: start only unplugged, >= 3.7 V and >= 25 %; stop at <= 3.3 V
   under load, <= 8 %, charger present, or no reading), the Control panel row (On/Off), the runner loop that obeys them, and
   `board::gpio_out`. `POWER_BANK_PIN` is `None` until the pin is found, so the row says "Not available yet" and nothing is driven.
 - To find the pin: stock menu -> power bank on, take over with the hook, diff the five GPIO banks' DATA against power bank off.

@@ -1,6 +1,6 @@
 # SEXY v1 — Simple Enough eXecutable for You (draft 2)
 
-Status: DRAFT, supersedes the SCAP `.app` format (`crates/abi/src/header.rs`) once implemented.
+Status: DRAFT, supersedes the SCAP `.app` format (`os/abi/src/header.rs`) once implemented.
 Extension `.sexy`, directory `/apps/*.sexy`. Little-endian, fixed-width fields. Target ARM926EJ-S (ARMv5TE, Thumb-1 + ARM, soft float).
 Non-goals for v1: dynamic linking, relocations, signatures, compression, multitasking, sandboxing (apps are trusted native code).
 
@@ -14,7 +14,7 @@ Non-goals for v1: dynamic linking, relocations, signatures, compression, multita
 
 All sections are implied by sizes; there are no section offsets. `total_size` MUST equal the file size.
 
-## 2. Header (32 bytes) - implemented in `crates/abi/src/header.rs`
+## 2. Header (32 bytes) - implemented in `os/abi/src/header.rs`
 
 | Off | Size | Field |
 |-----|------|-------|
@@ -80,19 +80,20 @@ Directory header `{u16 count; u16 entry_size = 12}`, then entries `{u16 id; u8 t
 offsets relative to the start of the resource section, ids unique and sorted ascending (binary search). Types: 1 bitmap,
 2 audio, 3 font, 4 binary, 5 text. Each entry must lie within the section; the directory is validated on first access.
 Reserved ids `0xFFF0..=0xFFFF` are icons, type 1 (bitmap). An app that ships icons ships all five sizes, each one
-square, RGB565 little-endian, row-major, **fully opaque**:
+square, row-major: `side * side` RGB565 pixels (little-endian), then `side * side` alpha bytes (LVGL's `RGB565A8`):
 
 | id | side | bytes |
 |----|------|-------|
-| `0xFFF0` | 24 | 1152 |
-| `0xFFF1` | 32 | 2048 |
-| `0xFFF2` | 48 | 4608 |
-| `0xFFF3` | 64 | 8192 |
-| `0xFFF4` | 128 | 32768 |
+| `0xFFF0` | 24 | 1728 |
+| `0xFFF1` | 32 | 3072 |
+| `0xFFF2` | 48 | 6912 |
+| `0xFFF3` | 64 | 12288 |
+| `0xFFF4` | 128 | 49152 |
 
-The icon is the whole tile: it fills the tile edge to edge. There is no colour key (`0xF81F` is an ordinary colour) and
-no custom shape; the shell clips the rounded corners itself (radius about 22% of the side), so the corner pixels are
-never seen. The shell never scales an icon: each layout asks for the side it draws (3x3 grid 64, 4x4 grid 48, large
+The icon has its own shape: the artwork is drawn on a transparent background with soft (anti-aliased) edges and may
+carry a shadow, and the shell blends it over the wallpaper. Alpha 0 means "not drawn"; the shell does **not** clip or
+mask the icon (no rounded corners are added), so an app that wants a tile ships one in the picture. There is no colour
+key (`0xF81F` is an ordinary colour). The colour under a pixel with alpha 0 is ignored (`mkapp` stores 0). The shell never scales an icon: each layout asks for the side it draws (3x3 grid 64, 4x4 grid 48, large
 icon 128, list 32; 24 is for screens with fewer pixels), so a screen with different tile sizes only changes that table.
 The launcher reads the icons it needs from the package on demand, without loading code. A package with some but not
 all five sizes is treated as having none. An app without icons shows a letter on a coloured tile. Launcher entries
@@ -126,7 +127,7 @@ required RAM, arch, format version, load address. Re-parses its own output with 
       "name": "Calculator",             // required
       "vendor": "sc6531e",              // optional
       "schemes": ["calc"],              // optional, intent schemes handled
-      "icons": "icons",                 // optional, directory with 24.png 32.png 48.png 64.png 128.png: exact sizes, opaque
+      "icons": "icons",                 // optional, directory with 24.png 32.png 48.png 64.png 128.png: exact sizes, RGBA
       "resources": [ { "id": 1, "type": "binary", "file": "data.bin" } ]   // optional; types bitmap|audio|font|binary|text
     }
 
@@ -141,7 +142,7 @@ The device FAT reader sees 8.3 aliases only, where `name.sexy` is `NAME.SEX`; th
 ## 10. Status and open items
 
 Implemented: header/metadata/resource-directory parsing and validation (+ unit tests), loader, appmgr scanning
-(`/apps/*.sexy`, duplicate ids, icon resource), `metadata.json` per app, the five opaque icon sizes, `mkapp` packaging with self-check and size report, `launch_uri` passed
+(`/apps/*.sexy`, duplicate ids, icon resource), `metadata.json` per app, the five icon sizes (RGB565 + alpha), `mkapp` packaging with self-check and size report, `launch_uri` passed
 as the second entry argument (empty for menu launches), simulator end-to-end tests.
 
 Not yet implemented:

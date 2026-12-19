@@ -158,6 +158,31 @@ fn message(sys: &Sys, line1: &str, line2: &str) {
     }
 }
 
+/// Bench builds ignore the keys and press buttons by frame number (the same script as the core's `golden` example: Start and
+/// A taps until frame 1400, which get GTA past its title and menus, then a slow walk), so that two builds play exactly the
+/// same game and their times can be compared.
+fn bench_pad(f: u32) -> u8 {
+    let t = f % 100;
+    let mut m = 0;
+    if f > 400 && f < 1400 {
+        if t < 6 {
+            m |= pad::START;
+        }
+        if (25..31).contains(&t) {
+            m |= pad::A;
+        }
+    }
+    if f >= 1400 {
+        m |= match (f / 90) % 4 {
+            0 => pad::RIGHT,
+            1 => pad::DOWN,
+            2 => pad::LEFT,
+            _ => pad::UP,
+        };
+    }
+    m
+}
+
 fn pad_mask(held: u32) -> u8 {
     let k = |c: u16| held & (1 << c) != 0;
     let d = |n: u16| k(key::DIGIT0 + n);
@@ -345,10 +370,14 @@ fn play(sys: &Sys, gb: &mut Gb, spath: &str) -> Stop {
     let (mut fps_t, mut fps_n) = (sys.millis(), 0u32);
     let (mut emu_ms, mut blit_ms) = (0u32, 0u32);
     let mut save_due: Option<u32> = None;
+    let mut bench_mark = 0u32;
+    // bench only: where the time outside run_frame/blit goes (input poll and display flush, the rest)
+    let (mut poll_ms, mut poll_n) = (0u32, 0u32);
     let ys = scr.height.saturating_sub(16);
 
     loop {
         // input + display flush
+        let tp = sys.millis();
         let mut ev = sys.poll_event(0);
         while let Some(e) = ev {
             match e.kind {
@@ -364,7 +393,14 @@ fn play(sys: &Sys, gb: &mut Gb, spath: &str) -> Stop {
             }
             ev = sys.poll_event(0);
         }
+        if cfg!(feature = "bench") {
+            poll_ms += sys.millis().wrapping_sub(tp);
+            poll_n += 1;
+        }
         gb.pad = pad_mask(held);
+        if cfg!(feature = "bench") {
+            gb.pad = bench_pad(gb.frame_count());
+        }
         if redraw_bg {
             sys.fill_rect(0, 0, scr.width, scr.height, rgb(0, 0, 0));
             redraw_bg = false;
@@ -396,6 +432,28 @@ fn play(sys: &Sys, gb: &mut Gb, spath: &str) -> Stop {
             fps_n += 1;
         } else {
             skipped += 1;
+        }
+        if cfg!(feature = "bench") {
+            // reproducible reading: milliseconds for frames 1550..1850, then stand still
+            match gb.frame_count() {
+                1550 => bench_mark = sys.millis(),
+                1850 => {
+                    let mut b = [0u8; 10];
+                    let ms = fmt_u32(sys.millis().wrapping_sub(bench_mark), &mut b);
+                    sys.fill_rect(0, ys - 16, 240, 16, BG);
+                    sys.text(8, ys - 16, "300 frames ms:", FG, BG);
+                    sys.text(8 + 15 * 8, ys - 16, ms, FG, BG);
+                    let mut b2 = [0u8; 10];
+                    let pm = fmt_u32(poll_ms * 100 / poll_n.max(1), &mut b2);
+                    sys.fill_rect(0, ys - 32, 240, 16, BG);
+                    sys.text(8, ys - 32, "poll ms*100/frame:", FG, BG);
+                    sys.text(8 + 19 * 8, ys - 32, pm, FG, BG);
+                    loop {
+                        sys.poll_event(u32::MAX);
+                    }
+                }
+                _ => {}
+            }
         }
         // battery saves: write two seconds after the last change, so a save menu does not stall the game
         let tn = sys.millis();

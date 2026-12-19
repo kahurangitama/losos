@@ -18,7 +18,7 @@ fpdoom project (Unlicense; hardware-proven on SC6531E) and the vendor image, and
    until you write the stock contents back.
 
 `make plan` (or `plan-bringup`) lists the exact 4 KB-aligned ranges and writes `new_*.bin` / `orig_*.bin` files
-(`out/plan/`). It flashes nothing. Note this differs from the earlier flow in `~/gigos/Docs/12-flashing-guide.md`, which only
+(`build/plan/`). It flashes nothing. Note this differs from the earlier flow in `~/gigos/Docs/12-flashing-guide.md`, which only
 rewrote `0xb0000..0x3a4000` and left `ps` alone: this one also rewrites the `0x90000` sector of `ps`.
 
 ## Before flashing
@@ -27,12 +27,12 @@ rewrote `0xb0000..0x3a4000` and left `ps` alone: this one also rewrites the `0x9
   lives in the chip, so a bad flash is recoverable as long as FDL1/FDL2 still load).
 - Battery charged or USB powered; no hubs; do not interrupt a write.
 - `make pinmap` (done automatically by `make fw`) extracts the pin-mux table from your dump into
-  `devices/e281/src/pinmap.rs`. It is gitignored: vendor data is not committed.
-- The generated images (`out/`) are built from your dump; do not publish them.
+  `vendor/ergo/e281/src/pinmap.rs`. It is gitignored: vendor data is not committed.
+- The generated images (`build/`) are built from your dump; do not publish them.
 
 ## Stages (use `bringup` first)
 
-`make flash-bringup` builds `out/flash_bringup.bin`. Backlight blinks are the only output until the panel works:
+`make flash-bringup` builds `build/flash_bringup.bin`. Backlight blinks are the only output until the panel works:
 
 | Observation | Meaning |
 |---|---|
@@ -45,10 +45,10 @@ rewrote `0xb0000..0x3a4000` and left `ps` alone: this one also rewrites the `0x9
 
 Tell me which of A/B/C looks right (bars red, green, blue, white; no noise or wrong colours). Then a diagnostics page shows panel and chip ids (`65620001` or
 `65620000` expected), SD read result (`55aa` boot signature), `/apps` count, and live keypad `raw/status` plus the
-power-key bit. Press every key and compare `status` with `KEYMAP` in `devices/e281/src/main.rs`
+power-key bit. Press every key and compare `status` with `KEYMAP` in `vendor/ergo/e281/src/main.rs`
 (`status` byte: low nibble = column, high nibble = row, matrix index = column*5 + row).
 
-Only when all of that is right: `make flash` (the OS) with `out/sd.img` contents on a FAT32 card (`/apps/*.sexy`).
+Only when all of that is right: `make flash` (the OS) with `build/sd.img` contents on a FAT32 card (`/apps/*.sexy`).
 
 ## Unverified assumptions
 
@@ -83,7 +83,7 @@ flashing setup, read back and compare. Tell me the blink count / on-screen value
 
 ## Audio lab (experimental)
 
-`make flash-audiolab` builds `out/flash_audiolab.bin` (stock dump + `audiolab`). It shows live
+`make flash-audiolab` builds `build/flash_audiolab.bin` (stock dump + `audiolab`). It shows live
 registers of Aud_dig / Aud_ana / Aud_if / VBC / global and lets you toggle single bits (OK) inside the
 audio windows only; `*` starts a quiet 500 Hz VBC tone, `#` stops it, CALL sets `arm_vb_acc`.
 Not run on hardware yet. Report the register values before/after each toggle and anything you hear.
