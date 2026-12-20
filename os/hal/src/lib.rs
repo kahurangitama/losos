@@ -371,6 +371,23 @@ pub trait Platform {
     fn vibrate(&mut self, _ms: u32) -> bool {
         false
     }
+    /// Power up the camera sensor and probe the bus for what answers (read-only; for the Tests page). Default: unsupported.
+    fn camera_probe(&mut self) -> camera::CameraProbe {
+        camera::CameraProbe::default()
+    }
+    /// Like `camera_probe`, in stages (0 = the plain probe, 1 = pad levels only, 2 = pad function sweep). `step(n)` is called after each part, so a caller can show how far it got if the hardware hangs.
+    fn camera_probe_stage(&mut self, _stage: u8, _step: &mut dyn FnMut(u8)) -> camera::CameraProbe {
+        camera::CameraProbe::default()
+    }
+    /// Start the camera. None if the board has no usable sensor (or no driver for it yet).
+    fn camera_open(&mut self) -> Option<camera::CameraInfo> {
+        None
+    }
+    /// Copy the newest picture, scaled to `w` x `h`, into `dst`. 1 = new picture, 0 = none yet, <0 = error.
+    fn camera_frame(&mut self, _dst: &mut [u16], _w: usize, _h: usize) -> i32 {
+        -1
+    }
+    fn camera_close(&mut self) {}
     /// Switch the torch (flashlight) LED. False if the board has none. Off at boot.
     fn set_torch(&mut self, _on: bool) -> bool {
         false
@@ -473,6 +490,7 @@ pub trait Platform {
     }
 }
 
+pub mod camera;
 pub mod vibra;
 pub mod records;
 

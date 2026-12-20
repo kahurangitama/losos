@@ -42,6 +42,9 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             dir_make: dir_make::<D, K, S, P>,
             display_direct: display_direct::<D, K, S, P>,
             display_direct_end: display_direct_end::<D, K, S, P>,
+            camera_open: camera_open::<D, K, S, P>,
+            camera_frame: camera_frame::<D, K, S, P>,
+            camera_close: camera_close::<D, K, S, P>,
         }
     }
 }
@@ -353,5 +356,35 @@ extern "C" fn display_direct_end<D: Display, K: Keypad, S: Storage, P: Platform>
     let s = unsafe { sys::<D, K, S, P>(ctx) };
     if s.app_perms & sc_abi::perm::DISPLAY_DIRECT != 0 {
         s.display.direct_end(x, y, w, h);
+    }
+}
+
+extern "C" fn camera_open<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, out: *mut sc_abi::CameraInfo) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if s.app_perms & sc_abi::perm::CAMERA == 0 || out.is_null() {
+        return 0;
+    }
+    match s.platform.camera_open() {
+        Some(i) => {
+            unsafe { *out = sc_abi::CameraInfo { width: i.width, height: i.height, flags: i.flash as u32, name: i.name } };
+            1
+        }
+        None => 0,
+    }
+}
+
+extern "C" fn camera_frame<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, dst: *mut u16, w: u16, h: u16) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if s.app_perms & sc_abi::perm::CAMERA == 0 || dst.is_null() || w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 {
+        return -1;
+    }
+    let buf = unsafe { core::slice::from_raw_parts_mut(dst, w as usize * h as usize) };
+    s.platform.camera_frame(buf, w as usize, h as usize)
+}
+
+extern "C" fn camera_close<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if s.app_perms & sc_abi::perm::CAMERA != 0 {
+        s.platform.camera_close();
     }
 }

@@ -7,6 +7,7 @@
 pub mod audio;
 pub mod bt;
 pub mod board;
+pub mod camera;
 pub mod cpu;
 pub mod hw;
 pub mod lcd;

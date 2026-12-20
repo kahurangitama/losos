@@ -31,9 +31,11 @@ pub mod perm {
     /// Write straight into the display's frame buffer (`SysApi::display_direct`): no clipping, no copy, a bug can garble the
     /// screen (never memory outside the frame).
     pub const DISPLAY_DIRECT: u32 = 1 << 0;
+    /// Use the camera (`SysApi::camera_open` / `camera_frame`).
+    pub const CAMERA: u32 = 1 << 1;
 
     /// `(manifest name, what the user is told)`, indexed by bit number.
-    pub const TABLE: [(&str, &str); 1] = [("display.direct", "Draw straight to the screen")];
+    pub const TABLE: [(&str, &str); 2] = [("display.direct", "Draw straight to the screen"), ("camera", "Use the camera")];
     /// Every bit this OS knows.
     pub const KNOWN: u32 = (1 << TABLE.len()) - 1;
 

@@ -117,6 +117,29 @@ pub struct SysApi {
     pub display_direct: extern "C" fn(ctx: *mut c_void, x: u16, y: u16, w: u16, h: u16, stride: *mut u32) -> *mut u16,
     /// The rectangle is written; send it with the next frame.
     pub display_direct_end: extern "C" fn(ctx: *mut c_void, x: u16, y: u16, w: u16, h: u16),
+
+    // ---- appended; check `size` first. Need the `camera` permission. ----
+    /// Power up the camera and describe it in `*out`. Returns 1 if a sensor is running, 0 if the phone has none or it could
+    /// not be started (or the app lacks the permission). Call `camera_close` when done.
+    pub camera_open: extern "C" fn(ctx: *mut c_void, out: *mut CameraInfo) -> i32,
+    /// Copy the newest picture, scaled to `w` x `h` (RGB565, both even, at most the sensor size), into `dst`. Returns 1 for a
+    /// new picture, 0 if there is none yet (try again later), <0 on error.
+    pub camera_frame: extern "C" fn(ctx: *mut c_void, dst: *mut u16, w: u16, h: u16) -> i32,
+    /// Power the camera down.
+    pub camera_close: extern "C" fn(ctx: *mut c_void),
+}
+
+/// What `camera_open` tells about the sensor.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct CameraInfo {
+    /// Native size in pixels.
+    pub width: u16,
+    pub height: u16,
+    /// Bit 0: a flash/torch LED can be fired with the shot. Others reserved.
+    pub flags: u32,
+    /// Sensor name, NUL padded.
+    pub name: [u8; 12],
 }
 
 pub type DirEachFn = extern "C" fn(user: *mut c_void, name: *const u8, name_len: usize, size: u32, flags: u32);

@@ -1243,6 +1243,13 @@ mod tests {
         core::ptr::null_mut()
     }
     extern "C" fn display_direct_end(_: *mut c_void, _: u16, _: u16, _: u16, _: u16) {}
+    extern "C" fn camera_open(_: *mut c_void, _: *mut sc_abi::CameraInfo) -> i32 {
+        0
+    }
+    extern "C" fn camera_frame(_: *mut c_void, _: *mut u16, _: u16, _: u16) -> i32 {
+        -1
+    }
+    extern "C" fn camera_close(_: *mut c_void) {}
 
     fn api() -> &'static SysApi {
         Box::leak(Box::new(SysApi {
@@ -1272,6 +1279,9 @@ mod tests {
             dir_make,
             display_direct,
             display_direct_end,
+            camera_open,
+            camera_frame,
+            camera_close,
         }))
     }
 

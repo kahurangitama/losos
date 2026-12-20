@@ -140,6 +140,38 @@ impl<'a> Sys<'a> {
         true
     }
 
+    /// True if the OS has the camera calls (they still need the `camera` permission and a working sensor).
+    pub fn has_camera(&self) -> bool {
+        self.has(core::mem::offset_of!(SysApi, camera_close) + core::mem::size_of::<usize>())
+    }
+
+    /// Start the camera. None if the phone has no usable sensor, the OS lacks the calls or the app lacks the permission.
+    pub fn camera_open(&self) -> Option<sc_abi::CameraInfo> {
+        if !self.has_camera() {
+            return None;
+        }
+        let mut i = sc_abi::CameraInfo::default();
+        ((self.0.camera_open)(self.0.ctx, &mut i) == 1).then_some(i)
+    }
+
+    /// Fetch the newest picture scaled to `w` x `h` (even sizes) into `dst`. Some(true) = new, Some(false) = none yet.
+    pub fn camera_frame(&self, dst: &mut [u16], w: u16, h: u16) -> Option<bool> {
+        if !self.has_camera() || dst.len() < w as usize * h as usize {
+            return None;
+        }
+        match (self.0.camera_frame)(self.0.ctx, dst.as_mut_ptr(), w, h) {
+            1 => Some(true),
+            0 => Some(false),
+            _ => None,
+        }
+    }
+
+    pub fn camera_close(&self) {
+        if self.has_camera() {
+            (self.0.camera_close)(self.0.ctx)
+        }
+    }
+
     /// Name and size of the `index`-th regular file in `dir`. The name is copied into `name`.
     pub fn dir_entry(&self, dir: &str, index: u32, name: &mut [u8]) -> Option<(usize, u32)> {
         if !self.has_extended_api() {

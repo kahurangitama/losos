@@ -50,6 +50,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             idle_sleep(sys, &mut t);
             true
         }
+        "Camera probe" => {
+            camera_probe(sys, &mut t);
+            true
+        }
         "Light sleep" => {
             let want = !sys.platform.sleep_on();
             sys.platform.set_sleep(want);
@@ -347,4 +351,46 @@ fn watchdog_reset<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Syst
     sys.display.wait_idle();
     sys.platform.set_watchdog(false);
     sys.platform.idle(3000);
+}
+
+/// Power the camera sensor, scan its I2C bus, show what answered (docs/CAMERA.md).
+fn camera_probe<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table) {
+    t.reset("Camera probe", ["Result", "", ""]);
+    // Progress bars drawn straight to the panel: if the phone hangs, the last bar shows how far the probe got.
+    let (w, _) = (sys.display.width(), 0);
+    let d = &mut sys.display;
+    sc_gfx::fill_rect(d, 0, 0, w, 320, sc_gfx::rgb(0, 0, 0));
+    let mut count = 0u16;
+    let p = sys.platform.camera_probe_stage(0, &mut |_| {
+        let w = (30 + count * 14).min(220);
+        sc_gfx::fill_rect(d, 10, 20 + count * 17, w, 14, sc_gfx::rgb(40 + (count * 37 % 200) as u8, 220 - (count * 23 % 160) as u8, 80));
+        count += 1;
+        d.flush();
+        d.wait_idle();
+    });
+    if !p.supported {
+        let _ = t.note[0].write_str("This board has no camera driver");
+        return;
+    }
+    let yn = |b: bool| if b { "yes" } else { "NO" };
+    let _ = write!(t.add("Power, clock")[0], "{} {}", yn(p.powered), yn(p.released));
+    let row = t.add("I2C0 clock");
+    let _ = match p.bus_clock {
+        255 => row[0].write_str("NO"),
+        254 => row[0].write_str("was on"),
+        b => write!(row[0], "bit {b}"),
+    };
+    let _ = write!(t.add("Lines idle")[0], "L{} D{}", p.lines & 1, p.lines >> 1 & 1);
+    let n = p.n_devices as usize;
+    let _ = write!(t.add("Responders")[0], "{n}");
+    if let Some(d) = p.devices[..n].first() {
+        let _ = write!(t.add("Address, ok")[0], "{:02x}  {:x}", d.addr, d.ok);
+        let _ = write!(t.add("ID f0 f1")[0], "{:02x} {:02x}", d.id[0], d.id[1]);
+        let _ = write!(t.add("ID fc fd")[0], "{:02x} {:02x}", d.id[2], d.id[3]);
+    }
+    if let Some(d) = p.devices[..n].get(1) {
+        let _ = write!(t.add("2nd")[0], "{:02x} {:02x}{:02x}{:02x}{:02x}", d.addr, d.id[0], d.id[1], d.id[2], d.id[3]);
+    }
+    let _ = write!(t.note[0], "Guess: {}  (IDs f0 f1 fc fd)", p.sensor().name());
+    let _ = t.note[1].write_str("Pictures: not implemented yet");
 }

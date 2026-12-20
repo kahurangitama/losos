@@ -5,6 +5,8 @@ use core::ffi::c_void;
 use miniz_oxide::inflate::core::{decompress, inflate_flags as flag, DecompressorOxide};
 use miniz_oxide::inflate::TINFLStatus;
 
+pub mod encode;
+
 pub const W: usize = 240;
 pub const H: usize = 320;
 pub type Frame = [u16; W * H];

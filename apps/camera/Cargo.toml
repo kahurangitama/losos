@@ -1,0 +1,18 @@
+[package]
+name = "app-camera"
+version.workspace = true
+edition.workspace = true
+description = "Camera: viewfinder, timer, zoom, exposure, JPEG capture to /DCIM (test-image source until the sensor path exists)"
+
+[dependencies]
+sc-sdk.workspace = true
+sc-image.workspace = true
+sc-3d.workspace = true
+
+[features]
+device = []
+
+[[bin]]
+name = "camera"
+path = "src/bin/camera.rs"
+required-features = ["device"]

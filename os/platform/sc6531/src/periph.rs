@@ -77,6 +77,13 @@ impl Platform for Sc6531ePlatform {
     fn torch_on(&self) -> bool {
         unsafe { TORCH }
     }
+    /// Powers the sensor, scans its I2C bus and reads the ID registers; the picture path is not written yet (docs/CAMERA.md).
+    fn camera_probe(&mut self) -> sc_hal::camera::CameraProbe {
+        crate::camera::probe(0, &mut |_| {})
+    }
+    fn camera_probe_stage(&mut self, stage: u8, step: &mut dyn FnMut(u8)) -> sc_hal::camera::CameraProbe {
+        crate::camera::probe(stage, step)
+    }
     fn set_watchdog(&mut self, on: bool) -> bool {
         crate::watchdog::set_enabled(on)
     }

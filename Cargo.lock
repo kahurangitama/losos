@@ -30,6 +30,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-camera"
+version = "0.2.1"
+dependencies = [
+ "sc-3d",
+ "sc-image",
+ "sc-sdk",
+]
+
+[[package]]
 name = "app-clock"
 version = "0.2.1"
 dependencies = [
