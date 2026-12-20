@@ -216,3 +216,31 @@ tuning color conversion. If status changes, correlate with buffer and DMA config
   The line from DCAM never rose, not even in the unmasked controller: not a masking problem.
 - [ ] Next: write a distinctive value to a page-0 register, switch with 0xfe, read the same register; try 0xfe values
   other than 1 (2, 0x80); compare the stock I2C stream around the first 0xfe = 1 for a different command framing.
+
+### E-010 · Paging, sensor pad activity and sensor liveness (handset, RAM builds via ram-cycle)
+
+Builds 20261220-210013-85af53d5 … 20261220-210917-773601cf, Tests > Camera frame, battery 66–67%.
+Screens: build/debug/20261220-210013-85af53d5/017.png, …-210747-db0a17f5/017.png, …-210917-773601cf/017.png.
+
+- [x] Observed, I2C framing: the stock stream in /tmp/cam/tl2.txt writes START (0x20), addr (0xdc04), reg, value,
+  STOP (0x10) as separate commands with an acknowledge after each, the same framing and bits as `cmd()`.
+- [x] Observed, paging: register 0x30 wrote 5a / read 5a, selected 0xfe = 1 and read 5a, wrote a5 and read **25**, selected
+  0xfe = 0 and read **25**. A write "on page 1" lands in the page-0 register: `0xfe` does not switch the register bank
+  that I2C reads and writes (at least for 0x30). 0xfe = 2 and 0x80 also give 0 differing registers. Bit 7 of 0x30 is not
+  stored. Since the stock sends the identical stream, our sensor state matches the stock's; paging is not why there is
+  no frame. The 62 "page 1" readback mismatches are registers that do not keep the written value on this bus.
+- [x] Observed in the datasheet: GPIODATA reads only bits whose GPIODMSK (+0x04) is set, and inputs need GPIOINEN
+  (+0x28, reset 0). The earlier "Toggled 0 0 0 0" results (E-005, E-008) set neither and prove nothing. Pin list:
+  IIS0DI = GPIO_16, IIS0CLK = GPIO_18 (bank 1 bits 0/2), CCIRMCK = GPIO_49; CCIRD0 has SDI0, CCIRD1 SDI1_0, CCIRVS SSN /
+  SDI1_1 as other functions.
+- [x] Observed: with IIS0DI, MTDI and IIS0CLK switched to GPIO and DMSK + INEN opened for input pins only (restored after),
+  no input bit of banks 0..3 toggled in 100 ms. Levels 0 0 100 29 hex (reads work, some inputs are high); GPIO_16 and
+  GPIO_18 sit at 0.
+- [x] Observed: two full reads of sensor registers 0x00..0xff, 300 ms apart after the table, differ in **0** registers.
+- [x] Reading: no sign that the sensor pipeline runs. No toggling output lines, no changing registers, no DCAM line in
+  the raw interrupt controller. Inferred candidates, in order: no master clock reaching the sensor (CCIRMCK reads
+  0x202008, drive-strength field [20:18] = 0 as in the stock's 0x2008, bit 21 undocumented), the sensor held in standby by
+  a pin we do not drive, or a stream-on step that the trace did not capture. I2C answering does not prove MCLK.
+- [ ] Next: sample GPIO_49 (CCIRMCK) as an input for a few ms with the pad in GPIO mode both with and without the
+  clock tree enabled is not meaningful (GPIO mode disconnects the clock); instead compare the stock's full register set at
+  the moment of a running preview, or read the sensor registers on the stock firmware for a running reference.

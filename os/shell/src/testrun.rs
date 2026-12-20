@@ -421,10 +421,13 @@ fn camera_frame<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System
     let _ = write!(t.add("Write / guard")[0], "{} / {}", yn(c.sensor_ok), yn(c.dma.guard_ok));
     let _ = write!(t.add("Mismatches")[0], "{}", c.mismatches);
     let _ = write!(t.add("DCAM / MCK")[0], "{} {:x}", yn(c.alive), c.mck_pad);
-    let _ = write!(t.add("Rows Y/UV")[0], "{} / {}", c.dma.rows[0], c.dma.rows[1]);
-    let _ = write!(t.add("Pages differ")[0], "{} {:02x}:{:02x}/{:02x}", c.page_diff, c.page_first[0], c.page_first[1], c.page_first[2]);
+    let [g0, g1, g2, g3] = c.spi_toggle;
+    let _ = write!(t.add("Pad GPIO tgl")[0], "{g0:x} {g1:x} {g2:x} {g3:x}");
     let _ = write!(t.add("Y count/avg")[0], "{} / {}", c.nonzero, c.mean);
-    let _ = write!(t.add("Page 0")[0], "{:02x}{:02x}{:02x}{:02x} L{:02x}", c.page0[0], c.page0[1], c.page0[2], c.page0[3], c.page_left);
+    let [r, o, n] = c.live_first;
+    let _ = write!(t.add("Sensor live")[0], "{} {r:02x}:{o:02x}>{n:02x}", c.live_diff);
+    let [l0, l1, l2, l3] = c.spi_level;
+    let _ = write!(t.add("GPIO level")[0], "{l0:x} {l1:x} {l2:x} {l3:x}");
     let _ = write!(t.add("INTC raw/msk")[0], "{:x} {:x}", c.intc_raw >> 6 & 1, c.intc_masked >> 6 & 1);
     let f = sys.platform.camera_test_frame();
     if c.dma.guard_ok && c.dma.rows[0] != 0 && f.len() >= 320 * 240 {

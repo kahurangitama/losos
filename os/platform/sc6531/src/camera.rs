@@ -346,6 +346,33 @@ fn page_probe(c: &mut CaptureProbe) {
             }
         }
     }
+    for (i, sel) in [2u8, 0x80].into_iter().enumerate() {
+        let _ = sensor_write(0xfe, sel);
+        c.page_alt[i] = (0..=255u8).filter(|&r| rd8(r) != p0[r as usize]).count() as u16;
+    }
+    // Is the sensor's pipeline running? Counters, exposure or statistics change between two reads.
+    let _ = sensor_write(0xfe, 0);
+    let first: [u8; 256] = core::array::from_fn(|r| rd8(r as u8));
+    delay_ms(300);
+    for r in 0..=255u8 {
+        let v = rd8(r);
+        if v != first[r as usize] {
+            if c.live_diff == 0 {
+                c.live_first = [r, first[r as usize], v];
+            }
+            c.live_diff += 1;
+        }
+    }
+    let _ = sensor_write(0x30, 0x5a);
+    let a = rd8(0x30);
+    let _ = sensor_write(0xfe, 1);
+    let b = rd8(0x30);
+    let _ = sensor_write(0x30, 0xa5);
+    let cc = rd8(0x30);
+    let _ = sensor_write(0xfe, 0);
+    let d = rd8(0x30);
+    c.page_rw = [a, b, cc, d];
+    let _ = sensor_write(0x30, 0x3b); // table value
     let _ = sensor_write(0xfe, c.page_left & 1);
 }
 
@@ -521,6 +548,7 @@ pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
     let b = gpio_activity();
     ccir_pads_to_gpio(false, &mut saved);
     c.toggled = [a[0], a[1], b[0], b[1]];
+    (c.spi_toggle, c.spi_level) = sensor_pads_activity();
     c.regs = [rd(DCAM), rd(DCAM + 4), rd(DCAM + 0x20), rd(DCAM + 0x64)];
     step(6);
     // stop, make the frame visible to the CPU
@@ -560,6 +588,53 @@ fn gpio_activity() -> [u16; 2] {
         prev = now;
     }
     t
+}
+
+/// The pads the stock sets for this sensor (function 2) switched to GPIO (function 3), then every GPIO bank sampled.
+/// GPIODATA reads only bits whose GPIODMSK is set (datasheet 5.17.4.2.2), so the mask is opened for input pins (DIR 0)
+/// only, never for outputs, and restored afterwards.
+fn sensor_pads_activity() -> ([u16; 4], [u16; 4]) {
+    let saved = PADS.map(rd);
+    for (&a, &v) in PADS.iter().zip(&saved) {
+        wr(a, v | 0x30);
+    }
+    let t = sample_inputs(100);
+    for (&a, &v) in PADS.iter().zip(&saved) {
+        wr(a, v);
+    }
+    t
+}
+
+/// Bits of GPIO banks 0..3 configured as inputs that changed within `ms`.
+fn sample_inputs(ms: u32) -> ([u16; 4], [u16; 4]) {
+    let base = |i: usize| 0x8a00_0000 + i * 0x80;
+    // GPIOINEN (+0x28, datasheet 5.17.4.2) is 0 after reset: an input reads 0 until it is enabled.
+    let mut mask = [0u32; 4];
+    let mut inen = [0u32; 4];
+    for i in 0..4 {
+        mask[i] = rd(base(i) + 4);
+        inen[i] = rd(base(i) + 0x28);
+        let inputs = !rd(base(i) + 8) & 0xffff;
+        wr(base(i) + 0x28, inen[i] | inputs);
+        wr(base(i) + 4, mask[i] | inputs);
+    }
+    let bank = |i: usize| (rd(base(i)) & !rd(base(i) + 8)) as u16;
+    let mut prev = [bank(0), bank(1), bank(2), bank(3)];
+    let first = prev;
+    let mut t = [0u16; 4];
+    let t0 = millis();
+    while millis().wrapping_sub(t0) < ms {
+        for i in 0..4 {
+            let now = bank(i);
+            t[i] |= now ^ prev[i];
+            prev[i] = now;
+        }
+    }
+    for i in 0..4 {
+        wr(base(i) + 4, mask[i]);
+        wr(base(i) + 0x28, inen[i]);
+    }
+    (t, first)
 }
 
 /// CCIR pad registers 0x8c00_0100..=0x8c00_0130 except the master clock output.

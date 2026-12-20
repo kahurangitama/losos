@@ -149,6 +149,18 @@ pub struct CaptureProbe {
     /// Registers 0x00..=0xff that read differently on page 1 than on page 0, and the first: reg, page 0, page 1.
     pub page_diff: u16,
     pub page_first: [u8; 3],
+    /// Register 0x30: wrote 5a on page 0 and read (a), selected page 1 and read (b), wrote a5 and read (c), selected
+    /// page 0 and read (d). No paging: 5a 5a a5 a5. Readable page 1: 5a ?? a5 5a. Write-only page 1: 5a 5a 5a 5a.
+    pub page_rw: [u8; 4],
+    /// Registers differing from page 0 with 0xfe = 2 and with 0xfe = 0x80.
+    pub page_alt: [u16; 2],
+    /// GPIO banks 0..3 bits that toggled for 100 ms with the three sensor pads (IIS0DI, MTDI, IIS0CLK) switched to GPIO.
+    pub spi_toggle: [u16; 4],
+    /// Input levels of GPIO banks 0..3 at the start of that window (proves GPIODATA reads work).
+    pub spi_level: [u16; 4],
+    /// Sensor registers that changed between two full reads 300 ms apart after the table, and the first: reg, old, new.
+    pub live_diff: u16,
+    pub live_first: [u8; 3],
     /// Union over the wait of the raw interrupt controller 1 status (0x8000_1004, channel 38 = DCAM = bit 6) and of
     /// the masked one (0x8000_1000). Raw set with +0x20 zero means the line rises but DCAM's own flag is elsewhere.
     pub intc_raw: u32,
