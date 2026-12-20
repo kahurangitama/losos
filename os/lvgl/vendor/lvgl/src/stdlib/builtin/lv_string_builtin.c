@@ -53,8 +53,13 @@
  *   GLOBAL FUNCTIONS
  **********************/
 
+/* SC6531E patch: the firmware provides burst (ldm/stm) memcpy/memset; use them instead of the loops below. */
+void * memcpy(void *, const void *, size_t);
+void * memset(void *, int, size_t);
+
 void * LV_ATTRIBUTE_FAST_MEM lv_memcpy(void * dst, const void * src, size_t len)
 {
+    return memcpy(dst, src, len);
     volatile uint8_t * d8 = dst;
     const uint8_t * s8 = src;
 
@@ -117,6 +122,8 @@ void * LV_ATTRIBUTE_FAST_MEM lv_memcpy(void * dst, const void * src, size_t len)
 
 void LV_ATTRIBUTE_FAST_MEM lv_memset(void * dst, uint8_t v, size_t len)
 {
+    memset(dst, v, len);
+    return;
     uint8_t * d8 = (uint8_t *)dst;
     uintptr_t d_align = (lv_uintptr_t) d8 & ALIGN_MASK;
 

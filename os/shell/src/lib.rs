@@ -4,6 +4,7 @@
 mod appui;
 mod clock;
 mod contacts;
+mod cpuinfo;
 mod draw;
 mod editor;
 mod home;
@@ -169,12 +170,11 @@ pub struct Hardware {
 }
 
 pub const BENCH_ROWS: usize = 6;
-pub const BENCH_CONFIGS: usize = 3;
 
 #[derive(Clone, Copy, Default)]
 pub struct Bench {
-    /// (what was timed, average milliseconds under each configuration)
-    pub rows: [(&'static str, [u32; BENCH_CONFIGS]); BENCH_ROWS],
+    /// (what was timed, average milliseconds)
+    pub rows: [(&'static str, u32); BENCH_ROWS],
     /// clock select register, CP15 control, CP15 cache type
     pub cpu: [u32; 3],
     /// the firmware is executing from RAM
@@ -1339,28 +1339,20 @@ impl Shell {
     }
 
     fn results(&mut self, root: Obj) {
-        title(root, "UI benchmark, ms");
+        title(root, "UI benchmark");
         let b = self.bench;
-        let col = |i: usize| 97 + i as i32 * 46;
-        for (i, h) in ["Before", "+Panel", "Now"].into_iter().enumerate() {
-            root.label(col(i), 54, 44, Font::S12, SUB, Align::Right, h);
-        }
         for (r, (name, ms)) in b.rows.iter().enumerate() {
-            let y = 73 + r as i32 * 30;
-            let card = root.rect(6, y, 228, 27).fill_opa(card(), 140, 8);
-            card.label(6, 7, 100, Font::S12, TEXT, Align::Left, name);
-            for (i, v) in ms.iter().enumerate() {
-                let mut t = Text::new();
-                let _ = write!(t, "{v}");
-                card.label(col(i) - 6, 7, 44, Font::S12, if i == 0 { TEXT } else { accent() }, Align::Right, t.as_str());
-            }
+            let y = 52 + r as i32 * 26;
+            let card = root.rect(6, y, 228, 23).fill_opa(card(), 140, 8);
+            card.label(8, 5, 130, Font::S12, TEXT, Align::Left, name);
+            let mut t = Text::new();
+            let _ = write!(t, "{ms} ms");
+            card.label(130, 5, 90, Font::S12, accent(), Align::Right, t.as_str());
         }
-        let mut t = Text::new();
-        let _ = write!(t, "clk {:x}  cp15 {:x}", b.cpu[0], b.cpu[1]);
-        root.label(0, 256, 240, Font::S12, SUB, Align::Center, t.as_str());
-        let mut t = Text::new();
-        let _ = write!(t, "cache {:x}  ram {}", b.cpu[2], if b.ram_ok { "ok" } else { "FAILED" });
-        root.label(0, 272, 240, Font::S12, SUB, Align::Center, t.as_str());
+        // what the registers say, in words; the raw values stay on the last line
+        for (i, t) in cpuinfo::lines(b.cpu, b.ram_ok).iter().enumerate() {
+            root.label(0, 214 + i as i32 * 15, 240, Font::S12, if i == 4 { SUB } else { TEXT }, Align::Center, t.as_str());
+        }
         softkeys(root, "OK", "Back");
     }
 }

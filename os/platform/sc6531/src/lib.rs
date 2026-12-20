@@ -10,6 +10,8 @@ pub mod board;
 pub mod cpu;
 pub mod hw;
 pub mod lcd;
+#[cfg(target_os = "none")]
+pub mod mem;
 mod nor;
 pub mod periph;
 pub mod power;

@@ -1,7 +1,7 @@
 //! Connects the shell to a real [`System`]: keys, display, app launching, the benchmark.
 use crate::pictures::Pictures;
 use crate::sweep::{self, sine, Sweep};
-use crate::{contacts::ENCODED_MAX as BOOK_MAX, draw, settings, wallpaper, Action, Bench, Contacts, Host, Info, Saving, Screen, Shell, BENCH_CONFIGS};
+use crate::{contacts::ENCODED_MAX as BOOK_MAX, draw, settings, wallpaper, Action, Bench, Contacts, Host, Info, Saving, Screen, Shell};
 use sc_hal::records as store;
 use sc_abi::{key, EV_KEY_DOWN, EV_KEY_UP, EV_QUIT};
 use sc_appmgr::AppManager;
@@ -130,6 +130,8 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Home, 0);
     // (key, time of the next auto-repeat)
     let mut held: Option<(u16, u32)> = None;
+    #[cfg(feature = "autobench")]
+    let mut autobench_done = false;
     let mut applied_mode = sc_hal::ColorMode::Rgb565;
     // `*` is held back until its release so that `*` + another key can be a system shortcut: None = up, Some(used)
     let mut star: Option<bool> = None;
@@ -291,6 +293,19 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                     }
                 }
             }
+        }
+        #[cfg(feature = "autobench")]
+        if pressed.is_none() && !autobench_done && now > 3000 {
+            // emulator measurements: run the UI benchmark once, a few seconds after boot, without driving the menus by key
+            autobench_done = true;
+            // SAFETY: single-threaded, only used here and in `Action::Benchmark`.
+            let fake = unsafe { &mut *core::ptr::addr_of_mut!(BENCH_CONTACTS) };
+            for _ in 0..40 {
+                fake.add("Benchmark contact", "5550100");
+            }
+            benchmark(sys, &mut ui, &mut shell, &mut Board::<S>::new(&mgr, fake, pictures, None), hooks);
+            sys.touch();
+            continue;
         }
         let Some(k) = pressed else { continue };
         let before = shell.screen();
@@ -655,20 +670,10 @@ fn render_fast<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<
     }
 }
 
-/// How it rendered before direct mode and partial updates: copy into the display's framebuffer.
-fn render_copy<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui, partial: bool) {
-    sys.display.set_partial_updates(partial);
-    sys.display.wait_idle();
-    if let Some(fb) = sys.display.framebuffer() {
-        // SAFETY: the display's own framebuffer; this makes it the target of `write_pixels` again.
-        unsafe { sys.display.present(fb, &sc_hal::Rows::NONE) };
-    }
-    ui.set_buffer_lines(sc_lvgl::MAX_LINES);
-    ui.invalidate();
-}
+const BENCH_PASSES: usize = 5;
 
-/// Times real interactions under three configurations: full-screen transfers of a copied frame, the same with only the
-/// changed rows transferred, and direct rendering on top of that. All rows but "per frame" are latency: from the key
+/// Each row is timed in `BENCH_PASSES` passes and the median is shown.
+/// Times real interactions the way the shell normally renders (straight into the framebuffer, changed rows only). All rows but "per frame" are latency: from the key
 /// press until the panel has the last pixel. "Scroll: per frame" is throughput: frames back to back, where drawing may
 /// overlap with the transfer of the previous frame.
 fn benchmark<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui, shell: &mut Shell, host: &mut Board<S>, hooks: Hooks) {
@@ -688,12 +693,10 @@ fn benchmark<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D,
     ];
     let mut b = Bench { ram_ok: (hooks.ram_exec)(true), ..Bench::default() };
     shell.animate = false;
-    for cfg in 0..BENCH_CONFIGS {
-        for (row, &(name, screen, k, reps, wait)) in tests.iter().enumerate() {
-            match cfg {
-                2 => render_fast(sys, ui),
-                _ => render_copy(sys, ui, cfg == 1),
-            }
+    for (row, &(name, screen, k, reps, wait)) in tests.iter().enumerate() {
+        render_fast(sys, ui);
+        let mut avg = [0u32; BENCH_PASSES];
+        for slot in avg.iter_mut() {
             // for scrolling, start where every Down moves the list
             let sel = if screen == Screen::Contacts { 4 } else { 0 };
             let mut total = 0;
@@ -723,9 +726,12 @@ fn benchmark<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D,
                 sys.display.wait_idle();
                 total = sys.platform.millis().wrapping_sub(start);
             }
-            b.rows[row].0 = name;
-            b.rows[row].1[cfg] = (total + reps / 2) / reps;
+            *slot = (total + reps / 2) / reps;
         }
+        // the median of the passes: one slow pass (a refresh of the card, a timer) does not show
+        avg.sort_unstable();
+        b.rows[row].0 = name;
+        b.rows[row].1 = avg[BENCH_PASSES / 2];
     }
     render_fast(sys, ui);
     b.cpu = (hooks.cpu_info)();

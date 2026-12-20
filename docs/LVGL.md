@@ -76,6 +76,6 @@ SC_FLASH_DUMP=path/to/dump.bin cargo test -p sc-fat real_dump -- --ignored --noc
   and ends every band on an unchanged row, otherwise the last pixels get lost or garbled (bright dots near the right
   edge). Settings > Display test provokes this, with the workaround switchable. The emulator does not model it.
 - LVGL is compiled as ARM code (fewer instructions than Thumb), and long lists recycle a small pool of row widgets.
-- Settings > UI benchmark compares on the device: `Before` = copied frames, full-screen transfers; `+Panel` = changed rows
-  only; `Now` = changed rows + direct rendering, which is what ships.
+- Settings > Tests > UI benchmark times six interactions on the device in the way the shell ships (direct rendering, changed rows only).
+  The older copy-and-full-transfer modes it used to compare against were removed.
 - The emulator models neither cache misses, memory latency nor DMA time. Its numbers only compare instruction counts.

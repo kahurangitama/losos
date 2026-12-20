@@ -27,6 +27,10 @@ sc-shell = { path = "../../../os/shell", optional = true }
 adc-capture = ["soc-sc6531e/adc-capture"]
 # experimental LVGL home screen instead of sc-ui (needs arm-none-eabi-gcc)
 lvgl = ["dep:sc-shell"]
+# Emulator measurements: the shell runs its UI benchmark after boot
+autobench = ["sc-shell/autobench"]
+# Check the assembly memcpy/memset/memcmp against byte loops at start; hang if they are wrong (use with the emulator)
+selftest = []
 # Emulator-only: alias matrix idx 30 to END (the emulator cannot toggle the power key).
 emu-end = []
 # leave the data cache off (debugging)

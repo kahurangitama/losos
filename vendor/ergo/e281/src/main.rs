@@ -103,6 +103,10 @@ pub extern "C" fn __main() -> ! {
     }
     #[cfg(feature = "lvgl")]
     {
+        #[cfg(feature = "selftest")]
+        if !soc::mem::self_test() {
+            loop {} // the memory routines are wrong: the benchmark screen never comes up
+        }
         sc_shell::run(&mut sys, sc_shell::Hooks { backlight: set_backlight_percent, ram_exec, cpu_info });
     }
     #[cfg(not(feature = "lvgl"))]

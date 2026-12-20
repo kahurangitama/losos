@@ -30,6 +30,21 @@
  *      DEFINES
  *********************/
 
+/* SC6531E patch: lv_color_16_16_mix() lives in another file and costs a call per blended pixel; the same function inlined
+ * here (identical result). */
+static inline __attribute__((always_inline)) uint16_t blend_mix16(uint16_t c1, uint16_t c2, uint8_t mix)
+{
+    if(mix == 255) return c1;
+    if(mix == 0) return c2;
+    if(c1 == c2) return c1;
+    mix = (uint32_t)((uint32_t)mix + 4) >> 3;
+    uint32_t bg = (uint32_t)(c2 | ((uint32_t)c2 << 16)) & 0x7E0F81F;
+    uint32_t fg = (uint32_t)(c1 | ((uint32_t)c1 << 16)) & 0x7E0F81F;
+    uint32_t result = ((((fg - bg) * mix) >> 5) + bg) & 0x7E0F81F;
+    return (uint16_t)((result >> 16) | result);
+}
+#define lv_color_16_16_mix blend_mix16
+
 /**********************
  *      TYPEDEFS
  **********************/
@@ -300,39 +315,23 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_sw_blend_color_to_rgb565(lv_draw_sw_blend_fil
     /*Opacity only*/
     else if(mask == NULL && opa < LV_OPA_MAX) {
         if(LV_RESULT_INVALID == LV_DRAW_SW_COLOR_BLEND_TO_RGB565_WITH_OPA(dsc)) {
-            uint32_t last_dest32_color = dest_buf_u16[0] + 1; /*Set to value which is not equal to the first pixel*/
-            uint32_t last_res32_color = 0;
+            /* SC6531E patch: constant opacity, so the foreground and the weight are worked out once; a run of equal background
+             * pixels (flat panels) reuses the previous result. Same arithmetic as lv_color_16_16_mix(). */
+            const uint32_t fg = ((uint32_t)color16 | ((uint32_t)color16 << 16)) & 0x7E0F81F;
+            const uint32_t m = ((uint32_t)opa + 4) >> 3;
+            uint16_t last_in = (uint16_t)~dest_buf_u16[0];
+            uint16_t last_out = 0;
 
             for(y = 0; y < h; y++) {
-                x = 0;
-                if((lv_uintptr_t)&dest_buf_u16[0] & 0x3) {
-                    dest_buf_u16[0] = lv_color_16_16_mix(color16, dest_buf_u16[0], opa);
-                    x = 1;
-                }
-
-                for(; x < w - 2; x += 2) {
-                    if(dest_buf_u16[x] != dest_buf_u16[x + 1]) {
-                        dest_buf_u16[x + 0] = lv_color_16_16_mix(color16, dest_buf_u16[x + 0], opa);
-                        dest_buf_u16[x + 1] = lv_color_16_16_mix(color16, dest_buf_u16[x + 1], opa);
+                for(x = 0; x < w; x++) {
+                    uint16_t c = dest_buf_u16[x];
+                    if(c != last_in) {
+                        uint32_t bg = ((uint32_t)c | ((uint32_t)c << 16)) & 0x7E0F81F;
+                        uint32_t r = ((((fg - bg) * m) >> 5) + bg) & 0x7E0F81F;
+                        last_out = (uint16_t)((r >> 16) | r);
+                        last_in = c;
                     }
-                    else {
-                        volatile uint32_t * dest32 = (uint32_t *)&dest_buf_u16[x];
-                        if(last_dest32_color == *dest32) {
-                            *dest32 = last_res32_color;
-                        }
-                        else {
-                            last_dest32_color =  *dest32;
-
-                            dest_buf_u16[x] = lv_color_16_16_mix(color16, dest_buf_u16[x + 0], opa);
-                            dest_buf_u16[x + 1] = dest_buf_u16[x];
-
-                            last_res32_color = *dest32;
-                        }
-                    }
-                }
-
-                for(; x < w ; x++) {
-                    dest_buf_u16[x] = lv_color_16_16_mix(color16, dest_buf_u16[x], opa);
+                    dest_buf_u16[x] = last_out;
                 }
                 dest_buf_u16 = drawbuf_next_row(dest_buf_u16, dest_stride);
             }
@@ -343,20 +342,24 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_sw_blend_color_to_rgb565(lv_draw_sw_blend_fil
         if(LV_RESULT_INVALID == LV_DRAW_SW_COLOR_BLEND_TO_RGB565_WITH_MASK(dsc)) {
             for(y = 0; y < h; y++) {
                 x = 0;
-                if((lv_uintptr_t)(mask) & 0x1) {
+                /* SC6531E patch: four mask bytes at a time (a whole word of 0 or 255 is the common case) */
+                for(; x < w && ((lv_uintptr_t)(mask + x) & 0x3); x++) {
                     dest_buf_u16[x] = lv_color_16_16_mix(color16, dest_buf_u16[x], mask[x]);
-                    x++;
                 }
 
-                for(; x <= w - 2; x += 2) {
-                    uint16_t mask16 = *((uint16_t *)&mask[x]);
-                    if(mask16 == 0xFFFF) {
+                for(; x <= w - 4; x += 4) {
+                    uint32_t mask32 = *((const uint32_t *)&mask[x]);
+                    if(mask32 == 0xFFFFFFFF) {
                         dest_buf_u16[x + 0] = color16;
                         dest_buf_u16[x + 1] = color16;
+                        dest_buf_u16[x + 2] = color16;
+                        dest_buf_u16[x + 3] = color16;
                     }
-                    else if(mask16 != 0) {
+                    else if(mask32 != 0) {
                         dest_buf_u16[x + 0] = lv_color_16_16_mix(color16, dest_buf_u16[x + 0], mask[x + 0]);
                         dest_buf_u16[x + 1] = lv_color_16_16_mix(color16, dest_buf_u16[x + 1], mask[x + 1]);
+                        dest_buf_u16[x + 2] = lv_color_16_16_mix(color16, dest_buf_u16[x + 2], mask[x + 2]);
+                        dest_buf_u16[x + 3] = lv_color_16_16_mix(color16, dest_buf_u16[x + 3], mask[x + 3]);
                     }
                 }
 
@@ -373,6 +376,7 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_sw_blend_color_to_rgb565(lv_draw_sw_blend_fil
         if(LV_RESULT_INVALID == LV_DRAW_SW_COLOR_BLEND_TO_RGB565_MIX_MASK_OPA(dsc)) {
             for(y = 0; y < h; y++) {
                 for(x = 0; x < w; x++) {
+                    if(mask[x] == 0) continue; /* SC6531E patch: nothing to draw there */
                     dest_buf_u16[x] = lv_color_16_16_mix(color16, dest_buf_u16[x], LV_OPA_MIX2(mask[x], opa));
                 }
                 dest_buf_u16 = drawbuf_next_row(dest_buf_u16, dest_stride);
