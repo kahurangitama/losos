@@ -360,6 +360,17 @@ pub trait Platform {
     fn sleep_diag(&self) -> [u32; 8] {
         [0; 8]
     }
+    /// Switch the vibration motor on or off (it stays as set: prefer [`Platform::vibrate`]). False if the board has none. Off at boot.
+    fn set_vibrator(&mut self, _on: bool) -> bool {
+        false
+    }
+    fn vibrator_on(&self) -> bool {
+        false
+    }
+    /// Vibrate for `ms` milliseconds (the platform caps it at 2 s) and return at once; `idle` ends the pulse. False if the board has no motor.
+    fn vibrate(&mut self, _ms: u32) -> bool {
+        false
+    }
     /// Switch the torch (flashlight) LED. False if the board has none. Off at boot.
     fn set_torch(&mut self, _on: bool) -> bool {
         false
@@ -462,6 +473,7 @@ pub trait Platform {
     }
 }
 
+pub mod vibra;
 pub mod records;
 
 /// What [`Platform::probe_flash`] found.

@@ -35,10 +35,23 @@ impl Platform for Sc6531ePlatform {
     /// With light sleep on (`set_sleep`): halts the core until the timer-0 interrupt (see `sleep`); otherwise, or when the timer
     /// failed its probe, busy-waits on the 1 ms counter.
     fn idle(&mut self, max_ms: u32) {
-        if crate::sleep::enabled() && crate::sleep::light_sleep(max_ms) {
-            return;
+        // wake in time to end a vibration pulse
+        let max_ms = crate::vibra::limit(max_ms);
+        if !(crate::sleep::enabled() && crate::sleep::light_sleep(max_ms)) {
+            delay_ms(max_ms.max(1));
         }
-        delay_ms(max_ms.max(1));
+        crate::vibra::service();
+    }
+    fn set_vibrator(&mut self, on: bool) -> bool {
+        crate::vibra::set(on);
+        true
+    }
+    fn vibrator_on(&self) -> bool {
+        crate::vibra::is_on()
+    }
+    fn vibrate(&mut self, ms: u32) -> bool {
+        crate::vibra::pulse(ms);
+        true
     }
     fn watchdog_feed(&mut self) {
         if crate::watchdog::enabled() {

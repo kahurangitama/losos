@@ -60,6 +60,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             sys.platform.set_torch(want);
             false
         }
+        "Vibrator" => {
+            sys.platform.vibrate(300);
+            false
+        }
         "Watchdog" => {
             let want = !sys.platform.watchdog_on();
             sys.platform.set_watchdog(want);

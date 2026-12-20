@@ -9,7 +9,7 @@ use sc_abi::key;
 use sc_lvgl::{Align, Font, Obj, Ui};
 
 /// What a row of the list does. The order is the order on screen.
-pub const TESTS: [(&str, Kind); 15] = [
+pub const TESTS: [(&str, Kind); 16] = [
     ("SD card speed", Kind::Table),
     ("Colour depth", Kind::Table),
     ("Display speed", Kind::Table),
@@ -25,6 +25,7 @@ pub const TESTS: [(&str, Kind); 15] = [
     ("Hardware readings", Kind::Screen),
     ("Idle hold (power meter)", Kind::Run),
     ("Torch", Kind::Switch),
+    ("Vibrator", Kind::Run),
 ];
 
 #[derive(Clone, Copy, PartialEq)]

@@ -18,6 +18,7 @@ pub mod power;
 pub mod sleep;
 pub mod watchdog;
 pub mod usb;
+pub mod vibra;
 
 use core::arch::global_asm;
 

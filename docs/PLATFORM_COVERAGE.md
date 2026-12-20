@@ -24,7 +24,7 @@ on the first idle). Test: Settings > Tests > Light sleep. It is off at boot, so 
 | 1 | Interrupt vector + handler, then IRQ-driven audio ring buffer (fixes the DMA-restart buzz) | needs a full DMA channel; `dma_full_channels` probe result from the phone | handler and tests in the emulator |
 | 2 | ~~Watchdog~~ written, see above; needs the phone to prove the 20 s period is safe | phone | no |
 | 3 | SD 4-bit bus and high-speed, then SD DMA | none for 4-bit (SDHCI standard bits) | emulator SD model |
-| 4 | Vibration motor, keypad LED (analog die, PMU ch. 12) | register trace of the stock firmware | no |
+| 4 | ~~Vibration motor~~ driver written (docs/VIBRATOR.md), phone test pending; keypad LED (analog die 0x8200_1540, `KPLED_CTRL`) | phone | no |
 | 5 | FM radio | trace of stock `<Fm Sts>` path | no |
 | 6 | Microphone / headset audio | audio-in path trace | no |
 | 7 | Camera + JPEG engine, rotation, LCDC layers | sensor model, trace | no |
