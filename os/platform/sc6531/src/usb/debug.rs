@@ -181,6 +181,15 @@ impl Console {
                 adi_write(0x8200_157c, arg & 0xff);
                 reply[8..12].copy_from_slice(&adi_read(0x8200_157c).to_le_bytes());
             }
+            // Word `arg` of the Camera frame register snapshot (RAM copy, no hardware access): address, value, total.
+            8 => match crate::camera::snapshot_word(arg) {
+                Some((a, v)) => {
+                    reply[8..12].copy_from_slice(&v.to_le_bytes());
+                    reply[12..16].copy_from_slice(&a.to_le_bytes());
+                    reply[16..20].copy_from_slice(&(crate::camera::SNAP_WORDS as u32).to_le_bytes());
+                }
+                None => reply[5] = 1,
+            },
             #[cfg(any(feature = "ram-resident", feature = "ram-trial"))]
             7 => {
                 reply[8..12].copy_from_slice(b"RAM1");

@@ -13,7 +13,7 @@ default-members = ["os/image", "os/nui", "os/shell", "os/image", "os/shell", "os
 
 [workspace.package]
 edition = "2021"
-version = "0.3.0"
+version = "0.4.0"
 
 [workspace.dependencies]
 sc-abi = { path = "os/abi" }

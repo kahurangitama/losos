@@ -159,6 +159,17 @@ emu-bringup: flash-bringup sdimg
 	SDCARD=build/sd.img QUIET=1 STOP_US=$(BRINGUP_STOP_US) SHOT=build/bringup.ppm $(EMU) build/flash_bringup.bin 100000000000
 	python3 -I $(HOME)/sc6531efm/tools/ppm2png.py build/bringup.ppm build/bringup.png
 
+# EXPERIMENTAL camera capture hook (docs/CAMERA.md E-013): the stock firmware boots normally; at the first watchdog
+# kick during a live camera preview it freezes, writes a camera record to flash sector 0x3a7000 and blinks the backlight.
+CAMHOOK_ELF = build/target/camhook/$(TARGET)/release/audiohook
+flash-camhook:
+	mkdir -p build
+	$(CARGO) build -p dev-e281-hook --features camhook --release --target $(TARGET) $(BUILD_STD) --target-dir build/target/camhook
+	arm-none-eabi-objcopy -O binary $(CAMHOOK_ELF) build/camhook.bin
+	test $$(stat -f %z build/camhook.bin) -le 14176 # 0x3a7000 - 0x3a38a0: must stay below the record sector
+	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw build/camhook.bin --at 0x3a38a0 \
+	    --adi-hook-stub 0x$$(arm-none-eabi-nm $(CAMHOOK_ELF) | awk '/ adi_hook$$/{print $$1}') -o build/flash_camhook.bin
+
 # Stock firmware boots and plays normally; when it first switches the speaker amp off, we take over and beep.
 HOOK_FEATURE ?= takeover
 flash-audiohook-takeover:

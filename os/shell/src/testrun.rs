@@ -396,7 +396,7 @@ fn camera_probe<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System
         let _ = write!(t.add("2nd")[0], "{:02x} {:02x}{:02x}{:02x}{:02x}", d.addr, d.id[0], d.id[1], d.id[2], d.id[3]);
     }
     let _ = write!(t.note[0], "Guess: {}  (IDs f0 f1 fc fd)", p.sensor().name());
-    let _ = t.note[1].write_str("Pictures: not implemented yet");
+    let _ = t.note[1].write_str("Use Camera frame for DMA");
 }
 
 /// Start the stock preview sequence, capture one frame, show its Y plane (gray) for a few seconds, then the table.
@@ -418,16 +418,19 @@ fn camera_frame<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System
         return;
     }
     let yn = |b: bool| if b { "yes" } else { "NO" };
-    let _ = write!(t.add("Sensor writes")[0], "{}", yn(c.sensor_ok));
-    let _ = write!(t.add("Bad / 1c4")[0], "{} {:x}", c.mismatches, c.apb);
-    let _ = write!(t.add("DCAM alive")[0], "{:x} gate {}", c.alive, c.gate);
-    let _ = write!(t.add("Changes")[0], "{} @{:02x}={:x}", c.changed, c.first_change[0], c.first_change[1]);
-    let _ = write!(t.add("DCAM 00 04")[0], "{:02x} {:02x}", c.regs[0] & 0xff, c.regs[1] & 0xff);
-    let _ = write!(t.add("DCAM 20 64")[0], "{:x} {:x}", c.regs[2] & 0x1ffff, c.regs[3] & 0xfffff);
+    let _ = write!(t.add("Write / guard")[0], "{} / {}", yn(c.sensor_ok), yn(c.dma.guard_ok));
+    let _ = write!(t.add("Mismatches")[0], "{}", c.mismatches);
+    let _ = write!(t.add("DCAM / MCK")[0], "{} {:x}", yn(c.alive), c.mck_pad);
+    let [g0, g1, g2, g3] = c.spi_toggle;
+    let _ = write!(t.add("Pad GPIO tgl")[0], "{g0:x} {g1:x} {g2:x} {g3:x}");
     let _ = write!(t.add("Y count/avg")[0], "{} / {}", c.nonzero, c.mean);
-    let _ = write!(t.add("Toggled")[0], "{:x} {:x} {:x} {:x}", c.toggled[0], c.toggled[1], c.toggled[2], c.toggled[3]);
+    let [r, o, n] = c.live_first;
+    let _ = write!(t.add("Sensor live")[0], "{} {r:02x}:{o:02x}>{n:02x}", c.live_diff);
+    let [l0, l1, l2, l3] = c.spi_level;
+    let _ = write!(t.add("GPIO level")[0], "{l0:x} {l1:x} {l2:x} {l3:x}");
+    let _ = write!(t.add("INTC raw/msk")[0], "{:x} {:x}", c.intc_raw >> 6 & 1, c.intc_masked >> 6 & 1);
     let f = sys.platform.camera_test_frame();
-    if f.len() >= 320 * 240 {
+    if c.dma.guard_ok && c.dma.rows[0] != 0 && f.len() >= 320 * 240 {
         // 240 x 180 gray preview (4 of 3 pixels, 4 of 3 rows), drawn straight to the panel
         let mut row = [0u16; 240];
         let d = &mut sys.display;

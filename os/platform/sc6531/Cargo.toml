@@ -17,3 +17,5 @@ ram-trial = ["usb-debug"]
 usb-debug = []
 adc-capture = []
 adcfind = []
+# the camera capture hook inside the stock firmware (vendor/ergo/e281-hook, feature camhook)
+camhook = []

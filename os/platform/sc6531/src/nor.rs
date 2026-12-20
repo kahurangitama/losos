@@ -20,7 +20,7 @@ pub const REGION: usize = 0x39_0000;
 const _: () = assert!(REGION % SECTOR == 0 && REGION + SIZE <= 0x3a_0000);
 
 /// The megabyte of flash this code runs from, remapped to RAM. The `adcfind` hook lives in the fourth.
-const ROM: usize = if cfg!(feature = "adcfind") { 0x0030_0000 } else { 0x0010_0000 };
+const ROM: usize = if cfg!(any(feature = "adcfind", feature = "camhook")) { 0x0030_0000 } else { 0x0010_0000 };
 const SHADOW: usize = 0x0430_0000;
 
 const SFC: usize = 0x20a0_0000;
@@ -212,8 +212,9 @@ pub fn save_capture(data: &[u8]) -> bool {
 }
 
 /// The vendor firmware puts Winbond chips into QPI mode, where they only take commands on four lines. Bring the chip
-/// back to plain SPI and point the memory mapping at it. For the `adcfind` hook, which never returns to the vendor.
-#[cfg(feature = "adcfind")]
+/// back to plain SPI and point the memory mapping at it. For the `adcfind` and `camhook` hooks, which never return to the
+/// vendor.
+#[cfg(any(feature = "adcfind", feature = "camhook"))]
 pub fn leave_qpi() {
     if !cpu::runs_from(ROM, SHADOW) {
         return;
@@ -251,6 +252,30 @@ pub fn log_program(offset: usize, data: &[u8]) -> bool {
         return false;
     }
     session(|| program_at(crate::board::LOG_AT + offset, data)).2.is_ok()
+}
+
+/// Write the camera record to its own sector of the stock image's free gap (`camrec::FLASH_AT`), erasing it first unless
+/// it is still blank. Only that one sector can be touched.
+#[cfg(feature = "camhook")]
+pub fn camhook_program(data: &[u8]) -> bool {
+    const AT: usize = crate::camrec::FLASH_AT;
+    const _: () = assert!(AT % SECTOR == 0 && AT + SECTOR <= 0x3a_8000 && AT >= 0x3a_38a0);
+    if data.len() > SECTOR {
+        return false;
+    }
+    let blank = (0..SECTOR / 4).all(|i| rd(AT + i * 4) == 0xffff_ffff);
+    session(|| {
+        if !blank {
+            write_enable()?;
+            begin(0x20);
+            address(AT);
+            run()?;
+            wait_idle(3000)?;
+        }
+        program_at(AT, data)
+    })
+    .2
+    .is_ok()
 }
 
 fn program_at(mut addr: usize, mut data: &[u8]) -> Result<()> {

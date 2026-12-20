@@ -117,15 +117,18 @@ pub struct CaptureProbe {
     pub polls: u32,
     /// DCAM registers read back after the configuration: 0x00, 0x04, 0x20, 0x64.
     pub regs: [u32; 4],
+    pub dma: DmaReport,
     /// Bytes of the Y plane that are not zero, of 76800.
     pub nonzero: u32,
     /// Mean of the Y plane.
     pub mean: u32,
-    /// DCAM register write/readback test at three points (entry, after reset+supplies+MCLK, before the DCAM set-up):
-    /// bit n set = the register kept what was written.
-    pub alive: u8,
-    /// APB enable bit that made the DCAM answer (255 = none found, 254 = not needed).
-    pub gate: u8,
+    /// Frame size register retained a test value after AHB enable.
+    pub alive: bool,
+    /// MCLK configuration, auxiliary clock, AHB route and MCLK enable mask.
+    pub clocks: [u32; 4],
+    /// IIS0DI, MTDI, IIS0CLK and separate master clock pad.
+    pub pads: [u32; 3],
+    pub mck_pad: u32,
     /// Global register at 0x8b00_01c4 read at entry.
     pub apb: u32,
     /// DCAM registers 0x00..0x7c that changed between right after the start and the end of the wait.
@@ -138,6 +141,30 @@ pub struct CaptureProbe {
     pub first_mismatch: [u8; 3],
     /// Offset and value of the first one that changed.
     pub first_change: [u32; 2],
+    /// Sensor page probe, read after the table: 0xfe as left, then with page 0 selected: 0xfe, 0xfc, 0xfd, 0xe0;
+    /// with page 1 selected: 0xfe, 0xfc, 0xfd, 0xe0 is `page1`. 0xee = read failed.
+    pub page0: [u8; 4],
+    pub page1: [u8; 4],
+    pub page_left: u8,
+    /// Registers 0x00..=0xff that read differently on page 1 than on page 0, and the first: reg, page 0, page 1.
+    pub page_diff: u16,
+    pub page_first: [u8; 3],
+    /// Register 0x30: wrote 5a on page 0 and read (a), selected page 1 and read (b), wrote a5 and read (c), selected
+    /// page 0 and read (d). No paging: 5a 5a a5 a5. Readable page 1: 5a ?? a5 5a. Write-only page 1: 5a 5a 5a 5a.
+    pub page_rw: [u8; 4],
+    /// Registers differing from page 0 with 0xfe = 2 and with 0xfe = 0x80.
+    pub page_alt: [u16; 2],
+    /// GPIO banks 0..3 bits that toggled for 100 ms with the three sensor pads (IIS0DI, MTDI, IIS0CLK) switched to GPIO.
+    pub spi_toggle: [u16; 4],
+    /// Input levels of GPIO banks 0..3 at the start of that window (proves GPIODATA reads work).
+    pub spi_level: [u16; 4],
+    /// Sensor registers that changed between two full reads 300 ms apart after the table, and the first: reg, old, new.
+    pub live_diff: u16,
+    pub live_first: [u8; 3],
+    /// Union over the wait of the raw interrupt controller 1 status (0x8000_1004, channel 38 = DCAM = bit 6) and of
+    /// the masked one (0x8000_1000). Raw set with +0x20 zero means the line rises but DCAM's own flag is elsewhere.
+    pub intc_raw: u32,
+    pub intc_masked: u32,
 }
 
 /// Size of the test frame: 320 x 240, Y plane then an interleaved Cb/Cr plane of the same size.
@@ -186,22 +213,26 @@ mod tests {
     }
 }
 
-/// Stock preview hypothesis: full height Y and CbCr planes, one chroma pair per two pixels.
-/// Scale directly into the caller's RGB565 buffer using limited-range BT.601.
+/// The captured DCAM bytes form a 240x320 portrait frame; rotate clockwise to the 320x240 preview.
+fn dcam_index(x: usize, y: usize) -> usize {
+    (TEST_W - 1 - x) * TEST_H + y
+}
+
+/// Convert the SC6531 DCAM's Y + interleaved CbCr planes to RGB565, scaling with nearest-neighbour sampling.
 pub fn preview_rgb565(frame: &[u8], dst: &mut [u16], w: usize, h: usize) -> bool {
     if w == 0 || h == 0 || w > u16::MAX as usize || h > u16::MAX as usize
         || dst.len() < w * h || frame.len() != 2 * TEST_W * TEST_H
     {
         return false;
     }
-    let (y, uv) = frame.split_at(TEST_W * TEST_H);
+    let (luma, uv) = frame.split_at(TEST_W * TEST_H);
     let dx = ((TEST_W as u32) << 16) / w as u32;
     for (row, out) in dst[..w * h].chunks_exact_mut(w).enumerate() {
-        let base = row * TEST_H / h * TEST_W;
+        let source_y = row * TEST_H / h;
         let mut x = dx / 2;
         for pixel in out {
-            let i = base + (x >> 16) as usize;
-            let l = 298 * (y[i] as i32 - 16) + 128;
+            let i = dcam_index((x >> 16) as usize, source_y);
+            let l = 298 * (luma[i] as i32 - 16) + 128;
             let u = uv[i & !1] as i32 - 128;
             let v = uv[i | 1] as i32 - 128;
             let channel = |c: i32| ((c >> 8).clamp(0, 255)) as u16;
@@ -219,9 +250,15 @@ pub fn preview_rgb565(frame: &[u8], dst: &mut [u16], w: usize, h: usize) -> bool
 fn preview_planes_scaling_and_bounds() {
     const N: usize = TEST_W * TEST_H;
     let mut frame = [128; 2 * N];
-    frame[..4].copy_from_slice(&[16, 235, 81, 81]);
-    frame[N+2..N+4].copy_from_slice(&[90, 240]);
-    frame[N-1] = 235;
+    for (x, value) in [16, 235, 81, 81].into_iter().enumerate() {
+        frame[dcam_index(x, 0)] = value;
+    }
+    for x in 2..4 {
+        let chroma = N + dcam_index(x, 0);
+        frame[chroma] = 90;
+        frame[chroma + 1] = 240;
+    }
+    frame[dcam_index(TEST_W - 1, TEST_H - 1)] = 235;
     let mut dst = [0; 4 * N];
     assert!(preview_rgb565(&frame, &mut dst, TEST_W, TEST_H));
     assert_eq!(&dst[..4], &[0, 65535, 0xf800, 0xf800]);
@@ -232,6 +269,15 @@ fn preview_planes_scaling_and_bounds() {
     assert!(!preview_rgb565(&frame[..N], &mut dst, 240, 180));
     assert!(!preview_rgb565(&frame, &mut dst[..1], 2, 2));
     assert!(!preview_rgb565(&frame, &mut dst, 0, 1));
+}
+
+#[test]
+fn dcam_layout_rotates_portrait_frame_clockwise() {
+    const N: usize = TEST_W * TEST_H;
+    assert_eq!(dcam_index(0, 0), N - TEST_H);
+    assert_eq!(dcam_index(TEST_W - 1, 0), 0);
+    assert_eq!(dcam_index(0, TEST_H - 1), N - 1);
+    assert_eq!(dcam_index(TEST_W - 1, TEST_H - 1), TEST_H - 1);
 }
 
 /// Each row ends with a word seeded before DMA. A guard follows the two planes.
@@ -253,4 +299,51 @@ fn preview_rejects_partial_or_overrun_dma() {
     buf[N-4] = 0;
     buf[N] = 1;
     assert!(!preview_complete(&buf, 1));
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DmaReport {
+    /// Number of changed row tails in Y and UV, respectively.
+    pub rows: [u16; 2],
+    pub guard_ok: bool,
+}
+
+/// Called after stopping DMA. Remove untouched markers before measuring luma.
+/// A real pixel sequence equal to the marker is indistinguishable from a gap.
+pub fn inspect_dma(buf: &mut [u8], marker: u32) -> DmaReport {
+    let mut report = DmaReport::default();
+    let plane = TEST_W * TEST_H;
+    if buf.len() != 2 * plane + 64 {
+        return report;
+    }
+    let (pixels, guard) = buf.split_at_mut(2 * plane);
+    report.guard_ok = guard.iter().all(|&b| b == 0xa5);
+    for (i, row) in pixels.chunks_exact_mut(TEST_W).enumerate() {
+        let tail = &mut row[TEST_W - 4..];
+        if tail == marker.to_le_bytes() {
+            tail.fill(0);
+        } else {
+            report.rows[i / TEST_H] += 1;
+        }
+    }
+    report
+}
+
+#[test]
+fn diagnostic_distinguishes_black_rows_from_missing_dma() {
+    const N: usize = TEST_W * TEST_H;
+    let mut buf = [0u8; 2 * N + 64];
+    let mark = 0x5ac3_a53cu32;
+    for row in buf[..2 * N].chunks_exact_mut(TEST_W) {
+        row[TEST_W - 4..].copy_from_slice(&mark.to_le_bytes());
+    }
+    buf[2 * N..].fill(0xa5);
+    buf[..N + N / 2].fill(0);
+    let r = inspect_dma(&mut buf, mark);
+    assert_eq!(r.rows, [240, 120]);
+    assert!(r.guard_ok);
+    assert!(buf[..2 * N].iter().all(|&b| b == 0));
+    buf[2 * N] = 0;
+    assert!(!inspect_dma(&mut buf, mark).guard_ok);
+    assert!(!inspect_dma(&mut buf[..N], mark).guard_ok);
 }

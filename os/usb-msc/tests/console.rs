@@ -115,6 +115,12 @@ fn ep3_send(data: &[u8]) -> bool {
     ep0_send(data);
     true
 }
+mod camera {
+    pub const SNAP_WORDS: usize = 2;
+    pub fn snapshot_word(i: u32) -> Option<(u32, u32)> {
+        [(0x8b00_0000, 0x11), (0x8b00_0004, 0x22)].get(i as usize).copied()
+    }
+}
 mod watchdog {
     pub const PERIOD_S: u32 = 20;
     pub fn arm_debug_reset() -> bool {
@@ -257,4 +263,16 @@ fn boot_pad_samples_are_limited_to_reviewed_words() {
         console.poll(&[], 0, 0);
         assert_eq!(reply()[5], 1);
     }
+}
+
+#[test]
+fn camera_snapshot_words_from_ram() {
+    let mut console = debug::Console::default();
+    request(8, 1);
+    console.poll(&[], 0, 0);
+    assert_eq!(reply()[5], 0);
+    assert_eq!(&reply()[8..20], &[0x22, 0, 0, 0, 4, 0, 0, 0x8b, 2, 0, 0, 0]);
+    request(8, 2);
+    console.poll(&[], 0, 0);
+    assert_eq!(reply()[5], 1);
 }

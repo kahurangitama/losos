@@ -14,6 +14,12 @@ HOOK = 0x90c14
 START = 0x100000
 END = 0x300000
 BLOCK = 4096
+# Stock-hook images (vendor/ergo/e281-hook, `make flash-camhook`): the vendor ADI write routine detours into code in the
+# stock dump's only free gap. Everything from TAIL on (NV, calibration, user disk) always comes from the handset.
+ADI_WRITE = 0xa532
+ADI_DETOUR = bytes.fromhex("014b1847")
+GAP = (0x3a38a0, 0x3a8000)
+TAIL = 0x3a8000
 FDLS = (
     (0x40004000, "79af942ab0db2608b8f1efd59752b42e4e0f2bfe83b009a0d2021c81bfddc20c"),
     (0x14000000, "a9cf26abc322bde43674c7849657f0eef912ef936a55678495980acd25d078e8"),
@@ -40,9 +46,38 @@ def dependencies(root):
     return cmd, stages
 
 
+def clean_hook(stock, live):
+    """Undo a stock-hook image (ADI detour and gap) so the boot region matches the stock dump again."""
+    if live[ADI_WRITE:ADI_WRITE+4] != ADI_DETOUR:
+        return live
+    live = live[:ADI_WRITE] + stock[ADI_WRITE:ADI_WRITE+10] + live[ADI_WRITE+10:]
+    return live[:GAP[0]] + stock[GAP[0]:GAP[1]] + live[GAP[1]:]
+
+
+def compose_hook(stock, live, hooked):
+    """Stock firmware plus a hook: `hooked` (mkapp output from the same stock dump) below TAIL, the handset above."""
+    if not (len(stock) == len(live) == len(hooked) == SIZE):
+        raise ValueError("invalid E281 image length")
+    allowed = (ADI_WRITE, ADI_WRITE+10), GAP
+    for at in range(0, TAIL, BLOCK):
+        if hooked[at:at+BLOCK] != stock[at:at+BLOCK]:
+            for i in range(at, at+BLOCK):
+                if hooked[i] != stock[i] and not any(a <= i < b for a, b in allowed):
+                    raise ValueError(f"hook image differs from stock at {i:#x}, outside the detour and the gap")
+    if hooked[ADI_WRITE:ADI_WRITE+4] != ADI_DETOUR:
+        raise ValueError("hook image has no ADI detour")
+    live = clean_hook(stock, live)
+    jump = struct.pack("<I", 0xea000000 | ((START-HOOK-8)//4))
+    if (live[:HOOK] != stock[:HOOK] or live[HOOK+4:START] != stock[HOOK+4:START]
+            or live[HOOK:HOOK+4] not in (stock[HOOK:HOOK+4], jump)):
+        raise ValueError("live boot region differs from this E281 backup")
+    return hooked[:TAIL] + live[TAIL:]
+
+
 def compose(stock, live, template, fw):
     if not (len(stock) == len(live) == len(template) == SIZE and 0 < len(fw) <= END-START):
         raise ValueError("invalid E281 image length")
+    live = clean_hook(stock, live)
     if stock[HOOK:HOOK+4] != bytes.fromhex("52befdea"):
         raise ValueError("wrong stock hook")
     jump = struct.pack("<I", 0xea000000 | ((START-HOOK-8)//4))
@@ -149,12 +184,12 @@ class Loader:
                         for offset in blocks("Reading flash", SIZE, BLOCK))
 
 
-def program(link, out, stock, template, fw, backup=None):
+def program(link, out, stock, template, fw, backup=None, hooked=None):
     # A cached image can belong to an earlier OS and lose saved records.
     print("Reading handset backup", flush=True)
     live = link.dump()
     save((backup or out) / "before.bin", live)
-    image = compose(stock, live, template, fw)
+    image = compose_hook(stock, live, hooked) if hooked else compose(stock, live, template, fw)
     save(out / "image.bin", image)
     print("Writing full flash. Keep USB and power connected.", flush=True)
     link.send(0x10000000, image, BLOCK)
@@ -206,12 +241,16 @@ def hub_cycle(spec, discover, location):
     return target
 
 
-def deploy(out, stock_path, uf, manual, connect, discover, location, *, write=False, verify=False, hub=None, expected_port=None):
+def deploy(out, stock_path, uf, manual, connect, discover, location, *, write=False, verify=False, hub=None, expected_port=None, hooked=None):
     import usb.util
     cmd, stages = dependencies(uf)
     if write and verify:
         raise ValueError("verification cannot enable writing")
-    if write or verify:
+    template = fw = None
+    if hooked is not None:
+        stock = stock_path.read_bytes()
+        compose_hook(stock, stock, hooked)
+    elif write or verify:
         meta = json.loads((out / "manifest.json").read_text())
         if meta["build"] != out.name or meta.get("kind") == "ram-trial":
             raise RuntimeError("wrong build or RAM-only image")
@@ -225,7 +264,9 @@ def deploy(out, stock_path, uf, manual, connect, discover, location, *, write=Fa
     backup = out.parents[2] / "debug-backups" / out.name
     if verify:
         image = (out / "image.bin").read_bytes()
-        if meta["build"] != out.name or image != compose(stock, (backup / "before.bin").read_bytes(), template, fw):
+        before = (backup / "before.bin").read_bytes()
+        expected = compose_hook(stock, before, hooked) if hooked else compose(stock, before, template, fw)
+        if (hooked is None and meta["build"] != out.name) or image != expected:
             raise RuntimeError("saved image differs from the original merge")
         print(f"Read-only verification of {out.name} SHA256 {sha(image)}", flush=True)
     else:
@@ -270,7 +311,7 @@ def deploy(out, stock_path, uf, manual, connect, discover, location, *, write=Fa
                     if verify:
                         verify_reset(link, image)
                     elif write:
-                        program(link, out, stock, template, fw, backup)
+                        program(link, out, stock, template, fw, backup, hooked)
                     else:
                         save(backup / "before.bin", link.dump())
                         print("Backup verified on disk. Requesting normal reset...", flush=True)
@@ -296,4 +337,4 @@ def deploy(out, stock_path, uf, manual, connect, discover, location, *, write=Fa
         print("Readback timeout. Retrying verification only. Unplug USB for 5s, "
               "then reconnect holding boot key.", flush=True)
         return deploy(out, stock_path, uf, True, connect, discover, location, verify=True,
-                      expected_port=port)
+                      expected_port=port, hooked=hooked)
