@@ -419,13 +419,13 @@ fn camera_frame<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System
     }
     let yn = |b: bool| if b { "yes" } else { "NO" };
     let _ = write!(t.add("Sensor writes")[0], "{}", yn(c.sensor_ok));
-    let _ = write!(t.add("Int status 1")[0], "{:05x}", c.status[0]);
-    let _ = write!(t.add("Int status 2")[0], "{:05x}", c.status[1]);
-    let _ = write!(t.add("Polls")[0], "{}", c.polls);
+    let _ = write!(t.add("Bad / 1c4")[0], "{} {:x}", c.mismatches, c.apb);
+    let _ = write!(t.add("DCAM alive")[0], "{:x} gate {}", c.alive, c.gate);
+    let _ = write!(t.add("Changes")[0], "{} @{:02x}={:x}", c.changed, c.first_change[0], c.first_change[1]);
     let _ = write!(t.add("DCAM 00 04")[0], "{:02x} {:02x}", c.regs[0] & 0xff, c.regs[1] & 0xff);
     let _ = write!(t.add("DCAM 20 64")[0], "{:x} {:x}", c.regs[2] & 0x1ffff, c.regs[3] & 0xfffff);
-    let _ = write!(t.add("Y not zero")[0], "{}", c.nonzero);
-    let _ = write!(t.add("Y mean")[0], "{}", c.mean);
+    let _ = write!(t.add("Y count/avg")[0], "{} / {}", c.nonzero, c.mean);
+    let _ = write!(t.add("Toggled")[0], "{:x} {:x} {:x} {:x}", c.toggled[0], c.toggled[1], c.toggled[2], c.toggled[3]);
     let f = sys.platform.camera_test_frame();
     if f.len() >= 320 * 240 {
         // 240 x 180 gray preview (4 of 3 pixels, 4 of 3 rows), drawn straight to the panel
@@ -444,6 +444,11 @@ fn camera_frame<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System
         d.wait_idle();
         sys.platform.idle(6000);
     }
-    let _ = t.note[0].write_str("Stock preview start, one frame");
-    let _ = t.note[1].write_str("Y plane shown for 6 s");
+    let _ = write!(t.note[0], "IRQ seen {:x} first {:x}", c.status_seen, c.status[0]);
+    if c.mismatches != 0 {
+        let [reg, sent, got] = c.first_mismatch;
+        let _ = write!(t.note[1], "Reg {reg:02x} wrote {sent:02x} read {got:02x}");
+    } else {
+        let _ = write!(t.note[1], "Status reads {}", c.polls);
+    }
 }

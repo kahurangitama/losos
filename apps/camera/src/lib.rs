@@ -205,6 +205,13 @@ enum Screen {
 enum Source {
     Sensor,
     Test,
+    Lost,
+}
+
+impl Source {
+    fn photo_size(self, preferred: u8) -> u8 {
+        if self == Self::Test { preferred } else { 1 }
+    }
 }
 
 struct Mem {
@@ -290,8 +297,12 @@ impl App<'_> {
 
     fn open_source(&mut self) {
         self.source = Source::Test;
-        if self.sys.has_camera() && self.sys.camera_open().is_some() {
-            self.source = Source::Sensor;
+        if let Some(info) = self.sys.camera_open() {
+            if info.width >= 320 && info.height >= 240 {
+                self.source = Source::Sensor;
+            } else {
+                self.sys.camera_close();
+            }
         }
     }
 
@@ -300,6 +311,7 @@ impl App<'_> {
         let t = self.sys.millis();
         let dst: &mut [u16] = if photo { &mut self.m.photo[..w * h] } else { &mut self.m.preview[..w * h] };
         match self.source {
+            Source::Lost => false,
             Source::Test => {
                 scene::render(dst, w, h, t);
                 true
@@ -311,7 +323,15 @@ impl App<'_> {
                         Some(false) => {
                             let _ = self.sys.poll_event(20);
                         }
-                        None => return false,
+                        None => {
+                            self.sys.camera_close();
+                            self.source = Source::Lost;
+                            self.countdown_end = None;
+                            self.m.preview.fill(0);
+                            pf::draw(&mut self.m.preview, VW, VH, 24, 80, "CAMERA LOST", 2, rgb565(TEXT));
+                            self.sys.blit(0, CY as u16, VW as u16, VH as u16, &self.m.preview);
+                            return false;
+                        }
                     }
                 }
                 false
@@ -322,10 +342,14 @@ impl App<'_> {
     // ---- landing
 
     fn landing(&mut self) {
+        if self.source == Source::Sensor {
+            self.sys.camera_close();
+        }
+        self.source = Source::Test;
         self.screen = Screen::Landing;
         let root = self.page("Camera", sym::IMAGE, "Select", "Exit");
         root.label(0, CY + 6, 240, font::S14, SUB, align::CENTER, "Capture your world");
-        let photo = if self.source == Source::Sensor { "Take a picture" } else { "Take a picture (test image)" };
+        let photo = "Take a picture";
         let rows = [("Photo", sym::IMAGE, photo, 0x6d5af2), ("Video", sym::VIDEO, "Coming soon", DIM), ("Scan", sym::EYE, "Coming soon", DIM), ("Settings", sym::SETTINGS, "Size, quality, grid", 0x4a74e8)];
         for (i, (name, icon, sub, tile)) in rows.into_iter().enumerate() {
             let c = self.card(root, 8, CY + 34 + i as i32 * 50, 224, 44, i == self.sel);
@@ -346,7 +370,7 @@ impl App<'_> {
         let c = self.cfg;
         let t = Txt::new().s("F:").s(FLASH[c.flash as usize]);
         self.pill(root, 6, 58, t.as_str(), c.flash != 2);
-        let t = Txt::new().s(if c.size == 0 { "4:3 0.3M" } else { "4:3 0.08M" });
+        let t = Txt::new().s(if self.source.photo_size(c.size) == 0 { "4:3 0.3M" } else { "4:3 0.08M" });
         self.pill(root, 68, 72, t.as_str(), false);
         self.pill(root, 144, 38, "HDR", false);
         let t = if c.timer == 0 { Txt::new().s("T:Off") } else { Txt::new().s("T:").n(TIMERS[c.timer as usize] as u32).s("s") };
@@ -457,7 +481,8 @@ impl App<'_> {
     // ---- capture
 
     fn capture(&mut self) {
-        let c = self.cfg;
+        let mut c = self.cfg;
+        c.size = self.source.photo_size(c.size);
         let (w, h) = c.dims();
         self.notice = Some((Txt::new().s("SAVING"), self.sys.millis().wrapping_add(60_000)));
         self.draw_view();
@@ -755,7 +780,7 @@ impl App<'_> {
         let root = self.page("Camera settings", sym::SETTINGS, "Change", "Back");
         let c = self.cfg;
         let rows: [(&str, &str); 6] = [
-            ("Photo size", if c.size == 0 { "640x480" } else { "320x240" }),
+            ("Max size", if c.size == 0 { "640x480" } else { "320x240" }),
             ("Aspect ratio", "4:3"),
             ("Image quality", ["Low", "Normal", "High"][c.quality as usize]),
             ("Save location", "/DCIM"),
@@ -814,7 +839,10 @@ impl App<'_> {
             Screen::Landing => match k {
                 key::UP => self.sel = (self.sel + 3) % 4,
                 key::DOWN => self.sel = (self.sel + 1) % 4,
-                key::OK | key::SOFT_L | key::RIGHT if self.sel == 0 => return self.finder(),
+                key::OK | key::SOFT_L | key::RIGHT if self.sel == 0 => {
+                    self.open_source();
+                    return self.finder();
+                }
                 key::OK | key::SOFT_L | key::RIGHT if self.sel == 3 => {
                     self.sel = 0;
                     return self.settings();
@@ -906,7 +934,6 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
         notice: None,
         quit: false,
     };
-    app.open_source();
     app.run();
     app.save();
     if app.source == Source::Sensor {

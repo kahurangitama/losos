@@ -15,7 +15,7 @@
 //! 5. Identify: write 0xdc (8-bit, BF30A2), register 0xfc, STOP; START, 0xdd, read with NACK and STOP; the same for 0xfd.
 //!    The stock loop tries each sensor in turn, powering the supplies off and on (about 100 ms apart) between them.
 //!
-//! Not known: the DCAM block's picture path. Everything here is read-only towards the sensor.
+//! Only the identification probe is read-only. Preview uses the experimental DCAM path below.
 use crate::hw::{adi_read, adi_write, adi_write_or, delay_ms, millis, rd, wr};
 use crate::bf30a2::BF30A2_PREVIEW;
 use sc_hal::camera::{BusDevice, CameraProbe, CaptureProbe, ID_REGS, TEST_H, TEST_W};
@@ -325,28 +325,86 @@ fn dcam_start(y: u32, uv: u32) {
     dcam_rmw(0, |v| v | 0x20); // start
 }
 
+// AHB control block (0x2050_0000); `+0x1000` = set alias, `+0x2000` = clear alias. Stock trace of the preview open
+// (ps.bin 0x6a690 enable, 0x6a710 reset pulse, 0x6a76c/0x6a7b8 clock select): AHB_EB |= 2, reset 6 pulsed, +0x160 = 1 then 2.
+const AHB_EB_SET: usize = 0x2050_1080;
+const AHB_RST_SET: usize = 0x2050_1040;
+const AHB_RST_CLR: usize = 0x2050_2040;
+const AHB_CAM_CLK: usize = 0x2050_0160;
+
+/// Switch the DCAM's AHB clock on and pulse its reset, as the stock open does right before the DCAM set-up.
+fn dcam_ahb_on() {
+    wr(AHB_EB_SET, 2);
+    wr(AHB_RST_SET, 6);
+    wr(AHB_RST_CLR, 6);
+    // stock (ps.bin 0x6a744/0x6a76c/0x6a7b8, same moment): pads IIS0DI 0x15c, MTDI 0x170 and IIS0CLK 0x164 are put on
+    // function 2 (fun_sel bits 5:4 = 2), each after clearing the field; the meaning is not known
+    let v = rd(AHB_CAM_CLK) & !3;
+    wr(0x8c00_015c, rd(0x8c00_015c) & !0x30);
+    wr(0x8c00_015c, rd(0x8c00_015c) | 0x20);
+    wr(AHB_CAM_CLK, v);
+    wr(0x8c00_0170, rd(0x8c00_0170) & !0x30);
+    wr(0x8c00_0170, rd(0x8c00_0170) | 0x20);
+    wr(AHB_CAM_CLK, v | 1);
+    wr(0x8c00_0164, rd(0x8c00_0164) & !0x30);
+    wr(0x8c00_0164, rd(0x8c00_0164) | 0x20);
+    wr(AHB_CAM_CLK, v | 2);
+}
+
+/// Does the DCAM keep what is written to a plain register (0x0c, the frame-size register)?
+fn dcam_alive() -> bool {
+    wr(DCAM + 0x0c, 0x0140_00f0);
+    let a = rd(DCAM + 0x0c) == 0x0140_00f0;
+    wr(DCAM + 0x0c, 0x0000_0000);
+    let b = rd(DCAM + 0x0c) == 0;
+    a && b
+}
+
 /// Open the sensor the way the stock preview does, start the DCAM and see whether a frame arrives. `step(n)` after each part.
 pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
+    // A failed test must not redisplay an earlier app or diagnostic frame.
+    // SAFETY: the platform closes preview before starting this exclusive probe.
+    unsafe { core::ptr::addr_of_mut!(FRAME).write_bytes(0, 1) };
     let mut c = CaptureProbe { supported: true, ..CaptureProbe::default() };
     step(0);
     if bus_clock_on() == 255 {
         return c;
     }
+    c.apb = rd(0x8b00_01c4);
+    c.alive = dcam_alive() as u8;
+    dcam_ahb_on();
     // reset pulse of the camera block, then the clocks and supplies
     wr(GLB_SOFT_RST_SET, DCAM_RST_BIT);
     wr(GLB_SOFT_RST_CLR, DCAM_RST_BIT);
     step(1);
     power(true);
     mclk_config(3);
-    delay_ms(10);
+    delay_ms(160); // stock: div 3 at 20.043 s, div 1 at 20.2035 s, first sensor write right after
     mclk_config(1);
     delay_ms(20);
     step(2);
+    c.alive |= (dcam_alive() as u8) << 1;
+    c.gate = 254;
+    if c.alive & 2 == 0 {
+        // the DCAM does not answer: find the APB enable bit that wakes it
+        c.gate = 255;
+        for bit in 0..32u32 {
+            if rd(APB_EB) & (1 << bit) != 0 {
+                continue;
+            }
+            wr(APB_EB_SET, 1 << bit);
+            delay_ms(1);
+            if dcam_alive() {
+                c.gate = bit as u8;
+                break;
+            }
+            wr(APB_EB_CLR, 1 << bit);
+        }
+    }
     // pulse of the second clock-control register, as the stock open does before the sensor writes
     let aux = rd(MCLK_AUX);
     wr(MCLK_AUX, 0);
     wr(MCLK_AUX, 3);
-    let _ = aux;
     step(3);
     // sensor register table
     let mut ok = true;
@@ -356,41 +414,69 @@ pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
             delay_ms(wait_ms as u32);
         }
         ok &= sensor_write(reg, val);
+        if reg != 0xfe {
+            let back = read_reg(0x6e, reg).unwrap_or(0xee);
+            if back != val {
+                if c.mismatches == 0 {
+                    c.first_mismatch = [reg, val, back];
+                }
+                c.mismatches = c.mismatches.saturating_add(1);
+            }
+        }
     }
     bus_off();
     c.sensor_ok = ok;
+    delay_ms(100); // stock: the DCAM set-up starts ~100 ms after the last sensor write
     step(4);
     // DMA target
     // SAFETY: single-threaded; the buffer is ours and not read while the DMA runs.
-    let (y, len) = unsafe {
-        let b = core::ptr::addr_of_mut!(FRAME) as *mut u8;
-        (b as usize, TEST_W * TEST_H * 2)
-    };
+    let (y, len) = (core::ptr::addr_of_mut!(FRAME) as usize, PLANE * 2);
     cpu_flush(y, len);
+    c.alive |= (dcam_alive() as u8) << 2;
     dcam_start(y as u32, (y + TEST_W * TEST_H) as u32);
     step(5);
-    // wait for the first interrupt flags, record the first values seen
+    // enable the interrupt sources the stock ISR uses, then look for any sign of life for 800 ms
+    wr(DCAM + 0x28, 0x47f);
+    let mut snap = [0u32; 32];
+    for (i, v) in snap.iter_mut().enumerate() {
+        *v = rd(DCAM + i * 4);
+    }
     let t = millis();
     let mut n = 0;
-    while millis().wrapping_sub(t) < 600 && n < 4 {
+    while millis().wrapping_sub(t) < 800 {
         c.polls += 1;
         let s = rd(DCAM + 0x20);
-        if s != 0 && (n == 0 || c.status[n - 1] != s) {
+        c.status_seen |= s;
+        if s != 0 && n < 4 && (n == 0 || c.status[n - 1] != s) {
             c.status[n] = s;
             n += 1;
             wr(DCAM + 0x24, s); // acknowledge what we saw
         }
-        if c.polls > 200_000 {
-            break;
+    }
+    for (i, &old) in snap.iter().enumerate() {
+        let now = rd(DCAM + i * 4);
+        if now != old && i != 0x24 / 4 {
+            if c.changed == 0 {
+                c.first_change = [(i * 4) as u32, now];
+            }
+            c.changed += 1;
         }
     }
-    delay_ms(100);
+    crate::hw::apb_power_on(0x80_0080);
+    let a = gpio_activity();
+    let mut saved = [0u32; 13];
+    ccir_pads_to_gpio(true, &mut saved);
+    let b = gpio_activity();
+    ccir_pads_to_gpio(false, &mut saved);
+    c.toggled = [a[0], a[1], b[0], b[1]];
     c.regs = [rd(DCAM), rd(DCAM + 4), rd(DCAM + 0x20), rd(DCAM + 0x64)];
     step(6);
     // stop, make the frame visible to the CPU
     dcam_rmw(0, |v| v & !0x20);
     dcam_rmw(0x04, |v| v & !2);
     cpu_flush(y, len);
+    wr(DCAM + 0x28, 0);
+    wr(DCAM + 0x24, 0xffff);
     let f = test_frame();
     let mut sum = 0u32;
     for &b in f {
@@ -400,10 +486,172 @@ pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
     c.mean = sum / f.len() as u32;
     mclk(false);
     power(false);
+    wr(MCLK_AUX, aux);
     step(7);
     c
 }
 
+/// Which of GPIO 32..63 change level during 100 ms: `[bank 2, bank 3]` (16 bits each).
+fn gpio_activity() -> [u16; 2] {
+    let (b2, b3) = (0x8a00_0000 + 2 * 0x80, 0x8a00_0000 + 3 * 0x80);
+    let mut prev = [rd(b2) as u16, rd(b3) as u16];
+    let mut t = [0u16; 2];
+    let t0 = millis();
+    while millis().wrapping_sub(t0) < 100 {
+        let now = [rd(b2) as u16, rd(b3) as u16];
+        t[0] |= now[0] ^ prev[0];
+        t[1] |= now[1] ^ prev[1];
+        prev = now;
+    }
+    t
+}
+
+/// CCIR pad registers 0x8c00_0100..=0x8c00_0130 except the master clock output.
+fn ccir_pads_to_gpio(on: bool, saved: &mut [u32; 13]) {
+    for (i, a) in (0x8c00_0100usize..=0x8c00_0130).step_by(4).enumerate() {
+        if a == 0x8c00_0124 {
+            continue;
+        }
+        if on {
+            saved[i] = rd(a);
+            wr(a, saved[i] | 0x30);
+        } else {
+            wr(a, saved[i]);
+        }
+    }
+}
+
 fn cpu_flush(addr: usize, len: usize) {
     crate::cpu::flush_inval_dcache(addr as *const u8, len);
+}
+
+// Preview uses only the gates observed on the E281. Keep the diagnostic gate sweep out of the app.
+const PADS: [usize; 3] = [0x8c00_015c, 0x8c00_0170, 0x8c00_0164];
+const PLANE: usize = TEST_W * TEST_H;
+const MARK: u32 = 0x5ac3_a53c;
+
+pub(crate) struct Preview {
+    pads: [u32; 3],
+    ahb: u32,
+    cam_clk: u32,
+    apb: u32,
+    aux: u32,
+    mclk: u32,
+    enabled: u32,
+    ready: bool,
+}
+
+impl Preview {
+    pub(crate) fn open() -> Option<Self> {
+        let apb = rd(APB_EB);
+        wr(APB_EB_SET, 8);
+        delay_ms(1);
+        if !revision_ok() {
+            wr(APB_EB_CLR, !apb & 8);
+            return None;
+        }
+        let mut session = Self {
+            pads: PADS.map(rd),
+            ahb: rd(0x2050_0080),
+            cam_clk: rd(AHB_CAM_CLK),
+            apb,
+            aux: rd(MCLK_AUX),
+            mclk: rd(MCLK_CFG),
+            enabled: rd(GLB_CLK_EN),
+            ready: false,
+        };
+        dcam_ahb_on();
+        wr(GLB_SOFT_RST_SET, DCAM_RST_BIT);
+        wr(GLB_SOFT_RST_CLR, DCAM_RST_BIT);
+        power(true);
+        mclk_config(3);
+        delay_ms(160);
+        mclk_config(1);
+        delay_ms(20);
+        if !powered() || !dcam_alive() {
+            return None;
+        }
+        wr(MCLK_AUX, 0);
+        wr(MCLK_AUX, 3);
+        bus_init();
+        let mut id = [0; 4];
+        for (byte, reg) in id.iter_mut().zip(ID_REGS) {
+            *byte = read_reg(0x6e, reg)?;
+        }
+        if sc_hal::camera::identify(id) != sc_hal::camera::Sensor::Bf30a2 {
+            return None;
+        }
+        for &(reg, value, ms) in &BF30A2_PREVIEW {
+            if ms != 0 {
+                delay_ms(ms as u32);
+            }
+            if !sensor_write(reg, value) {
+                return None;
+            }
+        }
+        bus_off();
+        delay_ms(100);
+        session.ready = session.acquire(800);
+        session.ready.then_some(session)
+    }
+
+    // Frame-done interrupt semantics are unconfirmed. Poll the ends of both
+    // planes, stop, then reject missing rows or a modified trailing guard.
+    fn acquire(&mut self, timeout: u32) -> bool {
+        let base = core::ptr::addr_of_mut!(FRAME).cast::<u8>();
+        let len = PLANE * 2 + 64;
+        // SAFETY: aligned static DMA storage, exclusively held by the board camera.
+        // Only volatile reads of invalidated cache lines while the DCAM runs.
+        unsafe {
+            for offset in (TEST_W..=PLANE * 2).step_by(TEST_W) {
+                base.add(offset - 4).cast::<u32>().write_volatile(MARK);
+            }
+            base.add(PLANE * 2).write_bytes(0xa5, 64);
+            cpu_flush(base as usize, len);
+            dcam_start(base as u32, base.add(PLANE) as u32);
+            let arrived = wait(timeout, || {
+                delay_ms(1);
+                [PLANE, PLANE * 2].into_iter().all(|end| {
+                    cpu_flush(base.add(end - 32) as usize, 32);
+                    base.add(end - 4).cast::<u32>().read_volatile() != MARK
+                })
+            });
+            dcam_rmw(0, |v| v & !0x20);
+            dcam_rmw(4, |v| v & !2);
+            delay_ms(1);
+            cpu_flush(base as usize, len);
+            arrived && sc_hal::camera::preview_complete(core::slice::from_raw_parts(base, len), MARK)
+        }
+    }
+
+    pub(crate) fn frame(&mut self, dst: &mut [u16], w: usize, h: usize) -> i32 {
+        if w > TEST_W || h > TEST_H || w == 0 || h == 0 || (w | h) & 1 != 0 || dst.len() < w * h {
+            return -1;
+        }
+        if !core::mem::take(&mut self.ready) && !self.acquire(250) {
+            return -1;
+        }
+        // SAFETY: acquisition has stopped and invalidated the CPU cache.
+        let data = unsafe { core::slice::from_raw_parts(core::ptr::addr_of!(FRAME).cast::<u8>(), PLANE * 2) };
+        if sc_hal::camera::preview_rgb565(data, dst, w, h) { 1 } else { -1 }
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        if revision_ok() {
+            bus_off();
+        }
+        mclk(false);
+        power(false);
+        wr(MCLK_AUX, self.aux);
+        wr(MCLK_CFG, self.mclk);
+        wr(GLB_CLK_EN, rd(GLB_CLK_EN) | (self.enabled & MCLK_EN_BIT));
+        for (pad, old) in PADS.into_iter().zip(self.pads) {
+            wr(pad, old);
+        }
+        wr(AHB_CAM_CLK, self.cam_clk);
+        wr(0x2050_2080, !self.ahb & 2);
+        wr(APB_EB_CLR, !self.apb & 8);
+    }
 }
