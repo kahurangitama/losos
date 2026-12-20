@@ -25,7 +25,10 @@ pub use crate::hw::{delay_ms, millis};
 const POWER_BANK_PIN: Option<usize> = None;
 const POWER_BANK_ACTIVE_HIGH: bool = true;
 
-pub struct Sc6531ePlatform;
+#[derive(Default)]
+pub struct Sc6531ePlatform {
+    preview: Option<crate::camera::Preview>,
+}
 static mut TORCH: bool = false;
 static mut USB: crate::usb::UsbMsc = crate::usb::UsbMsc::new();
 impl Platform for Sc6531ePlatform {
@@ -77,17 +80,31 @@ impl Platform for Sc6531ePlatform {
     fn torch_on(&self) -> bool {
         unsafe { TORCH }
     }
-    /// Powers the sensor, scans its I2C bus and reads the ID registers; the picture path is not written yet (docs/CAMERA.md).
+    fn camera_open(&mut self) -> Option<sc_hal::camera::CameraInfo> {
+        use sc_hal::camera::{CameraInfo, TEST_W, TEST_H};
+        self.camera_close();
+        self.preview = Some(crate::camera::Preview::open()?);
+        Some(CameraInfo::named(TEST_W as u16, TEST_H as u16, "BF30A2", false))
+    }
+    fn camera_frame(&mut self, dst: &mut [u16], w: usize, h: usize) -> i32 {
+        self.preview.as_mut().map_or(-1, |p| p.frame(dst, w, h))
+    }
+    fn camera_close(&mut self) {
+        self.preview = None;
+    }
     fn camera_probe(&mut self) -> sc_hal::camera::CameraProbe {
+        self.camera_close();
         crate::camera::probe(0, &mut |_| {})
     }
     fn camera_capture_test(&mut self, step: &mut dyn FnMut(u8)) -> sc_hal::camera::CaptureProbe {
+        self.camera_close();
         crate::camera::capture(step)
     }
     fn camera_test_frame(&self) -> &[u8] {
         crate::camera::test_frame()
     }
     fn camera_probe_stage(&mut self, stage: u8, step: &mut dyn FnMut(u8)) -> sc_hal::camera::CameraProbe {
+        self.camera_close();
         crate::camera::probe(stage, step)
     }
     fn set_watchdog(&mut self, on: bool) -> bool {

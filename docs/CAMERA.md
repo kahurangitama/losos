@@ -1,7 +1,7 @@
 # Camera
 
-Status: **app, HAL/ABI, JPEG encoder and a read-only hardware probe exist; the sensor picture path does not.** Nothing of
-the camera has run on the phone yet.
+**Experimental BF30A2 preview and JPEG capture on feature/camera.** The earlier handset probe identified the sensor.
+Live DMA, color order and saving on a real E281 remain unverified. The emulator exercises the labeled test image.
 
 ## Evidence (what is known about the E281 camera)
 
@@ -15,7 +15,7 @@ the camera has run on the phone yet.
 | Camera LDOs: CAMA 0x8200_1438/143c, CAMD 0x8200_1484/1488 (bit0 = power down) | Observed (datasheet) | datasheet kb |
 | Camera pads: CCIRMCK 0x8c00_0124, CCIRRST 0x…128, CCIRPD 0x…12c/130, SCL0 0x…134, SDA0 0x…138 | Observed (datasheet) | datasheet kb |
 | **Which sensor the E281 carries** | **BF30A2** at I2C 0x6e (8-bit 0xdc): ID regs f0 f1 fc fd read d3 00 3b 02, stable over runs; fc=3b fd=02 is the check in the stock table | Observed on the phone (build 0.2.1-cam.0028) |
-| DCAM register map (how a frame reaches memory), sensor master clock source | **Unknown** (undocumented in the datasheet) | needs stock RE or a probe |
+| DCAM frame completion and pixel layout, master clock frequency | **Unknown** (undocumented in the datasheet) | needs stock RE or a probe |
 | The APB gate bit of I2C0 | **Unknown** | the probe searches for it |
 | ID values of GC6153 and BF3A01 | Unknown (guesses in the HAL) | – |
 
@@ -57,7 +57,9 @@ off). Reading data needs the stock command cycle: wait idle (COMMAND bit 7 = 0),
   the permission and the arguments. SDK: `Sys::has_camera/camera_open/camera_frame/camera_close`.
 * `os/platform/sc6531/src/camera.rs`: the probe. Powers CAMA/CAMD with the stock voltages, leaves the pads as the boot pinmap set them,
   finds the I2C0 gate, follows the stock sequence above (clock tree, not bit-banged), scans 0x08..0x77 and reads the ID registers of
-  responders, then powers everything down. It never writes to a sensor. `camera_open` still returns `None`.
+  responders, then powers everything down. The identification probe is read-only. Preview and Camera frame write the sensor table.
+  App preview enables only the observed I2C gate, checks the ID, writes the 137 entries in bf30a2.rs and requests a first
+  frame before reporting success. The gate sweep and GPIO experiments belong to the diagnostic path only.
 * `apps/camera`: the app (below). Source is the sensor if `camera_open` works, else a generated landscape marked TEST IMAGE.
 
 ## The app (design mock-up screens)
@@ -80,12 +82,47 @@ RAM: about 866 KB of the 1 MiB app arena (preview 86 KB, photo 600 KB, JPEG 112 
 * Emulator (`sc6531efm`, test image): landing, viewfinder, quick controls, exposure, zoom/EV overlays, capture (encode 640x480 ≈ 27 KB),
   review and full view. The emulator card is read-only, so saving only works if the write is skipped (checked with a
   throw-away build); "SAVE FAILED" is the correct answer there.
-* **Phone: nothing.** Not run: probe, saving to the real card, Gallery opening the saved JPEG, speed of the live view.
+* Phone evidence so far covers identification only. PCB revision and stock build ID are unknown.
 
-## Next steps
+## Preview investigation on feature/camera
 
-1. Flash a build and run Settings → Tests → "Camera probe". Send the table (sensor power, pins, I2C0 clock gate bit, bus lines,
-   devices with their address and ID bytes). That tells which sensor is fitted and the real I2C address/ID.
-2. With the model known: write its init table (BF30A2's is in `ps.bin`), find the sensor master clock and the DCAM registers in
-   the stock `user.bin` (DCAM_CFG code near 0x81b3d00), then implement `camera_open`/`camera_frame` in the platform crate.
-3. Fire the torch for flash On/Fill/Auto (GPIO 1, see `docs/TORCH.md`) through a small SysApi call.
+- [x] Inventory local E281 extracts with the firmware-re binary inspector. Acquisition details unavailable.
+  PS is `~/gigos/ergo_e281/out/ps.bin`, 683324 bytes, SHA-256 `4b9af0b58b84bb8b0321b67a6a39c0c212ca8d48536991a815a8de099d41d3dd`.
+  USER in the same directory is 3854308 bytes, SHA-256 `cd798d16c6f78551df1214a0c6d44741833de3d9afb58e5515a42003313dea10`.
+- [x] E-001 observed with `arm-none-eabi-objdump -D -b binary -marm --start-address=0x6a690 --stop-address=0x6bfb0 ps.bin`.
+  PS file offsets 0x6a694..0x6a6a0 in ARM mode load the literal at 0x6adc8 (0x20501000), OR 2 into the 32-bit
+  word at MMIO 0x20501080 and store it back. Forced Thumb decoding did not give that register sequence.
+- [x] E-002 observed at PS ARM offsets 0x6ae90..0x6aea4 and 0x6bf84..0x6bfa0. Two adjacent 32-bit descriptor words
+  go to offsets +0x40/+0x44 unchanged. This supports the existing trace interpretation of DCAM MMIO 0x20200040/44
+  as byte addresses. It does not establish plane heights, chroma order or IRQ semantics.
+- [x] E-003 inferred from the existing preview trace and buffer layout. Try 320x240 Y plus full-height interleaved CbCr
+  (4:2:2), limited-range BT.601. Each request marks the last word of each row, flushes cache and polls both plane
+  tails, with 800 ms for open and 250 ms thereafter. Stop before conversion, reject untouched row ends or changes
+  to the 64-byte guard. This heuristic can miss tearing or incomplete row interiors. The guard detects some overruns
+  after the fact and cannot contain DMA. A half-height UV plane would time out. No frame IRQ is assumed.
+- [x] Host `cargo test --offline` passed 226 tests. The focused camera, image, kernel and HAL run passed 37.
+  ARM926EJ-S thumbv5te-none-eabi release ELF text grew from 745576 (existing local ELF) to 747232 bytes.
+  Data 724 and BSS 1865840 bytes unchanged. Reused the 153664-byte aligned diagnostic allocation.
+  No stack high-water or cycle measurements. Fast ARM app package uses 866116 bytes of arena.
+  ELF SHA-256 `ff2fcae5aa0a152f2142c97111a5c84efaaed3cace499ebd15534e005030e781`.
+  Package SHA-256 `72137d50903afd09fc0d1ef4f3a3cf37648c94ecacca777e3e03028b3759521a`.
+- [x] Emulator with only camera.sexy on the card and emu-end firmware, keys 8,6,8,8,8 at 60..68 s in 2 s steps
+  (150 ms presses). Observed TEST IMAGE. Open failure uses this fallback. Loss after open closes the sensor
+  and inhibits capture until returning to the landing page. App exit also releases the session in the kernel.
+- [ ] E-004 unknown on hardware. Before any device deployment verify board revision, backup, image layout, recovery
+  and authorization. Compare Settings → Tests → Camera frame with the lens covered and uncovered. Record status,
+  changed registers, Y mean and the displayed grayscale image. If Y changes but preview falls back, measure the last
+  modified UV row before changing format assumptions. With live preview check a red/blue target, repeat open/close,
+  then save and reopen a 320x240 JPEG in Gallery. Flash LED integration remains separate.
+
+### E-005 observed on handset, Camera frame
+
+IMG_6330.HEIC SHA-256 `137a3be567f3a1114b08a00992073f6b3c5f4af151e81dfe0dbd9c8ed18b15af`.
+Build and lens conditions unknown. Sensor writes yes, gate 254 (no gate search needed),
+DCAM +00/+04 low bytes 24/02 hex, +20/+64 masked values 0/4 hex, Y nonzero count 0,
+GPIO changes 0 0 0 0. Overlapping labels obscure mismatch count and alive mask.
+This run gave no usable luma. A cleared final status cannot rule out earlier events.
+The GPIO samples alone cannot establish a missing clock. Check the new IRQ seen and
+first status fields over the 800 ms interval, plus the first register mismatch.
+If status stays zero, compare the stock input mux and sensor clock sequence before
+tuning color conversion. If status changes, correlate with buffer and DMA configuration.

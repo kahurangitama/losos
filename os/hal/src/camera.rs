@@ -111,7 +111,9 @@ pub struct CaptureProbe {
     pub sensor_ok: bool,
     /// DCAM interrupt status values seen while waiting (first changes), 0 = none.
     pub status: [u32; 4],
-    /// Polls of the status register until the first non-zero value (0 = never).
+    /// Union of status bits observed during the full polling window, before acknowledgement.
+    pub status_seen: u32,
+    /// Total status reads during the polling window.
     pub polls: u32,
     /// DCAM registers read back after the configuration: 0x00, 0x04, 0x20, 0x64.
     pub regs: [u32; 4],
@@ -119,6 +121,23 @@ pub struct CaptureProbe {
     pub nonzero: u32,
     /// Mean of the Y plane.
     pub mean: u32,
+    /// DCAM register write/readback test at three points (entry, after reset+supplies+MCLK, before the DCAM set-up):
+    /// bit n set = the register kept what was written.
+    pub alive: u8,
+    /// APB enable bit that made the DCAM answer (255 = none found, 254 = not needed).
+    pub gate: u8,
+    /// Global register at 0x8b00_01c4 read at entry.
+    pub apb: u32,
+    /// DCAM registers 0x00..0x7c that changed between right after the start and the end of the wait.
+    pub changed: u8,
+    /// GPIO 32..47 and 48..63 bits that toggled for 100 ms while the sensor ran: pads as the stock leaves them, then
+    /// the CCIR pads switched to GPIO.
+    pub toggled: [u16; 4],
+    /// Table registers that read back differently from what was just written, and the first one: reg, wrote, read.
+    pub mismatches: u8,
+    pub first_mismatch: [u8; 3],
+    /// Offset and value of the first one that changed.
+    pub first_change: [u32; 2],
 }
 
 /// Size of the test frame: 320 x 240, Y plane then an interleaved Cb/Cr plane of the same size.
@@ -165,4 +184,73 @@ mod tests {
         assert_eq!(i.name_str(), "GC6153");
         assert_eq!(CameraInfo::named(1, 1, "AVERYLONGNAMEHERE", false).name_str().len(), 12);
     }
+}
+
+/// Stock preview hypothesis: full height Y and CbCr planes, one chroma pair per two pixels.
+/// Scale directly into the caller's RGB565 buffer using limited-range BT.601.
+pub fn preview_rgb565(frame: &[u8], dst: &mut [u16], w: usize, h: usize) -> bool {
+    if w == 0 || h == 0 || w > u16::MAX as usize || h > u16::MAX as usize
+        || dst.len() < w * h || frame.len() != 2 * TEST_W * TEST_H
+    {
+        return false;
+    }
+    let (y, uv) = frame.split_at(TEST_W * TEST_H);
+    let dx = ((TEST_W as u32) << 16) / w as u32;
+    for (row, out) in dst[..w * h].chunks_exact_mut(w).enumerate() {
+        let base = row * TEST_H / h * TEST_W;
+        let mut x = dx / 2;
+        for pixel in out {
+            let i = base + (x >> 16) as usize;
+            let l = 298 * (y[i] as i32 - 16) + 128;
+            let u = uv[i & !1] as i32 - 128;
+            let v = uv[i | 1] as i32 - 128;
+            let channel = |c: i32| ((c >> 8).clamp(0, 255)) as u16;
+            let r = channel(l + 409 * v);
+            let g = channel(l - 100 * u - 208 * v);
+            let b = channel(l + 516 * u);
+            *pixel = ((r & 248) << 8) | ((g & 252) << 3) | (b >> 3);
+            x += dx;
+        }
+    }
+    true
+}
+
+#[test]
+fn preview_planes_scaling_and_bounds() {
+    const N: usize = TEST_W * TEST_H;
+    let mut frame = [128; 2 * N];
+    frame[..4].copy_from_slice(&[16, 235, 81, 81]);
+    frame[N+2..N+4].copy_from_slice(&[90, 240]);
+    frame[N-1] = 235;
+    let mut dst = [0; 4 * N];
+    assert!(preview_rgb565(&frame, &mut dst, TEST_W, TEST_H));
+    assert_eq!(&dst[..4], &[0, 65535, 0xf800, 0xf800]);
+    assert!(preview_rgb565(&frame, &mut dst, 640, 480));
+    assert_eq!(dst[4*N-1], 65535);
+    assert_eq!(&dst[..4], &[0, 0, 65535, 65535]);
+    assert!(preview_rgb565(&frame, &mut dst, 240, 180));
+    assert!(!preview_rgb565(&frame[..N], &mut dst, 240, 180));
+    assert!(!preview_rgb565(&frame, &mut dst[..1], 2, 2));
+    assert!(!preview_rgb565(&frame, &mut dst, 0, 1));
+}
+
+/// Each row ends with a word seeded before DMA. A guard follows the two planes.
+pub fn preview_complete(buf: &[u8], marker: u32) -> bool {
+    let bytes = 2 * TEST_W * TEST_H;
+    buf.len() == bytes + 64 && buf[bytes..].iter().all(|&b| b == 0xa5)
+        && buf[..bytes].chunks_exact(TEST_W).all(|r| r[TEST_W-4..] != marker.to_le_bytes())
+}
+
+#[test]
+fn preview_rejects_partial_or_overrun_dma() {
+    const N: usize = 2 * TEST_W * TEST_H;
+    let mut buf = [0; N + 64];
+    buf[N..].fill(0xa5);
+    assert!(preview_complete(&buf, 1));
+    assert!(!preview_complete(&buf[..N], 1));
+    buf[N-4] = 1;
+    assert!(!preview_complete(&buf, 1));
+    buf[N-4] = 0;
+    buf[N] = 1;
+    assert!(!preview_complete(&buf, 1));
 }

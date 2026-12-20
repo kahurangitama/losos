@@ -361,7 +361,7 @@ extern "C" fn display_direct_end<D: Display, K: Keypad, S: Storage, P: Platform>
 
 extern "C" fn camera_open<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, out: *mut sc_abi::CameraInfo) -> i32 {
     let s = unsafe { sys::<D, K, S, P>(ctx) };
-    if s.app_perms & sc_abi::perm::CAMERA == 0 || out.is_null() {
+    if s.app_perms & sc_abi::perm::CAMERA == 0 || out.is_null() || !out.is_aligned() {
         return 0;
     }
     match s.platform.camera_open() {
@@ -378,7 +378,11 @@ extern "C" fn camera_frame<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: 
     if s.app_perms & sc_abi::perm::CAMERA == 0 || dst.is_null() || w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 {
         return -1;
     }
-    let buf = unsafe { core::slice::from_raw_parts_mut(dst, w as usize * h as usize) };
+    let pixels = w as usize * h as usize;
+    if !dst.is_aligned() || pixels > isize::MAX as usize / 2 || (dst as usize).checked_add(pixels * 2).is_none() {
+        return -1;
+    }
+    let buf = unsafe { core::slice::from_raw_parts_mut(dst, pixels) };
     s.platform.camera_frame(buf, w as usize, h as usize)
 }
 

@@ -97,7 +97,7 @@ pub extern "C" fn __main() -> ! {
     let storage = Mounted::new(storage, "Phone memory", NvDisk::new(store).and_then(|d| Fat::new(d).ok()));
     // SAFETY: called once.
     let arena = unsafe { soc::arena() };
-    let mut sys = System::new(lcd, keys, storage, Sc6531ePlatform, arena);
+    let mut sys = System::new(lcd, keys, storage, Sc6531ePlatform::default(), arena);
     while hw::millis().wrapping_sub(splash_at) < SPLASH_MS {
         hw::delay_ms(10);
     }

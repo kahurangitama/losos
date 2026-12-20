@@ -115,9 +115,14 @@ impl Shell {
         let t = &self.table;
         title(root, t.title);
         // value columns end at x = 134, 184, 234 (50 px each); the label gets the 84 px before them
-        let col = |i: usize| 84 + (i as i32 + 1) * 50;
-        for (i, h) in t.heads.iter().enumerate() {
-            root.label(col(i) - 50, 52, 50, Font::S12, SUB, Align::Right, h);
+        // Camera diagnostics need the full result width for register values.
+        let single = t.heads[1..].iter().all(|h| h.is_empty())
+            && t.rows[..t.len].iter().all(|(_, vals)| vals[1..].iter().all(|v| v.as_str().is_empty()));
+        let width = if single { 140 } else { 50 };
+        let columns = if single { 1 } else { COLS };
+        let col = |i: usize| if single { 230 } else { 84 + (i as i32 + 1) * 50 };
+        for (i, h) in t.heads.iter().take(columns).enumerate() {
+            root.label(col(i) - width, 52, width, Font::S12, SUB, Align::Right, h);
         }
         let (rh, off) = if t.len > 6 { (21, 4) } else { (26, 7) };
         let card = root.rect(4, 70, 232, rh * t.len.max(1) as i32).fill_opa(card(), 140, 8);
@@ -125,8 +130,8 @@ impl Shell {
             let (label, vals) = &t.rows[i];
             let y = i as i32 * rh;
             card.label(6, y + off, 84, Font::S12, TEXT, Align::Left, label.as_str());
-            for (c, v) in vals.iter().enumerate() {
-                card.label(col(c) - 54, y + off, 50, Font::S12, if c == COLS - 1 { accent() } else { TEXT }, Align::Right, v.as_str());
+            for (c, v) in vals.iter().take(columns).enumerate() {
+                card.label(col(c) - width - 4, y + off, width, Font::S12, if c == COLS - 1 { accent() } else { TEXT }, Align::Right, v.as_str());
             }
             if i + 1 < t.len {
                 card.rect(6, y + rh - 1, 220, 1).fill(line(), 0);

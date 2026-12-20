@@ -83,3 +83,12 @@ fn a_test_photo_encodes_to_a_jpeg_that_decodes() {
         std::fs::write(format!("{dir}/camera_test.jpg"), &out[..n]).unwrap();
     }
 }
+
+#[test]
+fn sensor_caps_capture_without_changing_test_preference() {
+    let mut cfg = Config::new();
+    cfg.size = Source::Sensor.photo_size(0);
+    assert_eq!(cfg.dims(), (320, 240));
+    assert_eq!(Source::Test.photo_size(0), 0);
+    assert_eq!(Source::Test.photo_size(1), 1);
+}
