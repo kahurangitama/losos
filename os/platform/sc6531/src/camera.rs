@@ -16,6 +16,7 @@
 //!    The stock loop tries each sensor in turn, powering the supplies off and on (about 100 ms apart) between them.
 //!
 //! Only the identification probe is read-only. Preview uses the experimental DCAM path below.
+use crate::board::gpio_out;
 use crate::hw::{adi_read, adi_write, adi_write_or, delay_ms, millis, rd, wr};
 use crate::bf30a2::BF30A2_PREVIEW;
 use sc_hal::camera::{BusDevice, CameraProbe, CaptureProbe, ID_REGS, TEST_H, TEST_W};
@@ -146,6 +147,36 @@ fn read_reg(addr: u8, reg: u8) -> Option<u8> {
     })();
     let _ = cmd(0, STOP);
     ok.and(v)
+}
+
+/// Sensor power-down and reset lines (E-012): GPIO_52 = CAM_PD (ball A6, active high), GPIO_53 = sensor reset (ball B6,
+/// active low). The stock boot makes both outputs with PD = 1, RST = 0 (emulator, 0.068 s, pc 0x31316), and before the
+/// preview runs: RST 1, 20 ms RST 0, 20 ms RST 1, 100 ms PD 1, 10 ms PD 0 (20.0428..20.1931 s), then the sensor table.
+const CAM_PD: usize = 52;
+const CAM_RST: usize = 53;
+
+/// CCIRRST pad (ball B6): datasheet reset value 0x5E070 = function 4 (GPIO_53); the handset reads 0x102003 (function 1)
+/// at this point, so the GPIO would not reach the pin. CCIRPD0 (0x130) is already GPIO from the boot pinmap.
+const CCIRRST_PAD: usize = 0x8c00_0128;
+
+fn sensor_pins_on() {
+    wr(CCIRRST_PAD, rd(CCIRRST_PAD) | 0x30);
+    gpio_out(CAM_PD, false);
+    gpio_out(CAM_RST, true);
+    delay_ms(20);
+    gpio_out(CAM_RST, false);
+    delay_ms(20);
+    gpio_out(CAM_RST, true);
+    delay_ms(100);
+    gpio_out(CAM_PD, true);
+    delay_ms(10);
+    gpio_out(CAM_PD, false);
+}
+
+/// The stock idle state: powered down and in reset.
+fn sensor_pins_off() {
+    gpio_out(CAM_PD, true);
+    gpio_out(CAM_RST, false);
 }
 
 fn power(on: bool) {
@@ -376,6 +407,50 @@ fn page_probe(c: &mut CaptureProbe) {
     let _ = sensor_write(0xfe, c.page_left & 1);
 }
 
+/// Register ranges saved at the DCAM start of Camera frame, for comparison with the stock state (docs/CAMERA.md E-012):
+/// (base, words, through ADI). Global, pads, AHB, clock, GPIO and the analog-die global block; all always clocked.
+const SNAP_RANGES: [(u32, u32, bool); 6] = [
+    (0x8b00_0000, 0x100, false),
+    (0x8c00_0000, 0x80, false),
+    (0x2050_0000, 0x80, false),
+    (0x8d20_0000, 0x40, false),
+    (0x8a00_0000, 0xa0, false),
+    (0x8200_1400, 0x80, true),
+];
+pub const SNAP_WORDS: usize = 0x100 + 0x80 + 0x80 + 0x40 + 0xa0 + 0x80;
+static mut SNAP: [u32; SNAP_WORDS] = [0; SNAP_WORDS];
+static mut SNAP_TAKEN: bool = false;
+
+fn take_snapshot() {
+    let mut i = 0;
+    for (base, words, adi) in SNAP_RANGES {
+        for w in 0..words {
+            let a = base + w * 4;
+            let v = if adi { adi_read(a) } else { rd(a as usize) };
+            // SAFETY: single-threaded; the console only reads it between frames.
+            unsafe { (*core::ptr::addr_of_mut!(SNAP))[i] = v };
+            i += 1;
+        }
+    }
+    unsafe { *core::ptr::addr_of_mut!(SNAP_TAKEN) = true };
+}
+
+/// Word `i` of the last snapshot as (address, value); None before the first Camera frame or past the end.
+pub fn snapshot_word(i: u32) -> Option<(u32, u32)> {
+    // SAFETY: plain reads of a static written only by take_snapshot on the same thread.
+    if !unsafe { *core::ptr::addr_of!(SNAP_TAKEN) } || i as usize >= SNAP_WORDS {
+        return None;
+    }
+    let mut rest = i;
+    for (base, words, _) in SNAP_RANGES {
+        if rest < words {
+            return Some((base + rest * 4, unsafe { (*core::ptr::addr_of!(SNAP))[i as usize] }));
+        }
+        rest -= words;
+    }
+    None
+}
+
 fn dcam_rmw(off: usize, f: impl FnOnce(u32) -> u32) {
     wr(DCAM + off, f(rd(DCAM + off)));
 }
@@ -477,7 +552,8 @@ pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
     step(1);
     power(true);
     mclk_config(3);
-    delay_ms(160); // stock: div 3 at 20.043 s, div 1 at 20.2035 s, first sensor write right after
+    sensor_pins_on(); // 150 ms
+    delay_ms(10); // stock: div 3 at 20.043 s, div 1 at 20.2035 s, first sensor write right after
     mclk_config(1);
     delay_ms(20);
     step(2);
@@ -501,6 +577,7 @@ pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
     dcam_ahb_on();
     c.alive = dcam_alive();
     if !c.alive {
+        sensor_pins_off();
         mclk(false);
         power(false);
         wr(MCLK_AUX, aux);
@@ -511,6 +588,7 @@ pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
     c.clocks = [rd(MCLK_CFG), rd(MCLK_AUX), rd(AHB_CAM_CLK), rd(GLB_CLK_EN) & MCLK_EN_BIT];
     c.pads = PADS.map(rd);
     c.mck_pad = rd(0x8c00_0124);
+    take_snapshot();
     step(5);
     // enable the interrupt sources the stock ISR uses, then look for any sign of life for 800 ms
     wr(DCAM + 0x28, 0x47f);
@@ -567,6 +645,7 @@ pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
         c.nonzero += (b != 0) as u32;
     }
     c.mean = sum / f.len() as u32;
+    sensor_pins_off();
     mclk(false);
     power(false);
     wr(MCLK_AUX, aux);
@@ -695,7 +774,8 @@ impl Preview {
         wr(GLB_SOFT_RST_CLR, DCAM_RST_BIT);
         power(true);
         mclk_config(3);
-        delay_ms(160);
+        sensor_pins_on();
+        delay_ms(10);
         mclk_config(1);
         delay_ms(20);
         if !powered() {
@@ -764,6 +844,7 @@ impl Drop for Preview {
         if revision_ok() {
             bus_off();
         }
+        sensor_pins_off();
         mclk(false);
         power(false);
         wr(MCLK_AUX, self.aux);

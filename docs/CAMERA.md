@@ -29,7 +29,7 @@ I2C commands. The camera is identified at boot, not only when the camera app ope
 
 | Step | Observation | State |
 |---|---|---|
-| Pads | CCIRMCK `0x8c00_0124` stays 0x2008 (function 0 = chip-driven clock), SCL0 `…0134` = 0x2002, SDA0 `…0138` = 0x2014 (function **1**), CCIRPD0 `…0130` = 0x2074; no internal pull-ups. No GPIO bank-3 access at all: PD and RST are not driven by GPIO | Observed |
+| Pads | CCIRMCK `0x8c00_0124` stays 0x2008 (function 0 = chip-driven clock), SCL0 `…0134` = 0x2002, SDA0 `…0138` = 0x2014 (function **1**), CCIRPD0 `…0130` = 0x2074; no internal pull-ups. No GPIO bank-3 access during the identify window. **Corrected by E-012:** PD and RST are GPIO_52/53 (bank 3), driven at boot and before the preview | Observed |
 | I2C0 init (done again before every transfer) | `+0x10`=1, `+0x18`=0, CTRL=0x0001 → 0x1001 → 0x1801, `+8`=0x004a0032, `+0xc`=0, CTRL=0x1819, CMD=1 | Observed |
 | Supplies | CAMA `…143c`=0xa0, `…1438`=0; CAMD `…1488`=0x3c, `…1484`=0; about 100 ms apart they are switched off and on again (one try per sensor) | Observed |
 | Master clock | `0x8d20_0038`: clear [2:0], set 2, clear [10:8], set 1<<8; then `0x8b00_0040` bit 12 = 1 (cleared on power-down) | Observed (code at ps.bin 0x72422) |
@@ -268,3 +268,31 @@ trace tl2.txt stopped at 20.9 s, 80 ms after the DCAM start. Logs: /tmp/cam2 (lo
   drivers).
 - [ ] Next: whole-register snapshot diff on the handset between our OS just before Camera frame and the stock's boot
   state (the pinmap covers pads only); or a running reference from the stock firmware on the handset.
+
+### E-012 · Register snapshot at the DCAM start vs the stock state (handset + emulator)
+
+Method: Camera frame now saves 864 words at the DCAM start (global 0x8b00_0000+0x400, pads 0x8c00_0000+0x200, AHB
+0x2050_0000+0x200, clocks 0x8d20_0000+0x100, GPIO 0x8a00_0000+0x280, ADI 0x8200_1400+0x200); console opcode 8 returns
+it from RAM, `tools/e281 run snap` writes build/debug/<id>/snap.json. Stock side: emulator write traces of the same
+ranges from power-on to 20.81737 s (key script of E-011), reduced to last-written values with set/clear shadows
+(`tools/debug/camera_snapdiff.py`). Only registers the stock wrote are comparable; for read-modify-write registers the
+emulator's reset value leaks into the "stock" value, so single bits there are not evidence.
+
+- [x] Observed, first diff (build 20261220-212034-883ebfc3): 204 comparable registers, 87 differ. Most belong to
+  sleep, PLL, audio, Bluetooth and LDO sleep control.
+- [x] Observed in the emulator: GPIO_52 = CAM_PD (ball A6) and GPIO_53 (ball B6, the sensor reset) are bank-3 outputs
+  from 0.068 s with PD = 1, RST = 0. Before the preview: RST 1 (20.0428 s), 0 (+20 ms), 1 (+20 ms), PD 1 (+100 ms),
+  PD 0 (+10 ms, 20.1931 s), then the sensor table at 20.2035 s. Ours left both as inputs. The CCIRRST pad 0x8c00_0128
+  reads 0x102003 (function 1) on the handset, so GPIO_53 would not reach the pin.
+- [x] Changed: `sensor_pins_on()` (pad 0x128 to GPIO, then the stock sequence, replacing the plain 160 ms wait) in
+  Camera frame and app preview; `sensor_pins_off()` (PD 1, RST 0) on every power-down. Confirmed in the snapshot of
+  20261220-212536-a43d14b3: pad 0x128 = 0x102033, bank 3 DATA 0x20 / DMSK 0x30 / DIR 0x30.
+- [x] Observed: with the pins as the stock drives them, still no DCAM interrupt, no Y data, no sensor register change,
+  no pad toggles (build/debug/20261220-212536-a43d14b3/017.png).
+- [x] Ruled out (no change, 20261220-212311-8c67210a): releasing soft reset bit 16, APB enable bit 2 and AHB enables
+  0x9c005, which the stock boot sets at 0.006 s / ~2.0 s and our boot does not.
+- [x] Observed, blind test: with GPIODMSK/INEN open on bank 3 bits 1 (CCIRMCK) and 6 (SCL0) and the pads left in
+  their functions, neither toggled while the table went out over I2C (20261220-212754-41aafefd). SCL must toggle, so
+  the GPIO input does not see a pad in function mode. MCLK cannot be checked this way; the diagnostic was removed.
+- [ ] Open: whether MCLK reaches the sensor, and the remaining unexplained diffs (0x8d200054/58/60/88, AHB priorities
+  0x205000b4/c4). The direct way remains a register read on the stock firmware during a live preview.

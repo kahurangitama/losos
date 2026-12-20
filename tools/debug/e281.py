@@ -208,6 +208,17 @@ class Console:
                 value, = struct.unpack_from("<I", self.request(6, 0x52544300 | int(args[0], 0)))
                 print(f"HWRST_RTC write 0x{int(args[0], 0):02x} read-back 0x{value:04x}")
                 row["value"] = value
+            elif op == "snap":
+                # Camera frame register snapshot taken at the DCAM start (opcode 8).
+                snap, i, total = {}, 0, 1
+                while i < total:
+                    v, a, total = struct.unpack_from("<III", self.request(8, i))
+                    snap[f"0x{a:08x}"] = v
+                    i += 1
+                path = out / "snap.json"
+                path.write_text(json.dumps(snap, indent=1))
+                print(path, len(snap), "words")
+                row["file"] = path.name
             elif op == "regs":
                 row["values"] = {name: self.register(name) for name in GROUPS[args[0]]}
             elif op == "reg":
@@ -248,7 +259,7 @@ def validate(steps):
         op, *a = step.split(":")
         if op == "regs" and len(a) == 1 and a[0] in GROUPS:
             continue
-        if op == "shot" and not a:
+        if op in ("shot", "snap") and not a:
             continue
         if op == "key" and len(a) in (1, 2) and a[0] in KEYS and (len(a) == 1 or 20 <= int(a[1]) <= 5000):
             continue
