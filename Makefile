@@ -64,7 +64,7 @@ vendor/ergo/e281/src/pinmap.rs:
 	$(CARGO) run -q -p mkapp -- pinmap --orig $(STOCK_FLASH) -o $@
 
 # Boot splash version: "<version>[-<TAG>].<build number>". The number goes up with every real firmware build (tools/next_build.sh);
-# emulator images carry the tag "emu". Example: make flash TAG=beta  ->  0.1.0-beta.0007
+# emulator images carry the tag "emu". Example: make flash TAG=beta  ->  0.2.0-beta.0007
 TAG ?=
 export OS_TAG = $(TAG)
 
