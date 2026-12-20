@@ -5,7 +5,7 @@ use crate::{Gb, SCREEN_H, SCREEN_W};
 const fn rgb(r: u32, g: u32, b: u32) -> u16 {
     (((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)) as u16
 }
-const DMG_SHADES: [u16; 4] = [rgb(0xe0, 0xf0, 0xd0), rgb(0x88, 0xc0, 0x70), rgb(0x34, 0x68, 0x56), rgb(0x08, 0x18, 0x20)];
+pub(crate) const DMG_SHADES: [u16; 4] = [rgb(0xe0, 0xf0, 0xd0), rgb(0x88, 0xc0, 0x70), rgb(0x34, 0x68, 0x56), rgb(0x08, 0x18, 0x20)];
 
 /// CGB colour word (5-5-5, red in the low bits) to RGB565.
 #[inline]
@@ -51,7 +51,7 @@ impl PairReverse for u16 {
 
 impl Gb {
     pub(crate) fn dmg_color(&self, idx: u8) -> u16 {
-        DMG_SHADES[(idx & 3) as usize]
+        self.dmg_pal[(idx & 3) as usize]
     }
 
     pub(crate) fn rebuild_all_pal(&mut self) {
@@ -62,9 +62,9 @@ impl Gb {
             }
         } else {
             for i in 0..4 {
-                self.bgpal[i] = DMG_SHADES[((self.bgp >> (i * 2)) & 3) as usize];
-                self.objpal[i] = DMG_SHADES[((self.obp0 >> (i * 2)) & 3) as usize];
-                self.objpal[4 + i] = DMG_SHADES[((self.obp1 >> (i * 2)) & 3) as usize];
+                self.bgpal[i] = self.dmg_pal[((self.bgp >> (i * 2)) & 3) as usize];
+                self.objpal[i] = self.dmg_pal[((self.obp0 >> (i * 2)) & 3) as usize];
+                self.objpal[4 + i] = self.dmg_pal[((self.obp1 >> (i * 2)) & 3) as usize];
             }
         }
         self.pal_dirty = false;
@@ -96,7 +96,7 @@ impl Gb {
             self.line_dot = 0;
             self.win_line = 0;
             self.stat_line = false;
-            let white = if self.cgb { 0xffff } else { DMG_SHADES[0] };
+            let white = if self.cgb { 0xffff } else { self.dmg_pal[0] };
             self.fb.0.fill(white);
         } else if !was_on && on {
             self.mode = 2;

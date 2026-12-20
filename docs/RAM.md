@@ -23,7 +23,7 @@ after scripted and random key walks; "high-water" = highest non-zero word, so it
 
 | Size | Symbol | Needed? |
 |---|---|---|
-| 1 MiB | app arena | `gb` needs 916 KB (code+data+bss), `nes` 887 KB, `music` 553 KB, `gallery` 327 KB. It can shrink by about 100 KB at most. |
+| 1 MiB | app arena | `gb` needs 968 KB (code+data+bss+resources, after the menus and save states), `nes` 887 KB, `music` 553 KB, `gallery` 327 KB. It can shrink by about 100 KB at most. |
 | 128 KB | LVGL heap | peak 27 KB (shell UI); apps unknown |
 | 150 KB each x2 | `FRAMEBUF`, `lvgl::BUF` | yes: direct rendering into two frames |
 | 150 KB | `runner::WALLPAPER` | decoded picture wallpaper; **0% used until a picture is chosen** |

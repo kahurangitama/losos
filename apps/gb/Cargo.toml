@@ -17,3 +17,6 @@ bench = []
 name = "gb"
 path = "src/bin/gb.rs"
 required-features = ["device"]
+
+[dev-dependencies]
+sc-abi.workspace = true

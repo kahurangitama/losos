@@ -14,8 +14,10 @@ mod apu;
 mod cart;
 mod cpu;
 mod ppu;
+mod state;
 
-pub use cart::{CartInfo, Mbc, RomError, RomSource};
+pub use cart::{parse_header, CartInfo, Mbc, RomError, RomSource};
+pub use state::{peek as state_peek, thumbnail as state_thumbnail, Peek as StatePeek, StateError, HEADER as STATE_HEADER, THUMB_BYTES, THUMB_H, THUMB_W};
 
 pub const SCREEN_W: usize = 160;
 pub const SCREEN_H: usize = 144;
@@ -84,6 +86,8 @@ pub struct Gb {
     cache: [[u8; 0x4000]; CACHE_SLOTS],
     slot_bank: [u16; CACHE_SLOTS],
     slot_stamp: [u32; CACHE_SLOTS],
+    /// Banks that were in the cache when a state was taken (so that loading it can bring them back before they are needed).
+    resident: [u16; CACHE_SLOTS],
     stamp: u32,
     lo_slot: usize,
     hi_slot: usize,
@@ -147,6 +151,8 @@ pub struct Gb {
     pub(crate) bgpal: [u16; 32],
     pub(crate) objpal: [u16; 32],
     pub(crate) pal_dirty: bool,
+    /// The four grey shades a monochrome game is drawn with (a user setting, not part of a save state).
+    pub(crate) dmg_pal: [u16; 4],
     pub(crate) opri: u8,
     pub(crate) hdma_src: u16,
     pub(crate) hdma_dst: u16,
@@ -186,13 +192,21 @@ impl Gb {
         }
         let g: &'static mut Gb = unsafe { &mut *slot.as_mut_ptr() };
         g.info = info;
+        g.dmg_pal = ppu::DMG_SHADES;
         g.slot_bank = [NO_BANK; CACHE_SLOTS];
+        g.resident = [NO_BANK; CACHE_SLOTS];
         g.cgb = info.cgb;
         g.bank_lo = 1;
         g.hi_slot = 1;
         g.update_banks();
         g.boot_state();
         Ok(g)
+    }
+
+    /// Choose the four colours (lightest first, RGB565) a monochrome game is drawn with. Takes effect from the next frame.
+    pub fn set_dmg_palette(&mut self, shades: [u16; 4]) {
+        self.dmg_pal = shades;
+        self.rebuild_all_pal();
     }
 
     /// Registers as the boot ROM leaves them.
@@ -370,6 +384,11 @@ impl Gb {
         if self.info.rtc && data.len() >= rb + 5 {
             self.rtc.copy_from_slice(&data[rb..rb + 5]);
         }
+    }
+
+    /// How many ROM banks are in the cache right now (diagnostics).
+    pub fn cached_banks(&self) -> usize {
+        self.slot_bank.iter().filter(|&&b| b != NO_BANK).count()
     }
 
     /// True once after cartridge RAM changed.

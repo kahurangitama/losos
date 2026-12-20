@@ -3,7 +3,7 @@
 
 Usage: tools/logo_to_splash.py <logo.png> [out.bin] [preview.ppm]   (standard library only)
 
-The black margins are cropped; the logo is scaled so that it keeps PAD (22%) of the 240 px screen width as black padding on
+The background colour (taken from the top-left corner) is subtracted so it comes out pure black, the margins are cropped; the logo is scaled so that it keeps PAD (22%) of the 240 px screen width as black padding on
 each side (the picture is therefore 240 * (1 - 2 * 0.22) = 134 px wide and the firmware centres it), with an area average,
 dithered (ordered, 4x4; pure black stays pure black) and stored as RGB565 with run-length coding:
   file   = u16 width, u16 height (little-endian), then packets until width*height pixels are produced
@@ -16,7 +16,7 @@ SCREEN_W = 240
 PAD = 0.22  # of the screen width, on each side
 W_OUT = round(SCREEN_W * (1 - 2 * PAD))
 MARGIN = 0
-CUT_Y = 830  # source rows from here down (the tagline "Old hardware. Fresh software.") are left out; 0 = keep everything
+CUT_Y = 0  # source rows from here down are left out (the old logo had a tagline there); 0 = keep everything
 BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
 
 
@@ -60,8 +60,12 @@ def main():
     if CUT_Y:
         h = min(h, CUT_Y)
         rows = rows[:h]
+    # the artwork may sit on a dark non-black background: take the corner colour as background and subtract it, so that
+    # the background becomes pure black on the panel (and the crop below finds the logo)
+    bg = rows[2][2 * bpp:2 * bpp + 3]
+    rows = [bytes(max(0, row[i] - bg[i % bpp if i % bpp < 3 else 0]) if i % bpp < 3 else row[i] for i in range(len(row))) for row in rows]
     px = lambda x, y: rows[y][x * bpp:x * bpp + 3]
-    live = [(x, y) for y in range(h) for x in range(0, w, 2) if max(px(x, y)) > 24]
+    live = [(x, y) for y in range(h) for x in range(0, w, 2) if max(px(x, y)) > 12]
     x0, x1 = max(0, min(x for x, _ in live) - MARGIN), min(w, max(x for x, _ in live) + MARGIN)
     y0, y1 = max(0, min(y for _, y in live) - MARGIN), min(h, max(y for _, y in live) + MARGIN)
     cw, ch = x1 - x0, y1 - y0

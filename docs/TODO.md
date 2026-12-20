@@ -36,6 +36,9 @@ Done: own no-heap core (`apps/nes/core`: 6502 + scanline PPU, mappers 0/1/2/3/4/
 - [ ] Save states, pause menu, scaling/cropping options.
 
 ## Game Boy / Game Boy Color emulator app (v1 done, host- and emulator-verified; not yet tried on the phone)
+2026-12-20: redesigned on the widget toolkit with save states, favorites/recents, palettes, HUD styles, turbo (see `docs/GAMEBOY.md`).
+- [ ] **Try on the phone:** pause menu, Save State to a real card (74 KB, ~0.5 s), Load State, "Continue", settings file, palettes.
+- [ ] Per-game settings, key remapping, real icons for the home tiles (they are letters), battery/RAM in the HUD (needs System API calls).
 Done: `apps/gb/core` (CPU, PPU, APU, MBC1/2/3/5, ROM bank cache fed from the SD card), `apps/gb` (ROM list with long names, 1.5x / 1x view, frame skip, FPS readout,
 battery saves in `/saves`). Host: Blargg cpu_instrs + instr_timing pass, dmg-acid2 and cgb-acid2 are pixel-correct, unit tests for MBC1 paging beyond the cache, audio pitch, saves.
 Emulator (`sc6531efm`, unthrottled `bench` build): ~53 emulated frames/s on cpu_instrs (a flat-out CPU stress ROM; 59.7 is full speed), ~78 on dmg-acid2.

@@ -63,8 +63,8 @@ embedded wallpaper (above), or store the icons run-length coded.
 
 ## Boot splash (2026-12-19, padding 2026-12-20)
 
-`os/gfx/assets/splash.bin` (11 KB, 134x103 RGB565, run-length coded) is the LOSOS logo, made by
-`tools/logo_to_splash.py <logo.png>`: the black margins are cropped, the tagline under the wordmark is left out (`CUT_Y`) and the logo is scaled so that 22% of the 240 px width stays
+`os/gfx/assets/splash.bin` (14.8 KB, 134x98 RGB565, run-length coded) is the LOSOS logo, made by
+`tools/logo_to_splash.py <logo.png>`: the background colour (dark navy in `losos-logo-final-v2.png`) is subtracted so it becomes pure black, the margins are cropped and the logo is scaled so that 22% of the 240 px width stays
 black on each side (`PAD` in the script), then dithered. It is drawn by `sc_gfx::splash::show` from
 `vendor/ergo/e281/src/main.rs` before the backlight comes on, and stays up for at least 1.5 s (`SPLASH_MS`). The image is
 981 KB of the 1 MiB window (about 66 KB left).
