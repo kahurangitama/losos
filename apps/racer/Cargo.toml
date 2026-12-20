@@ -1,0 +1,17 @@
+[package]
+name = "app-racer"
+version.workspace = true
+edition.workspace = true
+description = "Arcade racing game on the sc-3d engine: three laps against three computer cars"
+
+[dependencies]
+sc-sdk.workspace = true
+sc-3d.workspace = true
+
+[features]
+device = []
+
+[[bin]]
+name = "racer"
+path = "src/bin/racer.rs"
+required-features = ["device"]

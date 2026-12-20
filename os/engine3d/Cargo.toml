@@ -1,0 +1,8 @@
+[package]
+name = "sc-3d"
+version.workspace = true
+edition.workspace = true
+description = "Small fixed-point 3D engine for apps: meshes, camera, z-buffered flat-shaded rasteriser, fog, text, present to the display"
+
+[dependencies]
+sc-sdk.workspace = true

@@ -1,0 +1,177 @@
+//! Z-buffered flat-colour triangle rasteriser. Screen coordinates are Q16 pixels, depth is 1/z in Q12 (bigger = nearer),
+//! interpolated linearly across the triangle (exact in screen space for 1/z).
+
+pub const MAX_W: usize = 240;
+pub const MAX_H: usize = 320;
+
+#[derive(Clone, Copy, Default)]
+pub struct Pt {
+    pub x: i32,
+    pub y: i32,
+    pub d: i32,
+}
+
+pub struct Target<'a> {
+    pub w: usize,
+    pub h: usize,
+    pub fb: &'a mut [u16],
+    pub z: &'a mut [u16],
+}
+
+#[inline]
+fn row_of(y: i32) -> i32 {
+    // first pixel row whose centre (r + 0.5) is at or below y
+    (y + 0x7fff) >> 16
+}
+
+/// Fill one triangle. Returns false if nothing could be drawn (degenerate or entirely off screen).
+pub fn tri(t: &mut Target, p: [Pt; 3], col: u16) -> bool {
+    let (a, b, c) = (p[0], p[1], p[2]);
+    let (w, h) = (t.w as i32, t.h as i32);
+    let (miny, maxy) = (a.y.min(b.y).min(c.y), a.y.max(b.y).max(c.y));
+    let (minx, maxx) = (a.x.min(b.x).min(c.x), a.x.max(b.x).max(c.x));
+    if maxy < 0 || miny > h << 16 || maxx < 0 || minx > w << 16 {
+        return false;
+    }
+    let (abx, aby) = ((b.x as i64 - a.x as i64), (b.y as i64 - a.y as i64));
+    let (acx, acy) = ((c.x as i64 - a.x as i64), (c.y as i64 - a.y as i64));
+    let area = (abx * acy - acx * aby) >> 16;
+    if area == 0 {
+        return false;
+    }
+    // plane of 1/z: d(x, y) = a.d + ddx (x - a.x) + ddy (y - a.y), per pixel
+    let (dbd, dcd) = ((b.d - a.d) as i64, (c.d - a.d) as i64);
+    let ddx = ((dbd * acy - dcd * aby) / area).clamp(-(1 << 30), 1 << 30);
+    let ddy = ((dcd * abx - dbd * acx) / area).clamp(-(1 << 30), 1 << 30);
+
+    let mut v = [a, b, c];
+    if v[0].y > v[1].y {
+        v.swap(0, 1);
+    }
+    if v[1].y > v[2].y {
+        v.swap(1, 2);
+    }
+    if v[0].y > v[1].y {
+        v.swap(0, 1);
+    }
+    let (top, mid, bot) = (v[0], v[1], v[2]);
+    if bot.y <= top.y {
+        return false;
+    }
+    let slope = |p: Pt, q: Pt| (((q.x as i64) - (p.x as i64)) << 16) / ((q.y as i64) - (p.y as i64));
+    let sl_long = slope(top, bot);
+    for (p, q) in [(top, mid), (mid, bot)] {
+        if q.y <= p.y {
+            continue;
+        }
+        let r0 = row_of(p.y).max(0);
+        let r1 = row_of(q.y).min(h);
+        if r0 >= r1 {
+            continue;
+        }
+        let sl = slope(p, q);
+        let yc = ((r0 as i64) << 16) + 0x8000;
+        let mut xe = p.x as i64 + ((sl * (yc - p.y as i64)) >> 16);
+        let mut xl = top.x as i64 + ((sl_long * (yc - top.y as i64)) >> 16);
+        for r in r0..r1 {
+            let (l, rt) = if xe < xl { (xe, xl) } else { (xl, xe) };
+            let x0 = (((l + 0x7fff) >> 16).max(0)) as i32;
+            let x1 = (((rt + 0x7fff) >> 16).min(w as i64)) as i32;
+            if x0 < x1 {
+                let yr = ((r as i64) << 16) + 0x8000;
+                let xr = ((x0 as i64) << 16) + 0x8000;
+                let d0 = a.d as i64 + ((ddx * (xr - a.x as i64) + ddy * (yr - a.y as i64)) >> 16);
+                let mut d = d0 as i32;
+                let base = r as usize * t.w;
+                let zr = &mut t.z[base + x0 as usize..base + x1 as usize];
+                let fr = &mut t.fb[base + x0 as usize..base + x1 as usize];
+                let step = ddx as i32;
+                for (zp, fp) in zr.iter_mut().zip(fr.iter_mut()) {
+                    let v = d >> 12;
+                    if v > *zp as i32 {
+                        *zp = v as u16;
+                        *fp = col;
+                    }
+                    d = d.wrapping_add(step);
+                }
+            }
+            xe += sl;
+            xl += sl_long;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pt(x: f32, y: f32, d: i32) -> Pt {
+        Pt { x: (x * 65536.0) as i32, y: (y * 65536.0) as i32, d: d << 12 }
+    }
+
+    fn run(w: usize, h: usize, f: impl FnOnce(&mut Target)) -> (Vec<u16>, Vec<u16>) {
+        let (mut fb, mut z) = (vec![0u16; w * h], vec![0u16; w * h]);
+        f(&mut Target { w, h, fb: &mut fb, z: &mut z });
+        (fb, z)
+    }
+
+    #[test]
+    fn right_triangle_covers_half_of_a_square() {
+        let (fb, _) = run(16, 16, |t| {
+            assert!(tri(t, [pt(0.0, 0.0, 100), pt(16.0, 0.0, 100), pt(0.0, 16.0, 100)], 7));
+        });
+        let n = fb.iter().filter(|&&p| p == 7).count();
+        assert!((n as i32 - 128).abs() <= 16, "{n}");
+        assert_eq!(fb[0], 7);
+        assert_eq!(fb[15 * 16 + 15], 0);
+    }
+
+    #[test]
+    fn both_windings_draw_and_agree() {
+        let a = run(16, 16, |t| {
+            tri(t, [pt(2.0, 2.0, 50), pt(14.0, 3.0, 50), pt(5.0, 13.0, 50)], 1);
+        });
+        let b = run(16, 16, |t| {
+            tri(t, [pt(2.0, 2.0, 50), pt(5.0, 13.0, 50), pt(14.0, 3.0, 50)], 1);
+        });
+        assert!(a.0.iter().any(|&p| p == 1));
+        assert_eq!(a.0, b.0);
+    }
+
+    #[test]
+    fn nearer_triangle_wins_regardless_of_order() {
+        let near = [pt(0.0, 0.0, 900), pt(16.0, 0.0, 900), pt(0.0, 16.0, 900)];
+        let far = [pt(0.0, 0.0, 300), pt(16.0, 0.0, 300), pt(0.0, 16.0, 300)];
+        let (fb1, _) = run(16, 16, |t| {
+            tri(t, near, 1);
+            tri(t, far, 2);
+        });
+        let (fb2, _) = run(16, 16, |t| {
+            tri(t, far, 2);
+            tri(t, near, 1);
+        });
+        assert_eq!(fb1, fb2);
+        assert_eq!(fb1[1], 1);
+    }
+
+    #[test]
+    fn depth_interpolates_across_the_triangle() {
+        // 1/z falls from 1000 at the left to 200 at the right edge
+        let (_, z) = run(32, 8, |t| {
+            tri(t, [pt(0.0, 0.0, 1000), pt(32.0, 0.0, 200), pt(0.0, 8.0, 1000)], 1);
+        });
+        assert!(z[0] > 950, "{}", z[0]);
+        assert!(z[10] < z[2]);
+    }
+
+    #[test]
+    fn clipping_to_the_screen_and_degenerate_input() {
+        let (fb, _) = run(16, 16, |t| {
+            assert!(tri(t, [pt(-100.0, -100.0, 10), pt(400.0, -50.0, 10), pt(100.0, 500.0, 10)], 3));
+            assert!(!tri(t, [pt(1.0, 1.0, 10), pt(5.0, 5.0, 10), pt(9.0, 9.0, 10)], 4));
+            assert!(!tri(t, [pt(-50.0, 2.0, 10), pt(-40.0, 2.0, 10), pt(-45.0, 9.0, 10)], 5));
+        });
+        assert!(fb.iter().all(|&p| p == 3));
+    }
+}

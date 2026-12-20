@@ -1,0 +1,17 @@
+[package]
+name = "app-demo3d"
+version.workspace = true
+edition.workspace = true
+description = "3D test scene: fixed-point software renderer (z-buffer, flat shading, fog) with a fly-through camera and an FPS readout"
+
+[dependencies]
+sc-sdk.workspace = true
+sc-3d.workspace = true
+
+[features]
+device = []
+
+[[bin]]
+name = "demo3d"
+path = "src/bin/demo3d.rs"
+required-features = ["device"]

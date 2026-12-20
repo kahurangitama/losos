@@ -26,7 +26,7 @@ KEYS        ?= 8:60000000:300000,15:62000000:300000,8:64000000:300000
 STOP_US     ?= 70000000
 BRINGUP_STOP_US ?= 120000000
 APPS         = books calculator calendar clock counter keys files
-FAST_APPS    = nes gb music gallery
+FAST_APPS    = nes gb music gallery demo3d racer
 
 .PHONY: test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup flash-audiolab fw-audiohook flash-audiohook flash-audiohook-open flash-audiohook-wide flash-audiohook-selftest emu-bringup plan plan-bringup emu emu-shot
 test:
@@ -64,7 +64,7 @@ vendor/ergo/e281/src/pinmap.rs:
 	$(CARGO) run -q -p mkapp -- pinmap --orig $(STOCK_FLASH) -o $@
 
 # Boot splash version: "<version>[-<TAG>].<build number>". The number goes up with every real firmware build (tools/next_build.sh);
-# emulator images carry the tag "emu". Example: make flash TAG=beta  ->  0.2.0-beta.0007
+# emulator images carry the tag "emu". Example: make flash TAG=beta  ->  0.2.1-beta.0007
 TAG ?=
 export OS_TAG = $(TAG)
 

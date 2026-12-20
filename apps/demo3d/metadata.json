@@ -1,0 +1,7 @@
+{
+  "id": "com.sc6531e.demo3d",
+  "name": "3D Demo",
+  "vendor": "sc6531e",
+  "icons": "icons",
+  "permissions": ["display.direct"]
+}
