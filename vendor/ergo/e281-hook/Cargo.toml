@@ -26,3 +26,7 @@ open = []
 takeover = []
 takeover-emu = []
 adcfind = ["soc-sc6531e/adcfind"]
+# freeze the stock firmware during a live camera preview and write a camera record to flash (docs/CAMERA.md E-013)
+camhook = ["soc-sc6531e/camhook"]
+# emulator only: the emulator does not reflect AHB_EB_SET in 0x20500080, so skip that check
+camhook-emu = ["camhook"]

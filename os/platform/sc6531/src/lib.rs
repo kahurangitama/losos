@@ -9,12 +9,16 @@ pub mod bt;
 pub mod board;
 pub mod bf30a2;
 pub mod camera;
+pub mod camrec;
 pub mod cpu;
 pub mod hw;
 pub mod lcd;
 #[cfg(target_os = "none")]
 pub mod mem;
+#[cfg(not(feature = "camhook"))]
 mod nor;
+#[cfg(feature = "camhook")]
+pub mod nor;
 pub mod periph;
 pub mod power;
 pub mod sleep;

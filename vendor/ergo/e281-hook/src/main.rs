@@ -21,7 +21,7 @@ use soc_sc6531e::periph::SprdKeypad;
 
 #[path = "../../e281/src/panel.rs"]
 mod panel;
-#[cfg(not(feature = "adcfind"))]
+#[cfg(not(any(feature = "adcfind", feature = "camhook")))]
 #[path = "../../e281/src/dump.rs"]
 mod dump;
 #[cfg(feature = "adcfind")]
@@ -31,7 +31,7 @@ mod pinmap;
 
 // Patched into vendor ps.bin 0xa532 (Thumb): `ldr r3,[pc,#4]; bx r3; .. ; .word adi_hook|1`.
 // Replays the four displaced vendor instructions (push, two movs, bl 0x15dd2) and resumes at 0xa53c.
-#[cfg(not(any(feature = "selftest", feature = "wide", feature = "open", feature = "takeover", feature = "takeover-emu", feature = "adcfind")))]
+#[cfg(not(any(feature = "selftest", feature = "wide", feature = "open", feature = "takeover", feature = "takeover-emu", feature = "adcfind", feature = "camhook")))]
 macro_rules! const_trigger {
     () => {
         "ldr  r3, =0x820013d4        @ Aud_ana B+0x54 (analog clock block)
@@ -112,6 +112,46 @@ macro_rules! const_trigger {
     bne  1f"
     };
 }
+// camhook: freeze at the vendor's watchdog kick (unlock 0xe551 to WDG_LOCK 0x82001060, every ~3 s) once the camera
+// preview runs: DCAM AHB clock on (0x20500080 bit 1) and DCAM started (0x20200000 bit 5). The DCAM is only read with
+// its clock on, so the check cannot hang.
+#[cfg(all(feature = "camhook", not(feature = "camhook-emu")))]
+macro_rules! const_trigger {
+    () => {
+        "ldr  r3, =0x82001060
+    cmp  r0, r3
+    bne  1f
+    ldr  r3, =0xe551
+    cmp  r1, r3
+    bne  1f
+    ldr  r4, =0x20500080
+    ldr  r5, [r4]
+    movs r3, #2
+    tst  r5, r3
+    beq  1f
+    ldr  r4, =0x20200000
+    ldr  r5, [r4]
+    movs r3, #0x20
+    tst  r5, r3
+    beq  1f"
+    };
+}
+#[cfg(feature = "camhook-emu")]
+macro_rules! const_trigger {
+    () => {
+        "ldr  r3, =0x82001060
+    cmp  r0, r3
+    bne  1f
+    ldr  r3, =0xe551
+    cmp  r1, r3
+    bne  1f
+    ldr  r4, =0x20200000
+    ldr  r5, [r4]
+    movs r3, #0x20
+    tst  r5, r3
+    beq  1f"
+    };
+}
 // wide: freeze on the first ADI write anywhere in Aud_dig (0x1280) .. Aud_ana (0x13ff), whatever the value.
 #[cfg(feature = "wide")]
 macro_rules! const_trigger {
@@ -132,13 +172,13 @@ macro_rules! const_trigger {
     };
 }
 
-#[cfg(not(feature = "adcfind"))]
+#[cfg(not(any(feature = "adcfind", feature = "camhook")))]
 macro_rules! freeze_target {
     () => {
         "_start"
     };
 }
-#[cfg(feature = "adcfind")]
+#[cfg(any(feature = "adcfind", feature = "camhook"))]
 macro_rules! freeze_target {
     () => {
         "hook_entry"
@@ -147,7 +187,7 @@ macro_rules! freeze_target {
 
 // We arrive with the vendor's MMU and caches on. Turn them off, so that the crt and everything after it see the same
 // plain physical memory our firmware starts with.
-#[cfg(feature = "adcfind")]
+#[cfg(any(feature = "adcfind", feature = "camhook"))]
 global_asm!(
     r#"
     .section .text.hook_entry,"ax"
@@ -215,10 +255,10 @@ extern "C" {
 static KEEP_HOOK: unsafe extern "C" fn() = adi_hook;
 
 static mut FRAMEBUF: [u16; 240 * 320] = [0; 240 * 320];
-#[cfg(not(feature = "adcfind"))]
+#[cfg(not(any(feature = "adcfind", feature = "camhook")))]
 static mut DUMP: dump::Dump = dump::Dump::new();
 
-#[cfg(not(feature = "adcfind"))]
+#[cfg(not(any(feature = "adcfind", feature = "camhook")))]
 static KEYMAP: [u16; 32] = {
     let mut m = [0u16; 32];
     m[7] = UP;
@@ -308,7 +348,7 @@ pub extern "C" fn __main() -> ! {
     loop {}
 }
 
-#[cfg(not(feature = "adcfind"))]
+#[cfg(not(any(feature = "adcfind", feature = "camhook")))]
 #[no_mangle]
 pub extern "C" fn __main() -> ! {
     stop_watchdog();
@@ -371,5 +411,50 @@ pub extern "C" fn __main() -> ! {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(feature = "camhook")]
+static mut REC: [u32; soc_sc6531e::camrec::WORDS] = [0; soc_sc6531e::camrec::WORDS];
+
+/// camhook: the vendor runs a live preview and is frozen. Record the state with the same layout as our Camera frame,
+/// look for signs of a running sensor for 0.8 s, write the record to its flash sector, then blink: fast = written,
+/// slow = the flash write failed. MMU and caches are off here (hook_entry), so every read is physical and uncached.
+#[cfg(feature = "camhook")]
+#[no_mangle]
+pub extern "C" fn __main() -> ! {
+    use soc_sc6531e::camrec::*;
+    stop_watchdog();
+    let rec = unsafe { &mut *core::ptr::addr_of_mut!(REC) };
+    collect_regs(&mut rec[HEADER..HEADER + REG_WORDS]);
+    let y = hw::rd(0x2020_0040);
+    let sum0 = checksum(y);
+    let (mut status, mut raw) = (0u32, 0u32);
+    let t = hw::millis();
+    while hw::millis().wrapping_sub(t) < 500 {
+        status |= hw::rd(0x2020_0020);
+        raw |= hw::rd(0x8000_1004);
+    }
+    let sum1 = checksum(y);
+    let s0 = soc_sc6531e::camera::sensor_regs();
+    hw::delay_ms(300);
+    let s1 = soc_sc6531e::camera::sensor_regs();
+    let live = s0.iter().zip(&s1).filter(|(a, b)| a != b).count() as u32;
+    rec[..HEADER].copy_from_slice(&[MAGIC, 2, status, raw, sum0, sum1, live, y]);
+    pack_sensor(&s0, &mut rec[HEADER + REG_WORDS..]);
+    let ok = unsafe {
+        soc_sc6531e::cpu::enable_caches();
+        soc_sc6531e::cpu::set_ram_exec(true, 0x0030_0000, 0x000a_8000, 0x0430_0000)
+    } && {
+        soc_sc6531e::nor::leave_qpi();
+        let bytes = unsafe { core::slice::from_raw_parts(rec.as_ptr().cast::<u8>(), BYTES) };
+        soc_sc6531e::nor::camhook_program(bytes)
+    };
+    let ms = if ok { 120 } else { 700 };
+    loop {
+        set_backlight_percent(0);
+        hw::delay_ms(ms);
+        set_backlight_percent(100);
+        hw::delay_ms(ms);
     }
 }

@@ -276,8 +276,12 @@ def validate(steps):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="op", required=True)
-    for cmd in ("build", "ram-resident", "ram-build", "ram-cycle", "info", "reboot", "probe-rom", "run", "backup", "cycle", "verify"):
+    for cmd in ("build", "ram-resident", "ram-build", "ram-cycle", "info", "reboot", "probe-rom", "run", "backup", "cycle", "verify", "hook-write"):
         q = sub.add_parser(cmd)
+        if cmd == "hook-write":
+            q.add_argument("--manual", action="store_true", help="wait for manual BootROM entry instead of a watchdog reset")
+            q.add_argument("--image", required=True, help="stock-hook image from make flash-camhook")
+            continue
         if cmd == "cycle":
             q.add_argument("--write", action="store_true", required=True)
             q.add_argument("--build-id", help="use an unused local build instead of compiling")
@@ -307,6 +311,16 @@ def main():
     tag = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(4)
     out = ROOT / "build/debug" / tag
     out.mkdir(parents=True, mode=0o700)
+    if args.op == "hook-write":
+        # Stock firmware plus a capture hook. Backup and full readback as for cycle; no debug OS afterwards.
+        hooked = Path(args.image).read_bytes()
+        (out / "hooked.bin").write_bytes(hooked)
+        (out / "manifest.json").write_text(json.dumps(dict(build=tag, kind="stock-hook", hooked=sha(hooked),
+                                                           stock=sha(STOCK.read_bytes())), indent=2))
+        from loader import deploy
+        deploy(out, STOCK, UF, args.manual, connect, discover, location, write=True, hooked=hooked)
+        print(f"Stock firmware with hook written ({tag}). Reconnect without CALL; the phone boots the stock firmware.")
+        return
     if args.op.startswith("ram-"):
         import ram
         if args.op == "ram-cycle":
@@ -330,8 +344,13 @@ def main():
                 if (source / "image.bin").exists() or (ROOT / "debug-backups" / tag).exists():
                     p.error("build already used, use verify --manual instead")
         from loader import deploy
+        hook_file = source / "hooked.bin"
+        hooked = hook_file.read_bytes() if args.op == "verify" and hook_file.exists() else None
         port = deploy(source, STOCK, UF, args.manual, connect, discover, location,
-                      write=args.op == "cycle", verify=args.op == "verify", hub=args.hub)
+                      write=args.op == "cycle", verify=args.op == "verify", hub=args.hub, hooked=hooked)
+        if hooked is not None:
+            print("Stock-hook image verified. The phone boots the stock firmware (no debug console).")
+            return
         if args.op == "backup":
             if args.manual or args.hub:
                 print("Backup complete. Check that the handset boots.")

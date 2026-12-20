@@ -384,6 +384,7 @@ fn page_probe(c: &mut CaptureProbe) {
     // Is the sensor's pipeline running? Counters, exposure or statistics change between two reads.
     let _ = sensor_write(0xfe, 0);
     let first: [u8; 256] = core::array::from_fn(|r| rd8(r as u8));
+    unsafe { *core::ptr::addr_of_mut!(SENSOR_DUMP) = first };
     delay_ms(300);
     for r in 0..=255u8 {
         let v = rd8(r);
@@ -407,48 +408,35 @@ fn page_probe(c: &mut CaptureProbe) {
     let _ = sensor_write(0xfe, c.page_left & 1);
 }
 
-/// Register ranges saved at the DCAM start of Camera frame, for comparison with the stock state (docs/CAMERA.md E-012):
-/// (base, words, through ADI). Global, pads, AHB, clock, GPIO and the analog-die global block; all always clocked.
-const SNAP_RANGES: [(u32, u32, bool); 6] = [
-    (0x8b00_0000, 0x100, false),
-    (0x8c00_0000, 0x80, false),
-    (0x2050_0000, 0x80, false),
-    (0x8d20_0000, 0x40, false),
-    (0x8a00_0000, 0xa0, false),
-    (0x8200_1400, 0x80, true),
-];
-pub const SNAP_WORDS: usize = 0x100 + 0x80 + 0x80 + 0x40 + 0xa0 + 0x80;
+/// The Camera frame record (camrec layout), served by debug console opcode 8.
+pub const SNAP_WORDS: usize = crate::camrec::WORDS;
 static mut SNAP: [u32; SNAP_WORDS] = [0; SNAP_WORDS];
 static mut SNAP_TAKEN: bool = false;
+/// Sensor registers read right after the table (page 0 as left), for the record.
+static mut SENSOR_DUMP: [u8; 256] = [0; 256];
 
-fn take_snapshot() {
-    let mut i = 0;
-    for (base, words, adi) in SNAP_RANGES {
-        for w in 0..words {
-            let a = base + w * 4;
-            let v = if adi { adi_read(a) } else { rd(a as usize) };
-            // SAFETY: single-threaded; the console only reads it between frames.
-            unsafe { (*core::ptr::addr_of_mut!(SNAP))[i] = v };
-            i += 1;
-        }
-    }
-    unsafe { *core::ptr::addr_of_mut!(SNAP_TAKEN) = true };
+fn record() -> &'static mut [u32; SNAP_WORDS] {
+    // SAFETY: single-threaded; the console only reads it between frames.
+    unsafe { &mut *core::ptr::addr_of_mut!(SNAP) }
 }
 
-/// Word `i` of the last snapshot as (address, value); None before the first Camera frame or past the end.
+fn take_snapshot() {
+    crate::camrec::collect_regs(&mut record()[crate::camrec::HEADER..crate::camrec::HEADER + crate::camrec::REG_WORDS]);
+}
+
+/// Word `i` of the last record as (address, value); None before the first Camera frame or past the end.
 pub fn snapshot_word(i: u32) -> Option<(u32, u32)> {
-    // SAFETY: plain reads of a static written only by take_snapshot on the same thread.
+    // SAFETY: plain reads of statics written only on the same thread.
     if !unsafe { *core::ptr::addr_of!(SNAP_TAKEN) } || i as usize >= SNAP_WORDS {
         return None;
     }
-    let mut rest = i;
-    for (base, words, _) in SNAP_RANGES {
-        if rest < words {
-            return Some((base + rest * 4, unsafe { (*core::ptr::addr_of!(SNAP))[i as usize] }));
-        }
-        rest -= words;
-    }
-    None
+    Some((crate::camrec::word_address(i as usize), record()[i as usize]))
+}
+
+/// All 256 sensor registers (page as currently selected); 0xee where a read fails. Initialises the I2C controller.
+pub fn sensor_regs() -> [u8; 256] {
+    bus_init();
+    core::array::from_fn(|r| read_reg(0x6e, r as u8).unwrap_or(0xee))
 }
 
 fn dcam_rmw(off: usize, f: impl FnOnce(u32) -> u32) {
@@ -589,6 +577,7 @@ pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
     c.pads = PADS.map(rd);
     c.mck_pad = rd(0x8c00_0124);
     take_snapshot();
+    let y_sum0 = crate::camrec::checksum(y as u32);
     step(5);
     // enable the interrupt sources the stock ISR uses, then look for any sign of life for 800 ms
     wr(DCAM + 0x28, 0x47f);
@@ -634,6 +623,13 @@ pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
     dcam_rmw(0x04, |v| v & !2);
     delay_ms(1);
     cpu_flush(y, len);
+    {
+        use crate::camrec::*;
+        let r = record();
+        r[..HEADER].copy_from_slice(&[MAGIC, 1, c.status_seen, c.intc_raw, y_sum0, checksum(y as u32), c.live_diff as u32, y as u32]);
+        pack_sensor(unsafe { &*core::ptr::addr_of!(SENSOR_DUMP) }, &mut r[HEADER + REG_WORDS..]);
+        unsafe { *core::ptr::addr_of_mut!(SNAP_TAKEN) = true };
+    }
     wr(DCAM + 0x28, 0);
     wr(DCAM + 0x24, 0xffff);
     // SAFETY: exclusive probe, DMA stopped, CPU cache synchronized.

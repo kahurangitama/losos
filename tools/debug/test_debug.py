@@ -226,6 +226,38 @@ class Tests(unittest.TestCase):
         link.send.assert_called_once_with(0x10000000, expected, 4096)
         link.exchange.assert_called_once_with(link.cmd.cmd_reset())
 
+    def hooked(self):
+        hooked = bytearray(self.stock)
+        hooked[loader.ADI_WRITE:loader.ADI_WRITE+10] = loader.ADI_DETOUR + bytes(2) + b"\xa1\x38\x3a\x00"
+        hooked[loader.GAP[0]:loader.GAP[0]+4] = b"HOOK"
+        return bytes(hooked)
+
+    def test_stock_hook_keeps_tail_and_restores(self):
+        hooked = self.hooked()
+        live = self.template.copy()
+        live[loader.TAIL] = 7  # calibration written on the handset
+        live[0x390000] = 2      # our records: replaced by the stock bytes below TAIL
+        image = loader.compose_hook(self.stock, live, hooked)
+        self.assertEqual(image[:loader.TAIL], hooked[:loader.TAIL])
+        self.assertEqual(image[loader.TAIL:], bytes(live[loader.TAIL:]))
+        # back to our OS: detour and gap removed, the record sector dropped with the gap
+        image = bytearray(image)
+        image[0x3a7000:0x3a7004] = b"CAM1"
+        restored = loader.compose(self.stock, bytes(image), self.template, self.fw)
+        self.assertEqual(restored[loader.ADI_WRITE:loader.ADI_WRITE+10], bytes(self.stock[loader.ADI_WRITE:loader.ADI_WRITE+10]))
+        self.assertEqual(restored[loader.GAP[0]:loader.GAP[1]], bytes(self.stock[loader.GAP[0]:loader.GAP[1]]))
+        self.assertEqual(restored[loader.TAIL], 7)
+
+    def test_stock_hook_rejects_other_changes(self):
+        hooked = bytearray(self.hooked())
+        hooked[0x200000] ^= 1
+        with self.assertRaises(ValueError):
+            loader.compose_hook(self.stock, self.stock, bytes(hooked))
+        live = bytearray(self.stock)
+        live[123] = 1
+        with self.assertRaises(ValueError):
+            loader.compose_hook(self.stock, bytes(live), self.hooked())
+
     def test_mismatch_no_reset(self):
         link = Mock()
         link.dump.return_value = self.stock
