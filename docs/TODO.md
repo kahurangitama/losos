@@ -37,6 +37,7 @@ Done: own no-heap core (`apps/nes/core`: 6502 + scanline PPU, mappers 0/1/2/3/4/
 
 ## Game Boy / Game Boy Color emulator app (v1 done, host- and emulator-verified; not yet tried on the phone)
 2026-12-20: redesigned on the widget toolkit with save states, favorites/recents, palettes, HUD styles, turbo (see `docs/GAMEBOY.md`).
+- [ ] **Re-measure GTA on the phone** (build after 0.1.0.0005: bank cache + SD DMA fix; expect e < 40 ms, bank loads near 0).
 - [ ] **Try on the phone:** pause menu, Save State to a real card (74 KB, ~0.5 s), Load State, "Continue", settings file, palettes.
 - [ ] Per-game settings, key remapping, real icons for the home tiles (they are letters), battery/RAM in the HUD (needs System API calls).
 Done: `apps/gb/core` (CPU, PPU, APU, MBC1/2/3/5, ROM bank cache fed from the SD card), `apps/gb` (ROM list with long names, 1.5x / 1x view, frame skip, FPS readout,

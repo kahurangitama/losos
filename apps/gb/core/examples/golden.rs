@@ -66,6 +66,7 @@ fn main() {
         if draw && f % every == 0 {
             let h = fnv(0xcbf29ce484222325, gb.fb.0.iter().flat_map(|p| p.to_le_bytes()));
             println!("{f:5} {h:016x}");
+            if f % 100 == 0 { eprintln!("frame {f}: bank loads {}", gb.bank_loads()); }
             all = fnv(all, h.to_le_bytes().into_iter());
         }
     }

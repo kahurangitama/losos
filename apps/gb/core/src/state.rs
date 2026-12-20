@@ -119,7 +119,7 @@ fn get32(b: &[u8], at: usize) -> u32 {
 }
 
 fn layout_tag() -> u32 {
-    FORMAT | ((core::mem::size_of::<apu::Apu>() as u32) << 8)
+    FORMAT | ((core::mem::size_of::<apu::Apu>() as u32) << 8) | ((CACHE_SLOTS as u32) << 24)
 }
 
 /// Read the header of a state file (`b` holds at least the first `HEADER` bytes).

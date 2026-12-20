@@ -35,7 +35,7 @@ pub mod pad {
 }
 
 /// 16 KB ROM banks held in RAM at once (bank 0 and the switchable bank are always among them).
-pub const CACHE_SLOTS: usize = 24;
+pub const CACHE_SLOTS: usize = 32;
 /// Largest cartridge RAM supported (MBC5 128 KB).
 pub const RAM_MAX: usize = 128 * 1024;
 /// Dots (4.19 MHz units) per frame.
@@ -88,6 +88,8 @@ pub struct Gb {
     slot_stamp: [u32; CACHE_SLOTS],
     /// Banks that were in the cache when a state was taken (so that loading it can bring them back before they are needed).
     resident: [u16; CACHE_SLOTS],
+    /// ROM banks read from the source since the start (cache misses).
+    loads: u32,
     stamp: u32,
     lo_slot: usize,
     hi_slot: usize,
@@ -357,6 +359,17 @@ impl Gb {
 
     // ------------------------------------------------------------------------------------------------ saves
 
+    /// The cartridge RAM itself (for saving it without a copy when there is no clock to append).
+    pub fn ram(&self) -> &[u8] {
+        &self.ram[..self.info.ram_bytes]
+    }
+
+    /// The cartridge RAM, writable (for loading a save straight into it).
+    pub fn ram_mut(&mut self) -> &mut [u8] {
+        let n = self.info.ram_bytes;
+        &mut self.ram[..n]
+    }
+
     /// Battery-backed data: cartridge RAM, then (MBC3 with a clock) the 5 RTC registers.
     pub fn save_len(&self) -> usize {
         if !self.info.battery {
@@ -386,6 +399,11 @@ impl Gb {
         }
     }
 
+    /// ROM banks read from the card so far (each costs a 16 KB read).
+    pub fn bank_loads(&self) -> u32 {
+        self.loads
+    }
+
     /// How many ROM banks are in the cache right now (diagnostics).
     pub fn cached_banks(&self) -> usize {
         self.slot_bank.iter().filter(|&&b| b != NO_BANK).count()
@@ -402,6 +420,9 @@ impl Gb {
         let b = bank as u16;
         for s in 0..CACHE_SLOTS {
             if self.slot_bank[s] == b {
+                // a hit counts as a use: the slot that has gone unused longest is evicted (true LRU, not first-in first-out)
+                self.stamp = self.stamp.wrapping_add(1);
+                self.slot_stamp[s] = self.stamp;
                 return s;
             }
         }
@@ -421,6 +442,7 @@ impl Gb {
                 best = s;
             }
         }
+        self.loads = self.loads.wrapping_add(1);
         self.stamp = self.stamp.wrapping_add(1);
         self.slot_stamp[best] = self.stamp;
         self.slot_bank[best] = NO_BANK;

@@ -485,6 +485,26 @@ impl SdCard {
 }
 
 impl SdCard {
+    /// CMD18 for `out.len() / 512` blocks through DMA (block count enabled, no automatic stop), then CMD12 ourselves. False if the
+    /// card or the controller does not take it: multi-block is then switched off and the caller goes on with single blocks (a
+    /// failed transfer makes `ready` false, so the card is identified again).
+    fn read_multi_dma(&mut self, lba: u32, out: &mut [u8]) -> bool {
+        let n = out.len() / 512;
+        if self.read_run(lba, out, 18, 1 << 5 | 1 << 4 | 1 << 1, n).is_ok() {
+            let (st, _) = Self::cmd(12, 0, R_48_BUSY, 0);
+            self.dbg[2] = st;
+            if st & INT_ERR != 0 || st & INT_CMD_DONE == 0 {
+                // the data is good, but the card is in an unknown state: identify it again, singles from now on
+                self.ready = false;
+                self.multi_ok = false;
+            }
+            return true;
+        }
+        self.multi_ok = false;
+        self.dbg[0] += 1;
+        false
+    }
+
     /// One read command (CMD17 or CMD18), PIO.
     fn read_run(&mut self, lba: u32, buf: &mut [u8], cmd: u32, trmode: u32, blocks: usize) -> Result<(), Error> {
         self.ensure_ready()?;
@@ -755,25 +775,21 @@ impl BlockDevice for SdCard {
         let n = out.len() / 512;
         // Multi-block (CMD18) only through DMA: the PIO version hung on the phone (first test: INT 0x21, no transfer-done)
         // and fell back to one command per block, 1.17 ms each. DMA needs no per-block buffer handshake.
-        if n >= 2 && self.multi_ok && self.mode.dma && Self::dma_fits(out.as_ptr(), n) {
-            // CMD18 for `n` blocks (block count enabled, no automatic stop), then CMD12 ourselves. If the card or the
-            // controller does not take it, remember that and go on with single blocks (a failed transfer makes `ready`
-            // false, so the card is identified again).
-            if self.read_run(lba, out, 18, 1 << 5 | 1 << 4 | 1 << 1, n).is_ok() {
-                let (st, _) = Self::cmd(12, 0, R_48_BUSY, 0);
-                self.dbg[2] = st;
-                if st & INT_ERR != 0 || st & INT_CMD_DONE == 0 {
-                    // the data is good, but the card is in an unknown state: identify it again, singles from now on
-                    self.ready = false;
-                    self.multi_ok = false;
-                }
-                return Ok(());
+        // A buffer that the DMA cannot use directly (not 32-byte aligned, or across a 512 KB boundary) goes through the
+        // bounce buffer, at most 8 blocks per command. (Before, such a run of more than 8 blocks fell back to PIO singles: a
+        // 16 KB ROM bank of the Game Boy app took ~40 ms instead of ~3 ms.)
+        let mut done = 0;
+        while n - done >= 2 && self.multi_ok && self.mode.dma {
+            let rest = n - done;
+            let chunk = &mut out[done * 512..];
+            let take = if Self::direct_ok(chunk.as_ptr(), rest) { rest } else { rest.min(8) };
+            if take < 2 || !self.read_multi_dma(lba + done as u32, &mut chunk[..take * 512]) {
+                break;
             }
-            self.multi_ok = false;
-            self.dbg[0] += 1;
+            done += take;
         }
-        for (i, b) in out.chunks_exact_mut(512).enumerate() {
-            self.read_block(lba + i as u32, b.try_into().map_err(|_| Error::Io)?)?;
+        for (i, b) in out[done * 512..].chunks_exact_mut(512).enumerate() {
+            self.read_block(lba + (done + i) as u32, b.try_into().map_err(|_| Error::Io)?)?;
         }
         Ok(())
     }

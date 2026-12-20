@@ -50,6 +50,25 @@ about half a second at the card's 150 KB/s write speed.
 Tests: `apps/gb/core/tests/state.rs` (round trip on a synthetic cartridge and on a real game with `GB_ROM=<file>`, damaged/foreign/short
 files, ROM still readable afterwards) and `apps/gb/src/lib.rs` tests (slots against a fake System API with an in-memory card).
 
+## ROM bank cache and the phone's first speed numbers (2026-12-20)
+
+Photos from the phone (state `0.1.0.0005`): Pokemon Crystal ran at full speed (emulation 14 ms + blit 7 ms per frame, 45 of 60
+frames drawn, CPU 97%), **GTA at 2 fps (466 ms per frame)**. GTA is a 4 MB cartridge that switches banks about 174 times per frame and
+touches 31 different banks within 100 frames, while the cache held 24 banks, so it read ~7 banks (16 KB each) from the card per frame.
+Two causes, both fixed:
+
+1. **The SD driver dropped to PIO for these reads.** DMA needs a 32-byte aligned buffer inside one 512 KB window, or at most 8 blocks
+   through the bounce buffer; a 16 KB read into an unaligned cache slot was neither, so it ran single-block PIO at 1.17 ms per sector
+   (~40 ms per bank). `read_blocks` now splits such reads into bounce-buffer DMA chunks of 8 blocks (`periph.rs`).
+2. **The cache was too small and replaced the wrong bank.** 32 slots now (512 KB; the 96 KB for the extra 8 slots came from the battery-save
+   buffer, which was sized for a 128 KB cartridge RAM: only clock carts need a buffer now, all others save straight from the RAM), and hits
+   refresh a slot (true LRU; before it was first-in first-out). Host count on GTA gameplay frames 1700-1800: 636 loads -> 1.
+
+Emulator benchmark (300 GTA frames): 16.9 s -> 6.9 s. The phone has not been measured yet. The Debug HUD now shows "bank loads" per second.
+
+Pokemon-style games are limited by the CPU (14 + 7 ms against a 16.7 ms frame): the 7 ms is scaling to 1.5x (about 3 ms), copying into the display
+buffer and waiting for the previous 13 ms LCD transfer. Setting Scaling to "1x pixels" (or `#`) skips the scaler and sends less than half the data.
+
 ## Verified, and what is not
 
 * Host: core tests (67 binaries with the rest of the project), state round trips including a real game with audio running, golden

@@ -6,7 +6,7 @@
 #![cfg_attr(not(test), no_std)]
 
 use core::mem::MaybeUninit;
-use sc_gb::{pad, Gb, RomError, RomSource, RAM_MAX, SCREEN_H, SCREEN_W};
+use sc_gb::{pad, Gb, RomError, RomSource, SCREEN_H, SCREEN_W};
 use sc_sdk::ui::Ui;
 use sc_sdk::*;
 
@@ -27,7 +27,9 @@ const FRAME_US: u64 = 16_743;
 
 static mut GB: MaybeUninit<Gb> = MaybeUninit::uninit();
 static mut SD: MaybeUninit<SdRom> = MaybeUninit::uninit();
-static mut SAVE: [u8; RAM_MAX + 8] = [0; RAM_MAX + 8];
+/// Only for cartridges with a clock (MBC3, at most 32 KB of RAM): RAM and the 5 clock bytes must be one file. Every other
+/// cartridge is saved from and loaded into its RAM directly. (It used to be RAM_MAX + 8: 96 KB that now hold more ROM banks.)
+static mut SAVE: [u8; 0x8000 + 8] = [0; 0x8000 + 8];
 /// Word-aligned so the scaler can write two pixels at a time. Menus borrow it for state previews while the game is paused.
 #[repr(C, align(4))]
 struct View([u16; OUT_W * OUT_H]);
@@ -329,12 +331,42 @@ fn write_save(sys: &Sys, gb: &Gb, path: &str) -> bool {
     if n == 0 {
         return true;
     }
+    sys.make_dir("/saves");
+    if !gb.info.rtc {
+        return sys.write_file(path, gb.ram());
+    }
     let buf = unsafe { &mut *core::ptr::addr_of_mut!(SAVE) };
-    if gb.save_data(buf) == 0 {
+    if n > buf.len() || gb.save_data(buf) == 0 {
         return false;
     }
-    sys.make_dir("/saves");
     sys.write_file(path, &buf[..n])
+}
+
+/// Read a whole file (or as much as fits) into `dst`; the count, 0 if it is missing.
+fn read_all(sys: &Sys, path: &str, dst: &mut [u8]) -> usize {
+    let mut got = 0;
+    while got < dst.len() {
+        match sys.read_file(path, got as u32, &mut dst[got..]) {
+            Some(0) | None => break,
+            Some(k) => got += k,
+        }
+    }
+    got
+}
+
+/// Load the battery save of the game into the cartridge RAM.
+fn read_save(sys: &Sys, gb: &mut Gb, path: &str) {
+    let want = gb.save_len();
+    if want == 0 {
+        return;
+    }
+    if !gb.info.rtc {
+        read_all(sys, path, gb.ram_mut());
+    } else if want <= 0x8000 + 8 {
+        let buf = unsafe { &mut *core::ptr::addr_of_mut!(SAVE) };
+        let n = read_all(sys, path, &mut buf[..want]);
+        gb.load_save(&buf[..n]);
+    }
 }
 
 fn wall_stamp(ui: Option<Ui>) -> u32 {
@@ -453,13 +485,7 @@ fn open_and_play(sys: &Sys<'static>, ui: Option<Ui>, cfg: &mut Cfg, name: &str, 
         let mut sp = [0u8; 20];
         let sn = save_path(name, &mut sp);
         let spath = core::str::from_utf8(&sp[..sn]).unwrap_or("/saves/GAME.SAV");
-        let want = gb.save_len();
-        if want > 0 {
-            let buf = unsafe { &mut *core::ptr::addr_of_mut!(SAVE) };
-            if let Some(n) = sys.read_file(spath, 0, &mut buf[..want]) {
-                gb.load_save(&buf[..n]);
-            }
-        }
+        read_save(sys, gb, spath);
         gb.set_dmg_palette(menus::palette565(cfg.palette));
         if resume {
             load_state(sys, gb, spath, 0);
@@ -521,6 +547,8 @@ struct Stats {
     emu: u32,
     blit: u32,
     skipped: u32,
+    /// ROM banks read from the card during the second.
+    loads: u32,
 }
 
 fn text_at(sys: &Sys, x: u16, y: u16, t: &Txt, c: u16) {
@@ -570,7 +598,7 @@ fn draw_hud(sys: &Sys, mode: u8, s: &Stats, gb: &Gb) {
             t.s(if gb.is_cgb() { "GBC  " } else { "GB  " }).n(gb.info.banks as u32 * 16).s("K ROM  ").n(gb.info.ram_bytes as u32 / 1024).s("K RAM");
             text_at(sys, 6, 288, &t, DIM);
             let mut t = Txt::new();
-            t.s("frame ").n(gb.frame_count());
+            t.s("frame ").n(gb.frame_count()).s("  bank loads ").n(s.loads);
             text_at(sys, 6, 304, &t, DIM);
         }
         _ => {}
@@ -638,6 +666,7 @@ fn play(sys: &Sys, ui: Option<Ui>, gb: &mut Gb, spath: &str, cfg: &mut Cfg) -> S
     let mut save_due: Option<u32> = None;
     let mut bench_mark = 0u32;
     let mut carry = Act::None;
+    let mut loads_then = gb.bank_loads();
     let mut toast: &'static str = "";
     let mut toast_until: Option<u32> = None;
     let (mut last_scale, mut last_hud) = (cfg.scale, cfg.hud);
@@ -815,7 +844,9 @@ fn play(sys: &Sys, ui: Option<Ui>, gb: &mut Gb, spath: &str, cfg: &mut Cfg) -> S
                 emu: emu_ms / n,
                 blit: blit_ms / n,
                 skipped: skip_n,
+                loads: gb.bank_loads().wrapping_sub(loads_then),
             };
+            loads_then = gb.bank_loads();
             if cfg!(feature = "bench") {
                 draw_hud(sys, 1, &s, gb);
             } else if toast_until.is_none() || cfg.hud >= 2 {
@@ -1211,8 +1242,14 @@ mod tests {
     }
 
     fn boot() -> &'static mut Gb {
-        // 32 KB ROM-only cartridge whose program scribbles over memory: loop: inc (hl); inc hl; jr loop
+        boot_cart(0, 0)
+    }
+
+    fn boot_cart(kind: u8, ram: u8) -> &'static mut Gb {
+        // 32 KB cartridge whose program scribbles over memory: loop: inc (hl); inc hl; jr loop
         let mut r = vec![0u8; 0x8000];
+        r[0x147] = kind;
+        r[0x149] = ram;
         r[0x100..0x104].copy_from_slice(&[0x34, 0x23, 0x18, 0xfc]);
         let mut sum = 0u8;
         for &b in &r[0x134..0x14d] {
@@ -1265,6 +1302,31 @@ mod tests {
         assert_eq!(fingerprint(g), again);
         // the machine still runs afterwards (ROM banks are back in the cache)
         g.run_frame(true);
+    }
+
+    #[test]
+    fn battery_saves_go_straight_from_and_to_the_cartridge_ram() {
+        let sys = unsafe { Sys::<'static>::from_raw(api()) }.unwrap();
+        // MBC1 + RAM + battery, 8 KB
+        let g = boot_cart(0x03, 2);
+        g.ram_mut()[5] = 0x42;
+        g.ram_mut()[0x1fff] = 0x99;
+        assert!(write_save(&sys, g, "/saves/BAT.SAV"));
+        assert_eq!(FILES.with(|f| f.borrow().get("/saves/BAT.SAV").map(|d| d.len())), Some(0x2000));
+        let h = boot_cart(0x03, 2);
+        read_save(&sys, h, "/saves/BAT.SAV");
+        assert_eq!((h.ram()[5], h.ram()[0x1fff]), (0x42, 0x99));
+        // MBC3 + RAM + battery + timer: RAM and the 5 clock bytes in one file
+        let g = boot_cart(0x10, 2);
+        g.ram_mut()[7] = 0x77;
+        assert!(write_save(&sys, g, "/saves/CLK.SAV"));
+        assert_eq!(FILES.with(|f| f.borrow().get("/saves/CLK.SAV").map(|d| d.len())), Some(0x2005));
+        let h = boot_cart(0x10, 2);
+        read_save(&sys, h, "/saves/CLK.SAV");
+        assert_eq!(h.ram()[7], 0x77);
+        // no battery: nothing is written
+        let g = boot_cart(0x02, 2);
+        assert!(write_save(&sys, g, "/saves/NO.SAV") && FILES.with(|f| !f.borrow().contains_key("/saves/NO.SAV")));
     }
 
     #[test]
