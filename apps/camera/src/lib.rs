@@ -2,7 +2,8 @@
 //! `/DCIM/IMG_nnnn.JPG`, which the Gallery shows. The picture comes from the sensor when the OS reports one
 //! (`camera_open`), otherwise from a generated landscape, marked "TEST IMAGE" in the viewfinder.
 //!
-//! Layout (240x320): status bar and pills 0..52, viewfinder 54..234 (blitted, 240x180), controls 238..290, soft keys 292.
+//! Layout (240x320): the viewfinder fills the screen (the sensor's 240x320 portrait frame, 1:1); over it translucent
+//! bars: status bar and pills 0..52, controls 238..290, soft keys 292.
 #![cfg_attr(not(test), no_std)]
 
 mod scene;
@@ -42,8 +43,14 @@ mod sym {
 }
 
 const CY: i32 = 54;
+/// Live view: the whole screen.
 const VW: usize = 240;
-const VH: usize = 180;
+const VH: usize = 320;
+/// Review box under the status bar: pictures are fitted into it.
+const RW: usize = 240;
+const RH: usize = 180;
+/// Translucent black of the bars over the live picture.
+const SHADE: u8 = 110;
 const PHOTO_MAX: usize = 640 * 480;
 const JPEG_MAX: usize = 112 * 1024;
 const DCIM: &str = "/DCIM";
@@ -209,9 +216,23 @@ enum Source {
 }
 
 impl Source {
-    fn photo_size(self, preferred: u8) -> u8 {
-        if self == Self::Test { preferred } else { 1 }
+    /// Picture size: the sensor's portrait frame (exactly what the viewfinder shows), or the configured test size.
+    fn photo_dims(self, cfg: &Config) -> (usize, usize) {
+        if self == Self::Sensor { (240, 320) } else { cfg.dims() }
     }
+}
+
+/// The largest `w` x `h` with the picture's aspect that fits in `bw` x `bh` (both even, at least 2).
+pub fn fit(pw: usize, ph: usize, bw: usize, bh: usize) -> (usize, usize) {
+    let (w, h) = if pw * bh > ph * bw { (bw, ph * bw / pw) } else { (pw * bh / ph, bh) };
+    ((w & !1).max(2), (h & !1).max(2))
+}
+
+/// `shrink` of the middle 4:3 part of a picture (all of it if it is 4:3 or wider).
+pub fn shrink_4_3(src: &[u16], sw: usize, sh: usize, dst: &mut [u16], dw: usize, dh: usize) {
+    let lines = (sw * 3 / 4).min(sh);
+    let top = (sh - lines) / 2;
+    shrink(&src[top * sw..], sw, lines, dst, dw, dh);
 }
 
 struct Mem {
@@ -234,8 +255,8 @@ struct App<'a> {
     last: Option<LastShot>,
     have_thumb: bool,
     countdown_end: Option<u32>,
-    /// Frames still to paint over the OS's own redraw of a freshly built page.
-    repaint: u8,
+    /// The live picture's UI image on the viewfinder page (touched after every frame so the OS redraws it).
+    view: Option<Obj>,
     notice: Option<(Txt, u32)>,
     quit: bool,
 }
@@ -298,7 +319,7 @@ impl App<'_> {
     fn open_source(&mut self) {
         self.source = Source::Test;
         if let Some(info) = self.sys.camera_open() {
-            if info.width >= 320 && info.height >= 240 {
+            if info.width as u32 * info.height as u32 >= 240 * 320 {
                 self.source = Source::Sensor;
             } else {
                 self.sys.camera_close();
@@ -328,8 +349,8 @@ impl App<'_> {
                             self.source = Source::Lost;
                             self.countdown_end = None;
                             self.m.preview.fill(0);
-                            pf::draw(&mut self.m.preview, VW, VH, 24, 80, "CAMERA LOST", 2, rgb565(TEXT));
-                            self.sys.blit(0, CY as u16, VW as u16, VH as u16, &self.m.preview);
+                            pf::draw(&mut self.m.preview, VW, VH, 24, VH as i32 / 2 - 8, "CAMERA LOST", 2, rgb565(TEXT));
+                            self.show_view();
                             return false;
                         }
                     }
@@ -365,27 +386,45 @@ impl App<'_> {
 
     fn finder(&mut self) {
         self.screen = Screen::Finder;
-        let root = self.bg();
+        let root = self.ui.screen();
+        root.clear();
+        root.fill(0, 0);
+        // the live picture under everything, then the bars over it
+        self.view = Some(root.image(0, 0, VW as i32, VH as i32, &self.m.preview));
+        root.rect(0, 0, 240, 52).fill_opa(0, SHADE, 0);
         root.status_bar();
         let c = self.cfg;
         let t = Txt::new().s("F:").s(FLASH[c.flash as usize]);
         self.pill(root, 6, 58, t.as_str(), c.flash != 2);
-        let t = Txt::new().s(if self.source.photo_size(c.size) == 0 { "4:3 0.3M" } else { "4:3 0.08M" });
-        self.pill(root, 68, 72, t.as_str(), false);
+        let t = match self.source.photo_dims(&c) {
+            (640, _) => "4:3 0.3M",
+            (240, 320) => "3:4 0.08M",
+            _ => "4:3 0.08M",
+        };
+        self.pill(root, 68, 72, t, false);
         self.pill(root, 144, 38, "HDR", false);
         let t = if c.timer == 0 { Txt::new().s("T:Off") } else { Txt::new().s("T:").n(TIMERS[c.timer as usize] as u32).s("s") };
         self.pill(root, 186, 48, t.as_str(), c.timer != 0);
         // thumbnail frame, shutter, EV buttons, video button
+        root.rect(0, 238, 240, 54).fill_opa(0, SHADE, 0);
         root.rect(8, 247, 44, 34).fill(CARD, 6);
+        if self.have_thumb {
+            root.image(10, 249, 40, 30, &self.m.thumb);
+        }
         root.label(66, 254, 24, font::S18, SUB, align::CENTER, sym::LEFT);
         root.rect(96, 242, 48, 48).fill(0xffffff, 24).border(ACCENT_L, 3);
         root.label(150, 254, 24, font::S18, SUB, align::CENTER, sym::RIGHT);
         root.rect(192, 248, 40, 36).fill(CARD, 18).label(0, 8, 40, font::S16, DIM, align::CENTER, sym::VIDEO);
         self.softkeys(root, "Options", "Mode");
-        if self.have_thumb {
-            self.sys.blit(10, 249, 40, 30, &self.m.thumb);
-        }
         self.draw_view();
+    }
+
+    /// Have the OS redraw the live picture (and the bars over it) from `preview`.
+    fn show_view(&mut self) {
+        // only while the viewfinder page (which owns the image) is up
+        if let (Screen::Finder, Some(v)) = (self.screen, self.view) {
+            v.set_pos(0, 0);
+        }
     }
 
     /// Redraw the live picture with its overlays. Does nothing on the other screens.
@@ -409,30 +448,30 @@ impl App<'_> {
         }
         if c.zoom > 10 {
             let t = Txt::new().tenths(c.zoom as u32).s("X");
-            pf::draw(&mut self.m.preview, VW, VH, 6, 6, t.as_str(), 2, white);
+            pf::draw(&mut self.m.preview, VW, VH, 6, 58, t.as_str(), 2, white);
         }
         if c.ev != 0 {
             let t = Txt::new().s(if c.ev < 0 { "EV-" } else { "EV+" }).tenths(c.ev.unsigned_abs() as u32 * 5);
-            pf::draw(&mut self.m.preview, VW, VH, VW as i32 - 6 - pf::width(t.len(), 2), 6, t.as_str(), 2, white);
+            pf::draw(&mut self.m.preview, VW, VH, VW as i32 - 6 - pf::width(t.len(), 2), 58, t.as_str(), 2, white);
         }
         if self.source == Source::Test {
-            pf::draw(&mut self.m.preview, VW, VH, 6, VH as i32 - 14, "TEST IMAGE", 2, rgb565(0xffd166));
+            pf::draw(&mut self.m.preview, VW, VH, 6, 222, "TEST IMAGE", 2, rgb565(0xffd166));
         }
         if let Some((t, until)) = self.notice {
             if self.sys.millis().wrapping_sub(until) < 0x8000_0000 {
                 self.notice = None;
             } else {
                 let w = pf::width(t.len(), 3);
-                pf::draw(&mut self.m.preview, VW, VH, (VW as i32 - w) / 2, 80, t.as_str(), 3, rgb565(0xffd166));
+                pf::draw(&mut self.m.preview, VW, VH, (VW as i32 - w) / 2, VH as i32 / 2 - 12, t.as_str(), 3, rgb565(0xffd166));
             }
         }
         if let Some(end) = self.countdown_end {
             let left = end.wrapping_sub(self.sys.millis()) as i32;
             let s = (left.max(0) as u32).div_ceil(1000);
             let t = Txt::new().n(s);
-            pf::draw(&mut self.m.preview, VW, VH, (VW as i32 - pf::width(t.len(), 14)) / 2, 54, t.as_str(), 14, white);
+            pf::draw(&mut self.m.preview, VW, VH, (VW as i32 - pf::width(t.len(), 14)) / 2, VH as i32 / 2 - 56, t.as_str(), 14, white);
         }
-        self.sys.blit(0, CY as u16, VW as u16, VH as u16, &self.m.preview);
+        self.show_view();
     }
 
     fn finder_key(&mut self, k: u16) {
@@ -481,9 +520,8 @@ impl App<'_> {
     // ---- capture
 
     fn capture(&mut self) {
-        let mut c = self.cfg;
-        c.size = self.source.photo_size(c.size);
-        let (w, h) = c.dims();
+        let c = self.cfg;
+        let (w, h) = self.source.photo_dims(&c);
         self.notice = Some((Txt::new().s("SAVING"), self.sys.millis().wrapping_add(60_000)));
         self.draw_view();
         self.notice = None;
@@ -530,7 +568,7 @@ impl App<'_> {
             self.notice = Some((Txt::new().s("SAVE FAILED"), self.sys.millis().wrapping_add(1500)));
             return;
         }
-        shrink(&self.m.photo, w, h, &mut self.m.thumb, 40, 30);
+        shrink_4_3(&self.m.photo, w, h, &mut self.m.thumb, 40, 30);
         self.have_thumb = true;
         self.last = Some(LastShot { number: num, size: n as u32, w: w as u16, h: h as u16 });
         self.review();
@@ -544,7 +582,10 @@ impl App<'_> {
         let Some(shot) = self.last else { return self.finder() };
         let root = self.bg();
         root.status_bar();
-        shrink(&self.m.photo, shot.w as usize, shot.h as usize, &mut self.m.preview, VW, VH);
+        let (sw, sh) = (shot.w as usize, shot.h as usize);
+        let (w, h) = fit(sw, sh, RW, RH);
+        shrink(&self.m.photo, sw, sh, &mut self.m.preview, w, h);
+        root.image(((RW - w) / 2) as i32, CY + ((RH - h) / 2) as i32, w as i32, h as i32, &self.m.preview[..w * h]);
         let mut buf = [0u8; 24];
         let name = path_for(shot.number, &mut buf);
         root.label(8, 238, 150, font::S14, TEXT, align::LEFT, &name[6..]);
@@ -559,7 +600,6 @@ impl App<'_> {
             let _ = icon;
         }
         self.softkeys(root, "Select", "Back");
-        self.sys.blit(0, CY as u16, VW as u16, VH as u16, &self.m.preview);
     }
 
     fn review_key(&mut self, k: u16) {
@@ -590,11 +630,14 @@ impl App<'_> {
     fn full(&mut self) {
         self.screen = Screen::Full;
         let Some(s) = self.last else { return };
-        let root = self.bg();
-        root.fill(0, 0).gradient(0);
-        // contain 4:3 in 240x320 -> 240x180 centred
-        shrink(&self.m.photo, s.w as usize, s.h as usize, &mut self.m.preview, VW, VH);
-        self.sys.blit(0, 70, VW as u16, VH as u16, &self.m.preview);
+        let root = self.ui.screen();
+        root.clear();
+        root.fill(0, 0);
+        // the whole picture, as large as the screen allows
+        let (sw, sh) = (s.w as usize, s.h as usize);
+        let (w, h) = fit(sw, sh, VW, VH);
+        shrink(&self.m.photo, sw, sh, &mut self.m.preview, w, h);
+        root.image(((VW - w) / 2) as i32, ((VH - h) / 2) as i32, w as i32, h as i32, &self.m.preview[..w * h]);
     }
 
     // ---- quick controls, lists
@@ -821,17 +864,6 @@ impl App<'_> {
 
     fn key(&mut self, k: u16) {
         self.dispatch(k);
-        self.repaint = 4;
-    }
-
-    /// Draw what the OS does not know about (blitted pictures).
-    fn paint(&mut self) {
-        match self.screen {
-            Screen::Review => self.sys.blit(0, CY as u16, VW as u16, VH as u16, &self.m.preview),
-            Screen::Full => self.sys.blit(0, 70, VW as u16, VH as u16, &self.m.preview),
-            Screen::Finder if self.have_thumb => self.sys.blit(10, 249, 40, 30, &self.m.thumb),
-            _ => {}
-        }
     }
 
     fn dispatch(&mut self, k: u16) {
@@ -868,14 +900,18 @@ impl App<'_> {
         self.landing();
         while !self.quit {
             let live = self.screen == Screen::Finder;
-            match self.sys.poll_event(if live || self.repaint > 0 { 30 } else { u32::MAX }) {
+            // The sensor paces the live view (camera_frame waits for the next frame), so only look for keys then.
+            let wait = if live && self.source == Source::Sensor {
+                0
+            } else if live {
+                30
+            } else {
+                u32::MAX
+            };
+            match self.sys.poll_event(wait) {
                 Some(e) if e.kind == EV_QUIT => break,
                 Some(e) if e.kind == EV_KEY_DOWN => self.key(e.key),
                 _ => {
-                    if self.repaint > 0 {
-                        self.repaint -= 1;
-                        self.paint();
-                    }
                     if live {
                         if let Some(end) = self.countdown_end {
                             if end.wrapping_sub(self.sys.millis()) as i32 <= 0 {
@@ -930,7 +966,7 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
         last: None,
         have_thumb: false,
         countdown_end: None,
-        repaint: 4,
+        view: None,
         notice: None,
         quit: false,
     };

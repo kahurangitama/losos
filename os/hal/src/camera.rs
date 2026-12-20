@@ -213,12 +213,23 @@ mod tests {
     }
 }
 
-/// The captured DCAM bytes form a 240x320 portrait frame; rotate clockwise to the 320x240 preview.
-fn dcam_index(x: usize, y: usize) -> usize {
-    (TEST_W - 1 - x) * TEST_H + y
+/// The DCAM writes the sensor's 240x320 portrait frame upright: memory line `n` is picture row `n` (E281, stock BF30A2
+/// table; a clockwise rotation applied here before showed the scene turned 90 degrees clockwise on the handset).
+pub const SRC_W: usize = 240;
+pub const SRC_H: usize = 320;
+/// An output keeps the frame's full width and takes as many lines from its middle as its aspect needs: 240x320 is the
+/// whole frame, a 4:3 view the middle 180 lines (from line 70).
+fn crop(w: usize, h: usize) -> (usize, usize) {
+    let lines = (SRC_W * h / w).clamp(1, SRC_H);
+    ((SRC_H - lines) / 2, lines)
 }
 
-/// Convert the SC6531 DCAM's Y + interleaved CbCr planes to RGB565, scaling with nearest-neighbour sampling.
+fn dcam_index(col: usize, line: usize) -> usize {
+    line * SRC_W + col
+}
+
+/// Convert the SC6531 DCAM's Y + interleaved CbCr planes to RGB565: the frame (or its middle, see `crop`) scaled to
+/// `w` x `h` with nearest-neighbour sampling.
 pub fn preview_rgb565(frame: &[u8], dst: &mut [u16], w: usize, h: usize) -> bool {
     if w == 0 || h == 0 || w > u16::MAX as usize || h > u16::MAX as usize
         || dst.len() < w * h || frame.len() != 2 * TEST_W * TEST_H
@@ -226,12 +237,10 @@ pub fn preview_rgb565(frame: &[u8], dst: &mut [u16], w: usize, h: usize) -> bool
         return false;
     }
     let (luma, uv) = frame.split_at(TEST_W * TEST_H);
-    let dx = ((TEST_W as u32) << 16) / w as u32;
     for (row, out) in dst[..w * h].chunks_exact_mut(w).enumerate() {
-        let source_y = row * TEST_H / h;
-        let mut x = dx / 2;
-        for pixel in out {
-            let i = dcam_index((x >> 16) as usize, source_y);
+        let line = src_line(row, w, h);
+        for (col, pixel) in out.iter_mut().enumerate() {
+            let i = dcam_index(src_col(col, w), line);
             let l = 298 * (luma[i] as i32 - 16) + 128;
             let u = uv[i & !1] as i32 - 128;
             let v = uv[i | 1] as i32 - 128;
@@ -240,47 +249,184 @@ pub fn preview_rgb565(frame: &[u8], dst: &mut [u16], w: usize, h: usize) -> bool
             let g = channel(l - 100 * u - 208 * v);
             let b = channel(l + 516 * u);
             *pixel = ((r & 248) << 8) | ((g & 252) << 3) | (b >> 3);
-            x += dx;
         }
     }
     true
+}
+
+/// Source column for output column `col` of `w` (sampled at the pixel centre).
+fn src_col(col: usize, w: usize) -> usize {
+    (2 * col + 1) * SRC_W / (2 * w)
+}
+
+/// Source line for output row `row` of a `w` x `h` output.
+fn src_line(row: usize, w: usize, h: usize) -> usize {
+    let (y0, lines) = crop(w, h);
+    y0 + (2 * row + 1) * lines / (2 * h)
 }
 
 #[test]
 fn preview_planes_scaling_and_bounds() {
     const N: usize = TEST_W * TEST_H;
     let mut frame = [128; 2 * N];
+    // the first output row at 240x180 is source line 70, columns 0..
     for (x, value) in [16, 235, 81, 81].into_iter().enumerate() {
-        frame[dcam_index(x, 0)] = value;
+        frame[dcam_index(x, 70)] = value;
     }
-    for x in 2..4 {
-        let chroma = N + dcam_index(x, 0);
-        frame[chroma] = 90;
-        frame[chroma + 1] = 240;
-    }
-    frame[dcam_index(TEST_W - 1, TEST_H - 1)] = 235;
+    // pixels 2 and 3 share one Cb, Cr pair
+    let chroma = N + dcam_index(2, 70);
+    frame[chroma] = 90;
+    frame[chroma + 1] = 240;
+    frame[dcam_index(SRC_W - 1, 70 + 180 - 1)] = 235;
     let mut dst = [0; 4 * N];
-    assert!(preview_rgb565(&frame, &mut dst, TEST_W, TEST_H));
-    assert_eq!(&dst[..4], &[0, 65535, 0xf800, 0xf800]);
-    assert!(preview_rgb565(&frame, &mut dst, 640, 480));
-    assert_eq!(dst[4*N-1], 65535);
-    assert_eq!(&dst[..4], &[0, 0, 65535, 65535]);
     assert!(preview_rgb565(&frame, &mut dst, 240, 180));
+    assert_eq!(&dst[..4], &[0, 65535, 0xf800, 0xf800]);
+    assert_eq!(dst[240 * 180 - 1], 65535);
+    assert!(preview_rgb565(&frame, &mut dst, 480, 360));
+    assert_eq!(dst[480 * 360 - 1], 65535);
+    assert_eq!(&dst[..4], &[0, 0, 65535, 65535]);
+    assert!(preview_rgb565(&frame, &mut dst, 320, 240));
     assert!(!preview_rgb565(&frame[..N], &mut dst, 240, 180));
     assert!(!preview_rgb565(&frame, &mut dst[..1], 2, 2));
     assert!(!preview_rgb565(&frame, &mut dst, 0, 1));
 }
 
 #[test]
-fn dcam_layout_rotates_portrait_frame_clockwise() {
-    const N: usize = TEST_W * TEST_H;
-    assert_eq!(dcam_index(0, 0), N - TEST_H);
-    assert_eq!(dcam_index(TEST_W - 1, 0), 0);
-    assert_eq!(dcam_index(0, TEST_H - 1), N - 1);
-    assert_eq!(dcam_index(TEST_W - 1, TEST_H - 1), TEST_H - 1);
+fn views_keep_the_width_and_cut_the_middle_lines() {
+    // 240x320 (full screen): the whole frame, 1:1
+    assert_eq!(crop(240, 320), (0, 320));
+    for y in [0, 1, 319] {
+        assert_eq!(src_line(y, 240, 320), y);
+    }
+    // 4:3: the middle 180 lines
+    assert_eq!(crop(240, 180), (70, 180));
+    assert_eq!(crop(320, 240), (70, 180));
+    for x in [0, 1, 239] {
+        assert_eq!(src_col(x, 240), x);
+    }
+    for y in [0, 1, 179] {
+        assert_eq!(src_line(y, 240, 180), 70 + y);
+    }
+    assert_eq!(dcam_index(5, 70), 70 * 240 + 5);
+    // every size stays inside the frame, taller-than-3:4 outputs included
+    for (w, h) in [(2, 2), (320, 240), (480, 360), (240, 320), (120, 320), (2, 320)] {
+        let (y0, lines) = crop(w, h);
+        assert!(src_col(w - 1, w) < SRC_W);
+        assert!(src_line(0, w, h) >= y0 && src_line(h - 1, w, h) < y0 + lines && y0 + lines <= SRC_H);
+    }
 }
 
 /// Each row ends with a word seeded before DMA. A guard follows the two planes.
+/// `(c >> 8).clamp(0, 255)` for every reachable `c >> 8`, offset by CLAMP_OFF (for [`preview_rgb565_fast`]).
+const CLAMP_OFF: i32 = 512;
+static CLAMP: [u8; 1536] = {
+    let mut t = [0u8; 1536];
+    let mut i = 0;
+    while i < t.len() {
+        let v = i as i32 - CLAMP_OFF;
+        t[i] = if v < 0 { 0 } else if v > 255 { 255 } else { v as u8 };
+        i += 1;
+    }
+    t
+};
+
+/// Source column per output column and source line per output row, exactly as [`preview_rgb565`] samples.
+/// `w`, `h` up to the frame size.
+pub fn preview_map(w: usize, h: usize, xs: &mut [u16], ys: &mut [u16]) {
+    for (col, v) in xs[..w].iter_mut().enumerate() {
+        *v = src_col(col, w) as u16;
+    }
+    for (row, v) in ys[..h].iter_mut().enumerate() {
+        *v = src_line(row, w, h) as u16;
+    }
+}
+
+/// [`preview_rgb565`] with the same result, fast: output rows top to bottom are source lines ascending, i.e. the
+/// order the DMA writes them, so it can run right behind the DMA. Every 16 output pixels, one read of `dst` first pulls
+/// their cache line in (the ARM926 does not allocate on write), so the stores hit the cache instead of going to PSRAM
+/// one halfword at a time. ARM code (not Thumb) and no bounds checks inside: the checks are done once up front.
+/// `xs`/`ys` from [`preview_map`].
+pub fn preview_rgb565_fast(frame: &[u8], dst: &mut [u16], w: usize, h: usize, xs: &[u16], ys: &[u16]) -> bool {
+    if w == 0 || h == 0 || w > TEST_W || h > SRC_H || dst.len() < w * h || frame.len() != 2 * TEST_W * TEST_H
+        || xs.len() < w || ys.len() < h
+        || xs[..w].iter().any(|&x| x as usize >= SRC_W) || ys[..h].iter().any(|&y| y as usize >= SRC_H)
+    {
+        return false;
+    }
+    // SAFETY: every index below is a source line < SRC_H times SRC_W plus a column < SRC_W (checked above), inside
+    // each plane; outputs are row * w + col with row < h, col < w, inside dst (checked above).
+    unsafe { convert(frame.as_ptr(), dst.as_mut_ptr(), w, h, xs.as_ptr(), ys.as_ptr()) };
+    true
+}
+
+/// The loop of [`preview_rgb565_fast`]. ARM code with only primitive operations inside (address arithmetic on
+/// `usize`, `while`, raw loads/stores): the crate is Thumb, and Thumb helpers such as `ptr::add` or `Range::next` are
+/// not inlined into ARM code, so each would cost a call per pixel.
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+unsafe fn convert(frame: *const u8, dst: *mut u16, w: usize, h: usize, xs: *const u16, ys: *const u16) {
+    const CHUNK: usize = 16;
+    let luma = frame as usize;
+    let uv = luma + TEST_W * TEST_H;
+    let clamp = CLAMP.as_ptr() as usize;
+    let (dst, xs, ys) = (dst as usize, xs as usize, ys as usize);
+    let off = CLAMP_OFF;
+    let mut row = 0;
+    while row < h {
+        let line = unsafe { *((ys + 2 * row) as *const u16) } as usize * SRC_W;
+        let out = dst + 2 * row * w;
+        let mut k = 0;
+        while k < w {
+            let end = if w - k > CHUNK { k + CHUNK } else { w };
+            // Pull the output's cache lines in (no write-allocate on the ARM926).
+            #[cfg(target_arch = "arm")]
+            unsafe {
+                core::arch::asm!("ldrh {t}, [{a}]", "ldrh {t}, [{b}]", a = in(reg) out + 2 * k, b = in(reg) out + 2 * (end - 1),
+                    t = out(reg) _, options(nostack, readonly, preserves_flags));
+            }
+            while k < end {
+                let i = line + unsafe { *((xs + 2 * k) as *const u16) } as usize;
+                unsafe {
+                    let l = 298 * (*((luma + i) as *const u8) as i32 - 16) + 128;
+                    let u = *((uv + (i & !1)) as *const u8) as i32 - 128;
+                    let v = *((uv + (i | 1)) as *const u8) as i32 - 128;
+                    let r = *((clamp as isize + (((l + 409 * v) >> 8) + off) as isize) as *const u8) as u16;
+                    let g = *((clamp as isize + (((l - 100 * u - 208 * v) >> 8) + off) as isize) as *const u8) as u16;
+                    let b = *((clamp as isize + (((l + 516 * u) >> 8) + off) as isize) as *const u8) as u16;
+                    *((out + 2 * k) as *mut u16) = ((r & 248) << 8) | ((g & 252) << 3) | (b >> 3);
+                }
+                k += 1;
+            }
+        }
+        row += 1;
+    }
+}
+
+#[test]
+fn fast_preview_matches_reference() {
+    const N: usize = TEST_W * TEST_H;
+    static mut FRAME: [u8; 2 * N] = [0; 2 * N];
+    static mut A: [u16; N] = [0; N];
+    static mut B: [u16; N] = [1; N];
+    // SAFETY: only this test touches these statics.
+    let (frame, ra, rb) = unsafe {
+        (&mut *core::ptr::addr_of_mut!(FRAME), &mut *core::ptr::addr_of_mut!(A), &mut *core::ptr::addr_of_mut!(B))
+    };
+    let mut seed = 0x1234_5678u32;
+    for b in frame.iter_mut() {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        *b = (seed >> 16) as u8;
+    }
+    for &(w, h) in &[(240usize, 180usize), (320, 240), (160, 120), (2, 2), (240, 176), (240, 320), (120, 160)] {
+        let (a, b) = (&mut ra[..w * h], &mut rb[..w * h]);
+        b.fill(1);
+        let (mut xs, mut ys) = ([0u16; TEST_W], [0u16; SRC_H]);
+        preview_map(w, h, &mut xs, &mut ys);
+        assert!(preview_rgb565(frame, a, w, h));
+        assert!(preview_rgb565_fast(frame, b, w, h, &xs, &ys));
+        assert_eq!(a, b, "{w}x{h}");
+    }
+}
+
 pub fn preview_complete(buf: &[u8], marker: u32) -> bool {
     let bytes = 2 * TEST_W * TEST_H;
     buf.len() == bytes + 64 && buf[bytes..].iter().all(|&b| b == 0xa5)

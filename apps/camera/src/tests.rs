@@ -85,10 +85,32 @@ fn a_test_photo_encodes_to_a_jpeg_that_decodes() {
 }
 
 #[test]
-fn sensor_caps_capture_without_changing_test_preference() {
+fn sensor_pictures_are_the_viewfinder_frame_test_pictures_follow_the_setting() {
     let mut cfg = Config::new();
-    cfg.size = Source::Sensor.photo_size(0);
-    assert_eq!(cfg.dims(), (320, 240));
-    assert_eq!(Source::Test.photo_size(0), 0);
-    assert_eq!(Source::Test.photo_size(1), 1);
+    assert_eq!(Source::Sensor.photo_dims(&cfg), (240, 320));
+    assert_eq!(Source::Test.photo_dims(&cfg), (640, 480));
+    cfg.size = 1;
+    assert_eq!(Source::Sensor.photo_dims(&cfg), (240, 320));
+    assert_eq!(Source::Test.photo_dims(&cfg), (320, 240));
+}
+
+#[test]
+fn fit_keeps_the_aspect() {
+    assert_eq!(fit(240, 320, 240, 180), (134, 180));
+    assert_eq!(fit(640, 480, 240, 180), (240, 180));
+    assert_eq!(fit(240, 320, 240, 320), (240, 320));
+    assert_eq!(fit(320, 240, 240, 320), (240, 180));
+    assert_eq!(fit(1, 1000, 240, 180), (2, 180));
+}
+
+#[test]
+fn thumbnail_takes_the_middle_of_a_portrait_picture() {
+    // 4 x 8 portrait: rows 0..2 = 1, rows 2..5 = 2 (the 4:3 middle is rows 2..5), rows 5..8 = 3
+    let mut src = [0u16; 32];
+    for (i, p) in src.iter_mut().enumerate() {
+        *p = match i / 4 { 0 | 1 => 1, 2..=4 => 2, _ => 3 };
+    }
+    let mut dst = [0u16; 4];
+    shrink_4_3(&src, 4, 8, &mut dst, 2, 2);
+    assert_eq!(dst, [2; 4]);
 }

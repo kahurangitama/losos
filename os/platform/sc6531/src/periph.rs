@@ -31,6 +31,9 @@ pub struct Sc6531ePlatform {
 }
 static mut TORCH: bool = false;
 static mut USB: crate::usb::UsbMsc = crate::usb::UsbMsc::new();
+/// Debug builds: when the current USB storage session started; 0 once a computer connected.
+#[cfg(feature = "usb-debug")]
+static mut USB_SESSION_AT: u32 = 0;
 impl Platform for Sc6531ePlatform {
     fn millis(&self) -> u32 {
         millis()
@@ -81,10 +84,11 @@ impl Platform for Sc6531ePlatform {
         unsafe { TORCH }
     }
     fn camera_open(&mut self) -> Option<sc_hal::camera::CameraInfo> {
-        use sc_hal::camera::{CameraInfo, TEST_W, TEST_H};
+        use sc_hal::camera::{CameraInfo, SRC_H, SRC_W};
         self.camera_close();
         self.preview = Some(crate::camera::Preview::open()?);
-        Some(CameraInfo::named(TEST_W as u16, TEST_H as u16, "BF30A2", false))
+        // the sensor's portrait frame; `camera_frame` also gives 4:3 views cut from its middle
+        Some(CameraInfo::named(SRC_W as u16, SRC_H as u16, "BF30A2", false))
     }
     fn camera_frame(&mut self, dst: &mut [u16], w: usize, h: usize) -> i32 {
         self.preview.as_mut().map_or(-1, |p| p.frame(dst, w, h))
@@ -181,8 +185,15 @@ impl Platform for Sc6531ePlatform {
         crate::power::battery()
     }
     fn usb_open(&mut self) -> bool {
-        if cfg!(feature = "usb-debug") {
-            return false; // the diagnostic interface owns both bulk endpoints
+        // Debug builds: take the controller from the debug console for the session (it comes back on close).
+        #[cfg(feature = "usb-debug")]
+        {
+            // SAFETY: single-threaded.
+            unsafe {
+                *core::ptr::addr_of_mut!(crate::usb::MSC_OWNS_USB) = true;
+                *core::ptr::addr_of_mut!(USB_SESSION_AT) = crate::hw::millis();
+            }
+            crate::usb::detach();
         }
         // SAFETY: single-threaded; only the platform touches it.
         unsafe { (*core::ptr::addr_of_mut!(USB)).open() };
@@ -190,11 +201,33 @@ impl Platform for Sc6531ePlatform {
     }
     fn usb_poll(&mut self, disk: &mut dyn BlockDevice) -> sc_hal::UsbState {
         // SAFETY: as above.
-        unsafe { (*core::ptr::addr_of_mut!(USB)).poll(disk) }
+        let st = unsafe { (*core::ptr::addr_of_mut!(USB)).poll(disk) };
+        // Debug builds: a session no computer picked up ends by itself after 20 s and gives USB back to the console,
+        // so a handset driven remotely is never stranded on this screen.
+        #[cfg(feature = "usb-debug")]
+        unsafe {
+            let at = core::ptr::addr_of_mut!(USB_SESSION_AT);
+            if st == sc_hal::UsbState::Ready {
+                *at = 0;
+            } else if *at != 0 && crate::hw::millis().wrapping_sub(*at) > 20_000 {
+                return sc_hal::UsbState::Unavailable;
+            }
+        }
+        st
     }
     fn usb_close(&mut self) {
         // SAFETY: as above.
         unsafe { (*core::ptr::addr_of_mut!(USB)).close() }
+        #[cfg(feature = "usb-debug")]
+        {
+            crate::usb::detach();
+            // SAFETY: single-threaded.
+            unsafe {
+                let g = core::ptr::addr_of_mut!(crate::usb::USB_GENERATION);
+                *g = (*g).wrapping_add(1);
+                *core::ptr::addr_of_mut!(crate::usb::MSC_OWNS_USB) = false;
+            }
+        }
     }
     fn sync_code(&mut self, start: *const u8, len: usize) {
         crate::cpu::sync_code(start, len)
@@ -508,7 +541,13 @@ impl SdCard {
         let rca = Self::ok(Self::cmd(3, 0, R_48, 0))? >> 16;
         self.rca = rca;
         Self::ok(Self::cmd(9, rca << 16, R_136, 0))?; // CSD
-        self.csd_blocks = csd_blocks([rd(SD_RESP), rd(SD_RESP + 4), rd(SD_RESP + 8), rd(SD_RESP + 12)]);
+        let csd = [rd(SD_RESP), rd(SD_RESP + 4), rd(SD_RESP + 8), rd(SD_RESP + 12)];
+        #[cfg(feature = "usb-debug")]
+        // SAFETY: single-threaded.
+        unsafe {
+            *core::ptr::addr_of_mut!(SD_CSD) = csd
+        };
+        self.csd_blocks = csd_blocks(csd);
         // 48 MHz / 2 for transfers (clock is off between commands, so the divider can change)
         wr(SD_CTRL2, (rd(SD_CTRL2) & !(0xff << 8)) | 1 << 8);
         Self::ok(Self::cmd(7, rca << 16, R_48_BUSY, 0))?;
@@ -917,9 +956,11 @@ impl BlockDevice for SdCard {
     fn block_count(&mut self) -> Option<u32> {
         let mut b = [0u8; 512];
         if self.ready || self.read_block(0, &mut b).is_ok() {
-            // trust the CSD only if the last block it promises can be read
+            // trust the CSD if the last block it promises can be read. (Reading past the end does not fail on this host:
+            // on the phone, blocks 2^31 and beyond "read" fine, so neither a failing block n nor the search below proves
+            // anything there.)
             let n = self.csd_blocks;
-            if n > 2048 && self.read_block(n - 1, &mut b).is_ok() && self.read_block(n, &mut b).is_err() {
+            if n > 2048 && self.read_block(n - 1, &mut b).is_ok() {
                 return Some(n);
             }
         }
@@ -944,7 +985,11 @@ impl BlockDevice for SdCard {
 
 /// Blocks announced by a CSD, from the four response words (`r[0]` = bits 31..0 of the response after the CRC byte was
 /// dropped, as in SD Host Controller registers). 0 if it does not look like one.
-fn csd_blocks(r: [u32; 4]) -> u32 {
+/// The last card's CSD response words (debug builds, for the USB storage log).
+#[cfg(feature = "usb-debug")]
+pub(crate) static mut SD_CSD: [u32; 4] = [0; 4];
+
+pub(crate) fn csd_blocks(r: [u32; 4]) -> u32 {
     let v: u128 = r[0] as u128 | (r[1] as u128) << 32 | (r[2] as u128) << 64 | (r[3] as u128) << 96;
     let bits = |hi: u32, lo: u32| ((v >> (lo - 8)) & ((1u128 << (hi - lo + 1)) - 1)) as u32;
     match bits(127, 126) {

@@ -80,6 +80,8 @@ pub struct Msc {
     cfg: [u8; 32],
     scratch: [u8; 2],
     removed: bool,
+    /// The host sent START STOP UNIT with "eject": it is done with the disk.
+    pub ejected: bool,
 }
 
 const CBW_SIG: u32 = 0x4342_5355;
@@ -106,6 +108,7 @@ impl Msc {
             cfg: config_descriptor(in_ep, out_ep),
             scratch: [0; 2],
             removed: false,
+            ejected: false,
         }
     }
 
@@ -222,7 +225,14 @@ impl Msc {
             return;
         }
         match cb[0] {
-            0x00 | 0x1b | 0x1e | 0x2f => self.st = St::Csw,
+            0x1b => {
+                // byte 4: bit 1 = load/eject, bit 0 = start; eject = LoEj set, Start clear
+                if cb[4] & 3 == 2 {
+                    self.ejected = true;
+                }
+                self.st = St::Csw
+            }
+            0x00 | 0x1e | 0x2f => self.st = St::Csw,
             0x03 => {
                 let s = self.sense;
                 let mut r = [0u8; 18];

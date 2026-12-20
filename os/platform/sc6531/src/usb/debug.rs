@@ -5,6 +5,8 @@ use sc_hal::KeyEvent;
 #[derive(Default)]
 pub(crate) struct Console {
     started: bool,
+    /// `USB_GENERATION` this console last initialised for.
+    generation: u32,
     trace: [u8; 14],
     retry_at: Option<u32>,
     held: Option<(u16, u32)>,
@@ -129,6 +131,17 @@ impl Console {
     }
 
     pub(crate) fn poll(&mut self, pixels: &[u16], width: u16, height: u16) -> Option<KeyEvent> {
+        // SAFETY: single-threaded, see the statics.
+        if unsafe { *core::ptr::addr_of!(MSC_OWNS_USB) } {
+            return None; // a USB storage session has the controller
+        }
+        let generation = unsafe { *core::ptr::addr_of!(USB_GENERATION) };
+        if generation != self.generation {
+            // after a USB storage session: full start, so the host sees the console again
+            self.generation = generation;
+            self.started = false;
+            self.retry_at = None;
+        }
         self.initialize();
         let now = millis();
         if let Some((key, until)) = self.held {
@@ -190,6 +203,19 @@ impl Console {
                 }
                 None => reply[5] = 1,
             },
+            // Entry `arg` of the last USB storage session log: tag, value, total.
+            9 => {
+                // SAFETY: single-threaded plain reads.
+                let (n, log) = unsafe { (*core::ptr::addr_of!(MSC_LOG_N), &*core::ptr::addr_of!(MSC_LOG)) };
+                match log[..n].get(arg as usize) {
+                    Some(&(tag, v)) => {
+                        reply[8..12].copy_from_slice(&v.to_le_bytes());
+                        reply[12..16].copy_from_slice(&(tag as u32).to_le_bytes());
+                        reply[16..20].copy_from_slice(&(n as u32).to_le_bytes());
+                    }
+                    None => reply[5] = 1,
+                }
+            }
             #[cfg(any(feature = "ram-resident", feature = "ram-trial"))]
             7 => {
                 reply[8..12].copy_from_slice(b"RAM1");

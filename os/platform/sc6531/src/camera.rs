@@ -19,7 +19,7 @@
 use crate::board::gpio_out;
 use crate::hw::{adi_read, adi_write, adi_write_or, delay_ms, millis, rd, wr};
 use crate::bf30a2::{BF30A2_INIT, BF30A2_MODE, BF30A2_PREVIEW};
-use sc_hal::camera::{BusDevice, CameraProbe, CaptureProbe, ID_REGS, TEST_H, TEST_W};
+use sc_hal::camera::{BusDevice, CameraProbe, CaptureProbe, ID_REGS, SRC_H, TEST_H, TEST_W};
 
 const LDO_CAMA_REG0: u32 = 0x8200_1438;
 const LDO_CAMA_REG1: u32 = 0x8200_143c;
@@ -395,14 +395,30 @@ fn page_probe(c: &mut CaptureProbe) {
     }
 }
 
-/// The Camera frame record (camrec layout), served by debug console opcode 8.
-pub const SNAP_WORDS: usize = crate::camrec::WORDS;
-static mut SNAP: [u32; SNAP_WORDS] = [0; SNAP_WORDS];
+/// The Camera frame record (camrec layout) plus the preview statistics, served by debug console opcode 8.
+pub const SNAP_WORDS: usize = crate::camrec::WORDS + STATS_WORDS + DUMP_WORDS;
+/// DCAM registers 0x000..0x180 at the third good frame and at the first stall, then the 256 sensor registers at the
+/// stall (4 per word, little-endian). Addresses 0xcd00_0000.. in the snapshot.
+const DCAM_DUMP: usize = 96;
+const DUMP_WORDS: usize = 2 * DCAM_DUMP + 64;
+static mut DUMP: [u32; DUMP_WORDS] = [0; DUMP_WORDS];
+
+fn dump() -> &'static mut [u32; DUMP_WORDS] {
+    // SAFETY: single-threaded; the console only reads.
+    unsafe { &mut *core::ptr::addr_of_mut!(DUMP) }
+}
+
+fn dump_dcam(slot: usize) {
+    for k in 0..DCAM_DUMP {
+        dump()[slot * DCAM_DUMP + k] = rd(DCAM + 4 * k);
+    }
+}
+static mut SNAP: [u32; crate::camrec::WORDS] = [0; crate::camrec::WORDS];
 static mut SNAP_TAKEN: bool = false;
 /// Sensor registers read right after the table (page 0 as left), for the record.
 static mut SENSOR_DUMP: [u8; 256] = [0; 256];
 
-fn record() -> &'static mut [u32; SNAP_WORDS] {
+fn record() -> &'static mut [u32; crate::camrec::WORDS] {
     // SAFETY: single-threaded; the console only reads it between frames.
     unsafe { &mut *core::ptr::addr_of_mut!(SNAP) }
 }
@@ -414,10 +430,18 @@ fn take_snapshot() {
 /// Word `i` of the last record as (address, value); None before the first Camera frame or past the end.
 pub fn snapshot_word(i: u32) -> Option<(u32, u32)> {
     // SAFETY: plain reads of statics written only on the same thread.
-    if !unsafe { *core::ptr::addr_of!(SNAP_TAKEN) } || i as usize >= SNAP_WORDS {
-        return None;
+    let i = i as usize;
+    if i >= crate::camrec::WORDS {
+        let k = i - crate::camrec::WORDS;
+        if k >= STATS_WORDS {
+            let d = k - STATS_WORDS;
+            return dump().get(d).map(|&v| (0xcd00_0000 + 4 * d as u32, v));
+        }
+        return stats().get(k).map(|&v| (0xcc00_0000 + 4 * k as u32, v));
     }
-    Some((crate::camrec::word_address(i as usize), record()[i as usize]))
+    // Zeros until the first Camera frame test, so the preview statistics stay readable.
+    let v = if unsafe { *core::ptr::addr_of!(SNAP_TAKEN) } { record()[i] } else { 0 };
+    Some((crate::camrec::word_address(i), v))
 }
 
 /// All 256 sensor registers (page as currently selected); 0xee where a read fails. Initialises the I2C controller.
@@ -732,7 +756,103 @@ pub(crate) struct Preview {
     aux: u32,
     mclk: u32,
     enabled: u32,
-    ready: bool,
+    /// Output size the sampling maps were made for.
+    map_wh: (usize, usize),
+    xs: [u16; TEST_W],
+    ys: [u16; SRC_H],
+}
+
+/// Preview timing, read over the debug console (opcode 8, words after the record, addresses 0xcc00_0000..):
+/// 0 frames, 1 timeouts, 2 sum ms waiting for the frame end, 3 max wait ms, 4 frames found already overwritten (late
+/// caller), 5 unused, 6 sum RGB565 conversion ms, 7 sum interval between frame() calls ms,
+/// 8 sensor INT_STEP, 9 GLB_GAIN0 | Y_AVER << 16 (both every AE_LOG_EVERY frames), 10 sum cache invalidate ms, 11 DCAM restarts,
+/// 12 DCAM status OR seen at frame ends, 13 first time DCAM status bit 6 was seen, in ms after the previous frame
+/// end (0x8000_0000 | ms if it was already set when frame() was called).
+/// 14..=21 first stall: DCAM +0x00, +0x04, +0x20, INTC1 raw, Y_AVER twice 150 ms apart (| read ok << 16),
+/// line ends rewritten in 150 ms with the DCAM untouched << 16 | in 300 ms after the restart, DCAM +0x24.
+pub const STATS_WORDS: usize = 22;
+static mut LAST_FRAME_END: u32 = 0;
+static mut STATS: [u32; STATS_WORDS] = [0; STATS_WORDS];
+static mut LAST_FRAME_CALL: u32 = 0;
+
+fn stats() -> &'static mut [u32; STATS_WORDS] {
+    // SAFETY: single-threaded; the console only reads.
+    unsafe { &mut *core::ptr::addr_of_mut!(STATS) }
+}
+
+// BF30A2 exposure registers (datasheet WI-D06F09-H-0046 table 7).
+const GLB_GAIN0: u8 = 0x87;
+const Y_AVER: u8 = 0x88;
+const INT_STEP: u8 = 0x8b; // integration time in 50 Hz steps of INT_STEP_50 rows (0x33 rows = 10 ms)
+/// Bits 5:0 = the most INT_STEPs the sensor's AE may use. The stock mode table sets 0x95 (21 steps), which stretches
+/// the frame in dim light to 4.8 fps (measured).
+const INT_MAX_I2C: u8 = 0xf0;
+/// 6 steps = 60 ms fits in one 66.7 ms frame (15 fps at 24 MHz, the sensor's maximum in YUV); below that light the AE
+/// raises the gain instead. (Changing COM8 or INT_STEP by hand while streaming broke the free-running DCAM: status
+/// bit 6, the last line of each plane never written again, and restarts did not recover.)
+const MAX_STEPS: u8 = 6;
+/// Read the sensor's exposure into the stats every this many frames.
+const AE_LOG_EVERY: u32 = 32;
+
+/// Re-arm the end-of-plane markers: the DMA overwrites them when it writes the last line of the next frame.
+// SAFETY (callers): FRAME is exclusively held by the open preview.
+unsafe fn arm_markers(base: *mut u8) {
+    unsafe {
+        for end in [PLANE, PLANE * 2] {
+            base.add(end - 4).cast::<u32>().write_volatile(MARK);
+            cpu_flush(base.add(end - 32) as usize, 32);
+        }
+    }
+}
+
+/// How many line ends of both planes no longer hold the marker `seed_dma` put there.
+unsafe fn lines_written(base: *mut u8) -> u32 {
+    unsafe {
+        cpu_flush(base as usize, PLANE * 2);
+        (TEST_W..=PLANE * 2).step_by(TEST_W).filter(|&o| base.add(o - 4).cast::<u32>().read_volatile() != MARK).count() as u32
+    }
+}
+
+/// One-shot look at the first stall (stats 14..=21): is the DCAM still writing, is the sensor still running?
+/// Leaves every line end marked, so the restart's own count (slot 20) starts from zero.
+unsafe fn stall_probe(base: *mut u8) {
+    dump_dcam(1);
+    let regs = sensor_regs();
+    for (k, w) in regs.chunks_exact(4).enumerate() {
+        dump()[2 * DCAM_DUMP + k] = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+    }
+    let st = stats();
+    st[14] = rd(DCAM);
+    st[15] = rd(DCAM + 0x04);
+    st[16] = rd(DCAM + 0x20);
+    st[17] = rd(0x8000_1004);
+    st[21] = rd(DCAM + 0x24);
+    unsafe {
+        seed_dma(base);
+        cpu_flush(base as usize, PLANE * 2 + 64);
+    }
+    let y0 = read_reg(0x6e, Y_AVER);
+    delay_ms(150);
+    let y1 = read_reg(0x6e, Y_AVER);
+    let enc = |v: Option<u8>| v.map_or(0, |b| 0x1_0000 | b as u32);
+    st[18] = enc(y0);
+    st[19] = enc(y1);
+    // SAFETY: as the caller's.
+    st[20] = unsafe { lines_written(base) } << 16;
+    unsafe {
+        seed_dma(base);
+        cpu_flush(base as usize, PLANE * 2 + 64);
+    }
+}
+
+/// Have both planes' last lines been written since the markers were armed?
+unsafe fn frame_done(base: *mut u8) -> bool {
+    unsafe {
+        [PLANE, PLANE * 2].into_iter().all(|end| {
+            cpu_flush(base.add(end - 32) as usize, 32);
+            base.add(end - 4).cast::<u32>().read_volatile() != MARK
+        })
+    }
 }
 
 impl Preview {
@@ -752,7 +872,9 @@ impl Preview {
             aux: rd(MCLK_AUX),
             mclk: rd(MCLK_CFG),
             enabled: rd(GLB_CLK_EN),
-            ready: false,
+            map_wh: (0, 0),
+            xs: [0; TEST_W],
+            ys: [0; SRC_H],
         };
         wr(GLB_SOFT_RST_SET, DCAM_RST_BIT);
         wr(GLB_SOFT_RST_CLR, DCAM_RST_BIT);
@@ -776,55 +898,124 @@ impl Preview {
         if !configure_sensor(None) {
             return None;
         }
-        bus_off();
+        // Cap the AE's integration time so the frame rate never drops below 15 fps (keep bits 7:6 as configured).
+        let max = read_reg(0x6e, INT_MAX_I2C)?;
+        if !sensor_write(INT_MAX_I2C, (max & 0xc0) | MAX_STEPS) {
+            return None;
+        }
         delay_ms(100);
         dcam_ahb_on();
-        if !dcam_alive() { return None; }
-        session.ready = session.acquire(5000);
-        session.ready.then_some(session)
-    }
-
-    // Frame-done interrupt semantics are unconfirmed. Poll the ends of both
-    // planes, stop, then reject missing rows or a modified trailing guard.
-    fn acquire(&mut self, timeout: u32) -> bool {
+        if !dcam_alive() {
+            return None;
+        }
         let base = core::ptr::addr_of_mut!(FRAME).cast::<u8>();
-        let len = PLANE * 2 + 64;
-        // SAFETY: aligned static DMA storage, exclusively held by the board camera.
-        // Only volatile reads of invalidated cache lines while the DCAM runs.
+        // SAFETY: aligned static DMA storage, exclusively held by the open preview; the DCAM runs from here until
+        // drop and only rewrites FRAME.
         unsafe {
             seed_dma(base);
-            cpu_flush(base as usize, len);
+            cpu_flush(base as usize, PLANE * 2 + 64);
             dcam_start(base as u32, base.add(PLANE) as u32);
-            let arrived = wait(timeout, || {
-                delay_ms(1);
-                [PLANE, PLANE * 2].into_iter().all(|end| {
-                    cpu_flush(base.add(end - 32) as usize, 32);
-                    base.add(end - 4).cast::<u32>().read_volatile() != MARK
-                })
-            });
-            dcam_rmw(0, |v| v & !0x20);
-            dcam_rmw(4, |v| v & !2);
-            delay_ms(1);
-            cpu_flush(base as usize, len);
-            arrived && sc_hal::camera::preview_complete(core::slice::from_raw_parts(base, len), MARK)
+            if !wait(5000, || frame_done(base)) {
+                return None;
+            }
+            arm_markers(base);
         }
+        Some(session)
     }
 
+    /// Wait for the next complete frame and convert it right away, ahead of the DMA, which only starts on the next
+    /// frame after the vertical blank (about 20 ms at 15 fps) and then writes in the order the conversion reads.
     pub(crate) fn frame(&mut self, dst: &mut [u16], w: usize, h: usize) -> i32 {
-        if w > TEST_W || h > TEST_H || w == 0 || h == 0 || (w | h) & 1 != 0 || dst.len() < w * h {
+        if w > TEST_W || h > SRC_H || w == 0 || h == 0 || (w | h) & 1 != 0 || dst.len() < w * h {
             return -1;
         }
-        if !core::mem::take(&mut self.ready) && !self.acquire(1000) {
-            return 0;
+        let now = millis();
+        // SAFETY: single-threaded.
+        let last = unsafe { core::ptr::addr_of_mut!(LAST_FRAME_CALL).replace(now) };
+        if last != 0 && stats()[0] > 0 {
+            stats()[7] += now.wrapping_sub(last);
         }
-        // SAFETY: acquisition has stopped and invalidated the CPU cache.
-        let data = unsafe { core::slice::from_raw_parts(core::ptr::addr_of!(FRAME).cast::<u8>(), PLANE * 2) };
-        if sc_hal::camera::preview_rgb565(data, dst, w, h) { 1 } else { -1 }
+        if self.map_wh != (w, h) {
+            sc_hal::camera::preview_map(w, h, &mut self.xs, &mut self.ys);
+            self.map_wh = (w, h);
+        }
+        let base = core::ptr::addr_of_mut!(FRAME).cast::<u8>();
+        // SAFETY: FRAME is held by this preview; lines are only read after the DMA finished them (frame_done) and
+        // invalidated; the markers are written back at once so no dirty line can overwrite DMA data.
+        unsafe {
+            if frame_done(base) {
+                // Finished while nobody was looking: the DMA may already be inside the next frame. Take the next one.
+                stats()[4] += 1;
+                arm_markers(base);
+            }
+            let t0 = millis();
+            let prev_end = *core::ptr::addr_of!(LAST_FRAME_END);
+            if stats()[13] == 0 && rd(DCAM + 0x20) & 0x40 != 0 {
+                stats()[13] = 0x8000_0000 | t0.wrapping_sub(prev_end);
+            }
+            let seen = |st: &mut [u32; STATS_WORDS]| {
+                if st[13] == 0 && rd(DCAM + 0x20) & 0x40 != 0 {
+                    st[13] = millis().wrapping_sub(prev_end).max(1);
+                }
+            };
+            // 15 fps = 67 ms; three frame times without one means the DCAM stopped: reset and start it again.
+            if !wait(200, || {
+                seen(stats());
+                frame_done(base)
+            }) {
+                if stats()[11] == 0 {
+                    stall_probe(base);
+                }
+                stats()[11] += 1;
+                dcam_rmw(0, |v| v & !0x20);
+                dcam_rmw(0x04, |v| v & !2);
+                delay_ms(1);
+                wr(GLB_SOFT_RST_SET, DCAM_RST_BIT);
+                wr(GLB_SOFT_RST_CLR, DCAM_RST_BIT);
+                dcam_ahb_on();
+                arm_markers(base);
+                dcam_start(base as u32, base.add(PLANE) as u32);
+                if !wait(300, || frame_done(base)) {
+                    if stats()[11] == 1 {
+                        stats()[20] |= lines_written(base);
+                    }
+                    stats()[1] += 1;
+                    return 0;
+                }
+            }
+            let t1 = millis();
+            *core::ptr::addr_of_mut!(LAST_FRAME_END) = t1;
+            stats()[12] |= rd(DCAM + 0x20);
+            cpu_flush(base as usize, PLANE * 2);
+            let t2 = millis();
+            let data = core::slice::from_raw_parts(base, PLANE * 2);
+            let ok = sc_hal::camera::preview_rgb565_fast(data, dst, w, h, &self.xs, &self.ys);
+            arm_markers(base);
+            let st = stats();
+            let wait_ms = t1.wrapping_sub(t0);
+            st[2] += wait_ms;
+            st[3] = st[3].max(wait_ms);
+            st[10] += t2.wrapping_sub(t1);
+            st[6] += millis().wrapping_sub(t2);
+            st[0] += 1;
+            if st[0] == 3 {
+                dump_dcam(0);
+            }
+            if st[0] % AE_LOG_EVERY == 1 {
+                bus_init();
+                st[8] = read_reg(0x6e, INT_STEP).map_or(0xffff, u32::from);
+                st[9] = read_reg(0x6e, GLB_GAIN0).map_or(0xffff, u32::from) | read_reg(0x6e, Y_AVER).map_or(0xffff, u32::from) << 16;
+            }
+            if ok { 1 } else { -1 }
+        }
     }
 }
 
 impl Drop for Preview {
     fn drop(&mut self) {
+        dcam_rmw(0, |v| v & !0x20);
+        dcam_rmw(0x04, |v| v & !2);
+        delay_ms(1);
         if revision_ok() {
             bus_off();
         }

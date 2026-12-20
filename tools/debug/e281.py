@@ -219,6 +219,19 @@ class Console:
                 path.write_text(json.dumps(snap, indent=1))
                 print(path, len(snap), "words")
                 row["file"] = path.name
+            elif op == "msclog":
+                # Last USB storage session (opcode 9): tag, value pairs.
+                names = {1: "CBW", 2: "IN timeout", 3: "blocks", 4: "bus reset", 5: "setup", 6: "read0", 7: "sd diag0", 8: "sd diag1", 9: "read1", 10: "csd0", 11: "csd1", 12: "csd2", 13: "csd3", 14: "csd blocks", 15: "part start", 16: "part size"}
+                i, total, rows = 0, 1, []
+                while i < total:
+                    try:
+                        v, tag, total = struct.unpack_from("<III", self.request(9, i))
+                    except Exception:
+                        break
+                    rows.append((names.get(tag, tag), v))
+                    print(f"{names.get(tag, tag):>10} {v:#010x}" + (f"  op {v >> 24:#04x} len {v & 0xffffff}" if tag == 1 else ""))
+                    i += 1
+                row["log"] = rows
             elif op == "regs":
                 row["values"] = {name: self.register(name) for name in GROUPS[args[0]]}
             elif op == "reg":
@@ -259,7 +272,7 @@ def validate(steps):
         op, *a = step.split(":")
         if op == "regs" and len(a) == 1 and a[0] in GROUPS:
             continue
-        if op in ("shot", "snap") and not a:
+        if op in ("shot", "snap", "msclog") and not a:
             continue
         if op == "key" and len(a) in (1, 2) and a[0] in KEYS and (len(a) == 1 or 20 <= int(a[1]) <= 5000):
             continue

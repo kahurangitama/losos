@@ -22,6 +22,47 @@ use sc_usb_msc::{BlockStore, Control, Msc, BLOCK, PKT};
 
 const BASE: usize = 0x9000_0000;
 
+/// Debug builds: Settings → USB storage borrows the controller from the debug console while the session runs. Set:
+/// the console leaves USB alone. Bumped generation: the console starts over (the host must enumerate it again).
+/// Single-threaded: plain statics, read and written only from the main loop.
+#[cfg(feature = "usb-debug")]
+pub(crate) static mut MSC_OWNS_USB: bool = false;
+#[cfg(feature = "usb-debug")]
+pub(crate) static mut USB_GENERATION: u32 = 0;
+
+/// Debug builds: what the last USB storage session did, as (tag, value) pairs, read with console opcode 9.
+/// Tags: 1 CBW (value = opcode << 24 | data length), 2 bulk-IN packet not taken by the host within 500 ms (value =
+/// its length), 3 card size in blocks, 4 bus reset, 5 control request (value = setup bytes 0..4).
+#[cfg(feature = "usb-debug")]
+pub(crate) static mut MSC_LOG: [(u8, u32); 64] = [(0, 0); 64];
+#[cfg(feature = "usb-debug")]
+pub(crate) static mut MSC_LOG_N: usize = 0;
+
+#[allow(unused_variables)]
+fn msc_log(tag: u8, value: u32) {
+    #[cfg(feature = "usb-debug")]
+    // SAFETY: single-threaded.
+    unsafe {
+        let n = *core::ptr::addr_of!(MSC_LOG_N);
+        if n < 64 {
+            (*core::ptr::addr_of_mut!(MSC_LOG))[n] = (tag, value);
+            *core::ptr::addr_of_mut!(MSC_LOG_N) = n + 1;
+        }
+    }
+}
+
+/// Drop off the bus long enough for the host to notice, so it enumerates whatever comes next. Neither USB_EN off nor
+/// the PHY reset (`PIN_CTRL_REG0` bit 0) did it on the E281 (macOS kept the old device); the USB LDO off does: the
+/// D+ pull-up hangs on it. ADI writes, as the console's start-up uses.
+#[cfg(feature = "usb-debug")]
+pub(crate) fn detach() {
+    w(USB_CTRL, r(USB_CTRL) & !1);
+    adi_write_or(LDO_USB_REG0 as u32, 1);
+    delay_ms(500);
+    adi_write_clr(LDO_USB_REG0 as u32, 1);
+    delay_ms(2);
+}
+
 const USB_CTRL: usize = 0x00;
 const USB_STS: usize = 0x04;
 const ENDP_RST: usize = 0x0c;
@@ -194,8 +235,14 @@ impl UsbMsc {
         setup_endpoints();
         self.msc.reset();
         self.msc.configured = false;
+        self.msc.ejected = false;
         self.blocks = 0;
         self.state = UsbState::Idle;
+        #[cfg(feature = "usb-debug")]
+        // SAFETY: single-threaded.
+        unsafe {
+            *core::ptr::addr_of_mut!(MSC_LOG_N) = 0
+        };
     }
 
     pub fn close(&mut self) {
@@ -210,6 +257,7 @@ impl UsbMsc {
         setup[..4].copy_from_slice(&low.to_le_bytes());
         setup[4..].copy_from_slice(&high.to_le_bytes());
         // set-address, set-configuration & co. are answered by the controller itself
+        msc_log(5, low);
         let standard_by_hw = setup[0] & 0x60 == 0 && matches!(setup[1], 5 | 9 | 1 | 3 | 10 | 11);
         if !standard_by_hw {
             match self.msc.control(setup) {
@@ -232,6 +280,7 @@ impl UsbMsc {
         let sts = r(INT_STS);
         if sts & 1 << 3 != 0 {
             // bus reset from the host: forget everything
+            msc_log(4, 0);
             self.msc.reset();
             self.msc.configured = false;
             setup_endpoints();
@@ -249,23 +298,53 @@ impl UsbMsc {
         if configured {
             if self.blocks == 0 {
                 // capacity once per session; an empty or unreadable card reports one block, so the host sees a disk
-                self.blocks = dev.block_count().unwrap_or(1).max(1);
+                #[cfg(feature = "usb-debug")]
+                {
+                    let mut b = [0u8; BLOCK];
+                    let r0 = dev.read_block(0, &mut b).is_ok() as u32;
+                    // partition 1 of the MBR, to check the capacity against
+                    let le = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+                    msc_log(15, le(454));
+                    msc_log(16, le(458));
+                    let d = dev.diag();
+                    msc_log(6, r0 | (b[510] as u32) << 8 | (b[511] as u32) << 16);
+                    msc_log(7, d[0]);
+                    msc_log(8, d[1]);
+                    let r1 = dev.read_block(1, &mut b).is_ok() as u32;
+                    msc_log(9, r1 | dev.diag()[1] & 0xffff_ff00);
+                    // SAFETY: single-threaded.
+                    let csd = unsafe { *core::ptr::addr_of!(crate::periph::SD_CSD) };
+                    for (i, w) in csd.iter().enumerate() {
+                        msc_log(10 + i as u8, *w);
+                    }
+                    msc_log(14, crate::periph::csd_blocks(csd));
+                }
+                let bc = dev.block_count();
+                msc_log(3, bc.unwrap_or(0xffff_ffff));
+                self.blocks = bc.unwrap_or(1).max(1);
             }
             let mut disk = Disk { dev, blocks: self.blocks };
             if sts & 1 << 10 != 0 && r(INT_STS_ENDP2) & 1 != 0 {
                 let mut pkt = [0u8; PKT];
                 let n = ep2_recv(&mut pkt);
                 w(INT_CLR_ENDP2, 0x3fff);
+                if n == 31 && pkt[..4] == *b"USBC" {
+                    msc_log(1, (pkt[15] as u32) << 24 | u32::from_le_bytes([pkt[8], pkt[9], pkt[10], pkt[11]]) & 0xff_ffff);
+                }
                 self.msc.on_out(&mut disk, &pkt[..n]);
             }
             // drain what the logic wants to send (one packet per call keeps the loop responsive)
             let mut out = [0u8; PKT];
             if let Some(n) = self.msc.next_in(&mut disk, &mut out) {
-                ep3_send(&out[..n]);
+                if !ep3_send(&out[..n]) {
+                    msc_log(2, n as u32);
+                }
             }
         }
         w(INT_CLR, 0x7f);
         self.state = match (r(USB_STS) >> 7 & 7, configured) {
+            // the host ejected the disk and has its answer: the session is over
+            (_, true) if self.msc.ejected && !self.msc.busy() => UsbState::Unavailable,
             (_, true) => UsbState::Ready,
             (1, false) => UsbState::Enumerating,
             _ => UsbState::Idle,

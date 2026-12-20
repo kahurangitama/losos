@@ -13,6 +13,12 @@ use std::cell::RefCell;
 #[path = "../../platform/sc6531/src/usb/debug.rs"]
 mod debug;
 
+// usb.rs: the USB storage session flags the console checks.
+static mut MSC_OWNS_USB: bool = false;
+static mut USB_GENERATION: u32 = 0;
+static mut MSC_LOG: [(u8, u32); 64] = [(0, 0); 64];
+static mut MSC_LOG_N: usize = 0;
+
 const CFG_VALUE: usize = 1;
 const USB_STS: usize = 2;
 const USB_CTRL: usize = 3;

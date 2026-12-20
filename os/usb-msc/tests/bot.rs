@@ -123,3 +123,19 @@ fn errors_report_sense() {
     assert_eq!(csw[12], 1);
     assert!(ro.0.iter().all(|&b| b == 0));
 }
+
+#[test]
+fn eject_marks_the_session_done() {
+    let mut m = Msc::new(0x83, 0x02);
+    let mut s = Ram(vec![0; BLOCK * 8], true);
+    // START STOP UNIT with Start = 1 (load) is not an eject
+    m.on_out(&mut s, &cbw(1, 0, false, &[0x1b, 0, 0, 0, 1, 0]));
+    let (_, csw) = drain(&mut m, &mut s);
+    assert_eq!(csw[12], 0);
+    assert!(!m.ejected);
+    m.on_out(&mut s, &cbw(2, 0, false, &[0x1b, 0, 0, 0, 2, 0]));
+    assert!(m.ejected && m.busy(), "the CSW is still owed");
+    let (_, csw) = drain(&mut m, &mut s);
+    assert_eq!(csw[12], 0);
+    assert!(!m.busy());
+}
