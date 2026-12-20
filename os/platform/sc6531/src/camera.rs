@@ -18,7 +18,7 @@
 //! Only the identification probe is read-only. Preview uses the experimental DCAM path below.
 use crate::board::gpio_out;
 use crate::hw::{adi_read, adi_write, adi_write_or, delay_ms, millis, rd, wr};
-use crate::bf30a2::BF30A2_PREVIEW;
+use crate::bf30a2::{BF30A2_INIT, BF30A2_MODE, BF30A2_PREVIEW};
 use sc_hal::camera::{BusDevice, CameraProbe, CaptureProbe, ID_REGS, TEST_H, TEST_W};
 
 const LDO_CAMA_REG0: u32 = 0x8200_1438;
@@ -320,7 +320,30 @@ fn sensor_write(reg: u8, val: u8) -> bool {
     ok
 }
 
+/// Send the stock Camera app's BF30A2 init and mode settings (E-013). Records read-back mismatches in `probe`.
 fn configure_sensor(mut probe: Option<&mut CaptureProbe>) -> bool {
+    wr(MCLK_AUX, 0);
+    wr(MCLK_AUX, 3);
+    for &(reg, val) in BF30A2_INIT.iter().chain(BF30A2_MODE.iter()) {
+        if !sensor_write(reg, val) {
+            return false;
+        }
+        if let Some(c) = probe.as_deref_mut() {
+            let back = read_reg(0x6e, reg).unwrap_or(0xee);
+            if back != val {
+                if c.mismatches == 0 {
+                    c.first_mismatch = [reg, val, back];
+                }
+                c.mismatches = c.mismatches.saturating_add(1);
+            }
+        }
+    }
+    true
+}
+
+/// The paged table traced from the stock Chip Test in the emulator (E-005); not what the Camera app sends.
+#[allow(dead_code)]
+fn configure_sensor_chiptest(mut probe: Option<&mut CaptureProbe>) -> bool {
     for (index, &(reg, val, wait_ms)) in BF30A2_PREVIEW.iter().enumerate() {
         if wait_ms > 0 {
             delay_ms(wait_ms as u32);
@@ -353,36 +376,11 @@ fn configure_sensor(mut probe: Option<&mut CaptureProbe>) -> bool {
 const INTC1_MASKED: usize = 0x8000_1000; // channels 32..63, DCAM = 38 = bit 6
 const INTC1_RAW: usize = 0x8000_1004;
 
-/// Does 0xfe really switch pages, and do page 1 registers read back at all? Restores the page the table left.
+/// Read-only sensor check after the table: all 256 registers twice, 300 ms apart. A running pipeline changes its
+/// exposure and statistics registers. The first dump goes into the record. (The E-009 page tests wrote 0xfe and 0x30
+/// and are gone: the Camera app's init has no pages.)
 fn page_probe(c: &mut CaptureProbe) {
     let rd8 = |r: u8| read_reg(0x6e, r).unwrap_or(0xee);
-    c.page_left = rd8(0xfe);
-    for (page, out) in [(0u8, &mut c.page0), (1u8, &mut c.page1)] {
-        let _ = sensor_write(0xfe, page);
-        *out = [rd8(0xfe), rd8(0xfc), rd8(0xfd), rd8(0xe0)];
-    }
-    // Full dump of both pages: a working switch makes at least some registers differ.
-    let mut p0 = [0u8; 256];
-    for page in [0u8, 1] {
-        let _ = sensor_write(0xfe, page);
-        for r in 0..=255u8 {
-            let v = rd8(r);
-            if page == 0 {
-                p0[r as usize] = v;
-            } else if v != p0[r as usize] {
-                if c.page_diff == 0 {
-                    c.page_first = [r, p0[r as usize], v];
-                }
-                c.page_diff += 1;
-            }
-        }
-    }
-    for (i, sel) in [2u8, 0x80].into_iter().enumerate() {
-        let _ = sensor_write(0xfe, sel);
-        c.page_alt[i] = (0..=255u8).filter(|&r| rd8(r) != p0[r as usize]).count() as u16;
-    }
-    // Is the sensor's pipeline running? Counters, exposure or statistics change between two reads.
-    let _ = sensor_write(0xfe, 0);
     let first: [u8; 256] = core::array::from_fn(|r| rd8(r as u8));
     unsafe { *core::ptr::addr_of_mut!(SENSOR_DUMP) = first };
     delay_ms(300);
@@ -395,17 +393,6 @@ fn page_probe(c: &mut CaptureProbe) {
             c.live_diff += 1;
         }
     }
-    let _ = sensor_write(0x30, 0x5a);
-    let a = rd8(0x30);
-    let _ = sensor_write(0xfe, 1);
-    let b = rd8(0x30);
-    let _ = sensor_write(0x30, 0xa5);
-    let cc = rd8(0x30);
-    let _ = sensor_write(0xfe, 0);
-    let d = rd8(0x30);
-    c.page_rw = [a, b, cc, d];
-    let _ = sensor_write(0x30, 0x3b); // table value
-    let _ = sensor_write(0xfe, c.page_left & 1);
 }
 
 /// The Camera frame record (camrec layout), served by debug console opcode 8.
@@ -792,7 +779,7 @@ impl Preview {
         delay_ms(100);
         dcam_ahb_on();
         if !dcam_alive() { return None; }
-        session.ready = session.acquire(800);
+        session.ready = session.acquire(5000);
         session.ready.then_some(session)
     }
 
@@ -826,7 +813,7 @@ impl Preview {
         if w > TEST_W || h > TEST_H || w == 0 || h == 0 || (w | h) & 1 != 0 || dst.len() < w * h {
             return -1;
         }
-        if !core::mem::take(&mut self.ready) && !self.acquire(250) {
+        if !core::mem::take(&mut self.ready) && !self.acquire(1000) {
             return -1;
         }
         // SAFETY: acquisition has stopped and invalidated the CPU cache.
