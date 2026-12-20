@@ -1,8 +1,8 @@
-//! The `UiApi` table apps get: thin `extern "C"` wrappers over `sc_lvgl`, plus the standard page look from `draw`.
+//! The `UiApi` table apps get: thin `extern "C"` wrappers over `sc_nui`, plus the standard page look from `draw`.
 use crate::draw;
 use sc_abi::{UiApi, UiObj};
 use sc_kernel::UiProvider;
-use sc_lvgl::{app, Align, Font, Obj};
+use sc_nui::{app, Align, Font, Obj};
 
 pub fn provider() -> UiProvider {
     UiProvider { api: &API, active: app::active, pump: app::pump, end: app::end }
@@ -46,7 +46,7 @@ extern "C" fn set_pos(p: UiObj, x: i32, y: i32) {
     o(p).set_pos(x, y)
 }
 extern "C" fn wall_clock() -> i64 {
-    crate::clock::get(sc_lvgl::now_ms()).map_or(-1, |t| t.to_minutes() as i64 * 60)
+    crate::clock::get(sc_nui::now_ms()).map_or(-1, |t| t.to_minutes() as i64 * 60)
 }
 
 fn text<'a>(p: *const u8, len: usize) -> &'a str {

@@ -1,5 +1,7 @@
 # LCD: what the SC6531E can do, and what limits us on the E281
 
+> **Historic numbers:** measured while the UI was LVGL (since replaced by the native UI, `docs/NATIVE_UI.md`); mentions of LVGL below describe that build.
+
 Sources: the SC6531E datasheet knowledge base (`~/gigos/doc_sc6531e/kb`, chapters 1.2.3.2 and 5.4), the GC9307 datasheet
 (`docs/GC9307.pdf`), and our driver (`os/platform/sc6531/src/lcd.rs`, `os/drivers/lcd/gc9307`). Statements marked
 **(measured)** come from our own phone or emulator runs; **(estimate)** are arithmetic from the numbers here, not tested.

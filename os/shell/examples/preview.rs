@@ -1,6 +1,6 @@
 //! Render the shell's screens on the host: `cargo run -p sc-shell --example preview -- <outdir>` writes PPM files.
 use sc_hal::Display;
-use sc_lvgl::Ui;
+use sc_nui::Ui;
 use sc_shell::{Contacts, Host, Screen, Shell};
 use std::{env, fs};
 

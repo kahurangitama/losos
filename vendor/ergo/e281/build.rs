@@ -1,11 +1,7 @@
 use std::{env, fs, path::{Path, PathBuf}};
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let mut memory = fs::read_to_string("memory.x").unwrap();
-    if env::var_os("CARGO_FEATURE_LVGL").is_some() {
-        // LVGL draws recursively and needs more stack
-        memory = memory.replace("_stack_size = 32K;", "_stack_size = 64K;");
-    }
+    let memory = fs::read_to_string("memory.x").unwrap();
     fs::write(out.join("memory.x"), memory).unwrap();
     // Version string of the boot splash: "<workspace version>[-<OS_TAG>].<build number, 4 digits>". The build number is the
     // counter `tools/next_build.sh` keeps in `.build_number`; the tag is the environment variable OS_TAG (the Makefile sets

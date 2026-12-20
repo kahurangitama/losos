@@ -1,4 +1,4 @@
-//! Music on the OS widget toolkit: the same screens and keys as the pixel version in `app.rs`, drawn with LVGL.
+//! Music on the OS widget toolkit: the same screens and keys as the pixel version in `app.rs`, drawn with the UI toolkit.
 use super::*;
 use sc_sdk::ui::{align, font, Obj, Ui};
 

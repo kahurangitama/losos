@@ -3,7 +3,7 @@
 use crate::draw::*;
 use crate::{clock, Host, Shell, PROFILES};
 use core::fmt::Write;
-use sc_lvgl::{sym, Align, Font, Obj};
+use sc_nui::{sym, Align, Font, Obj};
 
 pub const NOTICES: usize = 6;
 /// Notifications shown on Home at once.
@@ -97,7 +97,7 @@ impl Shell {
     }
 
     /// Keep the system notices in step with the battery and the clock.
-    pub(crate) fn update_notices<H: Host>(&mut self, ui: &mut sc_lvgl::Ui, host: &H) {
+    pub(crate) fn update_notices<H: Host>(&mut self, ui: &mut sc_nui::Ui, host: &H) {
         let before = self.notice_count();
         if let Some(b) = self.hardware.battery {
             if b.percent <= 15 && !b.charging && !self.low_battery_posted {
@@ -122,7 +122,7 @@ impl Shell {
     }
 
     /// Ring (once per minute it is due) when the clock reaches the alarm time.
-    pub(crate) fn check_alarm<H: Host>(&mut self, ui: &mut sc_lvgl::Ui, host: &H) {
+    pub(crate) fn check_alarm<H: Host>(&mut self, ui: &mut sc_nui::Ui, host: &H) {
         if !self.alarm_on {
             return;
         }

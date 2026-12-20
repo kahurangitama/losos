@@ -1,4 +1,4 @@
-//! LVGL home screen and launcher. [`Shell`] holds the screens and reacts to keys; [`run`] connects it to a [`System`].
+//! Home screen and launcher. [`Shell`] holds the screens and reacts to keys; [`run`] connects it to a [`System`].
 #![no_std]
 
 mod appui;
@@ -27,7 +27,7 @@ pub use runner::{run, Hooks};
 use core::fmt::Write;
 use draw::*;
 use sc_abi::key;
-use sc_lvgl::{sym, Align, Font, Obj, Ui};
+use sc_nui::{sym, Align, Font, Obj, Ui};
 
 /// What the shell needs from the outside world.
 pub trait Host {

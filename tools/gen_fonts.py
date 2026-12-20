@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Converts the LVGL Montserrat font sources (4 bpp, uncompressed) into compact Rust tables for the native UI (os/nui).
-Usage: gen_fonts.py > os/nui/src/fontdata.rs   (run from the repository root; the LVGL sources stay in os/lvgl/vendor).
+Usage: gen_fonts.py > os/nui/src/fontdata.rs   (run from the repository root; the font sources are in os/nui/fonts).
 Kept: ASCII 0x20-0x7e, U+00B0, U+2022 and the symbols listed in `pub mod sym` of the UI crate. Bitmaps are re-packed so that every
 row starts on a byte boundary (two pixels per byte, high nibble first)."""
 import re, sys, glob
-SRC = 'os/lvgl/vendor/lvgl/src/font/lv_font_montserrat_%d.c'
+SRC = 'os/nui/fonts/lv_font_montserrat_%d.c'
 SIZES = [12, 14, 16, 18, 28, 48]
 syms = sorted(set(int(m, 16) for m in re.findall(r'\\u\{([0-9a-f]+)\}', open('os/nui/src/sym.rs').read())))
 want = list(range(0x20, 0x7f)) + [0xb0, 0x2022] + syms

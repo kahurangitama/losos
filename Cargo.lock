@@ -323,13 +323,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sc-lvgl"
-version = "0.1.0"
-dependencies = [
- "sc-hal",
-]
-
-[[package]]
 name = "sc-nes"
 version = "0.1.0"
 

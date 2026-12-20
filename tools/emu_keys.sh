@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run the LVGL emulator image with a SD image and a list of timed key presses, take a screenshot at the end.
+# Run the emulator image with a SD image and a list of timed key presses, take a screenshot at the end.
 # Usage: tools/emu_keys.sh <sd.img> <seconds> <out.png> "<key>@<second> <key>@<second> ..."   keys: l r u d ok sl sr end
 cd "$(dirname "$0")/.."
 SD=$1; SECS=$2; OUT=$3; SEQ=$4

@@ -1,8 +1,8 @@
 # Native UI (`sc-nui`)
 
-`os/nui` is a drop-in replacement for `os/lvgl`: the same widget API (`Ui`, `Obj`, `Font`, `Align`, `sym`, `app`), the same screens,
-but drawn by a renderer written for this chip. `os/shell` picks it with one line in `os/shell/Cargo.toml`
-(`sc-lvgl = { package = "sc-nui", path = "../nui" }`); `os/lvgl` is untouched, switching back is changing that line.
+`os/nui` is the OS's only UI toolkit (LVGL was removed; the last LVGL version is on branch `lvgl-ui`, commit `fcf3ff6`). Its widget API
+(`Ui`, `Obj`, `Font`, `Align`, `sym`, `app`) is the one the shell and the apps' `UiApi` were written against; the renderer is
+written for this chip. The comparison numbers below were measured against that last LVGL build.
 
 ## How it works
 

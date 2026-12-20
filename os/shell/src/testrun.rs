@@ -326,7 +326,7 @@ fn watchdog_reset<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Syst
     use sc_gfx::{draw_text, fill_rect, rgb};
     let (bg, fg) = (rgb(8, 16, 28), rgb(240, 240, 240));
     let d = &mut sys.display;
-    fill_rect(d, 0, 0, sc_lvgl::W, sc_lvgl::H, bg);
+    fill_rect(d, 0, 0, sc_nui::W, sc_nui::H, bg);
     if !sys.platform.set_watchdog(true) {
         draw_text(d, 8, 8, b"No watchdog on this phone", fg, bg);
         d.flush();
@@ -341,7 +341,7 @@ fn watchdog_reset<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Syst
     d.wait_idle();
     let t0 = sys.platform.millis();
     while sys.platform.millis().wrapping_sub(t0) < 40_000 {}
-    fill_rect(&mut sys.display, 0, 0, sc_lvgl::W, sc_lvgl::H, bg);
+    fill_rect(&mut sys.display, 0, 0, sc_nui::W, sc_nui::H, bg);
     draw_text(&mut sys.display, 8, 8, b"Watchdog did NOT reset the phone", rgb(255, 90, 90), bg);
     sys.display.flush();
     sys.display.wait_idle();

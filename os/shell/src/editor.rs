@@ -3,7 +3,7 @@ use crate::contacts::{NAME, NUMBER};
 use crate::draw::*;
 use crate::{Host, Shell};
 use sc_abi::key;
-use sc_lvgl::{Align, Font, Obj};
+use sc_nui::{Align, Font, Obj};
 
 /// How long a letter stays open for another press of the same key.
 const TAP_MS: u32 = 1000;

@@ -1,5 +1,7 @@
 # Firmware bundle optimizations
 
+> **Historic numbers:** measured while the UI was LVGL (since replaced by the native UI, `docs/NATIVE_UI.md`); mentions of LVGL below describe that build.
+
 Status: **notes only, nothing below is applied.** Measured 2026-12-19 on the LVGL firmware (release), from the
 linker map (`-C link-arg=-Map=...`, input sections of `.text`), not from estimates.
 

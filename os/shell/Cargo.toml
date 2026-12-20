@@ -2,7 +2,7 @@
 name = "sc-shell"
 version.workspace = true
 edition.workspace = true
-description = "LVGL home screen / launcher for the OS (experimental)."
+description = "Home screen and launcher for the OS."
 build = "build.rs"
 
 [dependencies]
@@ -12,7 +12,7 @@ sc-kernel.workspace = true
 sc-gfx.workspace = true
 sc-appmgr.workspace = true
 sc-image.workspace = true
-sc-lvgl = { package = "sc-nui", path = "../nui" }
+sc-nui = { path = "../nui" }
 
 [features]
 # Emulator measurements: run the UI benchmark by itself a few seconds after boot (see tools/os_bench.sh)

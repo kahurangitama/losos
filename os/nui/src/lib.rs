@@ -1,4 +1,4 @@
-//! Native UI toolkit: the widget API of `sc-lvgl`, drawn by a small renderer written for the ARM926.
+//! Native UI toolkit: a retained widget tree, drawn by a small renderer written for the ARM926.
 //! One retained tree of at most `tree::NODES` widgets, dirty-rectangle redraw straight into the display's frame buffer.
 #![no_std]
 
@@ -14,7 +14,7 @@ use tree::{tree, Prop, BOX, ICON, IMAGE};
 
 pub const W: u16 = 240;
 pub const H: u16 = 320;
-/// Kept for source compatibility with sc-lvgl (there is no draw buffer to size here).
+/// Kept for compatibility with older callers (there is no draw buffer to size here).
 pub const MAX_LINES: usize = 320;
 
 /// The most recently drawn full frame (`W * H` RGB565 pixels), if drawing straight into the display's frame buffer.
@@ -198,7 +198,7 @@ impl Ui {
     /// [`Display::direct`] when the display has it.
     ///
     /// # Safety
-    /// As in `sc-lvgl`: `fb` is the display's frame buffer.
+    /// `fb` is the display's frame buffer.
     pub unsafe fn render_direct(&mut self, _fb: *mut u16) {
         self.invalidate();
     }

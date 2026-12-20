@@ -1,6 +1,6 @@
 //! Palette and the shared pieces of the reference design: status bar, title, soft keys, icons.
 use core::fmt::Write;
-use sc_lvgl::{Align, Font, Obj};
+use sc_nui::{Align, Font, Obj};
 
 pub const TEXT: u32 = 0xf1f5f9;
 pub const SUB: u32 = 0x93a4b5;
@@ -116,11 +116,11 @@ pub fn set_battery(value: Option<(u8, bool)>) -> bool {
 /// Time on the left, battery on the right. There is no signal indicator: the modem is not running.
 pub fn status_bar(root: Obj) {
     let mut time = [0; 5];
-    if let Some(t) = crate::clock::get(sc_lvgl::now_ms()) {
+    if let Some(t) = crate::clock::get(sc_nui::now_ms()) {
         root.label(12, 4, 52, Font::S12, TEXT, Align::Left, t.time(&mut time));
     }
     if unsafe { HEADSET } {
-        root.label(128, 3, 16, Font::S12, TEXT, Align::Center, sc_lvgl::sym::VOLUME);
+        root.label(128, 3, 16, Font::S12, TEXT, Align::Center, sc_nui::sym::VOLUME);
     }
     let Some((percent, charging)) = (unsafe { BATTERY }) else { return };
     let mut t = Text::new();

@@ -28,7 +28,7 @@ const LIST_Y: i32 = 53;
 const LIST_H: i32 = 237;
 const ROW_H: i32 = 44;
 /// Only this many rows exist as widgets at a time; the window moves with the selection. A widget per file would not
-/// fit in the OS's LVGL heap for a big folder.
+/// fit in the OS's widget pool for a big folder.
 const WINDOW: usize = 24;
 const MARGIN: usize = 7;
 

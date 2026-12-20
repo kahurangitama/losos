@@ -5,7 +5,7 @@ use crate::wallpaper::{BUILT_IN, MOUNTAINS};
 use crate::{dial_char, Action, Host, Screen, Shell, FONT_SIZES, MENU_LAYOUTS, PROFILES};
 use core::fmt::Write;
 use sc_abi::key;
-use sc_lvgl::{sym, Align, Font, Obj, Ui};
+use sc_nui::{sym, Align, Font, Obj, Ui};
 
 pub const PHONE_SETTINGS: [(Icon, &str); 5] = [
     (Icon::Sym(sym::EDIT), "Date & time"),
@@ -51,7 +51,7 @@ impl Shell {
         self.saved_len = 0;
         self.alarm_on = false;
         set_theme(0);
-        sc_lvgl::set_large_text(false);
+        sc_nui::set_large_text(false);
         self.set_wallpaper(MOUNTAINS, BUILT_IN[0]);
         self.wallpaper_source = crate::settings::Source::NONE;
     }
@@ -97,7 +97,7 @@ impl Shell {
                 _ if back => self.show(ui, host, Display, 4),
                 _ if ok => {
                     self.font_size = self.sel;
-                    sc_lvgl::set_large_text(self.sel == 1);
+                    sc_nui::set_large_text(self.sel == 1);
                     self.show(ui, host, FontSize, self.sel)
                 }
                 _ => {}

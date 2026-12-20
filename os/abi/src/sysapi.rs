@@ -121,7 +121,7 @@ pub struct SysApi {
 
 pub type DirEachFn = extern "C" fn(user: *mut c_void, name: *const u8, name_len: usize, size: u32, flags: u32);
 
-/// An LVGL object owned by the OS. Opaque to apps.
+/// A widget owned by the OS. Opaque to apps.
 pub type UiObj = *mut c_void;
 
 pub mod font {
@@ -139,7 +139,7 @@ pub mod align {
     pub const RIGHT: u32 = 2;
 }
 
-/// Widgets for apps (experimental: only provided by the `lvgl` firmware). Append-only, like [`SysApi`].
+/// Widgets for apps (experimental: provided by the OS shell). Append-only, like [`SysApi`].
 /// Colours are 0xRRGGBB, text is UTF-8 with an explicit length. Objects are drawn by the OS while the app waits in
 /// `poll_event`, and all of them are deleted when the app returns.
 #[repr(C)]
@@ -171,7 +171,7 @@ pub struct UiApi {
 
     // ---- appended; check `size` first ----
     /// An image of `w * h` little-endian RGB565 pixels at (x, y). The pixels stay in the app's memory (they must outlive the
-    /// object). Several images can exist at once (the LVGL shell keeps the last 64).
+    /// object). Several images can exist at once.
     pub image: extern "C" fn(parent: UiObj, x: i32, y: i32, w: i32, h: i32, px: *const u16) -> UiObj,
     /// Change the size of an object (a progress bar's filled part, say).
     pub resize: extern "C" fn(o: UiObj, w: i32, h: i32),

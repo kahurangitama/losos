@@ -108,7 +108,7 @@ impl Clock {
     /// counter (49 days) is enough.
     fn read(&mut self, now_ms: u32) -> DateTime {
         let elapsed = now_ms.wrapping_sub(self.since_ms);
-        // The status bar reads LVGL's timestamp, which can be a little older than the one the clock was set with.
+        // The status bar reads the UI's timestamp, which can be a little older than the one the clock was set with.
         if elapsed > u32::MAX / 2 {
             return self.value;
         }

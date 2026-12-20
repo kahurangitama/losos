@@ -1361,7 +1361,7 @@ impl<'a> App<'a> {
 pub extern "C" fn app_main(api: *const SysApi) -> i32 {
     let Some(sys) = (unsafe { Sys::from_raw(api) }) else { return -1 };
     let Some(ui) = sys.ui() else {
-        sys.text(8, 8, "Gallery needs the LVGL firmware", 0xffff, 0);
+        sys.text(8, 8, "Gallery needs the new firmware", 0xffff, 0);
         while !matches!(sys.poll_event(u32::MAX), Some(e) if e.kind == EV_QUIT || e.kind == EV_KEY_DOWN) {}
         return 1;
     };

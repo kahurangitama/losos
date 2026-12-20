@@ -4,7 +4,7 @@ use crate::draw::*;
 use crate::{Host, Shell, BUILTIN, MAX_TILES};
 use core::fmt::Write;
 use sc_abi::key;
-use sc_lvgl::{sym, Align, Font, Obj, Ui};
+use sc_nui::{sym, Align, Font, Obj, Ui};
 
 /// Hash of a tile's name; the launcher order is saved as a list of these.
 pub(crate) fn tile_hash(name: &str) -> u16 {
@@ -21,7 +21,7 @@ pub(crate) fn tile_hash(name: &str) -> u16 {
 const ICON_POOL_BYTES: usize = 36 * 32 * 32 * 3;
 static mut ICON_POOL: [u16; ICON_POOL_BYTES / 2] = [0; ICON_POOL_BYTES / 2];
 
-/// A byte array that starts on a word boundary (LVGL reads the pixels as 16-bit values).
+/// A byte array that starts on a word boundary (the UI reads the pixels as 16-bit values).
 #[repr(align(4))]
 struct Aligned<const N: usize>([u8; N]);
 
@@ -74,7 +74,7 @@ fn upscale2(src: &[u8], side: usize, dst: &mut [u8]) {
 }
 
 /// The icon of `side` x `side` pixels of tile `id` (an app's own, or the OS's), as `icon_bytes(side)` bytes. For an app it
-/// is read into slot `slot` of the pool; LVGL draws straight from memory, so the pixels stay there until the screen is
+/// is read into slot `slot` of the pool; the UI draws straight from memory, so the pixels stay there until the screen is
 /// built again. `None` for an app without icons (its tile is a letter). Nothing is ever clipped: the icon is the shape.
 fn app_icon<H: Host>(host: &H, id: u8, slot: usize, side: usize) -> Option<&'static [u8]> {
     let n = side * side * 3;

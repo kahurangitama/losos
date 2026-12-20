@@ -10,4 +10,4 @@ MEMORY
   RAM (rwx) : ORIGIN = 0x04100000, LENGTH = 0x00200000
 }
 _arena_size = 1M;   /* max RAM an app (image + bss) may use */
-_stack_size = 32K;
+_stack_size = 64K;

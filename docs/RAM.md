@@ -1,5 +1,7 @@
 # RAM layout (E281, LVGL firmware) and where it goes
 
+> **Historic numbers:** measured while the UI was LVGL (since replaced by the native UI, `docs/NATIVE_UI.md`); mentions of LVGL below describe that build.
+
 Measured on `build/target/lvgl/.../e281` (`arm-none-eabi-nm -S`, `size -A`) and in the sc6531efm emulator (RAM dumped with `DUMPFILE=4100000:200000:file`
 after scripted and random key walks; "high-water" = highest non-zero word, so it is a lower bound of use). Emulator numbers say nothing about timing.
 

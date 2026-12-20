@@ -8,7 +8,7 @@ use sc_appmgr::AppManager;
 use sc_hal::{Display, Error, Keypad, Platform, Storage};
 use sc_kernel::System;
 use sc_image::{Frame, Mode, Scratch, H, W};
-use sc_lvgl::Ui;
+use sc_nui::Ui;
 
 /// Board-specific functions the shell uses.
 #[derive(Clone, Copy)]
@@ -117,7 +117,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         Ok(n) => shell.decode_settings(&record[..n]),
         Err(e) => saving = saving_after(Err(e)),
     }
-    sc_lvgl::set_large_text(shell.font_is_large());
+    sc_nui::set_large_text(shell.font_is_large());
     restore_wallpaper(sys, &mut shell, pictures);
     shell.restore_clock(sys.platform.rtc_seconds(), sys.platform.millis());
     shell.hardware.saving = saving;
@@ -647,7 +647,7 @@ fn bytes(frame: &'static Frame) -> &'static [u8] {
 }
 
 fn copy_to_wallpaper(frame: &Frame) -> &'static [u8] {
-    // SAFETY: single-threaded. The only other users are LVGL images, which are not drawn during this copy.
+    // SAFETY: single-threaded. The only other users are UI images, which are not drawn during this copy.
     unsafe {
         let dst = &mut *core::ptr::addr_of_mut!(WALLPAPER);
         dst.copy_from_slice(frame);
@@ -666,7 +666,7 @@ fn render_fast<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<
     match sys.display.framebuffer() {
         // SAFETY: it is the display's framebuffer, and nothing is being transferred.
         Some(fb) => unsafe { ui.render_direct(fb) },
-        None => ui.set_buffer_lines(sc_lvgl::MAX_LINES),
+        None => ui.set_buffer_lines(sc_nui::MAX_LINES),
     }
 }
 
@@ -750,7 +750,7 @@ fn display_test<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System
     loop {
         let d = &mut sys.display;
         d.set_transfer_guard(guard);
-        fill_rect(d, 0, 0, sc_lvgl::W, sc_lvgl::H, bg);
+        fill_rect(d, 0, 0, sc_nui::W, sc_nui::H, bg);
         draw_text(d, 8, 8, b"Display test", fg, bg);
         if guard {
             draw_text(d, 8, 28, b"Fix: ON", rgb(60, 230, 120), bg);
@@ -765,7 +765,7 @@ fn display_test<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System
             let color = if pass % 2 == 0 { rgb(20, 150, 144) } else { rgb(70, 80, 190) };
             // bands are far enough apart that the driver does not merge them
             for band in 0..6u16 {
-                fill_rect(d, 0, 52 + band * 39, sc_lvgl::W, 8, color);
+                fill_rect(d, 0, 52 + band * 39, sc_nui::W, 8, color);
                 d.flush();
             }
         }
@@ -797,7 +797,7 @@ fn color_test<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D
     let d = &mut sys.display;
     // frames are drawn in 565 either way; the strips override the panel format themselves
     d.set_color_mode(ColorMode::Rgb565);
-    fill_rect(d, 0, 0, sc_lvgl::W, sc_lvgl::H, bg);
+    fill_rect(d, 0, 0, sc_nui::W, sc_nui::H, bg);
     draw_text(d, 8, 6, b"Colour test", fg, bg);
     draw_text(d, 8, 20, if setting == ColorMode::Rgb666 { b"Setting: RGB666" } else { b"Setting: RGB565" }, rgb(60, 230, 120), bg);
     let ramps: [(&[u8], u8); 4] = [(b"Grey", RAMP_GREY), (b"Red", RAMP_RED), (b"Green (same)", RAMP_GREEN), (b"Blue", RAMP_BLUE)];
@@ -824,7 +824,7 @@ fn color_test<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D
 
 /// Save the frame on screen as `/SHOTnnnn.BMP` (16-bit, top-down). Returns the text for the toast.
 fn screenshot<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>) -> &'static str {
-    let Some(fb) = sc_lvgl::last_frame() else { return "No screenshot here" };
+    let Some(fb) = sc_nui::last_frame() else { return "No screenshot here" };
     let (w, h) = (sys.display.width() as usize, sys.display.height() as usize);
     let mut name = *b"/SHOT0000.BMP";
     let mut n = 0u32;
@@ -1114,7 +1114,7 @@ fn permission_prompt<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut S
     use sc_gfx::{draw_text, fill_rect, rgb};
     let (bg, fg, dim) = (rgb(8, 16, 28), rgb(240, 240, 240), rgb(150, 160, 175));
     let d = &mut sys.display;
-    fill_rect(d, 0, 0, sc_lvgl::W, sc_lvgl::H, bg);
+    fill_rect(d, 0, 0, sc_nui::W, sc_nui::H, bg);
     draw_text(d, 8, 20, b"Permission request", rgb(60, 230, 120), bg);
     draw_text(d, 8, 44, name.as_bytes(), fg, bg);
     draw_text(d, 8, 58, b"wants to:", dim, bg);

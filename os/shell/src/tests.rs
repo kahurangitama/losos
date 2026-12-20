@@ -6,7 +6,7 @@ use crate::draw::*;
 use crate::{Action, Screen, Shell};
 use core::fmt::Write;
 use sc_abi::key;
-use sc_lvgl::{Align, Font, Obj, Ui};
+use sc_nui::{Align, Font, Obj, Ui};
 
 /// What a row of the list does. The order is the order on screen.
 pub const TESTS: [(&str, Kind); 16] = [
@@ -97,7 +97,7 @@ impl Shell {
                     r.label(110, 11, 100, Font::S12, accent(), Align::Right, self.test_values[i].as_str());
                 }
                 _ => {
-                    r.label(192, 11, 18, Font::S12, TEXT, Align::Right, sc_lvgl::sym::RIGHT);
+                    r.label(192, 11, 18, Font::S12, TEXT, Align::Right, sc_nui::sym::RIGHT);
                 }
             }
             if i + 1 < TESTS.len() {

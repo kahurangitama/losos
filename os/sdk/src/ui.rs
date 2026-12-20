@@ -1,4 +1,4 @@
-//! Safe wrapper over `UiApi`: LVGL widgets provided by the OS. Get one with [`crate::Sys::ui`].
+//! Safe wrapper over `UiApi`: widgets provided by the OS. Get one with [`crate::Sys::ui`].
 pub use sc_abi::{align, font};
 use sc_abi::{UiApi, UiObj};
 

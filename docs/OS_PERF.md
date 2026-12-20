@@ -1,5 +1,7 @@
 # OS performance: measurements and what was changed
 
+> **Historic numbers:** measured while the UI was LVGL (since replaced by the native UI, `docs/NATIVE_UI.md`); mentions of LVGL below describe that build.
+
 How to measure: `tools/os_bench.sh <tag> [hot]` builds the LVGL image with the `autobench` feature (the shell runs the same
 "UI benchmark" as Settings > Tests > UI benchmark, three seconds after boot), runs it in the `sc6531efm` emulator and leaves the
 result screen in `build/osbench/<tag>.png`. With `hot`, `tools/os_profile.py build/osbench/<tag>.hot build/osbench/<tag>.elf`
