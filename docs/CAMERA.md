@@ -245,3 +245,26 @@ Screens: build/debug/20261220-210013-85af53d5/017.png, …-210747-db0a17f5/017.p
   stock firmware shows a live preview (needs the stock image on the handset), or trace the stock preview in the emulator
   past the DCAM start for any later sensor write or clock change. Switching CCIRMCK to GPIO cannot test the clock,
   because GPIO mode disconnects it.
+
+### E-011 · Stock preview traced past the DCAM start (emulator)
+
+Method: `~/gigos/flash.bin` in `~/sc6531efm`, key matrix index 6 pressed at 12, 14, …, 22 s (the key script of the
+earlier traces, recovered from the session log), `QUIET=1 MMIO=<range>:<budget> MMIO_FROM=… STOP_US=…`. The earlier
+trace tl2.txt stopped at 20.9 s, 80 ms after the DCAM start. Logs: /tmp/cam2 (local, not kept).
+
+- [x] Observed, 20.7–30 s: no I2C transfer after the last table write at 20.717782 s, so no later stream-on command.
+  `0x8d20_0000..0100` (MCLK) unchanged after 20.7 s. DCAM: the 20.817 s set-up matches `dcam_start` write for write;
+  the stock then copies the DCAM register block (pc 0x8f05c, memcpy) and restarts the same sequence at 23.917 s and
+  27.017 s (a ~3.1 s timeout, as the emulator delivers no frames). The stock never writes DCAM +0x28 (reads 0).
+- [x] Observed, 19.9–20.83 s: pads 0x15c/0x170/0x164 to function 2, AHB 0x20501080 = 2, 0x20501040 = 6,
+  0x20500160 0 → 1 → … → 2, CAMA/CAMD power-on (0x82001438/0x82001484 = 0), 0x8b000040 bit 12, DCAM soft reset
+  (0x8b001068/0x8b002068 bit 18). All present in our sequence.
+- [x] Ruled out: the 0x8b0001c4 bit 5/6 pulses at 20.0356 s (functions at ps.bin 0x8cdfc..0x8ce8a) and the ADI
+  0x82001408/0x8200140c writes (MODULE_EN0 / ARM_CLK_EN0, also at 10.38, 15.64, 17.0 s) are the key-click audio path
+  (DAC clocks and VBC per docs/AUDIO_LOG.md), triggered by the scripted key presses.
+- [x] Reading: within I2C0, DCAM, MCLK, AHB route, camera pads and camera LDOs, our sequence matches the stock's. The
+  emulator cannot show why the real sensor stays idle. Still open: state set before 19.9 s or at boot that we do not
+  reproduce (outside the traced ranges), and hardware state our OS sets differently (pads or clocks used by other
+  drivers).
+- [ ] Next: whole-register snapshot diff on the handset between our OS just before Camera frame and the stock's boot
+  state (the pinmap covers pads only); or a running reference from the stock firmware on the handset.
