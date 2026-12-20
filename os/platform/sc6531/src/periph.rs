@@ -81,6 +81,12 @@ impl Platform for Sc6531ePlatform {
     fn camera_probe(&mut self) -> sc_hal::camera::CameraProbe {
         crate::camera::probe(0, &mut |_| {})
     }
+    fn camera_capture_test(&mut self, step: &mut dyn FnMut(u8)) -> sc_hal::camera::CaptureProbe {
+        crate::camera::capture(step)
+    }
+    fn camera_test_frame(&self) -> &[u8] {
+        crate::camera::test_frame()
+    }
     fn camera_probe_stage(&mut self, stage: u8, step: &mut dyn FnMut(u8)) -> sc_hal::camera::CameraProbe {
         crate::camera::probe(stage, step)
     }

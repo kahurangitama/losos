@@ -9,7 +9,7 @@ use sc_abi::key;
 use sc_nui::{Align, Font, Obj, Ui};
 
 /// What a row of the list does. The order is the order on screen.
-pub const TESTS: [(&str, Kind); 17] = [
+pub const TESTS: [(&str, Kind); 18] = [
     ("SD card speed", Kind::Table),
     ("Colour depth", Kind::Table),
     ("Display speed", Kind::Table),
@@ -27,6 +27,7 @@ pub const TESTS: [(&str, Kind); 17] = [
     ("Torch", Kind::Switch),
     ("Vibrator", Kind::Run),
     ("Camera probe", Kind::Table),
+    ("Camera frame", Kind::Table),
 ];
 
 #[derive(Clone, Copy, PartialEq)]

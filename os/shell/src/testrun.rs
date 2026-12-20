@@ -54,6 +54,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             camera_probe(sys, &mut t);
             true
         }
+        "Camera frame" => {
+            camera_frame(sys, &mut t);
+            true
+        }
         "Light sleep" => {
             let want = !sys.platform.sleep_on();
             sys.platform.set_sleep(want);
@@ -393,4 +397,53 @@ fn camera_probe<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System
     }
     let _ = write!(t.note[0], "Guess: {}  (IDs f0 f1 fc fd)", p.sensor().name());
     let _ = t.note[1].write_str("Pictures: not implemented yet");
+}
+
+/// Start the stock preview sequence, capture one frame, show its Y plane (gray) for a few seconds, then the table.
+fn camera_frame<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table) {
+    t.reset("Camera frame", ["Result", "", ""]);
+    let w = sys.display.width();
+    let d = &mut sys.display;
+    sc_gfx::fill_rect(d, 0, 0, w, 320, sc_gfx::rgb(0, 0, 0));
+    let mut count = 0u16;
+    let c = sys.platform.camera_capture_test(&mut |_| {
+        let bw = (30 + count * 14).min(220);
+        sc_gfx::fill_rect(d, 10, 20 + count * 17, bw, 14, sc_gfx::rgb(40 + (count * 37 % 200) as u8, 220 - (count * 23 % 160) as u8, 80));
+        count += 1;
+        d.flush();
+        d.wait_idle();
+    });
+    if !c.supported {
+        let _ = t.note[0].write_str("This board has no camera driver");
+        return;
+    }
+    let yn = |b: bool| if b { "yes" } else { "NO" };
+    let _ = write!(t.add("Sensor writes")[0], "{}", yn(c.sensor_ok));
+    let _ = write!(t.add("Int status 1")[0], "{:05x}", c.status[0]);
+    let _ = write!(t.add("Int status 2")[0], "{:05x}", c.status[1]);
+    let _ = write!(t.add("Polls")[0], "{}", c.polls);
+    let _ = write!(t.add("DCAM 00 04")[0], "{:02x} {:02x}", c.regs[0] & 0xff, c.regs[1] & 0xff);
+    let _ = write!(t.add("DCAM 20 64")[0], "{:x} {:x}", c.regs[2] & 0x1ffff, c.regs[3] & 0xfffff);
+    let _ = write!(t.add("Y not zero")[0], "{}", c.nonzero);
+    let _ = write!(t.add("Y mean")[0], "{}", c.mean);
+    let f = sys.platform.camera_test_frame();
+    if f.len() >= 320 * 240 {
+        // 240 x 180 gray preview (4 of 3 pixels, 4 of 3 rows), drawn straight to the panel
+        let mut row = [0u16; 240];
+        let d = &mut sys.display;
+        d.set_window(0, 70, 239, 249);
+        for y in 0..180usize {
+            let src = &f[(y * 4 / 3) * 320..];
+            for (x, p) in row.iter_mut().enumerate() {
+                let v = src[x * 4 / 3] as u16;
+                *p = ((v >> 3) << 11) | ((v >> 2) << 5) | (v >> 3);
+            }
+            d.write_pixels(&row);
+        }
+        d.flush();
+        d.wait_idle();
+        sys.platform.idle(6000);
+    }
+    let _ = t.note[0].write_str("Stock preview start, one frame");
+    let _ = t.note[1].write_str("Y plane shown for 6 s");
 }

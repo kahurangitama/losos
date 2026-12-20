@@ -379,6 +379,14 @@ pub trait Platform {
     fn camera_probe_stage(&mut self, _stage: u8, _step: &mut dyn FnMut(u8)) -> camera::CameraProbe {
         camera::CameraProbe::default()
     }
+    /// Run the stock preview start once and capture one 320x240 frame (Tests page; `step(n)` after each part). Default: unsupported.
+    fn camera_capture_test(&mut self, _step: &mut dyn FnMut(u8)) -> camera::CaptureProbe {
+        camera::CaptureProbe::default()
+    }
+    /// The Y plane (`TEST_W` x `TEST_H`) of the frame `camera_capture_test` captured.
+    fn camera_test_frame(&self) -> &[u8] {
+        &[]
+    }
     /// Start the camera. None if the board has no usable sensor (or no driver for it yet).
     fn camera_open(&mut self) -> Option<camera::CameraInfo> {
         None

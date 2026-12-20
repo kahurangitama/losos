@@ -102,6 +102,29 @@ pub struct CameraProbe {
     pub fn_hit: u8,
 }
 
+/// Result of `Platform::camera_capture_test`: one frame requested the way the stock firmware starts its preview.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CaptureProbe {
+    /// The platform can try.
+    pub supported: bool,
+    /// Sensor register table written without a bus error.
+    pub sensor_ok: bool,
+    /// DCAM interrupt status values seen while waiting (first changes), 0 = none.
+    pub status: [u32; 4],
+    /// Polls of the status register until the first non-zero value (0 = never).
+    pub polls: u32,
+    /// DCAM registers read back after the configuration: 0x00, 0x04, 0x20, 0x64.
+    pub regs: [u32; 4],
+    /// Bytes of the Y plane that are not zero, of 76800.
+    pub nonzero: u32,
+    /// Mean of the Y plane.
+    pub mean: u32,
+}
+
+/// Size of the test frame: 320 x 240, Y plane then an interleaved Cb/Cr plane of the same size.
+pub const TEST_W: usize = 320;
+pub const TEST_H: usize = 240;
+
 impl CameraProbe {
     /// Best identification among the devices that answered.
     pub fn sensor(&self) -> Sensor {

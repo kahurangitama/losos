@@ -7,6 +7,7 @@
 pub mod audio;
 pub mod bt;
 pub mod board;
+pub mod bf30a2;
 pub mod camera;
 pub mod cpu;
 pub mod hw;

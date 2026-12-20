@@ -17,7 +17,8 @@
 //!
 //! Not known: the DCAM block's picture path. Everything here is read-only towards the sensor.
 use crate::hw::{adi_read, adi_write, adi_write_or, delay_ms, millis, rd, wr};
-use sc_hal::camera::{BusDevice, CameraProbe, ID_REGS};
+use crate::bf30a2::BF30A2_PREVIEW;
+use sc_hal::camera::{BusDevice, CameraProbe, CaptureProbe, ID_REGS, TEST_H, TEST_W};
 
 const LDO_CAMA_REG0: u32 = 0x8200_1438;
 const LDO_CAMA_REG1: u32 = 0x8200_143c;
@@ -242,4 +243,167 @@ pub fn probe(_stage: u8, step: &mut dyn FnMut(u8)) -> CameraProbe {
         step(6);
     }
     p
+}
+
+// ------------------------------------------------------------------------------------------------ one test frame
+
+const DCAM: usize = 0x2020_0000;
+const GLB_SOFT_RST_SET: usize = 0x8b00_1068;
+const GLB_SOFT_RST_CLR: usize = 0x8b00_2068;
+const DCAM_RST_BIT: u32 = 1 << 18;
+const MCLK_AUX: usize = 0x8d20_0040;
+
+/// DMA target: Y plane (320 x 240) then the interleaved Cb/Cr plane (same size), 32-byte aligned for the cache maintenance.
+#[repr(C, align(32))]
+struct FrameBuf([u8; TEST_W * TEST_H * 2 + 64]);
+static mut FRAME: FrameBuf = FrameBuf([0; TEST_W * TEST_H * 2 + 64]);
+
+pub fn test_frame() -> &'static [u8] {
+    // SAFETY: only read after the capture has finished and the DMA is stopped.
+    unsafe { core::slice::from_raw_parts(core::ptr::addr_of!(FRAME) as *const u8, TEST_W * TEST_H) }
+}
+
+fn mclk_config(div: u32) {
+    let mut v = rd(MCLK_CFG) & !7;
+    wr(MCLK_CFG, v);
+    v |= 2;
+    wr(MCLK_CFG, v);
+    v &= !0x700;
+    wr(MCLK_CFG, v);
+    v |= div << 8;
+    wr(MCLK_CFG, v);
+    wr(GLB_CLK_EN, rd(GLB_CLK_EN) | MCLK_EN_BIT);
+}
+
+fn sensor_write(reg: u8, val: u8) -> bool {
+    bus_init();
+    let ok = (|| {
+        cmd(0, START)?;
+        if !cmd(0xdc, WRITE)?.0 || !cmd(reg, WRITE)?.0 || !cmd(val, WRITE)?.0 {
+            return None;
+        }
+        Some(())
+    })()
+    .is_some();
+    let _ = cmd(0, STOP);
+    ok
+}
+
+fn dcam_rmw(off: usize, f: impl FnOnce(u32) -> u32) {
+    wr(DCAM + off, f(rd(DCAM + off)));
+}
+
+/// The stock firmware's DCAM set-up for a 320x240 preview (trace of ps.bin 0x6b2xx..0x6afxx at 20.8 s), buffers ours.
+fn dcam_start(y: u32, uv: u32) {
+    wr(DCAM, 0);
+    // state the stock firmware had from the JPEG engine when it ran this: 0x14, 0x60, 0x64
+    wr(DCAM + 0x14, 0xffff);
+    wr(DCAM + 0x60, 3);
+    wr(DCAM + 0x64, 0x0004_b000);
+    dcam_rmw(0, |v| v | 4);
+    dcam_rmw(0x100, |v| v | 0x600);
+    dcam_rmw(0x100, |v| v | 1);
+    dcam_rmw(0x104, |v| v | 2);
+    wr(DCAM + 0x124, 0x1df);
+    wr(DCAM + 0x108, 0);
+    wr(DCAM + 0x10c, 0x013f_01df);
+    dcam_rmw(0x104, |v| v | 0x0040_0000);
+    wr(DCAM + 0x110, 0);
+    wr(DCAM + 0x0c, 0x0140_00f0);
+    wr(DCAM + 0x134, 0);
+    wr(DCAM + 0x138, 0x0140_00f0);
+    wr(DCAM + 0x10, 0x0140_00f0);
+    wr(DCAM + 0x08, 0);
+    wr(DCAM + 0x40, y);
+    wr(DCAM + 0x44, uv);
+    dcam_rmw(0x130, |v| v | 2);
+    wr(DCAM + 0x24, 0xffff); // clear the interrupt flags
+    dcam_rmw(0x64, |v| v | 4);
+    dcam_rmw(0x04, |v| v | 1);
+    dcam_rmw(0x04, |v| v & !1);
+    dcam_rmw(0x04, |v| v | 2);
+    dcam_rmw(0, |v| v | 0x20); // start
+}
+
+/// Open the sensor the way the stock preview does, start the DCAM and see whether a frame arrives. `step(n)` after each part.
+pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
+    let mut c = CaptureProbe { supported: true, ..CaptureProbe::default() };
+    step(0);
+    if bus_clock_on() == 255 {
+        return c;
+    }
+    // reset pulse of the camera block, then the clocks and supplies
+    wr(GLB_SOFT_RST_SET, DCAM_RST_BIT);
+    wr(GLB_SOFT_RST_CLR, DCAM_RST_BIT);
+    step(1);
+    power(true);
+    mclk_config(3);
+    delay_ms(10);
+    mclk_config(1);
+    delay_ms(20);
+    step(2);
+    // pulse of the second clock-control register, as the stock open does before the sensor writes
+    let aux = rd(MCLK_AUX);
+    wr(MCLK_AUX, 0);
+    wr(MCLK_AUX, 3);
+    let _ = aux;
+    step(3);
+    // sensor register table
+    let mut ok = true;
+    for (i, &(reg, val, wait_ms)) in BF30A2_PREVIEW.iter().enumerate() {
+        let _ = i;
+        if wait_ms > 0 {
+            delay_ms(wait_ms as u32);
+        }
+        ok &= sensor_write(reg, val);
+    }
+    bus_off();
+    c.sensor_ok = ok;
+    step(4);
+    // DMA target
+    // SAFETY: single-threaded; the buffer is ours and not read while the DMA runs.
+    let (y, len) = unsafe {
+        let b = core::ptr::addr_of_mut!(FRAME) as *mut u8;
+        (b as usize, TEST_W * TEST_H * 2)
+    };
+    cpu_flush(y, len);
+    dcam_start(y as u32, (y + TEST_W * TEST_H) as u32);
+    step(5);
+    // wait for the first interrupt flags, record the first values seen
+    let t = millis();
+    let mut n = 0;
+    while millis().wrapping_sub(t) < 600 && n < 4 {
+        c.polls += 1;
+        let s = rd(DCAM + 0x20);
+        if s != 0 && (n == 0 || c.status[n - 1] != s) {
+            c.status[n] = s;
+            n += 1;
+            wr(DCAM + 0x24, s); // acknowledge what we saw
+        }
+        if c.polls > 200_000 {
+            break;
+        }
+    }
+    delay_ms(100);
+    c.regs = [rd(DCAM), rd(DCAM + 4), rd(DCAM + 0x20), rd(DCAM + 0x64)];
+    step(6);
+    // stop, make the frame visible to the CPU
+    dcam_rmw(0, |v| v & !0x20);
+    dcam_rmw(0x04, |v| v & !2);
+    cpu_flush(y, len);
+    let f = test_frame();
+    let mut sum = 0u32;
+    for &b in f {
+        sum += b as u32;
+        c.nonzero += (b != 0) as u32;
+    }
+    c.mean = sum / f.len() as u32;
+    mclk(false);
+    power(false);
+    step(7);
+    c
+}
+
+fn cpu_flush(addr: usize, len: usize) {
+    crate::cpu::flush_inval_dcache(addr as *const u8, len);
 }
