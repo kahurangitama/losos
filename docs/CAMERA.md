@@ -1,7 +1,8 @@
 # Camera
 
-**Experimental BF30A2 preview and JPEG capture on feature/camera.** The earlier handset probe identified the sensor.
-Live DMA, color order and saving on a real E281 remain unverified. The emulator exercises the labeled test image.
+**Experimental BF30A2 preview and JPEG capture on feature/camera.** On the tested E281, the preview is coherent after
+rotating the captured 240x320 frame into landscape. Other board or sensor revisions remain unverified. The emulator
+exercises the labeled test image.
 
 ## Evidence (what is known about the E281 camera)
 
@@ -296,3 +297,35 @@ emulator's reset value leaks into the "stock" value, so single bits there are no
   the GPIO input does not see a pad in function mode. MCLK cannot be checked this way; the diagnostic was removed.
 - [ ] Open: whether MCLK reaches the sensor, and the remaining unexplained diffs (0x8d200054/58/60/88, AHB priorities
   0x205000b4/c4). The direct way remains a register read on the stock firmware during a live preview.
+
+### E-014 · Live data reaches RAM, but the rendered frame is striped (handset, RAM trials)
+
+- [x] Observed on build `20261220-224302-bc638460` (RAM trial, firmware SHA-256
+  `5485204e78b7ec27fe4ddab3042f12c824c3a6722955009f63b234c4afe11988`): Camera frame waited 5 s after DCAM start.
+  The table showed intact guard, `Y count/avg 76800/48`, sensor register changes 8, DCAM status bit 0, and INTC1 raw
+  bit 6. A second run showed `Y count/avg 76800/131`. Screens: `build/debug/20261220-224531-f2f02439/002.png`
+  and `build/debug/20261220-224555-3a9cd0f1/002.png`.
+- [x] Observed in the Camera app: a temporary grayscale conversion of the current Y bytes retained the same horizontal
+  bands (`build/debug/20261220-224936-19575824/002.png`, RAM trial `20261220-224818-d92dfeb4`). Therefore the
+  RGB chroma matrix/order alone does not explain the visible corruption. Packed YUYV/UYVY trials did not produce a
+  verified image and were reverted.
+- [x] Changed: `Preview::frame()` now reports a frame-acquisition timeout as `0` (`Some(false)` to apps), rather than
+  `-1` (`None`, interpreted as permanent camera loss). The diagnostic wait is 5 s to match initial preview startup.
+- [x] RAM build `20261220-230401-4c72f48d` kept the viewfinder active after 7 s instead of showing `CAMERA LOST`, but
+  the image remained striped (`build/debug/20261220-230509-f985824b/010.png`). This fixes timeout handling, not the
+  pixel-layout problem.
+- [x] Raw sample captured from both DMA buffers on RAM build `20261220-232300-2c362322`:
+  `build/debug/20261220-232440-f4c5bca0/snap.json` (20,064 words). Interpreting every second byte of the first buffer
+  as a 120x320 image and rotating it clockwise produced a coherent room image
+  (`rotated-cw.png`; snapshot SHA-256
+  `d983ea570746fbf040ab6caa0ecfcf0238b88d99d0f03c42948a434ed31451c0`); the opposite rotation was upside down.
+  This identifies the source as a portrait 240x320 frame, not four independent image strips. The second buffer has
+  lower-variance chroma-like data.
+- [x] Fixed `sc-hal::camera::preview_rgb565` to map `(x,y)` to `(319-x)*240+y`, rotating the captured 240x320 planes
+  clockwise into the app's 320x240 view. The transform is allocation-free and preserves the existing Y/CbCr
+  conversion and scaling. Host tests passed (14).
+- [x] Final RAM build `20261220-233311-ffac9a21` (firmware SHA-256
+  `b521f5641a763fd556b079fbe70b9e953a432c131f70dd30878aecf9a6542e7d`) showed a coherent live preview after two
+  seconds (`build/debug/20261220-233423-9a12e8be/007.png`, SHA-256
+  `3274cbc79db1af3582a20016f500e56cba89055135671513d464bb8cebcd7acf`). No NOR flash was programmed.
+- [ ] Confirm only on this E281 hardware/build; other board or sensor revisions may use a different orientation.

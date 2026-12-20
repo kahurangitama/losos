@@ -213,22 +213,26 @@ mod tests {
     }
 }
 
-/// Stock preview hypothesis: full height Y and CbCr planes, one chroma pair per two pixels.
-/// Scale directly into the caller's RGB565 buffer using limited-range BT.601.
+/// The captured DCAM bytes form a 240x320 portrait frame; rotate clockwise to the 320x240 preview.
+fn dcam_index(x: usize, y: usize) -> usize {
+    (TEST_W - 1 - x) * TEST_H + y
+}
+
+/// Convert the SC6531 DCAM's Y + interleaved CbCr planes to RGB565, scaling with nearest-neighbour sampling.
 pub fn preview_rgb565(frame: &[u8], dst: &mut [u16], w: usize, h: usize) -> bool {
     if w == 0 || h == 0 || w > u16::MAX as usize || h > u16::MAX as usize
         || dst.len() < w * h || frame.len() != 2 * TEST_W * TEST_H
     {
         return false;
     }
-    let (y, uv) = frame.split_at(TEST_W * TEST_H);
+    let (luma, uv) = frame.split_at(TEST_W * TEST_H);
     let dx = ((TEST_W as u32) << 16) / w as u32;
     for (row, out) in dst[..w * h].chunks_exact_mut(w).enumerate() {
-        let base = row * TEST_H / h * TEST_W;
+        let source_y = row * TEST_H / h;
         let mut x = dx / 2;
         for pixel in out {
-            let i = base + (x >> 16) as usize;
-            let l = 298 * (y[i] as i32 - 16) + 128;
+            let i = dcam_index((x >> 16) as usize, source_y);
+            let l = 298 * (luma[i] as i32 - 16) + 128;
             let u = uv[i & !1] as i32 - 128;
             let v = uv[i | 1] as i32 - 128;
             let channel = |c: i32| ((c >> 8).clamp(0, 255)) as u16;
@@ -246,9 +250,15 @@ pub fn preview_rgb565(frame: &[u8], dst: &mut [u16], w: usize, h: usize) -> bool
 fn preview_planes_scaling_and_bounds() {
     const N: usize = TEST_W * TEST_H;
     let mut frame = [128; 2 * N];
-    frame[..4].copy_from_slice(&[16, 235, 81, 81]);
-    frame[N+2..N+4].copy_from_slice(&[90, 240]);
-    frame[N-1] = 235;
+    for (x, value) in [16, 235, 81, 81].into_iter().enumerate() {
+        frame[dcam_index(x, 0)] = value;
+    }
+    for x in 2..4 {
+        let chroma = N + dcam_index(x, 0);
+        frame[chroma] = 90;
+        frame[chroma + 1] = 240;
+    }
+    frame[dcam_index(TEST_W - 1, TEST_H - 1)] = 235;
     let mut dst = [0; 4 * N];
     assert!(preview_rgb565(&frame, &mut dst, TEST_W, TEST_H));
     assert_eq!(&dst[..4], &[0, 65535, 0xf800, 0xf800]);
@@ -259,6 +269,15 @@ fn preview_planes_scaling_and_bounds() {
     assert!(!preview_rgb565(&frame[..N], &mut dst, 240, 180));
     assert!(!preview_rgb565(&frame, &mut dst[..1], 2, 2));
     assert!(!preview_rgb565(&frame, &mut dst, 0, 1));
+}
+
+#[test]
+fn dcam_layout_rotates_portrait_frame_clockwise() {
+    const N: usize = TEST_W * TEST_H;
+    assert_eq!(dcam_index(0, 0), N - TEST_H);
+    assert_eq!(dcam_index(TEST_W - 1, 0), 0);
+    assert_eq!(dcam_index(0, TEST_H - 1), N - 1);
+    assert_eq!(dcam_index(TEST_W - 1, TEST_H - 1), TEST_H - 1);
 }
 
 /// Each row ends with a word seeded before DMA. A guard follows the two planes.

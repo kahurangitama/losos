@@ -574,7 +574,8 @@ pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
     }
     let t = millis();
     let mut n = 0;
-    while millis().wrapping_sub(t) < 800 {
+    // The first hardware frame can take several seconds after the sensor table is sent.
+    while millis().wrapping_sub(t) < 5000 {
         c.polls += 1;
         let s = rd(DCAM + 0x20);
         c.status_seen |= s;
@@ -814,7 +815,7 @@ impl Preview {
             return -1;
         }
         if !core::mem::take(&mut self.ready) && !self.acquire(1000) {
-            return -1;
+            return 0;
         }
         // SAFETY: acquisition has stopped and invalidated the CPU cache.
         let data = unsafe { core::slice::from_raw_parts(core::ptr::addr_of!(FRAME).cast::<u8>(), PLANE * 2) };
