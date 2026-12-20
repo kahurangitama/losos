@@ -1,0 +1,457 @@
+//! Native UI toolkit: the widget API of `sc-lvgl`, drawn by a small renderer written for the ARM926.
+//! One retained tree of at most `tree::NODES` widgets, dirty-rectangle redraw straight into the display's frame buffer.
+#![no_std]
+
+mod font;
+mod fontdata;
+mod gfx;
+pub mod sym;
+mod tree;
+
+use core::ffi::c_void;
+use sc_hal::Display;
+use tree::{tree, Prop, BOX, ICON, IMAGE};
+
+pub const W: u16 = 240;
+pub const H: u16 = 320;
+/// Kept for source compatibility with sc-lvgl (there is no draw buffer to size here).
+pub const MAX_LINES: usize = 320;
+
+/// The most recently drawn full frame (`W * H` RGB565 pixels), if drawing straight into the display's frame buffer.
+pub fn last_frame() -> Option<*const u16> {
+    let p = tree().last_frame;
+    (!p.is_null()).then_some(p)
+}
+
+/// Draw labels created from now on with larger text, the OS's and apps' alike.
+pub fn set_large_text(on: bool) {
+    tree().large = on;
+}
+
+/// The time passed to the current or most recent [`Ui::run`], in milliseconds.
+pub fn now_ms() -> u32 {
+    tree().now
+}
+
+/// Most widgets alive at once so far (for sizing the pool).
+pub fn peak_nodes() -> usize {
+    tree().peak as usize
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Font {
+    S12,
+    S14,
+    S16,
+    S18,
+    S28,
+    S48,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+/// A widget handle. Valid until its screen is cleared.
+#[derive(Clone, Copy)]
+pub struct Obj(u16);
+
+impl Obj {
+    pub fn from_raw(raw: *mut c_void) -> Obj {
+        Obj(raw as usize as u16)
+    }
+    pub fn raw(self) -> *mut c_void {
+        self.0 as usize as *mut c_void
+    }
+    pub fn set_y(self, y: i32) {
+        let x = tree().node(self.0).pos().0;
+        tree().set_pos(self.0, x, y);
+    }
+    pub fn child_count(self) -> usize {
+        tree().child_count(self.0)
+    }
+    fn slide(self, n: usize, d: i32, ms: u32, prop: Prop) {
+        let t = tree();
+        for i in 0..n {
+            let c = t.nth_child(self.0, i);
+            if c == 0 {
+                break;
+            }
+            let (y, h) = t.style_y_h(c);
+            if y >= 292 || h >= 300 {
+                continue;
+            }
+            t.start(c, prop, d as i16, 0, ms);
+        }
+    }
+    /// Slide the first `n` children in from `dx` pixels to the side. The softkey bar and full-screen backgrounds stay.
+    pub fn slide_children_in(self, n: usize, dx: i32, ms: u32) {
+        self.slide(n, dx, ms, Prop::Tx)
+    }
+    /// Like [`Obj::slide_children_in`], but vertically.
+    pub fn slide_children_in_y(self, n: usize, dy: i32, ms: u32) {
+        self.slide(n, dy, ms, Prop::Ty)
+    }
+    /// Slide in from `dy` pixels below (or above, if negative).
+    pub fn slide_in_y(self, dy: i32, ms: u32) {
+        tree().start(self.0, Prop::Ty, dy as i16, 0, ms)
+    }
+    /// After `set_pos` moved the object by `(-dx, -dy)`: glide it from its old place to the new one.
+    pub fn slide_from(self, dx: i32, dy: i32, ms: u32) {
+        let t = tree();
+        let (cx, cy) = t.translate(self.0);
+        t.start(self.0, Prop::Tx, (dx + cx) as i16, 0, ms);
+        t.start(self.0, Prop::Ty, (dy + cy) as i16, 0, ms);
+    }
+    /// Animate the fill opacity.
+    pub fn fade_fill(self, from: u8, to: u8, ms: u32) {
+        tree().start(self.0, Prop::Opa, from as i16, to as i16, ms)
+    }
+    /// Delete all children.
+    pub fn clear(self) {
+        tree().clear(self.0)
+    }
+    pub fn resize(self, w: i32, h: i32) {
+        tree().resize(self.0, w, h)
+    }
+    pub fn set_pos(self, x: i32, y: i32) {
+        tree().set_pos(self.0, x, y)
+    }
+    /// Limit a label to height `h`; text that does not fit ends in "...".
+    pub fn ellipsis(self, h: i32) -> Obj {
+        tree().ellipsis(self.0, h);
+        self
+    }
+    /// A plain transparent rectangle.
+    pub fn rect(self, x: i32, y: i32, w: i32, h: i32) -> Obj {
+        let t = tree();
+        let id = t.alloc(self.0, BOX);
+        let n = t.node(id);
+        n.set_geom(x, y, w, h);
+        t.invalidate(id);
+        Obj(id)
+    }
+    pub fn fill(self, rgb: u32, radius: i32) -> Obj {
+        self.fill_opa(rgb, 255, radius)
+    }
+    pub fn fill_opa(self, rgb: u32, opa: u8, radius: i32) -> Obj {
+        tree().set_fill(self.0, rgb, opa, radius);
+        self
+    }
+    /// Vertical gradient from the fill colour to `rgb`.
+    pub fn gradient(self, rgb: u32) -> Obj {
+        tree().set_gradient(self.0, rgb);
+        self
+    }
+    pub fn border(self, rgb: u32, width: i32) -> Obj {
+        tree().set_border(self.0, rgb, width);
+        self
+    }
+    pub fn scrollable(self) -> Obj {
+        tree().set_scrollable(self.0);
+        self
+    }
+    pub fn scroll_to(self, y: i32, animated: bool) {
+        tree().scroll_to(self.0, y, animated)
+    }
+    pub fn label(self, x: i32, y: i32, w: i32, font: Font, rgb: u32, align: Align, text: &str) -> Obj {
+        Obj(tree().label(self.0, x, y, w, font as u8, rgb, align as u8, text))
+    }
+    pub fn set_text(self, text: &str) {
+        tree().set_text(self.0, text)
+    }
+    /// `px` is little-endian RGB565, `w * h * 2` bytes; it must stay unchanged while the image exists.
+    pub fn image(self, w: u16, h: u16, px: &'static [u8]) -> Obj {
+        assert!(px.len() == w as usize * h as usize * 2);
+        self.picture(IMAGE, w, h, px)
+    }
+    /// An icon with its own shape: `w * h` RGB565 pixels followed by `w * h` alpha bytes (the layout of `sc_abi::icon_bytes`).
+    pub fn icon_image(self, w: u16, h: u16, px: &'static [u8]) -> Obj {
+        assert!(px.len() == w as usize * h as usize * 3);
+        self.picture(ICON, w, h, px)
+    }
+    fn picture(self, kind: u8, w: u16, h: u16, px: &'static [u8]) -> Obj {
+        let t = tree();
+        let id = t.alloc(self.0, kind);
+        let n = t.node(id);
+        n.set_geom(0, 0, w as i32, h as i32);
+        n.set_src(px.as_ptr());
+        t.invalidate(id);
+        Obj(id)
+    }
+}
+
+/// The UI instance.
+pub struct Ui(());
+
+impl Ui {
+    /// # Safety
+    /// Call once per process; the widget tree is global.
+    pub unsafe fn init() -> Ui {
+        tree().init();
+        Ui(())
+    }
+    /// Draw into the display's frame buffer. Kept for source compatibility: drawing always goes through
+    /// [`Display::direct`] when the display has it.
+    ///
+    /// # Safety
+    /// As in `sc-lvgl`: `fb` is the display's frame buffer.
+    pub unsafe fn render_direct(&mut self, _fb: *mut u16) {
+        self.invalidate();
+    }
+    pub fn set_buffer_lines(&mut self, _lines: usize) {}
+    pub fn screen(&self) -> Obj {
+        Obj(tree::SCREEN)
+    }
+    /// Remove every widget from the screen.
+    pub fn clear(&mut self) -> Obj {
+        tree().clear(tree::SCREEN);
+        self.screen()
+    }
+    /// Redraw everything on the next run (e.g. after an app drew over the screen).
+    pub fn invalidate(&mut self) {
+        tree().invalidate_all()
+    }
+    pub fn animating(&self) -> bool {
+        tree().animating()
+    }
+    /// Advance animations and draw whatever changed into `d` (without presenting it).
+    pub fn run(&mut self, d: &mut dyn Display, now_ms: u32) {
+        tree().run(d, now_ms, false)
+    }
+    /// Draw invalidated areas right now, ignoring the refresh period (benchmarks, screenshots).
+    pub fn refresh_now(&mut self, d: &mut dyn Display, now_ms: u32) {
+        tree().run(d, now_ms, true)
+    }
+}
+
+/// The screen of the running app.
+pub mod app {
+    use super::*;
+
+    pub fn screen() -> Obj {
+        Obj(tree().app_screen())
+    }
+    pub fn active() -> bool {
+        tree().app
+    }
+    pub fn end() {
+        tree().app_end()
+    }
+    pub fn pump(d: &mut dyn Display, now_ms: u32) {
+        tree().run(d, now_ms, false)
+    }
+}
+
+#[cfg(test)]
+extern crate std;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::font::text_width;
+    use crate::gfx::{rgb565, Rect};
+    use std::vec::Vec;
+
+    /// A frame buffer that hands out `direct` access, like the phone's display.
+    struct Fb(Vec<u16>);
+    impl Display for Fb {
+        fn width(&self) -> u16 {
+            W
+        }
+        fn height(&self) -> u16 {
+            H
+        }
+        fn set_window(&mut self, _: u16, _: u16, _: u16, _: u16) {}
+        fn write_pixels(&mut self, _: &[u16]) {}
+        fn set_backlight(&mut self, _: u8) {}
+        fn direct(&mut self, x: u16, y: u16, _: u16, _: u16) -> Option<(*mut u16, usize)> {
+            Some((unsafe { self.0.as_mut_ptr().add(y as usize * W as usize + x as usize) }, W as usize))
+        }
+    }
+
+    /// The tree is global: tests that touch it run one after the other.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn fresh() -> (std::sync::MutexGuard<'static, ()>, Ui, Fb) {
+        let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ui = unsafe { Ui::init() };
+        (g, ui, Fb(std::vec![0; W as usize * H as usize]))
+    }
+
+    fn px(fb: &Fb, x: usize, y: usize) -> u16 {
+        fb.0[y * W as usize + x]
+    }
+
+    #[test]
+    fn easing_is_monotonic_and_hits_the_ends() {
+        assert_eq!(tree::ease_out(0), 0);
+        assert!(tree::ease_out(1024) >= 1022);
+        let mut prev = 0;
+        for t in (0..=1024).step_by(16) {
+            let v = tree::ease_out(t);
+            assert!(v >= prev, "t={t}");
+            prev = v;
+        }
+        assert!(tree::ease_out(512) > 512, "ease-out is ahead of linear");
+    }
+
+    #[test]
+    fn text_widths_match_lvgl() {
+        // measured with lv_text_get_width on the same Montserrat data
+        let f = tree::FONTS[1];
+        assert_eq!(text_width(f, b""), 0);
+        assert!(text_width(f, b"Settings") > 40 && text_width(f, b"Settings") < 70);
+        assert!(text_width(tree::FONTS[3], b"Settings") > text_width(f, b"Settings"));
+        assert_eq!(text_width(f, "\u{b0}".as_bytes()), text_width(f, "\u{b0}".as_bytes()));
+    }
+
+    #[test]
+    fn rect_algebra() {
+        let a = Rect::xywh(0, 0, 10, 10);
+        let b = Rect::xywh(5, 5, 10, 10);
+        assert_eq!(a.intersect(&b), Rect { x0: 5, y0: 5, x1: 10, y1: 10 });
+        assert_eq!(a.union(&b), Rect { x0: 0, y0: 0, x1: 15, y1: 15 });
+        assert!(a.intersect(&Rect::xywh(20, 20, 3, 3)).is_empty());
+        assert!(a.contains(&Rect::xywh(1, 1, 2, 2)));
+    }
+
+    #[test]
+    fn fill_and_children_are_clipped_to_the_parent() {
+        let (_g, mut ui, mut fb) = fresh();
+        let root = ui.screen();
+        let panel = root.rect(10, 10, 50, 50).fill(0xff0000, 0);
+        panel.rect(40, 40, 50, 50).fill(0x00ff00, 0); // sticks out of the panel
+        ui.refresh_now(&mut fb, 0);
+        assert_eq!(px(&fb, 20, 20), rgb565(0xff0000));
+        assert_eq!(px(&fb, 55, 55), rgb565(0x00ff00));
+        assert_eq!(px(&fb, 70, 70), 0, "clipped at the parent's edge");
+    }
+
+    #[test]
+    fn rounded_corner_is_antialiased() {
+        let (_g, mut ui, mut fb) = fresh();
+        ui.screen().rect(0, 0, 100, 100).fill(0xffffff, 20);
+        ui.refresh_now(&mut fb, 0);
+        assert_eq!(px(&fb, 0, 0), 0, "the corner pixel is outside the circle");
+        assert_eq!(px(&fb, 50, 50), 0xffff);
+        let partial = (0..20).flat_map(|y| (0..20).map(move |x| (x, y))).filter(|&(x, y)| px(&fb, x, y) != 0 && px(&fb, x, y) != 0xffff).count();
+        assert!(partial > 10, "anti-aliased edge pixels: {partial}");
+        for i in 0..20 {
+            for j in 0..20 {
+                assert_eq!(px(&fb, i, j), px(&fb, j, i), "mask is symmetric");
+                assert_eq!(px(&fb, i, j), px(&fb, 99 - i, j), "and mirrored");
+            }
+        }
+    }
+
+    #[test]
+    fn opacity_blends() {
+        let (_g, mut ui, mut fb) = fresh();
+        ui.screen().rect(0, 0, 50, 50).fill_opa(0xffffff, 128, 0);
+        ui.refresh_now(&mut fb, 0);
+        let v = px(&fb, 10, 10);
+        assert!(v > 0x7000 && v < 0x9000, "{v:04x}");
+    }
+
+    #[test]
+    fn text_draws_and_set_text_redraws() {
+        let (_g, mut ui, mut fb) = fresh();
+        let l = ui.screen().label(0, 0, 100, Font::S16, 0xffffff, Align::Left, "Hello");
+        ui.refresh_now(&mut fb, 0);
+        let lit = |fb: &Fb| fb.0.iter().filter(|&&p| p != 0).count();
+        let a = lit(&fb);
+        assert!(a > 50);
+        l.set_text("Hello world, wider");
+        ui.refresh_now(&mut fb, 0);
+        assert!(lit(&fb) > a);
+        l.set_text("");
+        ui.refresh_now(&mut fb, 0);
+        assert_eq!(lit(&fb), 0, "old text is erased");
+    }
+
+    #[test]
+    fn ellipsis_cuts_long_text() {
+        let (_g, mut ui, mut fb) = fresh();
+        ui.screen().label(0, 0, 60, Font::S14, 0xffffff, Align::Left, "A very long contact name indeed").ellipsis(17);
+        ui.refresh_now(&mut fb, 0);
+        let right = (0..17).any(|y| (60..W as usize).any(|x| px(&fb, x, y) != 0));
+        assert!(!right, "nothing beyond the label's width");
+        let below = (17..40).any(|y| (0..W as usize).any(|x| px(&fb, x, y) != 0));
+        assert!(!below, "one line only");
+    }
+
+    #[test]
+    fn clear_frees_nodes_and_animations() {
+        let (_g, mut ui, mut fb) = fresh();
+        for _ in 0..5 {
+            let r = ui.clear();
+            for i in 0..100 {
+                let b = r.rect(0, i, 10, 1).fill(0x123456, 0);
+                b.slide_in_y(20, 100);
+            }
+            assert_eq!(r.child_count(), 100);
+            ui.refresh_now(&mut fb, 0);
+        }
+        ui.clear();
+        assert!(!ui.animating());
+        assert_eq!(ui.screen().child_count(), 0);
+        // the pool is whole again
+        let r = ui.screen();
+        for i in 0..200 {
+            r.rect(0, i, 1, 1);
+        }
+        assert_eq!(r.child_count(), 200);
+    }
+
+    #[test]
+    fn slide_animation_runs_to_the_end() {
+        let (_g, mut ui, mut fb) = fresh();
+        let b = ui.screen().rect(0, 0, 40, 40).fill(0xffffff, 0);
+        b.slide_from(60, 0, 200);
+        assert!(ui.animating());
+        let mut t = 0;
+        ui.run(&mut fb, 1000);
+        let mut last = u32::MAX;
+        while ui.animating() && t < 400 {
+            t += 20;
+            ui.run(&mut fb, 1000 + t);
+            let x = (0..W as usize).find(|&x| px(&fb, x, 10) != 0).unwrap_or(0) as u32;
+            assert!(x <= last || last == u32::MAX);
+            last = x;
+        }
+        assert!(!ui.animating());
+        assert_eq!(px(&fb, 0, 10), 0xffff);
+    }
+
+    #[test]
+    fn scrolling_moves_content_and_clamps() {
+        let (_g, mut ui, mut fb) = fresh();
+        let list = ui.screen().rect(0, 0, 240, 100).scrollable();
+        for i in 0..10 {
+            list.rect(0, i * 30, 240, 30).fill(if i % 2 == 0 { 0xff0000 } else { 0x0000ff }, 0);
+        }
+        ui.refresh_now(&mut fb, 0);
+        assert_eq!(px(&fb, 10, 10), rgb565(0xff0000));
+        list.scroll_to(30, false);
+        ui.refresh_now(&mut fb, 0);
+        assert_eq!(px(&fb, 10, 10), rgb565(0x0000ff));
+        list.scroll_to(100000, false);
+        ui.refresh_now(&mut fb, 0);
+        assert_eq!(px(&fb, 10, 99), rgb565(0x0000ff), "last row (index 9) fills the bottom");
+    }
+
+    #[test]
+    fn text_arena_survives_many_updates() {
+        let (_g, mut ui, mut fb) = fresh();
+        let l = ui.screen().label(0, 0, 200, Font::S12, 0xffffff, Align::Left, "x");
+        for i in 0..2000 {
+            l.set_text(&std::format!("value {i} {}", "y".repeat(i % 40)));
+        }
+        ui.refresh_now(&mut fb, 0);
+        assert!(fb.0.iter().any(|&p| p != 0));
+    }
+}

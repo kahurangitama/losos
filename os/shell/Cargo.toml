@@ -12,7 +12,7 @@ sc-kernel.workspace = true
 sc-gfx.workspace = true
 sc-appmgr.workspace = true
 sc-image.workspace = true
-sc-lvgl = { path = "../lvgl" }
+sc-lvgl = { package = "sc-nui", path = "../nui" }
 
 [features]
 # Emulator measurements: run the UI benchmark by itself a few seconds after boot (see tools/os_bench.sh)

@@ -1,0 +1,21 @@
+//! Icons contained in the built-in Montserrat fonts (Font Awesome code points).
+pub const AUDIO: &str = "\u{f001}";
+pub const LIST: &str = "\u{f00b}";
+pub const OK: &str = "\u{f00c}";
+pub const SETTINGS: &str = "\u{f013}";
+pub const HOME: &str = "\u{f015}";
+pub const VOLUME: &str = "\u{f028}";
+pub const IMAGE: &str = "\u{f03e}";
+pub const EDIT: &str = "\u{f304}";
+pub const LEFT: &str = "\u{f053}";
+pub const RIGHT: &str = "\u{f054}";
+pub const PLUS: &str = "\u{f067}";
+pub const MINUS: &str = "\u{f068}";
+pub const EYE: &str = "\u{f06e}";
+pub const DIRECTORY: &str = "\u{f07b}";
+pub const CALL: &str = "\u{f095}";
+pub const ENVELOPE: &str = "\u{f0e0}";
+pub const WIFI: &str = "\u{f1eb}";
+pub const TRASH: &str = "\u{f2ed}";
+pub const SD_CARD: &str = "\u{f7c2}";
+pub const LOOP: &str = "\u{f079}";

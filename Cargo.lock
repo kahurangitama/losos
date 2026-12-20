@@ -335,6 +335,13 @@ name = "sc-nes"
 version = "0.1.0"
 
 [[package]]
+name = "sc-nui"
+version = "0.1.0"
+dependencies = [
+ "sc-hal",
+]
+
+[[package]]
 name = "sc-sdk"
 version = "0.1.0"
 dependencies = [
@@ -351,7 +358,7 @@ dependencies = [
  "sc-hal",
  "sc-image",
  "sc-kernel",
- "sc-lvgl",
+ "sc-nui",
 ]
 
 [[package]]

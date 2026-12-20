@@ -1137,6 +1137,9 @@ impl Shell {
     fn contact_screen<H: Host>(&mut self, root: Obj, host: &H) {
         let all = host.contacts();
         let i = self.found[self.contact] as usize;
+        if i >= all.len() {
+            return; // no such contact (the "New contact" entry, or an empty book)
+        }
         avatar(root, 90, 30, 60, 0x4f7be0);
         root.label(8, 98, 224, Font::S18, TEXT, Align::Center, all.name(i)).ellipsis(22);
         let number = if all.number(i).is_empty() { "No number" } else { all.number(i) };

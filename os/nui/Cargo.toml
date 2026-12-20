@@ -1,0 +1,8 @@
+[package]
+name = "sc-nui"
+version.workspace = true
+edition.workspace = true
+description = "Native UI toolkit for the OS: the same widget API as sc-lvgl, drawn by a small renderer written for the ARM926 (no LVGL)."
+
+[dependencies]
+sc-hal.workspace = true
