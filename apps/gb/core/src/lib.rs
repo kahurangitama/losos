@@ -35,7 +35,7 @@ pub mod pad {
 }
 
 /// 16 KB ROM banks held in RAM at once (bank 0 and the switchable bank are always among them).
-pub const CACHE_SLOTS: usize = 32;
+pub const CACHE_SLOTS: usize = 38;
 /// Largest cartridge RAM supported (MBC5 128 KB).
 pub const RAM_MAX: usize = 128 * 1024;
 /// Dots (4.19 MHz units) per frame.

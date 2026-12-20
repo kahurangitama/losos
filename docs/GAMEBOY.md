@@ -60,8 +60,8 @@ Two causes, both fixed:
 1. **The SD driver dropped to PIO for these reads.** DMA needs a 32-byte aligned buffer inside one 512 KB window, or at most 8 blocks
    through the bounce buffer; a 16 KB read into an unaligned cache slot was neither, so it ran single-block PIO at 1.17 ms per sector
    (~40 ms per bank). `read_blocks` now splits such reads into bounce-buffer DMA chunks of 8 blocks (`periph.rs`).
-2. **The cache was too small and replaced the wrong bank.** 32 slots now (512 KB; the 96 KB for the extra 8 slots came from the battery-save
-   buffer, which was sized for a 128 KB cartridge RAM: only clock carts need a buffer now, all others save straight from the RAM), and hits
+2. **The cache was too small and replaced the wrong bank.** 38 slots now (608 KB; the memory came from the battery-save
+   buffer, which was sized for a 128 KB cartridge RAM (only clock carts need one now, all others save straight from the RAM), and from the 1.5x picture buffer, which is now a 12 KB strip: the picture is scaled and sent in 9 strips of 24 rows), and hits
    refresh a slot (true LRU; before it was first-in first-out). Host count on GTA gameplay frames 1700-1800: 636 loads -> 1.
 
 Emulator benchmark (300 GTA frames): 16.9 s -> 6.9 s. The phone has not been measured yet. The Debug HUD now shows "bank loads" per second.

@@ -19,7 +19,6 @@ use menus::{Info, Pick, Tile, Txt};
 const MAX_ROMS: usize = 64;
 const NAME_MAX: usize = 48;
 const OUT_W: usize = 240;
-const OUT_H: usize = 216;
 /// Output sample rate (one of the OS-guaranteed `AUDIO_RATES`): ~369 samples per frame.
 const AUDIO_RATE: u32 = 22_050;
 /// 59.7275 Hz.
@@ -30,10 +29,15 @@ static mut SD: MaybeUninit<SdRom> = MaybeUninit::uninit();
 /// Only for cartridges with a clock (MBC3, at most 32 KB of RAM): RAM and the 5 clock bytes must be one file. Every other
 /// cartridge is saved from and loaded into its RAM directly. (It used to be RAM_MAX + 8: 96 KB that now hold more ROM banks.)
 static mut SAVE: [u8; 0x8000 + 8] = [0; 0x8000 + 8];
-/// Word-aligned so the scaler can write two pixels at a time. Menus borrow it for state previews while the game is paused.
+/// Rows of the 1.5x picture scaled and sent at a time (8 pairs of source rows -> 24 output rows): the picture goes to the display
+/// in 9 strips, so no buffer for all 216 rows is needed (it was 103 KB, now 12 KB: the rest holds ROM banks).
+const STRIP_PAIRS: usize = 8;
+const STRIP_ROWS: usize = STRIP_PAIRS * 3;
+/// Word-aligned so the scaler can write two pixels at a time. Menus borrow it for state previews while the game is paused
+/// (they need 28 KB).
 #[repr(C, align(4))]
-struct View([u16; OUT_W * OUT_H]);
-static mut VIEW: View = View([0; OUT_W * OUT_H]);
+struct View([u16; 14336]);
+static mut VIEW: View = View([0; 14336]);
 
 const BG: u16 = rgb(16, 16, 32);
 const FG: u16 = rgb(255, 255, 255);
@@ -261,19 +265,21 @@ unsafe fn hrow4(s: *const u32, d: *mut u32) {
     *d.add(2) = (m >> 16) | (p1 & 0xffff_0000);
 }
 
-/// 160x144 -> 240x216 (3 output pixels per 2 source pixels, the middle one blended), both directions.
-fn scale_1_5(src: &[u16; SCREEN_W * SCREEN_H], dst: &mut [u16; OUT_W * OUT_H]) {
-    debug_assert!(src.as_ptr() as usize % 4 == 0 && dst.as_ptr() as usize % 4 == 0);
+/// Rows `pair0*2 ..` of the 160x144 picture -> `pairs * 3` rows of the 240-wide 1.5x picture (3 output pixels per 2 source pixels,
+/// the middle one blended; 3 output rows per 2 source rows, the middle one blended), into the start of `dst`.
+fn scale_1_5(src: &[u16; SCREEN_W * SCREEN_H], pair0: usize, pairs: usize, dst: &mut [u16]) {
+    debug_assert!(src.as_ptr() as usize % 4 == 0 && dst.as_ptr() as usize % 4 == 0 && dst.len() >= pairs * 3 * OUT_W);
+    assert!(pair0 + pairs <= SCREEN_H / 2);
     let s = src.as_ptr() as *const u32;
     let d = dst.as_mut_ptr() as *mut u32;
     const SW: usize = SCREEN_W / 2; // words per source row
     const DW: usize = OUT_W / 2; // words per output row
-    // SAFETY: `src` (Frame) and `dst` (View) are 4-byte aligned; every index stays inside the 144 / 216 rows.
+    // SAFETY: `src` (Frame) and `dst` are 4-byte aligned; the assert and the length check keep every index inside them.
     unsafe {
-        for by in 0..SCREEN_H / 2 {
-            let s0 = s.add(2 * by * SW);
+        for k in 0..pairs {
+            let s0 = s.add(2 * (pair0 + k) * SW);
             let s1 = s0.add(SW);
-            let d0 = d.add(3 * by * DW);
+            let d0 = d.add(3 * k * DW);
             let d1 = d0.add(DW);
             let d2 = d1.add(DW);
             for i in 0..SW / 2 {
@@ -771,8 +777,10 @@ fn play(sys: &Sys, ui: Option<Ui>, gb: &mut Gb, spath: &str, cfg: &mut Cfg) -> S
         if render {
             skipped = 0;
             if big {
-                scale_1_5(&gb.fb.0, view);
-                sys.blit(0, 20, OUT_W as u16, OUT_H as u16, &view[..]);
+                for k in 0..SCREEN_H / 2 / STRIP_PAIRS {
+                    scale_1_5(&gb.fb.0, k * STRIP_PAIRS, STRIP_PAIRS, &mut view[..]);
+                    sys.blit(0, 20 + (k * STRIP_ROWS) as u16, OUT_W as u16, STRIP_ROWS as u16, &view[..OUT_W * STRIP_ROWS]);
+                }
             } else {
                 let x = (scr.width as usize - SCREEN_W) / 2;
                 sys.blit(x as u16, 88, SCREEN_W as u16, SCREEN_H as u16, &gb.fb.0);
