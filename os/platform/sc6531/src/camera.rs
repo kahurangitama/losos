@@ -289,6 +289,50 @@ fn sensor_write(reg: u8, val: u8) -> bool {
     ok
 }
 
+fn configure_sensor(mut probe: Option<&mut CaptureProbe>) -> bool {
+    for (index, &(reg, val, wait_ms)) in BF30A2_PREVIEW.iter().enumerate() {
+        if wait_ms > 0 {
+            delay_ms(wait_ms as u32);
+        }
+        // Stock 20.246755 s, after the 30 ms pause before write 120.
+        if index == 119 {
+            debug_assert_eq!((reg, val, wait_ms), (0xfe, 1, 30));
+            wr(MCLK_AUX, 0);
+            wr(MCLK_AUX, 3);
+        }
+        if !sensor_write(reg, val) {
+            return false;
+        }
+        if let Some(c) = probe.as_deref_mut() {
+            if reg == 0xfe {
+                continue;
+            }
+            let back = read_reg(0x6e, reg).unwrap_or(0xee);
+            if back != val {
+                if c.mismatches == 0 {
+                    c.first_mismatch = [reg, val, back];
+                }
+                c.mismatches = c.mismatches.saturating_add(1);
+            }
+        }
+    }
+    true
+}
+
+const INTC1_MASKED: usize = 0x8000_1000; // channels 32..63, DCAM = 38 = bit 6
+const INTC1_RAW: usize = 0x8000_1004;
+
+/// Does 0xfe really switch pages, and do page 1 registers read back at all? Restores the page the table left.
+fn page_probe(c: &mut CaptureProbe) {
+    let rd8 = |r: u8| read_reg(0x6e, r).unwrap_or(0xee);
+    c.page_left = rd8(0xfe);
+    for (page, out) in [(0u8, &mut c.page0), (1u8, &mut c.page1)] {
+        let _ = sensor_write(0xfe, page);
+        *out = [rd8(0xfe), rd8(0xfc), rd8(0xfd), rd8(0xe0)];
+    }
+    let _ = sensor_write(0xfe, c.page_left & 1);
+}
+
 fn dcam_rmw(off: usize, f: impl FnOnce(u32) -> u32) {
     wr(DCAM + off, f(rd(DCAM + off)));
 }
@@ -360,6 +404,16 @@ fn dcam_alive() -> bool {
     a && b
 }
 
+// SAFETY: base must point at the exclusive, aligned FRAME before DMA starts.
+unsafe fn seed_dma(base: *mut u8) {
+    unsafe {
+        for offset in (TEST_W..=PLANE * 2).step_by(TEST_W) {
+            base.add(offset - 4).cast::<u32>().write_volatile(MARK);
+        }
+        base.add(PLANE * 2).write_bytes(0xa5, 64);
+    }
+}
+
 /// Open the sensor the way the stock preview does, start the DCAM and see whether a frame arrives. `step(n)` after each part.
 pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
     // A failed test must not redisplay an earlier app or diagnostic frame.
@@ -371,8 +425,9 @@ pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
         return c;
     }
     c.apb = rd(0x8b00_01c4);
-    c.alive = dcam_alive() as u8;
-    dcam_ahb_on();
+    let pads = PADS.map(rd);
+    let clk = rd(AHB_CAM_CLK);
+    let ahb = rd(0x2050_0080);
     // reset pulse of the camera block, then the clocks and supplies
     wr(GLB_SOFT_RST_SET, DCAM_RST_BIT);
     wr(GLB_SOFT_RST_CLR, DCAM_RST_BIT);
@@ -383,46 +438,11 @@ pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
     mclk_config(1);
     delay_ms(20);
     step(2);
-    c.alive |= (dcam_alive() as u8) << 1;
-    c.gate = 254;
-    if c.alive & 2 == 0 {
-        // the DCAM does not answer: find the APB enable bit that wakes it
-        c.gate = 255;
-        for bit in 0..32u32 {
-            if rd(APB_EB) & (1 << bit) != 0 {
-                continue;
-            }
-            wr(APB_EB_SET, 1 << bit);
-            delay_ms(1);
-            if dcam_alive() {
-                c.gate = bit as u8;
-                break;
-            }
-            wr(APB_EB_CLR, 1 << bit);
-        }
-    }
-    // pulse of the second clock-control register, as the stock open does before the sensor writes
     let aux = rd(MCLK_AUX);
-    wr(MCLK_AUX, 0);
-    wr(MCLK_AUX, 3);
     step(3);
-    // sensor register table
-    let mut ok = true;
-    for (i, &(reg, val, wait_ms)) in BF30A2_PREVIEW.iter().enumerate() {
-        let _ = i;
-        if wait_ms > 0 {
-            delay_ms(wait_ms as u32);
-        }
-        ok &= sensor_write(reg, val);
-        if reg != 0xfe {
-            let back = read_reg(0x6e, reg).unwrap_or(0xee);
-            if back != val {
-                if c.mismatches == 0 {
-                    c.first_mismatch = [reg, val, back];
-                }
-                c.mismatches = c.mismatches.saturating_add(1);
-            }
-        }
+    let ok = configure_sensor(Some(&mut c));
+    if ok {
+        page_probe(&mut c);
     }
     bus_off();
     c.sensor_ok = ok;
@@ -430,10 +450,24 @@ pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
     step(4);
     // DMA target
     // SAFETY: single-threaded; the buffer is ours and not read while the DMA runs.
-    let (y, len) = (core::ptr::addr_of_mut!(FRAME) as usize, PLANE * 2);
+    let base = core::ptr::addr_of_mut!(FRAME).cast::<u8>();
+    let (y, len) = (base as usize, PLANE * 2 + 64);
+    unsafe { seed_dma(base) };
     cpu_flush(y, len);
-    c.alive |= (dcam_alive() as u8) << 2;
+    // Stock t=20.817 s: enable AHB and route the inputs after programming the sensor.
+    dcam_ahb_on();
+    c.alive = dcam_alive();
+    if !c.alive {
+        mclk(false);
+        power(false);
+        wr(MCLK_AUX, aux);
+        restore_route(pads, clk, ahb);
+        return c;
+    }
     dcam_start(y as u32, (y + TEST_W * TEST_H) as u32);
+    c.clocks = [rd(MCLK_CFG), rd(MCLK_AUX), rd(AHB_CAM_CLK), rd(GLB_CLK_EN) & MCLK_EN_BIT];
+    c.pads = PADS.map(rd);
+    c.mck_pad = rd(0x8c00_0124);
     step(5);
     // enable the interrupt sources the stock ISR uses, then look for any sign of life for 800 ms
     wr(DCAM + 0x28, 0x47f);
@@ -447,6 +481,8 @@ pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
         c.polls += 1;
         let s = rd(DCAM + 0x20);
         c.status_seen |= s;
+        c.intc_raw |= rd(INTC1_RAW);
+        c.intc_masked |= rd(INTC1_MASKED);
         if s != 0 && n < 4 && (n == 0 || c.status[n - 1] != s) {
             c.status[n] = s;
             n += 1;
@@ -474,9 +510,12 @@ pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
     // stop, make the frame visible to the CPU
     dcam_rmw(0, |v| v & !0x20);
     dcam_rmw(0x04, |v| v & !2);
+    delay_ms(1);
     cpu_flush(y, len);
     wr(DCAM + 0x28, 0);
     wr(DCAM + 0x24, 0xffff);
+    // SAFETY: exclusive probe, DMA stopped, CPU cache synchronized.
+    c.dma = unsafe { sc_hal::camera::inspect_dma(core::slice::from_raw_parts_mut(base, len), MARK) };
     let f = test_frame();
     let mut sum = 0u32;
     for &b in f {
@@ -487,6 +526,7 @@ pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
     mclk(false);
     power(false);
     wr(MCLK_AUX, aux);
+    restore_route(pads, clk, ahb);
     step(7);
     c
 }
@@ -560,7 +600,6 @@ impl Preview {
             enabled: rd(GLB_CLK_EN),
             ready: false,
         };
-        dcam_ahb_on();
         wr(GLB_SOFT_RST_SET, DCAM_RST_BIT);
         wr(GLB_SOFT_RST_CLR, DCAM_RST_BIT);
         power(true);
@@ -568,11 +607,9 @@ impl Preview {
         delay_ms(160);
         mclk_config(1);
         delay_ms(20);
-        if !powered() || !dcam_alive() {
+        if !powered() {
             return None;
         }
-        wr(MCLK_AUX, 0);
-        wr(MCLK_AUX, 3);
         bus_init();
         let mut id = [0; 4];
         for (byte, reg) in id.iter_mut().zip(ID_REGS) {
@@ -581,16 +618,13 @@ impl Preview {
         if sc_hal::camera::identify(id) != sc_hal::camera::Sensor::Bf30a2 {
             return None;
         }
-        for &(reg, value, ms) in &BF30A2_PREVIEW {
-            if ms != 0 {
-                delay_ms(ms as u32);
-            }
-            if !sensor_write(reg, value) {
-                return None;
-            }
+        if !configure_sensor(None) {
+            return None;
         }
         bus_off();
         delay_ms(100);
+        dcam_ahb_on();
+        if !dcam_alive() { return None; }
         session.ready = session.acquire(800);
         session.ready.then_some(session)
     }
@@ -603,10 +637,7 @@ impl Preview {
         // SAFETY: aligned static DMA storage, exclusively held by the board camera.
         // Only volatile reads of invalidated cache lines while the DCAM runs.
         unsafe {
-            for offset in (TEST_W..=PLANE * 2).step_by(TEST_W) {
-                base.add(offset - 4).cast::<u32>().write_volatile(MARK);
-            }
-            base.add(PLANE * 2).write_bytes(0xa5, 64);
+            seed_dma(base);
             cpu_flush(base as usize, len);
             dcam_start(base as u32, base.add(PLANE) as u32);
             let arrived = wait(timeout, || {
@@ -647,11 +678,15 @@ impl Drop for Preview {
         wr(MCLK_AUX, self.aux);
         wr(MCLK_CFG, self.mclk);
         wr(GLB_CLK_EN, rd(GLB_CLK_EN) | (self.enabled & MCLK_EN_BIT));
-        for (pad, old) in PADS.into_iter().zip(self.pads) {
-            wr(pad, old);
-        }
-        wr(AHB_CAM_CLK, self.cam_clk);
-        wr(0x2050_2080, !self.ahb & 2);
+        restore_route(self.pads, self.cam_clk, self.ahb);
         wr(APB_EB_CLR, !self.apb & 8);
     }
+}
+
+fn restore_route(pads: [u32; 3], clk: u32, ahb: u32) {
+    for (pad, old) in PADS.into_iter().zip(pads) {
+        wr(pad, old);
+    }
+    wr(AHB_CAM_CLK, clk);
+    wr(0x2050_2080, !ahb & 2);
 }

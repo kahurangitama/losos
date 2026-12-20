@@ -126,3 +126,82 @@ The GPIO samples alone cannot establish a missing clock. Check the new IRQ seen 
 first status fields over the 800 ms interval, plus the first register mismatch.
 If status stays zero, compare the stock input mux and sensor clock sequence before
 tuning color conversion. If status changes, correlate with buffer and DMA configuration.
+
+### E-006 · DMA diagnostics on feature/camera
+
+- [x] Host tests for sc-hal, app-camera and sc-shell passed (46). Signed ARM
+  trial 20261220-203640-95e6c69d SHA-256
+  `7818308a6e8b7dd5e7e4837988bc994f53b7f271fefa8adca08a64db784460d0`.
+- [ ] Handset pending. Two info requests returned USB I/O error before upload.
+  Reconnect without CALL, check tools/e281 info, run tools/e281 ram-cycle
+  and open Settings → Tests → Camera frame.
+  Write / guard reports sensor write success and whether the trailing 64
+  bytes survived. Rows Y/UV counts changed 4-byte tails per 320-byte row.
+  Zero tails changed with no IRQ suggests checking input and clock first.
+  240/120 warrants checking chroma subsampling. 240/240 with zero mean
+  warrants checking black levels and exposure. Counts cannot prove row
+  integrity. A failed guard requires stopping tests and reviewing DMA bounds.
+  Untouched markers are cleared before luma statistics and display.
+
+### E-007 · E281 USB hardware trials after reconnect
+
+- [x] RAM 20261220-203747-f071c8b1, SHA-256
+  `3305e2ff5f3c96cbdaf574289529707c8802ddd52f4b5531e05f1de679c61977`.
+  Camera frame before and after Camera probe: 0/0 changed Y/UV row tails,
+  guard intact, IRQ seen 0, nonzero Y 0. Probe 0x6e IDs d3 00 3b 02.
+  Sensor writes acknowledged, 62 readback differences, first page 1
+  register e0 sent ba got 00. Differences do not prove failed writes.
+  Screenshots under build/debug/20261220-{203908-f6854f8e,203925-690f2dae,203942-696591f1}.
+- [x] Control 20261220-204002-aa33ef59, SHA-256
+  `7d4d168faac383ed93c2c29f8ba8f24f7d391b85a6fb2a846ee62e295a0f2564`.
+  Removing interleaved register reads still gave 0/0 rows, intact guard,
+  zero IRQ in 1154591 polls (20261220-204059-981d898b/003.png).
+  Restored readback in source. No NOR flash programming in either trial.
+- [ ] Compare stock clock routing and input pin mux with live registers
+  before changing DMA layout. No confirmed sensor stream yet.
+
+### E-008 · E281 timing and pad snapshots
+
+- [x] Observed in local stock emulator logs /tmp/cam (32-bit MMIO writes).
+  clk3.txt SHA-256 dccb983eb79408b8957e6da9d301a0e1f52b50a1ee30841dbd0863861865a62a,
+  pad4.txt 4b71953abb423c75d0b6c8adb386fc16510f8955f31479eec15ce8c98a176652,
+  ahb2.txt c8f31cc52ca09ec33ecd88551c7e7bf176d6b5e6d405690e9b7b9644c8709810,
+  tl2.txt 22438a5415fe40e538887dc87e0f70834cbf837021b388e34b151cb2b303f779.
+  Traces are separate runs. Times support relative ordering, not precise delays.
+  MCLK_CFG 0x8d200038 ends at 0x102 at 20.203500 s. Last sensor data
+  at 20.717758 s precedes 0x20501080 enable and AHB reset at 20.817340 s.
+- [x] RAM 20261220-204327-04b0aef4 SHA-256
+  d05547b50b6987402ba88eb1816bba99013a016dd2d234660278871134532085.
+  Late AHB setup, no APB bit search. Screenshot 20261220-204417-bc6bb3c1/003.png.
+  After start, MCLK_CFG/AUX/AHB route/enable mask 102/3/2/1000 hex.
+  Pads 0x8c00015c,170,164 all 2024 hex as traced. MCK at 0x8c000124
+  read 00202008 during and after capture, stock writes 2008. Upper bits
+  also present on neighboring pads after capture. Meaning unknown.
+  62 mismatches, no IRQ or modified row tails. Register values cannot
+  establish an electrical clock signal.
+- [x] RAM 20261220-204504-c128114d SHA-256
+  4999dfb05fc8822d01968c0437a079f05c530c334e09ae44ed1f712521e7d8ca.
+  Align 0x8d200040 writes 0 then 3 (20.246755 s) with the 30 ms
+  pause before pair 120. In tl2, PC 00086560 entries 1 and 2 are ID
+  addresses, entries 241/242 are FE 01 at 20.246859 s. Screenshot
+  20261220-204617-1bcea8a6/003.png shows identical results to E-008.
+- [ ] Next compare page selection readback and ID before the divider
+  switch (stock FC/FD at 20.203212/374 s). Check raw input status
+  against masked +0x20 before concluding there is no input activity.
+
+### E-009 · Page switching and raw DCAM status (research, not yet run on the handset)
+
+- [x] Observed in the datasheet kb (chapter 5.8): DCAM is interrupt channel 38. Channels 32..63 sit in interrupt
+  controller 1 at `0x8000_1000` (masked status +0, raw status +4, same layout `sleep.rs` already uses for controller 0),
+  so DCAM = bit 6. The raw line does not depend on DCAM's own mask at +0x28. The DCAM block's own raw register is not in
+  the datasheet. A raw status offset inside DCAM is still unknown (no strref of `0x20200020` in ps.bin).
+- [x] Observed in the stock table: `0xfe` selects page 0/1 and the stock ID reads (0xfc/0xfd) happen before the
+  switch to page 1. E-007 saw 62 readback differences, first page 1 register e0 (sent ba, read 00), which can mean page 1
+  is write-only or that the page did not switch. Nothing yet separates these.
+- [x] Added to Tests > Camera frame (rows Page 0, Page 1, INTC raw/msk; Clocks, Pads and Toggled rows removed, they
+  were fixed by E-008): after the table, read 0xfe, 0xfc, 0xfd, 0xe0 with page 0 selected and again with page 1
+  (`ee` = read failed), then restore the page the table left (`L`xx). Over the 800 ms wait OR the raw and the masked
+  INTC1 status. Interpretation: page 0 and 1 giving different 0xfc/0xfd means the switch works; page 1 e0 = ba means page 1
+  readback works and the 00 of E-007 was a page problem. INTC raw 1 with +0x20 zero means DCAM raises the line while its own
+  masked flag stays zero (look for the flag elsewhere); both 0 supports "no frame events at all".
+- [ ] Hardware run pending: needs a flash of the new build and a repeat of Camera frame.
