@@ -27,13 +27,13 @@ but drawn by a renderer written for this chip. `os/shell` picks it with one line
 | Code in flash (`.text`) | 986,800 B | 733,472 B | −253 KB |
 | RAM, static (without the 1 MiB app arena) | 932,008 B | 665,712 B | −266 KB (−29 %) |
 | of which UI: draw buffer + heap + objects | 153,600 + 131,072 + … | 40 KB tree + 7.7 KB band | |
-| Busy instructions for the whole benchmark | 940,874 | 395,303 | −58 % |
-| Menu: move | 11 ms | 8 ms | |
-| Open menu | 31 ms | 26 ms | |
+| Busy instructions for the whole benchmark | 940,874 | 351,393 | −63 % |
+| Menu: move | 11 ms | 7 ms | |
+| Open menu | 31 ms | 19 ms | |
 | Open contacts | 65 ms | 10 ms | |
 | List: scroll | 12 ms | 5 ms | |
 | Scroll: per frame | 12 ms | 5 ms | |
-| Home redraw | 10 ms | 7 ms | |
+| Home redraw | 10 ms | 6 ms | |
 
 The emulator counts CPU work only (10 ns per instruction, no caches, no panel time). On the phone memory and the panel matter,
 so measure there with the built-in benchmark before believing the table. The RAM saving is certain
@@ -59,5 +59,5 @@ anti-aliasing of single pixels (LVGL's blend rounding), animated screens differ 
 ## Open items
 
 * Phone test: speed and look of every screen, scroll smoothness, the animations.
-* `gfx::blend_row` is the hottest function now (translucent fills over the wallpaper); an ARM version could be 2x faster.
+* `blend_row` (translucent fills) is now ARM assembly (`sc_nui_blend16`, two pixels per word): −11 % busy instructions, screens identical in the emulator.
 * A second frame buffer if compromise 1 hurts.

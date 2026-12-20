@@ -150,6 +150,67 @@ pub fn weight(a: u32) -> u32 {
     (a + 4) >> 3
 }
 
+
+#[cfg(target_arch = "arm")]
+core::arch::global_asm!(
+    r#"
+    .section .text.sc_nui_blend16,"ax"
+    .arm
+    @ r0 = p, r1 = n, r2 = spread foreground, r3 = weight (1..=31).  out = bg + (fg - bg) * w / 32, red/blue and green in one multiply.
+    .macro MIXPX out, in
+    orr \out, \in, \in, lsl #16
+    and \out, \out, r4
+    sub r7, r2, \out
+    mul r7, r3, r7
+    add \out, \out, r7, lsr #5
+    and \out, \out, r4
+    orr \out, \out, \out, lsr #16
+    .endm
+    .global sc_nui_blend16
+    .type sc_nui_blend16, %function
+sc_nui_blend16:
+    cmp r1, #0
+    bxeq lr
+    push {{r4-r9}}
+    ldr r4, =0x07E0F81F
+    tst r0, #2
+    beq 2f
+    ldrh r5, [r0]
+    MIXPX r6, r5
+    strh r6, [r0], #2
+    subs r1, r1, #1
+    beq 9f
+2:  cmp r1, #2
+    blo 4f
+3:  ldr r5, [r0]
+    mov r8, r5, lsl #16
+    mov r8, r8, lsr #16
+    mov r9, r5, lsr #16
+    MIXPX r5, r8
+    MIXPX r6, r9
+    mov r5, r5, lsl #16
+    mov r5, r5, lsr #16
+    orr r5, r5, r6, lsl #16
+    str r5, [r0], #4
+    sub r1, r1, #2
+    cmp r1, #2
+    bhs 3b
+4:  cmp r1, #0
+    beq 9f
+    ldrh r5, [r0]
+    MIXPX r6, r5
+    strh r6, [r0]
+9:  pop {{r4-r9}}
+    bx lr
+    .ltorg
+"#
+);
+
+#[cfg(target_arch = "arm")]
+extern "C" {
+    fn sc_nui_blend16(p: *mut u16, n: usize, fg: u32, w: u32);
+}
+
 /// Paint `n` pixels with colour `c` at alpha `a` (0..=255).
 pub unsafe fn blend_row(p: *mut u16, n: usize, c: u16, a: u32) {
     let w = weight(a);
@@ -161,6 +222,12 @@ pub unsafe fn blend_row(p: *mut u16, n: usize, c: u16, a: u32) {
         return;
     }
     let fg = spread(c);
+    #[cfg(target_arch = "arm")]
+    {
+        sc_nui_blend16(p, n, fg, w);
+        return;
+    }
+    #[allow(unreachable_code)]
     let mut last_in = !p.read();
     let mut last_out = 0u16;
     for i in 0..n {
