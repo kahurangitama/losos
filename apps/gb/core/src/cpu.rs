@@ -215,7 +215,7 @@ impl Gb {
         r
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn pending(&self) -> u8 {
         self.if_ & self.ie & 0x1f
     }

@@ -555,6 +555,8 @@ struct Stats {
     skipped: u32,
     /// ROM banks read from the card during the second.
     loads: u32,
+    /// Of `blit`: milliseconds spent scaling (the rest is handing the strips to the display).
+    scale: u32,
 }
 
 fn text_at(sys: &Sys, x: u16, y: u16, t: &Txt, c: u16) {
@@ -595,7 +597,7 @@ fn draw_hud(sys: &Sys, mode: u8, s: &Stats, gb: &Gb) {
             t.s("FPS ").tenths(s.fps10).s("  Speed ").n(s.speed).s("%");
             text_at(sys, 6, 240, &t, col);
             let mut t = Txt::new();
-            t.s("emu ").n(s.emu).s("  blit ").n(s.blit).s(" ms");
+            t.s("emu ").n(s.emu).s("  blit ").n(s.blit).s(" (scale ").n(s.scale).s(") ms");
             text_at(sys, 6, 256, &t, DIM);
             let mut t = Txt::new();
             t.s("CPU ").n(s.cpu).s("%  skipped ").n(s.skipped);
@@ -668,7 +670,7 @@ fn play(sys: &Sys, ui: Option<Ui>, gb: &mut Gb, spath: &str, cfg: &mut Cfg) -> S
     let mut held: u32 = 0;
     let mut skipped = 0u32;
     let (mut fps_t, mut fps_n, mut ran_n, mut skip_n) = (sys.millis(), 0u32, 0u32, 0u32);
-    let (mut emu_ms, mut blit_ms) = (0u32, 0u32);
+    let (mut emu_ms, mut blit_ms, mut scale_ms) = (0u32, 0u32, 0u32);
     let mut save_due: Option<u32> = None;
     let mut bench_mark = 0u32;
     let mut carry = Act::None;
@@ -778,7 +780,9 @@ fn play(sys: &Sys, ui: Option<Ui>, gb: &mut Gb, spath: &str, cfg: &mut Cfg) -> S
             skipped = 0;
             if big {
                 for k in 0..SCREEN_H / 2 / STRIP_PAIRS {
+                    let ts = sys.millis();
                     scale_1_5(&gb.fb.0, k * STRIP_PAIRS, STRIP_PAIRS, &mut view[..]);
+                    scale_ms += sys.millis().wrapping_sub(ts);
                     sys.blit(0, 20 + (k * STRIP_ROWS) as u16, OUT_W as u16, STRIP_ROWS as u16, &view[..OUT_W * STRIP_ROWS]);
                 }
             } else {
@@ -853,6 +857,7 @@ fn play(sys: &Sys, ui: Option<Ui>, gb: &mut Gb, spath: &str, cfg: &mut Cfg) -> S
                 blit: blit_ms / n,
                 skipped: skip_n,
                 loads: gb.bank_loads().wrapping_sub(loads_then),
+                scale: scale_ms / n,
             };
             loads_then = gb.bank_loads();
             if cfg!(feature = "bench") {
@@ -862,6 +867,7 @@ fn play(sys: &Sys, ui: Option<Ui>, gb: &mut Gb, spath: &str, cfg: &mut Cfg) -> S
             }
             emu_ms = 0;
             blit_ms = 0;
+            scale_ms = 0;
             fps_t = t;
             fps_n = 0;
             ran_n = 0;
