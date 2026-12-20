@@ -171,7 +171,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             }
             self.backlight.tick(self.platform.millis());
             let now = self.platform.millis();
-            if let Some(k) = self.keypad.poll().filter(|k| self.backlight.key(k.key, k.pressed, now)) {
+            if let Some(k) = self.display.debug_poll().or_else(|| self.keypad.poll()).filter(|k| self.backlight.key(k.key, k.pressed, now)) {
                 return Some(if k.pressed && k.key == key::END {
                     Event { kind: EV_QUIT, key: k.key, arg: 0 }
                 } else {

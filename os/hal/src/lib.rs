@@ -74,6 +74,12 @@ pub fn ramp_rgb565(x: u16, w: u16, channel: u8) -> u16 {
 
 /// Pixel sink for an LCD. RGB565, no framebuffer required (saves RAM).
 pub trait Display {
+    /// Status when the lab console owns the USB controller.
+    fn debug_status(&self) -> Option<&'static str> { None }
+
+    /// Service the optional tethered console while the current frame is stable.
+    fn debug_poll(&mut self) -> Option<KeyEvent> { None }
+
     fn width(&self) -> u16;
     fn height(&self) -> u16;
     /// Set the inclusive write window; subsequent pixels fill it row-major.

@@ -159,6 +159,9 @@ impl Platform for Sc6531ePlatform {
         crate::power::battery()
     }
     fn usb_open(&mut self) -> bool {
+        if cfg!(feature = "usb-debug") {
+            return false; // the diagnostic interface owns both bulk endpoints
+        }
         // SAFETY: single-threaded; only the platform touches it.
         unsafe { (*core::ptr::addr_of_mut!(USB)).open() };
         true

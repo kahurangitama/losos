@@ -875,7 +875,7 @@ fn usb_session<D: Display, K: Keypad, S: Storage, P: Platform>(
     pictures: &Pictures,
 ) {
     if !sys.platform.usb_open() {
-        shell.toast(ui, "No USB on this phone");
+        shell.toast(ui, sys.display.debug_status().unwrap_or("No USB on this phone"));
         return;
     }
     let mut state = None;

@@ -11,5 +11,6 @@ sc-hal.workspace = true
 sc-usb-msc.workspace = true
 
 [features]
+usb-debug = []
 adc-capture = []
 adcfind = []

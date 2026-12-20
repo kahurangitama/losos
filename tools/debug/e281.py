@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""E281 lab console. Only cycle --write can program flash."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import struct
+import subprocess
+import sys
+import time
+import zlib
+
+ROOT = Path(__file__).resolve().parents[2]
+UF = Path(os.environ.get("UNIFLASH_DIR", Path.home() / "Downloads/uniflash-master")).resolve()
+STOCK = Path(os.environ.get("STOCK_FLASH", Path.home() / "gigos/flash.bin")).resolve()
+KEYS = dict(zip("up down left right ok soft_l soft_r call end star pound ext_a ext_b".split(), range(1, 14)))
+KEYS.update({str(i): i + 16 for i in range(10)})
+REGS = dict(clock=0x8b00004c, apb=0x8b0000a8, ahb=0x20500080,
+            mclk=0x8d200038, usb=0x90000004, lcd=0x20d00004,
+            keypad=0x8700002c, dcam=0x20200000, irq=0x20200020)
+GROUPS = {
+    "clock": ("clock", "apb", "ahb", "mclk", "0x8b000040", "0x8b0001c4", "0x8d200040", "0x20500160"),
+    "pads": tuple(hex(a) for a in range(0x8c000100, 0x8c00013c, 4)),
+    "usb": ("0x90000000", "usb", "0x90000054"),
+    "ui": ("lcd", "0x20d00000", "keypad", "0x87000008"),
+    "dcam": ("dcam", "0x20200004", "0x2020000c", "irq", "0x20200064"),
+}
+DEBUG = (0x1209, 1)
+ROM = (0x1782, 0x4d00)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def build(out, tag):
+    env = os.environ.copy()
+    nightly = Path.home() / ".rustup/toolchains/nightly-aarch64-apple-darwin/bin"
+    if nightly.is_dir():
+        env["PATH"] = str(nightly) + os.pathsep + env["PATH"]
+    env.update(OS_TAG="dbg", E281_DEBUG_ID=tag, STOCK_FLASH=str(STOCK))
+
+    def run(*cmd):
+        subprocess.run(cmd, cwd=ROOT, env=env, check=True)
+
+    run("make", "pinmap")
+    run("tools/next_build.sh")
+    run("cargo", "build", "-p", "dev-e281", "--bin", "e281", "--features", "usb-debug",
+        "--release", "--target", "thumbv5te-none-eabi", "-Z", "build-std=core",
+        "-Z", "build-std-features=compiler-builtins-mem")
+    elf = ROOT / "build/target/thumbv5te-none-eabi/release/e281"
+    fw = out / "firmware.bin"
+    run("arm-none-eabi-objcopy", "-O", "binary", elf, fw)
+    run("cargo", "run", "-q", "-p", "mkapp", "--", "flash", "--orig", STOCK,
+        "--fw", fw, "--at", "0x100000", "-o", out / "template.bin")
+    if tag.encode() not in fw.read_bytes():
+        raise RuntimeError("build ID missing from firmware")
+    manifest = dict(build=tag, stock=sha(STOCK.read_bytes()), firmware=sha(fw.read_bytes()),
+                    template=sha((out / "template.bin").read_bytes()))
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    print(out, manifest, flush=True)
+
+
+def discover(ids, seconds=0):
+    import usb.core
+    until = time.monotonic() + seconds
+    while True:
+        devices = list(usb.core.find(find_all=True, idVendor=ids[0], idProduct=ids[1]))
+        if len(devices) > 1:
+            raise RuntimeError("multiple matching devices, disconnect other handsets")
+        if devices:
+            return devices[0]
+        if time.monotonic() >= until:
+            return None
+        time.sleep(0.04)
+
+
+def location(dev):
+    return dev.bus, tuple(dev.port_numbers or ())
+
+
+def connect(seconds=0, port=None):
+    import usb.util
+    dev = discover(DEBUG, seconds)
+    if dev is None:
+        raise RuntimeError("debug interface absent")
+    if port and location(dev) != port:
+        raise RuntimeError("USB port changed")
+    interface = dev[0][(0, 0)]
+    if (interface.bInterfaceClass, interface.bInterfaceSubClass, interface.bInterfaceProtocol) != (255, 101, 1):
+        raise RuntimeError("not the E281 lab interface")
+    if {e.bEndpointAddress for e in interface} != {2, 0x83}:
+        raise RuntimeError("unexpected endpoints")
+    dev.set_configuration()
+    usb.util.claim_interface(dev, 0)
+    return Console(dev)
+
+
+def png565(data, w, h):
+    if len(data) != w*h*2:
+        raise ValueError("short frame")
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    rows = bytearray()
+    for i, (p,) in enumerate(struct.iter_unpack("<H", data)):
+        if i % w == 0:
+            rows.append(0)
+        rows.extend(((p >> 11)*255//31, ((p >> 5) & 63)*255//63, (p & 31)*255//31))
+    header = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+class Console:
+    def __init__(self, dev):
+        self.dev = dev
+        self.seq = secrets.randbits(16)
+        info = self.request(1)
+        uptime, self.w, self.h = struct.unpack_from("<IHH", info)
+        self.tag = info[8:].rstrip(b"\0").decode("ascii")
+        if (self.w, self.h) != (240, 320):
+            raise RuntimeError("unexpected display size")
+        print(f"E281 {self.tag} uptime {uptime} ms")
+
+    def request(self, op, arg=0, duration=0):
+        self.seq = (self.seq + 1) & 65535
+        req = struct.pack("<4sBBHII", b"EDB1", op, 0, self.seq, arg, duration)
+        if self.dev.write(2, req, 3000) != len(req):
+            raise RuntimeError("short command")
+        rep = bytes(self.dev.read(0x83, 64, 10000))
+        if len(rep) != 64 or rep[:5] != req[:5] or rep[6:8] != req[6:8]:
+            raise RuntimeError("invalid or stale response")
+        if rep[5]:
+            raise RuntimeError(f"device error {rep[5]} (1 unsupported, 2 busy, 3 watchdog)")
+        return rep[8:]
+
+    def shot(self, path):
+        size, = struct.unpack_from("<I", self.request(4))
+        if size != self.w*self.h*2:
+            raise RuntimeError("unexpected frame size")
+        data = bytes(self.dev.read(0x83, size, 7000))
+        path.write_bytes(png565(data, self.w, self.h))
+        print(path)
+
+    def register(self, name):
+        addr = REGS[name] if name in REGS else int(name, 0)
+        value, = struct.unpack_from("<I", self.request(3, addr))
+        print(f"{name} [0x{addr:08x}] = 0x{value:08x}")
+        return value
+
+    def run(self, steps, out):
+        log = []
+        for i, step in enumerate(steps):
+            op, *args = step.split(":")
+            row = dict(step=step, time=time.time())
+            if op == "key":
+                ms = int(args[1]) if len(args) > 1 else 120
+                self.request(2, KEYS[args[0]], ms)
+                time.sleep(ms/1000 + 0.12)
+            elif op == "wait":
+                time.sleep(int(args[0])/1000)
+            elif op == "shot":
+                path = out / f"{i:03}.png"
+                self.shot(path)
+                row["png"] = path.name
+                row["sha256"] = sha(path.read_bytes())
+            elif op == "regs":
+                row["values"] = {name: self.register(name) for name in GROUPS[args[0]]}
+            elif op == "reg":
+                row["value"] = self.register(args[0])
+            else:
+                raise ValueError(step)
+            log.append(row)
+            (out / "results.json").write_text(json.dumps(dict(build=self.tag, steps=log), indent=2))
+            if op == "reg" and len(args) > 1 and row["value"] != int(args[1], 0):
+                raise RuntimeError("register assertion failed")
+
+    def reboot(self):
+        import usb.util
+        self.request(5, 0x52535431)
+        usb.util.dispose_resources(self.dev)
+        print("Watchdog requested. Waiting for USB transition.", flush=True)
+
+
+def validate(steps):
+    for step in steps:
+        op, *a = step.split(":")
+        if op == "regs" and len(a) == 1 and a[0] in GROUPS:
+            continue
+        if op == "shot" and not a:
+            continue
+        if op == "key" and len(a) in (1, 2) and a[0] in KEYS and (len(a) == 1 or 20 <= int(a[1]) <= 5000):
+            continue
+        if op == "wait" and len(a) == 1 and 0 <= int(a[0]) <= 600000:
+            continue
+        if op == "reg" and len(a) in (1, 2) and (a[0] in REGS or 0 <= int(a[0], 0) <= 0xffffffff):
+            if len(a) == 1 or 0 <= int(a[1], 0) <= 0xffffffff:
+                continue
+        raise ValueError("invalid step: " + step)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    sub = p.add_subparsers(dest="op", required=True)
+    for cmd in ("build", "info", "reboot", "probe-rom", "run", "backup", "cycle"):
+        q = sub.add_parser(cmd)
+        if cmd == "cycle":
+            q.add_argument("--write", action="store_true", required=True)
+        if cmd in ("backup", "cycle"):
+            q.add_argument("--manual", action="store_true", help="wait for manual BootROM entry")
+        if cmd in ("run", "cycle"):
+            q.add_argument("steps", nargs="*", help="key:ok[:ms] wait:500 shot reg:clock[:expected] regs:usb")
+    args = p.parse_args()
+    if args.op in ("info", "reboot", "probe-rom"):
+        c = connect(5)
+        if args.op != "info":
+            port = location(c.dev)
+            if args.op == "probe-rom" and (not port[1] or discover(ROM) is not None):
+                raise RuntimeError("cannot identify a unique USB path")
+            c.reboot()
+            if args.op == "probe-rom":
+                dev = discover(ROM, 35)
+                if dev is None or location(dev) != port:
+                    raise RuntimeError("no matching ROM observed within 35s")
+                print("Observed 1782:4d00 on the same USB port. No loader sent.")
+        return
+
+    steps = getattr(args, "steps", []) or ["shot"]
+    validate(steps)
+    tag = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(4)
+    out = ROOT / "build/debug" / tag
+    out.mkdir(parents=True, mode=0o700)
+    if args.op in ("build", "cycle"):
+        build(out, tag)
+    if args.op in ("backup", "cycle"):
+        from loader import deploy
+        port = deploy(out, STOCK, UF, args.manual, connect, discover, location, write=args.op == "cycle")
+        if args.op == "backup" and args.manual:
+            print("Backup saved, reset acknowledged. Manual mode does not require a debug build.")
+            return
+        c = connect(60, port)
+        if args.op == "backup":
+            print("Backup saved, debug OS responded after reset")
+            return
+        if c.tag != tag:
+            raise RuntimeError("wrong build after reset")
+    elif args.op == "run":
+        c = connect(5)
+    else:
+        return
+    c.run(steps, out)
+    print("PASS", out)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as err:
+        sys.exit(str(err))

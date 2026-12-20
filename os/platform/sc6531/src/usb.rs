@@ -8,6 +8,8 @@
 //!
 //! Plan for the first test (see docs/HARDWARE_RESEARCH.md): bring-up binary prints `INT_STS`/`USB_STS` while the
 //! cable is plugged in; first goal is `STATE_CURRENT` becoming Address (1) and then Configured (2).
+#[cfg(feature = "usb-debug")]
+pub(crate) mod debug;
 use crate::hw::*;
 use sc_hal::{BlockDevice, UsbState};
 use sc_usb_msc::{BlockStore, Control, Msc, BLOCK, PKT};
@@ -137,6 +139,9 @@ fn ep2_recv(out: &mut [u8; PKT]) -> usize {
     while i < len {
         for _ in 0..2 {
             let v = rd(FIFO_EP2_OUT).to_be_bytes();
+            if i >= len {
+                continue; // consume the paired word even for a short OUT packet
+            }
             let n = (len - i).min(4).min(PKT - i);
             out[i..i + n].copy_from_slice(&v[..n]);
             i += 4;

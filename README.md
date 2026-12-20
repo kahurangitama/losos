@@ -101,3 +101,7 @@ mid-instruction memory timing (Blargg `mem_timing` fails), no save states or pau
 `apps/files` browses the card (folders first, sizes, hex viewer; Up/Down, OK open, Left/Soft-R parent, End exit).
 `os/usb-msc` implements the USB mass-storage protocol (control requests, Bulk-Only Transport, SCSI subset) against a `BlockStore` trait and is host-tested
 (`cargo test -p sc-usb-msc`). The SC6531E USB controller driver and SD block writes are not written yet; see `todo.md`.
+
+## Hardware debugging
+
+See [E281 USB lab console](docs/DEBUG.md) for the optional debug build, host scenarios, backup and verified flash cycle.

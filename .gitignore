@@ -4,3 +4,5 @@ vendor/ergo/e281/src/pinmap.rs
 *.MOV
 *.mov
 .build_number
+
+/debug-backups/

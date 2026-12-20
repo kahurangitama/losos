@@ -166,6 +166,8 @@ pub fn set_backlight_percent(pct: u32) {
 
 /// RGB565 framebuffer in RAM presented to the panel by the LCDC.
 pub struct LcdcDisplay {
+    #[cfg(feature = "usb-debug")]
+    console: crate::usb::debug::Console,
     /// The frame on screen, and the target of `write_pixels`: our own buffer, or the last one given to `present`.
     front: *mut u16,
     own: *mut u16,
@@ -219,7 +221,10 @@ impl LcdcDisplay {
         let own = fb.as_mut_ptr();
         let mut changed = Rows::NONE;
         changed.add(0, h - 1);
-        let mut d = LcdcDisplay { front: own, own, changed, partial: true, guard: true, w, h, cx: 0, cy: 0, win: (0, 0, w - 1, h - 1), dirty: true, busy: false, cs: lcm.cs, mode: ColorMode::Rgb565, flip: 0 };
+        let mut d = LcdcDisplay {
+            #[cfg(feature = "usb-debug")]
+            console: crate::usb::debug::Console::default(),
+            front: own, own, changed, partial: true, guard: true, w, h, cx: 0, cy: 0, win: (0, 0, w - 1, h - 1), dirty: true, busy: false, cs: lcm.cs, mode: ColorMode::Rgb565, flip: 0 };
         d.flush();
         d
     }
@@ -350,6 +355,19 @@ impl LcdcDisplay {
 }
 
 impl Display for LcdcDisplay {
+    #[cfg(feature = "usb-debug")]
+    fn debug_status(&self) -> Option<&'static str> {
+        Some(crate::usb::debug::status())
+    }
+
+    #[cfg(feature = "usb-debug")]
+    fn debug_poll(&mut self) -> Option<sc_hal::KeyEvent> {
+        // SAFETY: present() requires the current frame to remain valid. The
+        // cooperative UI cannot render while poll streams the pixels.
+        let pixels = unsafe { core::slice::from_raw_parts(self.front, self.w as usize * self.h as usize) };
+        self.console.poll(pixels, self.w, self.h)
+    }
+
     fn width(&self) -> u16 {
         self.w
     }

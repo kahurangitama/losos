@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+export PYTHONDONTWRITEBYTECODE=1
+if [ "${1:-}" = build ]; then exec python3 tools/debug/e281.py "$@"; fi
+exec "${UNIFLASH_DIR:-$HOME/Downloads/uniflash-master}/venv/bin/python" tools/debug/e281.py "$@"
