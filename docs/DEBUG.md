@@ -116,3 +116,13 @@ first eight bytes with byte 5 replaced by status. Opcodes 1–5 are info,
 key, read32, screenshot and watchdog reset. Screenshot adds a separate
 153600-byte IN transfer. The host checks magic, opcode, sequence, status,
 length and build ID after deployment.
+
+* E-005 manual backup on 2026-12-20. The operator observed the E281 boot
+  after FDL normal reset. The local 4194304-byte backup SHA-256 matched
+  f350c8f8d110f2b96d60a7ed44c13d56e0a010c049a46f0d2342378511ad1974.
+  An offline merge with build 20261220-173116-5ef30bb6 preserved all bytes
+  outside the firmware payload, including the existing branch. Watchdog
+  BootROM entry, post-write readback and debug USB still require hardware
+  validation. The CLI now reports detection and loader ACKs, polls waiting
+  status every five seconds and prints transfer progress after completed
+  blocks at one-second intervals. Eight Python tests passed.

@@ -65,15 +65,21 @@ def build(out, tag):
 
 def discover(ids, seconds=0):
     import usb.core
-    until = time.monotonic() + seconds
+    start = time.monotonic()
+    until = start + seconds
+    notice = start + 5
     while True:
         devices = list(usb.core.find(find_all=True, idVendor=ids[0], idProduct=ids[1]))
         if len(devices) > 1:
             raise RuntimeError("multiple matching devices, disconnect other handsets")
         if devices:
             return devices[0]
-        if time.monotonic() >= until:
+        now = time.monotonic()
+        if now >= until:
             return None
+        if now >= notice:
+            print(f"Waiting for USB {ids[0]:04x}:{ids[1]:04x} ({now-start:.0f}/{seconds}s)", flush=True)
+            notice = now + 5
         time.sleep(0.04)
 
 
@@ -239,8 +245,9 @@ def main():
         from loader import deploy
         port = deploy(out, STOCK, UF, args.manual, connect, discover, location, write=args.op == "cycle")
         if args.op == "backup" and args.manual:
-            print("Backup saved, reset acknowledged. Manual mode does not require a debug build.")
+            print("Backup complete. Check that the handset boots.")
             return
+        print("Waiting up to 60s for the debug OS...", flush=True)
         c = connect(60, port)
         if args.op == "backup":
             print("Backup saved, debug OS responded after reset")

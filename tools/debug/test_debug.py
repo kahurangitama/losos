@@ -58,6 +58,13 @@ class Tests(unittest.TestCase):
         self.template[h:h+4] = struct.pack("<I", 0xea000000 | ((loader.START-h-8)//4))
         self.template[loader.START:loader.START+len(self.fw)] = self.fw
 
+    def test_transfer_progress(self):
+        from unittest.mock import patch
+        with patch("builtins.print") as log, patch.object(loader.time, "monotonic", side_effect=[0, 0.1, 1.1, 1.2]):
+            self.assertEqual(list(loader.blocks("Read", 10, 4)), [0, 4, 8])
+        self.assertEqual([c.args[0].split()[1] for c in log.call_args_list], ["0%", "80%", "100%"])
+        self.assertTrue(all(c.kwargs["flush"] for c in log.call_args_list))
+
     def test_steps(self):
         dev = Device()
         c = e281.Console(dev)

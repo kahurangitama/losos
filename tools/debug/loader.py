@@ -69,6 +69,19 @@ def save(path, data):
     print(path, sha(data), flush=True)
 
 
+def blocks(label, size, block):
+    """Report completed transfers only, including when stdout is redirected."""
+    start = last = time.monotonic()
+    print(f"{label} 0% ({size:,} bytes)", flush=True)
+    for offset in range(0, size, block):
+        yield offset
+        done = min(offset + block, size)
+        now = time.monotonic()
+        if done == size or now - last >= 1:
+            print(f"{label} {done*100//size}% ({done:,}/{size:,} bytes, {now-start:.1f}s)", flush=True)
+            last = now
+
+
 class Loader:
     def __init__(self, dev, cmd, fdl):
         self.dev, self.cmd, self.fdl = dev, cmd, fdl
@@ -101,21 +114,24 @@ class Loader:
         c = self.cmd
         self.exchange(c.cmd_sync(), c.BSL_REP_VER)
         self.exchange(c.cmd_connect())
+        print("Handshake acknowledged", flush=True)
         self.send(addr, data, 1024, c.chksum32(data))
         self.exchange(c.cmd_data_exec(addr))
 
     def send(self, addr, data, block, checksum=0):
         c = self.cmd
         self.exchange(c.cmd_data_start(addr, len(data), checksum), timeout=120000)
-        for start in range(0, len(data), block):
+        label = "Writing flash" if addr == 0x10000000 else "Sending loader"
+        for start in blocks(label, len(data), block):
             self.exchange(c.cmd_data_send(data[start:start+block]), timeout=120000)
+        print("Finalizing transfer...", flush=True)
         self.exchange(c.cmd_data_end(), timeout=120000)
 
     def dump(self):
         c = self.cmd
         return b"".join(self.exchange(c.cmd_read_flash(0x80000003, BLOCK, offset),
                                       c.BSL_REP_READ_FLASH, BLOCK)
-                        for offset in range(0, SIZE, BLOCK))
+                        for offset in blocks("Reading flash", SIZE, BLOCK))
 
 
 def program(link, out, stock, template, fw, backup=None):
@@ -156,22 +172,29 @@ def deploy(out, stock_path, uf, manual, connect, discover, location, *, write=Fa
         console.reboot()
     print("Waiting up to 90s for BootROM. Use the boot key if needed.", flush=True)
     for i, (addr, data) in enumerate(stages):
+        if i:
+            print("Waiting up to 15s for FDL1 to reconnect...", flush=True)
         dev = discover(ROM, 90 if i == 0 else 15)
         if dev is None:
-            raise RuntimeError("BootROM/loader timeout")
+            raise RuntimeError("FDL1 reconnect timeout" if i else "BootROM timeout")
         here = location(dev)
         if not here[1] or (port and port != here):
             raise RuntimeError("cannot match the same physical USB port")
         port = here
+        source = "FDL1" if i else "BootROM"
+        print(f"{source} detected (1782:4d00). Connecting to send FDL{i+1}...", flush=True)
         try:
             link = Loader(dev, cmd, i == 1)
             link.stage(addr, data)
+            print(f"FDL{i+1} start acknowledged", flush=True)
             if i == 1:
                 if write:
                     program(link, out, stock, template, fw, backup)
                 else:
                     save(backup / "before.bin", link.dump())
+                    print("Backup verified on disk. Requesting normal reset...", flush=True)
                     link.exchange(cmd.cmd_reset())
+                print("Reset acknowledged", flush=True)
         finally:
             usb.util.dispose_resources(dev)
         if i == 0:
