@@ -114,8 +114,9 @@ impl Console {
                 None => reply[5] = 1,
             },
             4 => reply[8..12].copy_from_slice(&(pixels.len() as u32 * 2).to_le_bytes()),
-            5 if arg == 0x52535431 => {
-                if !crate::watchdog::set_enabled(true) {
+            // RST2 prevents new hosts from arming the incorrect WDG map in older images.
+            5 if arg == 0x52535432 => {
+                if !crate::watchdog::arm_debug_reset() {
                     reply[5] = 3;
                 }
             }

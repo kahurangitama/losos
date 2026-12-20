@@ -1,4 +1,4 @@
-//! Hardware watchdog (datasheet 5.13): a 32-bit down counter on the 32.768 kHz RTC clock in the analog die (`0x8200_1480`),
+//! Hardware watchdog (datasheet 5.13): a 32-bit down counter on the 32.768 kHz RTC clock in the analog die (`0x8200_1040`),
 //! reset mode. The kernel's event loop feeds it (`Platform::watchdog_feed`), so an app that stops calling the OS is reset
 //! after [`PERIOD_S`] seconds and the phone reboots into the OS.
 //!
@@ -34,7 +34,11 @@ pub fn set_enabled(on: bool) -> bool {
             LAST_FEED_MS = crate::hw::millis();
         }
         load();
-        running()
+        let ok = running();
+        if !ok {
+            unsafe { ON = false };
+        }
+        ok
     } else {
         adi_write(LOCK, UNLOCK);
         adi_write(CTRL, 0);
@@ -43,9 +47,12 @@ pub fn set_enabled(on: bool) -> bool {
     }
 }
 
+// SC6531E analog map and generic FDL2 Thumb 0x2584..0x25a8:
+// MODULE_EN0 and MODULE_EN0 + 8. Lock literal at 0x25e0 is 0x82001060.
+// 0x82001480 is LDO_USB_REG1, never a watchdog register.
 const MODULE_EN0: u32 = 0x8200_1408;
-const RTC_CLK_EN0: u32 = 0x8200_140c;
-const WDG: u32 = 0x8200_1480;
+const RTC_CLK_EN0: u32 = 0x8200_1410;
+const WDG: u32 = 0x8200_1040;
 const LOAD_LOW: u32 = WDG;
 const LOAD_HIGH: u32 = WDG + 0x04;
 const CTRL: u32 = WDG + 0x08;
@@ -88,4 +95,23 @@ pub fn feed() {
 /// Whether the control register reads back as running in reset mode (for the Hardware page).
 pub fn running() -> bool {
     adi_read(CTRL) & CTRL_RUN_RESET == CTRL_RUN_RESET
+}
+
+/// A CTRL readback alone does not establish that the RTC clock is ticking.
+/// Wait for clock-domain synchronization, then sample the low 16 counter bits.
+#[cfg(feature = "usb-debug")]
+pub fn arm_debug_reset() -> bool {
+    let was_enabled = enabled();
+    if !set_enabled(true) {
+        return false;
+    }
+    crate::hw::delay_ms(1);
+    let first = adi_read(WDG + 0x18) as u16;
+    crate::hw::delay_ms(2);
+    let second = adi_read(WDG + 0x18) as u16;
+    if !(1..=512).contains(&first.wrapping_sub(second)) {
+        set_enabled(was_enabled);
+        return false;
+    }
+    true
 }

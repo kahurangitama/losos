@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import struct
 import subprocess
@@ -89,17 +90,41 @@ def location(dev):
 
 def connect(seconds=0, port=None):
     import usb.util
-    dev = discover(DEBUG, seconds)
-    if dev is None:
-        raise RuntimeError("debug interface absent")
-    if port and location(dev) != port:
-        raise RuntimeError("USB port changed")
+    import usb.core
+    # FDL normal reset may leave macOS with the loader's cached descriptors.
+    # Only the framed EDB1 info exchange identifies a running console.
+    start = time.monotonic()
+    error = None
+    while True:
+        dev = discover(DEBUG)
+        inherited = dev is None
+        if inherited:
+            dev = discover(ROM)
+        if dev is not None and (not inherited or not port or time.monotonic() - start >= 4):
+            if port and location(dev) != port:
+                raise RuntimeError("USB port changed")
+            try:
+                return open_console(dev, inherited)
+            except (usb.core.USBError, RuntimeError) as exc:
+                usb.util.dispose_resources(dev)
+                error = exc
+                if not port:
+                    raise
+        if time.monotonic() - start >= seconds:
+            raise RuntimeError(f"debug OS not responding ({error or 'interface absent'})")
+        time.sleep(0.5 if dev is not None else 0.1)
+
+
+def open_console(dev, inherited):
+    import usb.util
     interface = dev[0][(0, 0)]
-    if (interface.bInterfaceClass, interface.bInterfaceSubClass, interface.bInterfaceProtocol) != (255, 101, 1):
+    signature = (interface.bInterfaceClass, interface.bInterfaceSubClass, interface.bInterfaceProtocol)
+    if signature != ((255, 0, 0) if inherited else (255, 101, 1)):
         raise RuntimeError("not the E281 lab interface")
-    if {e.bEndpointAddress for e in interface} != {2, 0x83}:
+    if {e.bEndpointAddress for e in interface if e.bmAttributes & 3 == 2} != {2, 0x83}:
         raise RuntimeError("unexpected endpoints")
-    dev.set_configuration()
+    if not inherited:
+        dev.set_configuration()
     usb.util.claim_interface(dev, 0)
     return Console(dev)
 
@@ -184,11 +209,26 @@ class Console:
             if op == "reg" and len(args) > 1 and row["value"] != int(args[1], 0):
                 raise RuntimeError("register assertion failed")
 
-    def reboot(self):
+    def reboot(self, wait_disconnect=False):
         import usb.util
-        self.request(5, 0x52535431)
+        ids = self.dev.idVendor, self.dev.idProduct
+        addr = self.dev.address
+        port = location(self.dev)
+        if wait_disconnect and not port[1]:
+            raise RuntimeError("missing USB port path")
+        self.request(5, 0x52535432)  # old images must reject reset
         usb.util.dispose_resources(self.dev)
-        print("Watchdog requested. Waiting for USB transition.", flush=True)
+        print("Watchdog requested.", flush=True)
+        if wait_disconnect:
+            # Never interpret the still-active inherited console as a new BootROM.
+            deadline = time.monotonic() + 28
+            while time.monotonic() < deadline:
+                current = discover(ids)
+                if current is None or current.address != addr or location(current) != port:
+                    print("USB session changed", flush=True)
+                    return
+                time.sleep(0.03)
+            raise RuntimeError("no USB transition after watchdog, refusing loader traffic")
 
 
 def validate(steps):
@@ -211,12 +251,16 @@ def validate(steps):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="op", required=True)
-    for cmd in ("build", "info", "reboot", "probe-rom", "run", "backup", "cycle"):
+    for cmd in ("build", "info", "reboot", "probe-rom", "run", "backup", "cycle", "verify"):
         q = sub.add_parser(cmd)
         if cmd == "cycle":
             q.add_argument("--write", action="store_true", required=True)
-        if cmd in ("backup", "cycle"):
-            q.add_argument("--manual", action="store_true", help="wait for manual BootROM entry")
+        if cmd == "verify":
+            q.add_argument("build_id", help="saved cycle ID to compare without writing")
+        if cmd in ("backup", "cycle", "verify"):
+            entry = q.add_mutually_exclusive_group()
+            entry.add_argument("--manual", action="store_true", help="wait for manual BootROM entry")
+            entry.add_argument("--hub", metavar="LOCATION:PORT", help="power-cycle dedicated uhubctl port")
         if cmd in ("run", "cycle"):
             q.add_argument("steps", nargs="*", help="key:ok[:ms] wait:500 shot reg:clock[:expected] regs:usb")
     args = p.parse_args()
@@ -224,9 +268,7 @@ def main():
         c = connect(5)
         if args.op != "info":
             port = location(c.dev)
-            if args.op == "probe-rom" and (not port[1] or discover(ROM) is not None):
-                raise RuntimeError("cannot identify a unique USB path")
-            c.reboot()
+            c.reboot(wait_disconnect=args.op == "probe-rom")
             if args.op == "probe-rom":
                 dev = discover(ROM, 35)
                 if dev is None or location(dev) != port:
@@ -241,10 +283,17 @@ def main():
     out.mkdir(parents=True, mode=0o700)
     if args.op in ("build", "cycle"):
         build(out, tag)
-    if args.op in ("backup", "cycle"):
+    if args.op in ("backup", "cycle", "verify"):
+        source = out
+        if args.op == "verify":
+            if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{8}", args.build_id):
+                p.error("invalid build ID")
+            tag = args.build_id
+            source = out.parent / tag
         from loader import deploy
-        port = deploy(out, STOCK, UF, args.manual, connect, discover, location, write=args.op == "cycle")
-        if args.op == "backup" and args.manual:
+        port = deploy(source, STOCK, UF, args.manual, connect, discover, location,
+                      write=args.op == "cycle", verify=args.op == "verify", hub=args.hub)
+        if args.op == "backup" and (args.manual or args.hub):
             print("Backup complete. Check that the handset boots.")
             return
         print("Waiting up to 60s for the debug OS...", flush=True)

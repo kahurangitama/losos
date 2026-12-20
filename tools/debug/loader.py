@@ -3,6 +3,8 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
+import subprocess
 import struct
 import time
 
@@ -82,6 +84,12 @@ def blocks(label, size, block):
             last = now
 
 
+class ReplyError(RuntimeError):
+    def __init__(self, code, length):
+        self.code, self.length = code, length
+        super().__init__(f"unexpected loader reply {code:#x}, length {length}")
+
+
 class Loader:
     def __init__(self, dev, cmd, fdl):
         self.dev, self.cmd, self.fdl = dev, cmd, fdl
@@ -107,7 +115,7 @@ class Loader:
         if expected is None:
             expected = c.BSL_REP_ACK
         if code != expected or data is None or n != len(data) or (length is not None and n != length):
-            raise RuntimeError(f"unexpected loader reply {code:#x}, length {n}")
+            raise ReplyError(code, n)
         return data
 
     def stage(self, addr, data):
@@ -125,7 +133,14 @@ class Loader:
         for start in blocks(label, len(data), block):
             self.exchange(c.cmd_data_send(data[start:start+block]), timeout=120000)
         print("Finalizing transfer...", flush=True)
-        self.exchange(c.cmd_data_end(), timeout=120000)
+        try:
+            self.exchange(c.cmd_data_end(), timeout=120000)
+        except ReplyError as err:
+            # UniFlash accepts A4 at flash END. Never count it as verification.
+            if not (self.fdl and addr == 0x10000000 and len(data) == SIZE
+                    and err.code == c.BSL_FLASH_CFG_ERROR and err.length == 0):
+                raise
+            print("Flash END returned 0xa4. Write unconfirmed until full readback.", flush=True)
 
     def dump(self):
         c = self.cmd
@@ -142,6 +157,14 @@ def program(link, out, stock, template, fw, backup=None):
     save(out / "image.bin", image)
     print("Writing full flash. Keep USB and power connected.", flush=True)
     link.send(0x10000000, image, BLOCK)
+    try:
+        verify_reset(link, image)
+    except (OSError, RuntimeError):
+        print(f"Do not repeat the write. Use tools/e281 verify --manual {out.name}", flush=True)
+        raise
+
+
+def verify_reset(link, image):
     print("Verifying full flash", flush=True)
     if link.dump() != image:
         raise RuntimeError("flash readback mismatch, reset withheld")
@@ -149,10 +172,35 @@ def program(link, out, stock, template, fw, backup=None):
     link.exchange(link.cmd.cmd_reset())
 
 
-def deploy(out, stock_path, uf, manual, connect, discover, location, *, write=False):
+def hub_cycle(spec, discover, location):
+    # One explicit downstream port. No root hubs, wildcards or forced switching.
+    if not re.fullmatch(r"[1-9][0-9]*-[1-9][0-9]*(?:[.][1-9][0-9]*)*:[1-9][0-9]*", spec):
+        raise ValueError("expected dedicated external hub location:port, e.g. 1-2:3")
+    hub, port = spec.split(":")
+    bus, route = hub.split("-")
+    target = int(bus), tuple(map(int, route.split("."))) + (int(port),)
+    for ids in (ROM, (0x1209, 1)):
+        dev = discover(ids)
+        if dev is not None and location(dev) != target:
+            raise RuntimeError("phone USB path does not match selected power port")
+    args = ["uhubctl", "-e", "-l", hub, "-p", port, "-a"]
+    print(f"Switching off dedicated handset port {spec} for 5s", flush=True)
+    try:
+        subprocess.run(args + ["off"], check=True, timeout=10)
+        time.sleep(5)
+        if discover(ROM) is not None or discover((0x1209, 1)) is not None:
+            raise RuntimeError("device still visible after power off")
+    finally:
+        subprocess.run(args + ["on"], check=True, timeout=10)
+    return target
+
+
+def deploy(out, stock_path, uf, manual, connect, discover, location, *, write=False, verify=False, hub=None):
     import usb.util
     cmd, stages = dependencies(uf)
-    if write:
+    if write and verify:
+        raise ValueError("verification cannot enable writing")
+    if write or verify:
         meta = json.loads((out / "manifest.json").read_text())
         stock = stock_path.read_bytes()
         fw = (out / "firmware.bin").read_bytes()
@@ -162,14 +210,29 @@ def deploy(out, stock_path, uf, manual, connect, discover, location, *, write=Fa
                 raise RuntimeError("build inputs changed")
         compose(stock, stock, template, fw)
     backup = out.parents[2] / "debug-backups" / out.name
-    backup.mkdir(mode=0o700, parents=True)
+    if verify:
+        image = (out / "image.bin").read_bytes()
+        if meta["build"] != out.name or image != compose(stock, (backup / "before.bin").read_bytes(), template, fw):
+            raise RuntimeError("saved image differs from the original merge")
+        print(f"Read-only verification of {out.name} SHA256 {sha(image)}", flush=True)
+    else:
+        backup.mkdir(mode=0o700, parents=True)
     port = None
-    if not manual:
+    if hub:
+        port = hub_cycle(hub, discover, location)
+    elif manual and discover(ROM) is not None:
+        print("Previous session still visible. Disconnect USB, then reconnect holding boot key.", flush=True)
+        end = time.monotonic() + 90
+        while discover(ROM) is not None:
+            if time.monotonic() >= end:
+                raise RuntimeError("waiting for USB disconnect timed out")
+            time.sleep(0.04)
+    elif not manual:
         console = connect(5)
         port = location(console.dev)
-        if not port[1] or discover(ROM) is not None:
+        if not port[1] or (console.dev.idVendor != ROM[0] and discover(ROM) is not None):
             raise RuntimeError("cannot identify a unique physical USB path")
-        console.reboot()
+        console.reboot(wait_disconnect=True)
     print("Waiting up to 90s for BootROM. Use the boot key if needed.", flush=True)
     for i, (addr, data) in enumerate(stages):
         if i:
@@ -188,7 +251,9 @@ def deploy(out, stock_path, uf, manual, connect, discover, location, *, write=Fa
             link.stage(addr, data)
             print(f"FDL{i+1} start acknowledged", flush=True)
             if i == 1:
-                if write:
+                if verify:
+                    verify_reset(link, image)
+                elif write:
                     program(link, out, stock, template, fw, backup)
                 else:
                     save(backup / "before.bin", link.dump())

@@ -3,8 +3,9 @@ import json
 from pathlib import Path
 import struct
 import tempfile
+import importlib.util
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import zlib
 
 import e281
@@ -58,8 +59,69 @@ class Tests(unittest.TestCase):
         self.template[h:h+4] = struct.pack("<I", 0xea000000 | ((loader.START-h-8)//4))
         self.template[loader.START:loader.START+len(self.fw)] = self.fw
 
+    def test_finalize_only_full_write_warning(self):
+        link = loader.Loader.__new__(loader.Loader)
+        link.cmd = Mock(BSL_FLASH_CFG_ERROR=0xa4)
+        link.fdl = True
+        def send(addr, code, n, at):
+            link.exchange = Mock(side_effect=[None]*at + [loader.ReplyError(code, n)])
+            link.send(addr, bytes(loader.SIZE), loader.SIZE)
+        with patch("builtins.print"):
+            send(0x10000000, 0xa4, 0, 2)
+            for args in [(0x10000000, 0xa4, 0, 1), (0x14000000, 0xa4, 0, 2),
+                         (0x10000000, 0xa4, 1, 2), (0x10000000, 0xa2, 0, 2)]:
+                with self.assertRaises(loader.ReplyError):
+                    send(*args)
+
+    def test_hub_port_and_restore(self):
+        with patch.object(loader.subprocess, "run") as run, patch.object(loader.time, "sleep") as sleep:
+            with self.assertRaises(ValueError):
+                loader.hub_cycle("1-2:all", Mock(), Mock())
+            with self.assertRaises(RuntimeError):
+                loader.hub_cycle("1-2:3", Mock(), lambda dev: (1, (1,)))
+            run.assert_not_called()
+            self.assertEqual(loader.hub_cycle("1-2:3", Mock(return_value=None), Mock()), (1, (2, 3)))
+            self.assertEqual([c.args[0][-1] for c in run.call_args_list], ["off", "on"])
+            sleep.side_effect = KeyboardInterrupt()
+            with self.assertRaises(KeyboardInterrupt):
+                loader.hub_cycle("1-2:3", Mock(return_value=None), Mock())
+            self.assertEqual(run.call_args.args[0][-1], "on")
+
+    def test_verify_only(self):
+        link = Mock()
+        link.dump.return_value = self.stock
+        with self.assertRaises(RuntimeError):
+            loader.verify_reset(link, self.template)
+        link.exchange.assert_not_called()
+        loader.verify_reset(link, self.stock)
+        link.exchange.assert_called_once_with(link.cmd.cmd_reset())
+        link.send.assert_not_called()
+
+    @unittest.skipUnless(importlib.util.find_spec("usb"), "PyUSB absent")
+    def test_inherited_console(self):
+        from unittest.mock import MagicMock
+        from types import SimpleNamespace
+        dev = MagicMock()
+        dev.idVendor, dev.idProduct = e281.ROM
+        dev.bus, dev.port_numbers, dev.address = 1, (1,), 1
+        iface = dev[0][(0, 0)]
+        iface.bInterfaceClass, iface.bInterfaceSubClass, iface.bInterfaceProtocol = 255, 0, 0
+        iface.__iter__.return_value = [SimpleNamespace(bEndpointAddress=a, bmAttributes=2) for a in (2, 131)]
+        fake = Device()
+        dev.read, dev.write = fake.read, fake.write
+        with patch("usb.util.claim_interface"), patch.object(e281, "discover", side_effect=[None, dev]):
+            console = e281.connect(5)
+        self.assertEqual(console.tag, "test")
+        dev.set_configuration.assert_not_called()
+        with patch.object(console, "request"), patch("usb.util.dispose_resources"), patch.object(
+                e281, "discover", side_effect=[dev, None]) as scan:
+            console.reboot(wait_disconnect=True)
+            self.assertEqual(scan.call_count, 2)
+        fake.stale = True
+        with patch("usb.util.claim_interface"), self.assertRaises(RuntimeError):
+            e281.open_console(dev, True)
+
     def test_transfer_progress(self):
-        from unittest.mock import patch
         with patch("builtins.print") as log, patch.object(loader.time, "monotonic", side_effect=[0, 0.1, 1.1, 1.2]):
             self.assertEqual(list(loader.blocks("Read", 10, 4)), [0, 4, 8])
         self.assertEqual([c.args[0].split()[1] for c in log.call_args_list], ["0%", "80%", "100%"])

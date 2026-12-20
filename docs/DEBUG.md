@@ -5,6 +5,11 @@ Experimental, for a dedicated development handset and a trusted USB host. The
 keys, view the screen, read the listed registers and request a reset. Ordinary
 builds leave this interface out. Keep private dumps and screenshots local.
 
+**Do not run the watchdog test on build 0004 or older.** Use a cold power
+cycle to restore volatile analog settings. Install a corrected build via
+manual BootROM entry before testing reset again. The host now sends RST2,
+which the old image rejects. See E-008 below.
+
 ## Bring-up order
 
 Use the project's ARM toolchain, the stock dump from this handset
@@ -56,8 +61,67 @@ a layout, not an individual handset. A device changing USB path, ambiguous
 device, unexpected loader response or failed comparison aborts the cycle.
 If verification fails, retain the backup, inspect the error and use the known
 manual recovery path. Avoid automatic retries after any uncertain transfer.
-The adapter is strict about ACKs, including after the write and reset.
+The adapter requires ACKs except for the specific flash END warning below.
 A timeout there may mean the handset already disconnected.
+
+## Recover after an uncertain write
+
+Use `tools/e281 verify --manual BUILD_ID` from this worktree. Keep the old
+build directory and backup. If the stalled loader is still visible, wait
+for the disconnect prompt. Reconnect with boot key held. The tool loads
+FDLs into RAM, reads flash, compares every byte against the original
+image.bin and issues normal reset only on a match. It then checks the OS
+build ID and requests a screenshot. No rebuild or flash write is performed.
+An absent debug interface after a successful comparison is a separate issue.
+
+E-006 observed in cycle 20261220-173750-a0ed327f. The final 4 MiB flash
+END returned 0xa4 with zero payload after all blocks were acknowledged.
+Target SHA-256 014b4acb8d58d09d6c0ba92d845e2c67c01dc7f710fff5d09e5a134baa2abbbb.
+The local UniFlash uniflash.py lines 101–104 accept that status. Here it
+only allows readback to proceed, never a success indication. Reopening
+the original USB session after the CLI exited timed out twice.
+
+E-007 observed on 2026-12-20. In a fresh manual BootROM session the full
+4194304 bytes matched the E-006 target in 12.5 seconds. FDL reset ACKed.
+macOS retained 1782:4d00, interface ff/00/00 and bulk 02/83. On the same
+port, without setting configuration again, EDB1 INFO returned the expected
+build ID and uptime 68370 ms. MMIO USB_CTRL/USB_STS/CFG_VALUE read
+0x3/0x18101/0x1. The PNG showed Settings with USB storage selected.
+SHA-256 f8810732dfbb4790445aafeb07e36f8bda7d7d6a507e845ad2d3d872b817f217.
+A cached loader ID alone proves neither BootROM entry nor a running OS.
+Require a valid framed INFO response before console commands.
+
+E-008 disproved the original watchdog mapping. With build 0004, USB
+disappeared 135 ms after the command and no USB device returned during
+33 s of observation. The operator reported a pause and the same Settings
+screen. A reset was never established. SC6531E analog module map and
+sections 5.13 and 13.1 identify ADI 0x82001480/84/88 as USB and CAMD
+supply registers. The old code wrote to these instead of the watchdog.
+The 22 s busy wait explains unresponsive keys. Do not infer bootkey
+requirements from this run.
+
+Generic FDL2 SHA-256 a9cf26abc322bde43674c7849657f0eef912ef936a55678495980acd25d078e8,
+Thumb file offsets 0x24e4..0x2508 and 0x2542..0x2554 use the 0x82001060
+lock literal at 0x25e0 and load 16-bit halves at lock minus 28/32.
+Offsets 0x2584..0x25a8 set bit 2 at 0x82001408 and 0x82001410.
+Corrected build 0005 uses ADI base 0x82001040, checks counter movement
+before a debug reset and rejects the old reset magic. ARM build passed,
+12 Python tests and 8 USB crate tests passed. Still untested on handset.
+
+## Optional power control
+
+For a USB-powered handset without a battery, use a dedicated external hub
+verified to cut VBUS on just one port. See [uhubctl](https://github.com/mvp/uhubctl).
+Use its listing to identify the actual location and port, then try
+`tools/e281 backup --hub LOCATION:PORT` with no key held. This runs the
+backup flow with a five-second power cut before BootROM detection.
+Use the same option for verify or cycle only after validating the setup.
+It replaces --manual and watchdog entry. The port must be dedicated to
+the phone. Never use during I/O or while another tool owns the device.
+The host checks the USB path, requests exact hub targeting and attempts
+to restore power on interruption. Disappearance from USB alone cannot
+prove loss of supply. The hub cannot simulate a keypad contact.
+Automatic entry without bootkey and actual hub switching remain untested.
 
 ## Scenarios without flashing
 

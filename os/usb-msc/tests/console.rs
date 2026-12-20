@@ -77,7 +77,7 @@ fn ep3_send(data: &[u8]) -> bool {
 }
 mod watchdog {
     pub const PERIOD_S: u32 = 20;
-    pub fn set_enabled(_: bool) -> bool {
+    pub fn arm_debug_reset() -> bool {
         true
     }
 }
@@ -148,6 +148,9 @@ fn allowed_registers_and_reset_guard() {
     }
     assert_eq!(millis(), 2);
     request(5, 0x52535431);
+    console.poll(&[], 0, 0);
+    assert_eq!(reply()[5], 1);
+    request(5, 0x52535432);
     console.poll(&[], 0, 0);
     assert_eq!(millis(), 22002);
 }
