@@ -146,6 +146,9 @@ pub struct CaptureProbe {
     pub page0: [u8; 4],
     pub page1: [u8; 4],
     pub page_left: u8,
+    /// Registers 0x00..=0xff that read differently on page 1 than on page 0, and the first: reg, page 0, page 1.
+    pub page_diff: u16,
+    pub page_first: [u8; 3],
     /// Union over the wait of the raw interrupt controller 1 status (0x8000_1004, channel 38 = DCAM = bit 6) and of
     /// the masked one (0x8000_1000). Raw set with +0x20 zero means the line rises but DCAM's own flag is elsewhere.
     pub intc_raw: u32,

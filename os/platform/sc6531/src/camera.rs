@@ -330,6 +330,22 @@ fn page_probe(c: &mut CaptureProbe) {
         let _ = sensor_write(0xfe, page);
         *out = [rd8(0xfe), rd8(0xfc), rd8(0xfd), rd8(0xe0)];
     }
+    // Full dump of both pages: a working switch makes at least some registers differ.
+    let mut p0 = [0u8; 256];
+    for page in [0u8, 1] {
+        let _ = sensor_write(0xfe, page);
+        for r in 0..=255u8 {
+            let v = rd8(r);
+            if page == 0 {
+                p0[r as usize] = v;
+            } else if v != p0[r as usize] {
+                if c.page_diff == 0 {
+                    c.page_first = [r, p0[r as usize], v];
+                }
+                c.page_diff += 1;
+            }
+        }
+    }
     let _ = sensor_write(0xfe, c.page_left & 1);
 }
 

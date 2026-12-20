@@ -204,4 +204,15 @@ tuning color conversion. If status changes, correlate with buffer and DMA config
   INTC1 status. Interpretation: page 0 and 1 giving different 0xfc/0xfd means the switch works; page 1 e0 = ba means page 1
   readback works and the 00 of E-007 was a page problem. INTC raw 1 with +0x20 zero means DCAM raises the line while its own
   masked flag stays zero (look for the flag elsewhere); both 0 supports "no frame events at all".
-- [ ] Hardware run pending: needs a flash of the new build and a repeat of Camera frame.
+- [x] Observed on the handset, RAM builds 20261220-205518-84a93593 and 20261220-205723-94e68332 (ram-cycle, no boot key,
+  Tests > Camera frame, battery 67%, shots in build/debug/20261220-205641-14f03217/013.png and
+  20261220-205723-94e68332/017.png). Page 0: 0xfe 00, 0xfc 3b, 0xfd 02, 0xe0 00, page left by the table 0. After writing
+  0xfe = 1: 0xfe still reads 00 and 0xfc/0xfd/0xe0 are identical. A full read of registers 0x00..0xff on both pages
+  differs in **0** registers. INTC1 raw and masked bit 6 stayed 0 for the whole 800 ms; DCAM +0x20 stayed 0 (IRQ seen 0).
+  Y count 0, rows 0/0, guard intact, mismatches 62 (first: e0 sent ba got 00).
+- [x] Reading: either `0xfe` writes do not switch pages on this sensor/bus, or page 1 registers are not readable and
+  reads alias page 0. The 62 page-1 readbacks failing while page-0 ones match fits both. So far there is no evidence that
+  the page-1 half of the table (AE/AWB/output setup, if the layout follows other BYD/GC parts) ever reached the sensor.
+  The line from DCAM never rose, not even in the unmasked controller: not a masking problem.
+- [ ] Next: write a distinctive value to a page-0 register, switch with 0xfe, read the same register; try 0xfe values
+  other than 1 (2, 0x80); compare the stock I2C stream around the first 0xfe = 1 for a different command framing.
