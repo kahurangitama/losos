@@ -6,11 +6,14 @@ description = "Spreadtrum SC6531E (ARM926EJ-S) support: boot, linker script, CPU
 build = "build.rs"
 
 [dependencies]
+sc-ramboot = { path = "../../ramboot", optional = true }
 sc-abi.workspace = true
 sc-hal.workspace = true
 sc-usb-msc.workspace = true
 
 [features]
+ram-resident = ["usb-debug", "dep:sc-ramboot"]
+ram-trial = ["usb-debug"]
 usb-debug = []
 adc-capture = []
 adcfind = []

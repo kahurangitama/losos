@@ -10,6 +10,12 @@
 //! cable is plugged in; first goal is `STATE_CURRENT` becoming Address (1) and then Configured (2).
 #[cfg(feature = "usb-debug")]
 pub(crate) mod debug;
+#[cfg(feature = "ram-resident")]
+mod ram;
+#[cfg(feature = "ram-resident")]
+pub use ram::ram_boot;
+#[cfg(any(feature = "ram-resident", feature = "ram-trial"))]
+const RAM_PUBLIC: &[u8; 32] = include_bytes!(concat!(env!("OUT_DIR"), "/ram.pub"));
 use crate::hw::*;
 use sc_hal::{BlockDevice, UsbState};
 use sc_usb_msc::{BlockStore, Control, Msc, BLOCK, PKT};

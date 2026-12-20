@@ -149,61 +149,20 @@ class Loader:
                         for offset in blocks("Reading flash", SIZE, BLOCK))
 
 
-def last_image(out):
-    return out.parents[2] / "debug-backups" / "last-image.bin"
-
-
-def reset_after_write(link):
-    """After END 0xa4 FDL2 ignores the reset. Escalate without unplugging USB:
-    plain reset, then a fresh sync/connect in the same session, then a USB bus
-    reset followed by the same. Hardware validation pending."""
-    c = link.cmd
-
-    def reset():
-        link.exchange(c.cmd_reset(), timeout=3000)
-
-    def resync():
-        link.exchange(c.cmd_sync(), c.BSL_REP_VER, timeout=3000)
-        link.exchange(c.cmd_connect(), timeout=3000)
-        reset()
-
-    def bus_reset():
-        link.dev.reset()
-        resync()
-
-    for name, attempt in (("reset", reset), ("resync", resync), ("usb bus reset", bus_reset)):
-        try:
-            attempt()
-            print(f"Reset acknowledged after: {name}.", flush=True)
-            return
-        except Exception as err:  # USBError, timeouts, framing, ReplyError
-            print(f"{name} failed: {err!r}", flush=True)
-    print("FDL did not reset. Reconnect USB without the boot key.", flush=True)
-
-
 def program(link, out, stock, template, fw, backup=None):
-    # TEMPORARY: handset backup and post-write verification are disabled because
-    # both need a reconnect with the boot key. Only the write remains. The merge
-    # base is the last image this tool wrote (assumed complete and correct),
-    # seeded from build 20261220-190855-4b9843a9, which verify --manual matched.
-    # Settings the OS saved to flash after that write are overwritten.
-    # print("Reading handset backup", flush=True)
-    # live = link.dump()
-    # save((backup or out) / "before.bin", live)
-    last = last_image(out)
-    live = last.read_bytes()
+    # A cached image can belong to an earlier OS and lose saved records.
+    print("Reading handset backup", flush=True)
+    live = link.dump()
+    save((backup or out) / "before.bin", live)
     image = compose(stock, live, template, fw)
     save(out / "image.bin", image)
     print("Writing full flash. Keep USB and power connected.", flush=True)
     link.send(0x10000000, image, BLOCK)
-    last.write_bytes(image)
-    # try:
-    #     verify_reset(link, image)
-    # except (OSError, RuntimeError):
-    #     print(f"Do not repeat the write. Use tools/e281 verify --manual {out.name}", flush=True)
-    #     raise
-    print("Write assumed complete. Requesting FDL normal reset.", flush=True)
-    reset_after_write(link)
+    try:
+        verify_reset(link, image)
+    except (OSError, RuntimeError):
+        print(f"Never repeat this write. Standalone check: tools/e281 verify --manual {out.name}", flush=True)
+        raise
 
 
 class ReadbackTimeout(RuntimeError):
@@ -254,6 +213,8 @@ def deploy(out, stock_path, uf, manual, connect, discover, location, *, write=Fa
         raise ValueError("verification cannot enable writing")
     if write or verify:
         meta = json.loads((out / "manifest.json").read_text())
+        if meta["build"] != out.name or meta.get("kind") == "ram-trial":
+            raise RuntimeError("wrong build or RAM-only image")
         stock = stock_path.read_bytes()
         fw = (out / "firmware.bin").read_bytes()
         template = (out / "template.bin").read_bytes()
@@ -287,8 +248,8 @@ def deploy(out, stock_path, uf, manual, connect, discover, location, *, write=Fa
             port = location(console.dev)
             if not port[1] or (console.dev.idVendor != ROM[0] and discover(ROM) is not None):
                 raise RuntimeError("cannot identify a unique physical USB path")
-            console.reboot(wait_disconnect=True)
-        print("Waiting up to 90s for BootROM. Use the boot key if needed.", flush=True)
+            console.reboot(wait_disconnect=True, prompt_call=True)
+        print("Waiting up to 90s for BootROM. Release CALL when BootROM is detected.", flush=True)
         for i, (addr, data) in enumerate(stages):
             if i:
                 print("Waiting up to 15s for FDL1 to reconnect...", flush=True)
@@ -319,12 +280,18 @@ def deploy(out, stock_path, uf, manual, connect, discover, location, *, write=Fa
                 usb.util.dispose_resources(dev)
             if i == 0:
                 time.sleep(0.5)
+        if not (manual or hub or write or verify):
+            print("Waiting up to 60s for the original debug OS...", flush=True)
+            restored = connect(60, port)
+            if restored.tag != console.tag:
+                raise RuntimeError("backup saved, but build ID changed after reset")
+            print("Backup saved. Original debug build confirmed on the same USB port.", flush=True)
         return port
 
     try:
         return session()
     except ReadbackTimeout:
-        if not (manual and write and not hub):
+        if not write or hub:
             raise
         print("Readback timeout. Retrying verification only. Unplug USB for 5s, "
               "then reconnect holding boot key.", flush=True)

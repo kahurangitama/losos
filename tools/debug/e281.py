@@ -24,6 +24,9 @@ REGS = dict(clock=0x8b00004c, apb=0x8b0000a8, ahb=0x20500080,
 GROUPS = {
     "clock": ("clock", "apb", "ahb", "mclk", "0x8b000040", "0x8b0001c4", "0x8d200040", "0x20500160"),
     "pads": tuple(hex(a) for a in range(0x8c000100, 0x8c00013c, 4)),
+    "bootpads": ("0x205000e0", "0x8b000228", "0x8c000004", "0x8c000008",
+                 "0x8c00013c", "0x8c000148", "0x8c00019c", "0x8c0001a0",
+                 "0x8c0001b4", "0x8c0001b8", "0x8c0001bc"),
     "reset": tuple(hex(a) for a in range(0x82001568, 0x82001580, 4)),
     "usb": ("0x90000000", "usb", "0x90000054"),
     "ui": ("lcd", "0x20d00000", "keypad", "0x87000008"),
@@ -113,7 +116,7 @@ def connect(seconds=0, port=None):
         time.sleep(0.5 if dev is not None else 0.1)
 
 
-def open_console(dev, inherited):
+def claim_debug(dev, inherited):
     import usb.util
     interface = dev[0][(0, 0)]
     signature = (interface.bInterfaceClass, interface.bInterfaceSubClass, interface.bInterfaceProtocol)
@@ -124,6 +127,10 @@ def open_console(dev, inherited):
     if not inherited:
         dev.set_configuration()
     usb.util.claim_interface(dev, 0)
+
+
+def open_console(dev, inherited):
+    claim_debug(dev, inherited)
     return Console(dev)
 
 
@@ -212,7 +219,7 @@ class Console:
             if op == "reg" and len(args) > 1 and row["value"] != int(args[1], 0):
                 raise RuntimeError("register assertion failed")
 
-    def reboot(self, wait_disconnect=False):
+    def reboot(self, wait_disconnect=False, *, prompt_call=False):
         import usb.util
         ids = self.dev.idVendor, self.dev.idProduct
         addr = self.dev.address
@@ -222,6 +229,8 @@ class Console:
         self.request(5, 0x52535432)  # old images must reject reset
         usb.util.dispose_resources(self.dev)
         print("Watchdog requested.", flush=True)
+        if prompt_call:
+            print("Hold green CALL now through watchdog reset (~20s). Keep USB connected.", flush=True)
         if wait_disconnect:
             # Never interpret the still-active inherited console as a new BootROM.
             deadline = time.monotonic() + 28
@@ -256,7 +265,7 @@ def validate(steps):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="op", required=True)
-    for cmd in ("build", "info", "reboot", "probe-rom", "run", "backup", "cycle", "verify"):
+    for cmd in ("build", "ram-resident", "ram-build", "ram-cycle", "info", "reboot", "probe-rom", "run", "backup", "cycle", "verify"):
         q = sub.add_parser(cmd)
         if cmd == "cycle":
             q.add_argument("--write", action="store_true", required=True)
@@ -267,7 +276,7 @@ def main():
             entry = q.add_mutually_exclusive_group()
             entry.add_argument("--manual", action="store_true", help="wait for manual BootROM entry")
             entry.add_argument("--hub", metavar="LOCATION:PORT", help="power-cycle dedicated uhubctl port")
-        if cmd in ("run", "cycle"):
+        if cmd in ("run", "cycle", "ram-cycle"):
             q.add_argument("steps", nargs="*", help="key:ok[:ms] wait:500 shot reg:clock[:expected] regs:usb")
     args = p.parse_args()
     if args.op in ("info", "reboot", "probe-rom"):
@@ -287,6 +296,13 @@ def main():
     tag = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(4)
     out = ROOT / "build/debug" / tag
     out.mkdir(parents=True, mode=0o700)
+    if args.op.startswith("ram-"):
+        import ram
+        if args.op == "ram-cycle":
+            ram.cycle(sys.modules[__name__], out, tag, steps)
+        else:
+            ram.build(sys.modules[__name__], out, tag, args.op == "ram-resident")
+        return
     if args.op == "build" or (args.op == "cycle" and args.build_id is None):
         build(out, tag)
     if args.op in ("backup", "cycle", "verify"):
@@ -305,14 +321,12 @@ def main():
         from loader import deploy
         port = deploy(source, STOCK, UF, args.manual, connect, discover, location,
                       write=args.op == "cycle", verify=args.op == "verify", hub=args.hub)
-        if args.op == "backup" and (args.manual or args.hub):
-            print("Backup complete. Check that the handset boots.")
+        if args.op == "backup":
+            if args.manual or args.hub:
+                print("Backup complete. Check that the handset boots.")
             return
         print("Waiting up to 60s for the debug OS...", flush=True)
         c = connect(60, port)
-        if args.op == "backup":
-            print("Backup saved, debug OS responded after reset")
-            return
         if c.tag != tag:
             raise RuntimeError("wrong build after reset")
     elif args.op == "run":

@@ -60,6 +60,14 @@ fn blink_forever(n: u32) -> ! {
 
 #[no_mangle]
 pub extern "C" fn __main() -> ! {
+    // Early NOR-only receive window, before enabling the MMU or using SHADOW.
+    #[cfg(feature = "ram-resident")]
+    unsafe { soc::usb::ram_boot() };
+    #[cfg(feature = "ram-trial")]
+    if !soc::watchdog::set_enabled(true) {
+        // The resident already armed the hardware timer. Never run unguarded.
+        loop { core::hint::spin_loop(); }
+    }
     // MMU + data cache: the NES app and everything else is several times faster with cached RAM.
     #[cfg(not(feature = "no-dcache"))]
     unsafe {
@@ -109,6 +117,10 @@ pub extern "C" fn __main() -> ! {
 }
 
 /// Run the firmware from a copy in PSRAM (`on`) or in place from SPI flash, which is an order of magnitude slower.
+#[cfg(feature = "ram-trial")]
+fn ram_exec(_: bool) -> bool { true }
+
+#[cfg(not(feature = "ram-trial"))]
 fn ram_exec(on: bool) -> bool {
     extern "C" {
         static _sdata: u8;

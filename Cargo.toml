@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["os/nui", "os/shell", "os/image", 
+members = ["os/ramboot", "os/nui", "os/shell", "os/image",
   "os/abi", "os/sdk", "os/engine3d", "apps/nes/core", "apps/gb/core", "apps/gb", "apps/demo3d", "apps/racer", "apps/nes", "apps/files", "os/usb-msc", "os/hal", "os/fat", "os/gfx", "os/kernel", "os/appmgr",
   "os/platform/sc6531",
   "os/drivers/lcd/st7789", "os/drivers/lcd/gc9307",

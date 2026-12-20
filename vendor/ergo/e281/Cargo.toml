@@ -23,6 +23,8 @@ sc-gfx.workspace = true
 sc-shell = { path = "../../../os/shell" }
 
 [features]
+ram-resident = ["usb-debug", "soc-sc6531e/ram-resident"]
+ram-trial = ["usb-debug", "soc-sc6531e/ram-trial"]
 usb-debug = ["soc-sc6531e/usb-debug"]
 adc-capture = ["soc-sc6531e/adc-capture"]
 # Emulator measurements: the shell runs its UI benchmark after boot

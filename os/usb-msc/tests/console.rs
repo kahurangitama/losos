@@ -9,6 +9,7 @@ pub struct KeyEvent {
 use sc_usb_msc::PKT;
 use std::cell::RefCell;
 
+#[allow(unexpected_cfgs)] // Board-only RAM features are absent in the host mock.
 #[path = "../../platform/sc6531/src/usb/debug.rs"]
 mod debug;
 
@@ -76,7 +77,15 @@ fn adi_write(addr: u32, val: u32) {
     assert_eq!(addr, 0x8200157c);
     assert!(val <= 0xff);
 }
+const BOOT_PADS: [usize; 11] = [
+    0x205000e0, 0x8b000228, 0x8c000004, 0x8c000008, 0x8c00013c, 0x8c000148,
+    0x8c00019c, 0x8c0001a0, 0x8c0001b4, 0x8c0001b8, 0x8c0001bc,
+];
+
 fn rd(addr: usize) -> u32 {
+    if BOOT_PADS.contains(&addr) {
+        return addr as u32;
+    }
     if addr == 0x20500080 {
         return 16;
     }
@@ -231,4 +240,21 @@ fn hwrst_rtc_write_needs_magic() {
     request(6, 0x0052_5443_00 | 0xa5);
     console.poll(&[], 0, 0);
     assert_eq!(reply()[5], 0);
+}
+
+
+#[test]
+fn boot_pad_samples_are_limited_to_reviewed_words() {
+    let mut console = debug::Console::default();
+    for addr in BOOT_PADS {
+        request(3, addr as u32);
+        console.poll(&[], 0, 0);
+        assert_eq!(reply()[5], 0);
+        assert_eq!(&reply()[8..12], &(addr as u32).to_le_bytes());
+    }
+    for addr in [0x8c0001b9, 0x8c0001b0, 0x205000e4, 0x8b00022c] {
+        request(3, addr);
+        console.poll(&[], 0, 0);
+        assert_eq!(reply()[5], 1);
+    }
 }

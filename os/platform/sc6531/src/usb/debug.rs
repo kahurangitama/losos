@@ -54,6 +54,11 @@ fn sample(addr: u32) -> Option<u32> {
         | 0x2050_0080 | 0x2050_0160 | 0x9000_0000 | 0x9000_0004 | 0x9000_0054 | 0x8700_0008
         | 0x8700_002c | 0x20d0_0000 | 0x20d0_0004 => Some(rd(addr as usize)),
         0x8c00_0100..=0x8c00_0138 if addr & 3 == 0 => Some(rd(addr as usize)),
+        // E281 pad comparison. These are read-only samples after OS startup.
+        0x2050_00e0 | 0x8b00_0228 | 0x8c00_0004 | 0x8c00_0008 | 0x8c00_013c | 0x8c00_0148
+        | 0x8c00_019c | 0x8c00_01a0 | 0x8c00_01b4 | 0x8c00_01b8 | 0x8c00_01bc => {
+            Some(rd(addr as usize))
+        }
         // Analog-die reset status (base 0x82001400 + 0x168..=0x17c): read-only ADI reads.
         0x8200_1568..=0x8200_157c if addr & 3 == 0 => Some(adi_read(addr)),
         0x2020_0000 | 0x2020_0004 | 0x2020_000c | 0x2020_0020 | 0x2020_0064
@@ -66,7 +71,7 @@ fn sample(addr: u32) -> Option<u32> {
 }
 
 impl Console {
-    pub(crate) fn poll(&mut self, pixels: &[u16], width: u16, height: u16) -> Option<KeyEvent> {
+    pub(super) fn initialize(&mut self) {
         // Retry once after startup if USB_EN did not stick. Preserve live FDL sessions.
         let retry = self
             .retry_at
@@ -103,16 +108,9 @@ impl Console {
             }
             self.started = true;
         }
-        let now = millis();
-        if let Some((key, until)) = self.held {
-            if now.wrapping_sub(until) < 0x8000_0000 {
-                self.held = None;
-                return Some(KeyEvent {
-                    key,
-                    pressed: false,
-                });
-            }
-        }
+    }
+
+    pub(super) fn receive(&mut self) -> Option<([u8; PKT], usize)> {
         let sts = r(INT_STS);
         if sts & (1 << 3) != 0 {
             setup_endpoints();
@@ -127,6 +125,22 @@ impl Console {
         let mut req = [0; PKT];
         let n = ep2_recv(&mut req);
         w(INT_CLR_ENDP2, 0x3fff);
+        Some((req, n))
+    }
+
+    pub(crate) fn poll(&mut self, pixels: &[u16], width: u16, height: u16) -> Option<KeyEvent> {
+        self.initialize();
+        let now = millis();
+        if let Some((key, until)) = self.held {
+            if now.wrapping_sub(until) < 0x8000_0000 {
+                self.held = None;
+                return Some(KeyEvent {
+                    key,
+                    pressed: false,
+                });
+            }
+        }
+        let (req, n) = self.receive()?;
         if n != 16 || &req[..4] != b"EDB1" || req[5] != 0 {
             return None;
         }
@@ -166,6 +180,12 @@ impl Console {
             6 if arg >> 8 == 0x0052_5443 => {
                 adi_write(0x8200_157c, arg & 0xff);
                 reply[8..12].copy_from_slice(&adi_read(0x8200_157c).to_le_bytes());
+            }
+            #[cfg(any(feature = "ram-resident", feature = "ram-trial"))]
+            7 => {
+                reply[8..12].copy_from_slice(b"RAM1");
+                reply[12] = if cfg!(feature = "ram-resident") { 1 } else { 2 };
+                reply[16..48].copy_from_slice(RAM_PUBLIC);
             }
             _ => reply[5] = 1,
         }

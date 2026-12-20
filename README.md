@@ -3,9 +3,17 @@
 Small, `no_std`, no-heap, device-specific firmware for Spreadtrum SC6531E (ARM926EJ-S) phones.
 The OS ships no user applications: apps are separate `.sexy` files on a FAT32 SD card (`/apps`).
 
-**Status: v0.2 boots and runs apps in the `sc6531efm` emulator** (see "Run it"). The drivers now use the real-silicon
-sequences (pin-mux, LCM+LCDC, ADI backlight, keypad/EIC, SDIO0) taken from the hardware-proven fpdoom project,
-but **nothing has been run on a phone yet**. Read `docs/BRINGUP.md` before flashing anything.
+## E281 hardware development
+
+The signed RAM boot cycle has been tested on an Ergo E281. Read
+[bring-up](docs/BRINGUP.md) and [USB setup](docs/DEBUG.md) before flashing.
+With the lab resident installed and the matching private key on your Mac,
+leave USB attached, release CALL and run `tools/e281 ram-cycle regs:usb shot`.
+This runs a temporary OS from PSRAM. Reboot to return to the resident OS.
+
+See [RAM Bootloader v1](docs/RAM_BOOT.md) for installation, signing,
+automated tests and recovery. [BootROM findings](docs/BOOTROM.md) and
+[update design](docs/OS_UPDATE.md) cover the hardware and design decisions.
 
 ## Run it
 

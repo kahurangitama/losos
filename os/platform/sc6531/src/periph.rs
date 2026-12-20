@@ -107,6 +107,7 @@ impl Platform for Sc6531ePlatform {
         self.camera_close();
         crate::camera::probe(stage, step)
     }
+    #[cfg(not(feature = "ram-trial"))]
     fn set_watchdog(&mut self, on: bool) -> bool {
         crate::watchdog::set_enabled(on)
     }
@@ -121,9 +122,11 @@ impl Platform for Sc6531ePlatform {
     fn load_record(&mut self, slot: usize, buf: &mut [u8]) -> Result<usize, Error> {
         sc_hal::records::load(&mut crate::nor::Records, slot, buf)
     }
+    #[cfg(not(feature = "ram-trial"))]
     fn save_record(&mut self, slot: usize, data: &[u8]) -> Result<(), Error> {
         sc_hal::records::save(&mut crate::nor::Records, slot, data)
     }
+    #[cfg(not(feature = "ram-trial"))]
     fn probe_flash(&mut self) -> Option<sc_hal::FlashProbe> {
         Some(crate::nor::probe())
     }
@@ -133,9 +136,11 @@ impl Platform for Sc6531ePlatform {
     fn jack_raw(&mut self) -> Option<[u8; 4]> {
         Some(crate::power::jack_raw())
     }
+    #[cfg(not(feature = "ram-trial"))]
     fn bt_start(&mut self) -> Option<[u32; 4]> {
         Some(crate::bt::start())
     }
+    #[cfg(not(feature = "ram-trial"))]
     fn bt_dump(&mut self, out: &mut [u8]) -> usize {
         crate::bt::dump(out)
     }

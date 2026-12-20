@@ -10,6 +10,17 @@ cycle to restore volatile analog settings. Install a corrected build via
 manual BootROM entry before testing reset again. The host now sends RST2,
 which the old image rejects. See E-008 below.
 
+## Current E281 status
+
+For a connected, working debug OS, use `tools/e281 backup` and hold green
+CALL when prompted until BootROM detection. This read-only cycle was
+verified without disconnecting USB. See [hardware trial](BOOTROM.md#hardware-trial-with-usb-continuously-attached).
+
+For signed trials without CALL or NOR writes see [RAM Bootloader v1](RAM_BOOT.md).
+`cycle --write` takes a fresh backup and verifies the complete merged image.
+After END 0xa4 and a timeout, follow the reconnect prompt for verification only.
+Never repeat a write to resolve a readback failure.
+
 ## Bring-up order
 
 Use the project's ARM toolchain, the stock dump from this handset
@@ -269,11 +280,6 @@ status, and no reboot-mode flag is visible. 0x168 is extrapolated from the
 register order. Next: write HWRST_RTC and see whether it survives the reset
 and whether the ROM reacts; that needs a write path and user approval.
 
-TEMPORARY: loader.program no longer reads flash back after the write; it only
-requests the FDL normal reset. Two tests are skipped. Restore the commented
-block in tools/debug/loader.py once flashing without the boot key works, and
-verify with tools/e281 verify --manual until then.
-
 Build 20261220-190855-4b9843a9 adds EDB1 opcode 6, a write of the low 8 bits
 of HWRST_RTC (0x8200157c, RTC domain, plain RW; only ARCH_EN is write
 protected) guarded by arg>>8 == 'RTC'. Host step rtc:VALUE prints the
@@ -299,17 +305,9 @@ ff|55=ff). The SET byte always clears on reset. No 1782:4d00 appeared within
 use HWRST_RTC for download mode. The status byte stays at 0xff until RTC power
 is lost, so further value tests are not informative.
 
-TEMPORARY (supersedes the earlier note): loader.program now only writes. The
-handset backup and the post-write readback are commented out; the write is
-assumed to have completed. The merge base is debug-backups/last-image.bin, the
-image this tool wrote last, seeded from build 20261220-190855-4b9843a9
-(SHA-256 df40c18d...efe5e2, matched on device by verify --manual). Flash
-settings the OS saved after that write are overwritten. A reset timeout after
-END 0xa4 is reported and tolerated: reconnect USB without the boot key. The
-verify and backup commands are unchanged. Restore the commented blocks in
-tools/debug/loader.py when boot-key-free flashing is solved.
+The temporary cached-image experiment has ended. Fresh handset backup
+and full readback are enabled again. After END 0xa4 and a timeout, the
+host waits for a new session to verify the image before resetting.
+See [the verified resident installation](RAM_BOOT.md).
 
-After END 0xa4 FDL2 (BSL_FLASH_CFG_ERROR) ignored the reset in the same
-session; only a fresh session reset it. loader.reset_after_write now tries
-reset, then sync/connect/reset, then a USB bus reset plus sync/connect/reset,
-and only then asks for a reconnect. Hardware validation pending.
+See [E281 BootROM analysis](BOOTROM.md) for the captured ROM, channel selection and the confirmed watchdog + CALL test.

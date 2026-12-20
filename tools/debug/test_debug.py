@@ -88,7 +88,6 @@ class Tests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0][-1], "on")
 
     @unittest.skipUnless(importlib.util.find_spec("usb"), "requires pyusb")
-    @unittest.skip("post-write verification temporarily disabled in loader.program")
     def test_manual_timeout_reopens_read_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "build/debug/id"
@@ -112,6 +111,34 @@ class Tests(unittest.TestCase):
             link.send.assert_called_once()
             link.exchange.assert_called_once_with(link.cmd.cmd_reset())
             self.assertEqual(link.dump.call_count, 3)
+
+    @unittest.skipUnless(importlib.util.find_spec("usb"), "requires pyusb")
+    def test_watchdog_backup(self):
+        for restored_tag in ("test", "different"):
+            with self.subTest(restored_tag=restored_tag), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "build/debug/id"
+                out.mkdir(parents=True)
+                link = Mock()
+                link.dump.return_value = bytes(self.stock)
+                console = Mock(tag="test")
+                connect = Mock(side_effect=[console, Mock(tag=restored_tag)])
+                discover = Mock(side_effect=[None, Mock(), Mock()])
+                deps = (Mock(), [(1, b"a"), (2, b"b")])
+                port = (1, (1,))
+                with patch.object(loader, "dependencies", return_value=deps), patch.object(
+                        loader, "Loader", return_value=link), patch("usb.util.dispose_resources"), patch(
+                        "time.sleep"):
+                    args = (out, None, None, False, connect, discover, lambda d: port)
+                    if restored_tag == "test":
+                        self.assertEqual(loader.deploy(*args), port)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "build ID changed"):
+                            loader.deploy(*args)
+                console.reboot.assert_called_once_with(wait_disconnect=True, prompt_call=True)
+                connect.assert_called_with(60, port)
+                link.send.assert_not_called()
+                link.exchange.assert_called_once_with(deps[0].cmd_reset())
+                self.assertEqual((Path(tmp) / "debug-backups/id/before.bin").read_bytes(), self.stock)
 
     def test_verify_only(self):
         link = Mock()
@@ -192,16 +219,13 @@ class Tests(unittest.TestCase):
         expected[0x390000] = 2
         expected[-1] = 3
         link = Mock()
-        last = self.out / "last-image.bin"
-        last.write_bytes(bytes(live))
-        with patch.object(loader, "last_image", return_value=last):
-            loader.program(link, self.out, self.stock, self.template, self.fw)
-        link.dump.assert_not_called()
+        link.dump.side_effect = [live, expected]
+        loader.program(link, self.out, self.stock, self.template, self.fw)
+        self.assertEqual((self.out / "before.bin").read_bytes(), live)
+        self.assertEqual((self.out / "image.bin").read_bytes(), expected)
         link.send.assert_called_once_with(0x10000000, expected, 4096)
-        self.assertEqual(last.read_bytes(), bytes(expected))
-        link.exchange.assert_called_once_with(link.cmd.cmd_reset(), timeout=3000)
+        link.exchange.assert_called_once_with(link.cmd.cmd_reset())
 
-    @unittest.skip("post-write verification temporarily disabled in loader.program")
     def test_mismatch_no_reset(self):
         link = Mock()
         link.dump.return_value = self.stock
