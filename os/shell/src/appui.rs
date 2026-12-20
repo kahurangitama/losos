@@ -26,6 +26,7 @@ static API: UiApi = UiApi {
     image,
     resize,
     set_pos,
+    status_bar,
 };
 
 extern "C" fn image(p: UiObj, x: i32, y: i32, w: i32, h: i32, px: *const u16) -> UiObj {
@@ -34,6 +35,9 @@ extern "C" fn image(p: UiObj, x: i32, y: i32, w: i32, h: i32, px: *const u16) ->
     let i = o(p).image(w as u16, h as u16, px);
     i.set_pos(x, y);
     i.raw()
+}
+extern "C" fn status_bar(root: UiObj) {
+    draw::status_bar(o(root));
 }
 extern "C" fn resize(p: UiObj, w: i32, h: i32) {
     o(p).resize(w, h)

@@ -40,6 +40,7 @@ fn main() {
             // mkapp image -o sd.img a.app b.app --rom game.nes=GAME.NES ...
             let mut files: Vec<(String, Vec<u8>)> = Vec::new();
             let mut roms: Vec<(String, Vec<u8>)> = Vec::new();
+            let mut pics: Vec<(String, String, Vec<u8>)> = Vec::new();
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
@@ -52,6 +53,14 @@ fn main() {
                         });
                         roms.push((name, read(&path)));
                     }
+                    "--pic" => {
+                        // --pic file.jpg=DIR/NAME.JPG
+                        i += 1;
+                        let spec = args.get(i).unwrap_or_else(|| die(USAGE));
+                        let (path, dest) = spec.split_once('=').unwrap_or_else(|| die(USAGE));
+                        let (dir, name) = dest.split_once('/').unwrap_or_else(|| die(USAGE));
+                        pics.push((dir.to_string(), name.to_string(), read(path)));
+                    }
                     a if a.starts_with('-') => {}
                     p => files.push((std::path::Path::new(p).file_name().unwrap().to_string_lossy().to_string(), read(p))),
                 }
@@ -59,7 +68,15 @@ fn main() {
             }
             let refs: Vec<(&str, &[u8])> = files.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
             let rrefs: Vec<(&str, &[u8])> = roms.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
-            mkapp::fatimg::build_with_roms(&refs, &rrefs)
+            let mut names: Vec<&str> = pics.iter().map(|p| p.0.as_str()).collect();
+            names.sort();
+            names.dedup();
+            let lists: Vec<Vec<(&str, &[u8])>> = names.iter().map(|d| pics.iter().filter(|p| p.0 == *d).map(|p| (p.1.as_str(), p.2.as_slice())).collect()).collect();
+            let mut dirs: Vec<(&str, &[(&str, &[u8])])> = vec![("ROMS", rrefs.as_slice())];
+            for (n, l) in names.iter().zip(&lists) {
+                dirs.push((n, l.as_slice()));
+            }
+            mkapp::fatimg::build_with_dirs(&refs, &dirs)
         }
         "plan" => {
             let (o, n) = (get("--orig").unwrap_or_else(|| die(USAGE)), get("--new").unwrap_or_else(|| die(USAGE)));

@@ -171,12 +171,16 @@ pub struct UiApi {
 
     // ---- appended; check `size` first ----
     /// An image of `w * h` little-endian RGB565 pixels at (x, y). The pixels stay in the app's memory (they must outlive the
-    /// object) and only one image can exist at a time; creating another replaces its source.
+    /// object). Several images can exist at once (the LVGL shell keeps the last 64).
     pub image: extern "C" fn(parent: UiObj, x: i32, y: i32, w: i32, h: i32, px: *const u16) -> UiObj,
     /// Change the size of an object (a progress bar's filled part, say).
     pub resize: extern "C" fn(o: UiObj, w: i32, h: i32),
     /// Move an object inside its parent.
     pub set_pos: extern "C" fn(o: UiObj, x: i32, y: i32),
+
+    // ---- appended; check `size` first ----
+    /// Draw only the status bar (clock, battery) into `root`, for apps that draw their own page.
+    pub status_bar: extern "C" fn(root: UiObj),
 }
 
 /// Sample rates every audio backend must accept (the hardware DAC supports more).

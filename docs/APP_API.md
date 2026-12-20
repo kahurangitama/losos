@@ -188,7 +188,8 @@ Nothing appears until `ui.screen()` or `ui.page(..)` has been called. Objects ar
 | `set_text(text)` | Change a label |
 | `ellipsis(h)` | Limit a label to height `h`, ending long text with "..." |
 | `scrollable()`, `scroll_to(y, animated)` | Vertical scrolling container |
-| `image(x, y, w, h, &[u16]) -> Obj` | Show RGB565 pixels. **They must stay valid as long as the object exists; only one image at a time** (a second call replaces the source) |
+| `status_bar()` (on an `Obj`) | Draw the OS status bar (clock, battery) for apps that build their own page |
+| `image(x, y, w, h, &[u16]) -> Obj` | Show RGB565 pixels. **They must stay valid as long as the object exists; several images may exist (up to 64 with the LVGL shell, as many as there are widgets with the native UI)** |
 | `resize(w, h)`, `set_pos(x, y)` | Move or size an object (a progress bar's filled part, say) |
 
 An `Obj` is valid until an ancestor is cleared or the app returns. Do not keep one across a `clear()` of its parent.

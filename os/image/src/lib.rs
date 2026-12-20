@@ -38,6 +38,8 @@ pub enum Mode {
 /// Maps a crop of the source picture (`cw` x `ch` at `x0`, `y0`) onto a `dw` x `dh` area in the middle of the screen.
 #[derive(Clone, Copy)]
 struct Fit {
+    tw: usize,
+    th: usize,
     x0: usize,
     y0: usize,
     cw: usize,
@@ -47,16 +49,16 @@ struct Fit {
 }
 
 impl Fit {
-    fn new(w: usize, h: usize, mode: Mode) -> Fit {
-        let wider = w * H >= h * W;
+    fn new(w: usize, h: usize, mode: Mode, tw: usize, th: usize) -> Fit {
+        let wider = w * th >= h * tw;
         let (cw, ch, dw, dh) = match mode {
-            Mode::Contain if w <= W && h <= H => (w, h, w, h),
-            Mode::Contain if wider => (w, h, W, (h * W / w).max(1)),
-            Mode::Contain => (w, h, (w * H / h).max(1), H),
-            Mode::Cover if wider => ((h * W / H).max(1), h, W, H),
-            Mode::Cover => (w, (w * H / W).max(1), W, H),
+            Mode::Contain if w <= tw && h <= th => (w, h, w, h),
+            Mode::Contain if wider => (w, h, tw, (h * tw / w).max(1)),
+            Mode::Contain => (w, h, (w * th / h).max(1), th),
+            Mode::Cover if wider => ((h * tw / th).max(1), h, tw, th),
+            Mode::Cover => (w, (w * th / tw).max(1), tw, th),
         };
-        Fit { x0: (w - cw) / 2, y0: (h - ch) / 2, cw, ch, dw, dh }
+        Fit { tw, th, x0: (w - cw) / 2, y0: (h - ch) / 2, cw, ch, dw, dh }
     }
     fn sx(&self, t: usize) -> usize {
         self.x0 + t * self.cw / self.dw
@@ -74,7 +76,7 @@ impl Fit {
         first(a)..first(b)
     }
     fn at(&self, tx: usize, ty: usize) -> usize {
-        ((H - self.dh) / 2 + ty) * W + (W - self.dw) / 2 + tx
+        ((self.th - self.dh) / 2 + ty) * self.tw + (self.tw - self.dw) / 2 + tx
     }
 }
 
@@ -102,15 +104,24 @@ impl Default for Scratch {
 
 /// Decode the picture in `s` (the format is detected from its first bytes) into `out`. False if it cannot be shown.
 pub fn decode<S: Src>(s: &mut S, mode: Mode, out: &mut Frame, scratch: &mut Scratch) -> bool {
+    decode_to(s, mode, W, H, out, scratch)
+}
+
+/// Like [`decode`], into a `tw` x `th` picture (`out.len() >= tw * th`): thumbnails, or a viewer smaller than the screen.
+pub fn decode_to<S: Src>(s: &mut S, mode: Mode, tw: usize, th: usize, out: &mut [u16], scratch: &mut Scratch) -> bool {
+    if tw == 0 || th == 0 || out.len() < tw * th {
+        return false;
+    }
+    let out = &mut out[..tw * th];
     out.fill(0);
     let mut magic = [0u8; 4];
     if !s.exact(0, &mut magic) {
         return false;
     }
     match magic {
-        [0xff, 0xd8, ..] => jpeg(s, mode, out),
-        [0x89, b'P', b'N', b'G'] => png(s, mode, out, scratch).is_some(),
-        [b'B', b'M', ..] => bmp(s, mode, out, scratch).is_some(),
+        [0xff, 0xd8, ..] => jpeg(s, mode, out, tw, th),
+        [0x89, b'P', b'N', b'G'] => png(s, mode, out, tw, th, scratch).is_some(),
+        [b'B', b'M', ..] => bmp(s, mode, out, tw, th, scratch).is_some(),
         _ => false,
     }
 }
@@ -120,9 +131,11 @@ pub fn decode<S: Src>(s: &mut S, mode: Mode, out: &mut Frame, scratch: &mut Scra
 struct Jpeg<'a, S: Src> {
     s: &'a mut S,
     at: u32,
-    out: &'a mut Frame,
+    out: &'a mut [u16],
     mode: Mode,
     fit: Fit,
+    tw: usize,
+    th: usize,
 }
 
 type ReadFn = extern "C" fn(*mut c_void, *mut u8, usize) -> usize;
@@ -142,7 +155,7 @@ extern "C" fn jpeg_read<S: Src>(ctx: *mut c_void, buf: *mut u8, n: usize) -> usi
 extern "C" fn jpeg_size<S: Src>(ctx: *mut c_void, w: i32, h: i32) -> i32 {
     let j = unsafe { &mut *(ctx as *mut Jpeg<S>) };
     let (w, h) = (w as usize, h as usize);
-    let full = Fit::new(w, h, j.mode);
+    let full = Fit::new(w, h, j.mode, j.tw, j.th);
     // let the decoder halve the picture as long as it stays at least as big as what will be drawn
     let mut scale = 0;
     while scale < 3 && full.cw >> (scale + 1) >= full.dw && full.ch >> (scale + 1) >= full.dh {
@@ -166,8 +179,8 @@ extern "C" fn jpeg_rect<S: Src>(ctx: *mut c_void, px: *const u8, left: i32, top:
     }
 }
 
-fn jpeg<S: Src>(s: &mut S, mode: Mode, out: &mut Frame) -> bool {
-    let mut j = Jpeg { s, at: 0, out, mode, fit: Fit::new(1, 1, mode) };
+fn jpeg<S: Src>(s: &mut S, mode: Mode, out: &mut [u16], tw: usize, th: usize) -> bool {
+    let mut j = Jpeg { s, at: 0, out, mode, fit: Fit::new(1, 1, mode, tw, th), tw, th };
     unsafe { music_jpeg(&mut j as *mut _ as *mut c_void, jpeg_read::<S>, jpeg_size::<S>, jpeg_rect::<S>) == 0 }
 }
 
@@ -175,7 +188,7 @@ fn jpeg<S: Src>(s: &mut S, mode: Mode, out: &mut Frame) -> bool {
 
 const MAX_W: usize = 4096;
 
-fn bmp<S: Src>(s: &mut S, mode: Mode, out: &mut Frame, scratch: &mut Scratch) -> Option<()> {
+fn bmp<S: Src>(s: &mut S, mode: Mode, out: &mut [u16], tw: usize, th: usize, scratch: &mut Scratch) -> Option<()> {
     let mut hd = [0u8; 34];
     if !s.exact(0, &mut hd) {
         return None;
@@ -191,7 +204,7 @@ fn bmp<S: Src>(s: &mut S, mode: Mode, out: &mut Frame, scratch: &mut Scratch) ->
         return None;
     }
     let full_h = h.unsigned_abs() as usize;
-    let fit = Fit::new(w as usize, full_h, mode);
+    let fit = Fit::new(w as usize, full_h, mode, tw, th);
     let stride = (w as usize * bpp + 3) & !3;
     let row = &mut scratch.rows[0];
     for ty in 0..fit.dh {
@@ -211,7 +224,7 @@ fn bmp<S: Src>(s: &mut S, mode: Mode, out: &mut Frame, scratch: &mut Scratch) ->
 
 // ------------------------------------------------------------------ PNG
 
-fn png<S: Src>(s: &mut S, mode: Mode, out: &mut Frame, scratch: &mut Scratch) -> Option<()> {
+fn png<S: Src>(s: &mut S, mode: Mode, out: &mut [u16], tw: usize, th: usize, scratch: &mut Scratch) -> Option<()> {
     let Scratch { rows, dict } = scratch;
     let mut at = 8u32;
     let mut ihdr = [0u8; 13];
@@ -231,7 +244,7 @@ fn png<S: Src>(s: &mut S, mode: Mode, out: &mut Frame, scratch: &mut Scratch) ->
     if depth != 8 || interlace != 0 || w == 0 || h == 0 || w > MAX_W || h > 16384 {
         return None;
     }
-    let fit = Fit::new(w, h, mode);
+    let fit = Fit::new(w, h, mode, tw, th);
     let stride = w * bpp;
     let mut palette = [0u8; 768];
     let mut inf = DecompressorOxide::new();
@@ -405,6 +418,24 @@ mod tests {
         assert_eq!(f[81 * W + 120], RED);
         assert_eq!(f[238 * W + 120], BLUE);
         assert_eq!(f[240 * W + 120], 0);
+    }
+
+    #[test]
+    fn thumbnails_use_their_own_size() {
+        // 4:3 picture, red top half / blue bottom half, into a 72x54 thumbnail with a 72-pixel row stride
+        let file = bmp_file(640, 480, halves(240));
+        let mut out = vec![0xffffu16; 72 * 54];
+        let mut sc = Box::new(Scratch::new());
+        assert!(decode_to(&mut &file[..], Mode::Cover, 72, 54, &mut out, &mut sc));
+        assert_eq!((out[10 * 72 + 5], out[50 * 72 + 70]), (RED, BLUE));
+        assert!(out.iter().all(|&p| p == RED || p == BLUE));
+        // a buffer that is too small is refused, not overrun
+        assert!(!decode_to(&mut &file[..], Mode::Cover, 72, 54, &mut out[..100], &mut sc));
+        // Contain letterboxes inside the thumbnail
+        let wide = bmp_file(640, 240, halves(120));
+        assert!(decode_to(&mut &wide[..], Mode::Contain, 72, 54, &mut out, &mut sc));
+        assert_eq!(out[0], 0);
+        assert_eq!(out[27 * 72 + 36 - 20 * 72], 0);
     }
 
     #[test]

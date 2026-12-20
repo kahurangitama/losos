@@ -76,6 +76,11 @@ pub fn build(files: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
 
 /// Like `build`, plus a `/roms` directory holding `roms` (8.3 names).
 pub fn build_with_roms(files: &[(&str, &[u8])], roms: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
+    build_with_dirs(files, &[("ROMS", roms)])
+}
+
+/// Like `build`, plus extra top-level directories `(directory name, [(file name, contents)])` (8.3 names).
+pub fn build_with_dirs(files: &[(&str, &[u8])], dirs: &[(&str, &[(&str, &[u8])])]) -> Result<Vec<u8>, String> {
     let fat_sz = ((TOTAL - RESERVED) / 128) + 1; // generous upper bound
     let mut fs = Fs { img: vec![0; TOTAL as usize * 512], fat_sz, next: 2 };
 
@@ -129,19 +134,19 @@ pub fn build_with_roms(files: &[(&str, &[u8])], roms: &[(&str, &[u8])]) -> Resul
     }
     fs.write_chain(&apps_chain, &apps_dir);
     let mut root_dir = entry(b"APPS       ", 0x10, apps_chain[0], 0).to_vec();
-    if !roms.is_empty() {
-        let roms_chain = fs.alloc((roms.len() + 2) * 32);
+    for (dir, list) in dirs.iter().filter(|(_, l)| !l.is_empty()) {
+        let chain_d = fs.alloc((list.len() + 2) * 32);
         let mut d: Vec<u8> = Vec::new();
-        d.extend_from_slice(&entry(b".          ", 0x10, roms_chain[0], 0));
+        d.extend_from_slice(&entry(b".          ", 0x10, chain_d[0], 0));
         d.extend_from_slice(&entry(b"..         ", 0x10, 0, 0));
-        for (name, data) in roms {
+        for (name, data) in list.iter() {
             let n83 = to_83(name)?;
             let chain = fs.alloc(data.len());
             fs.write_chain(&chain, data);
             d.extend_from_slice(&entry(&n83, 0x20, chain[0], data.len() as u32));
         }
-        fs.write_chain(&roms_chain, &d);
-        root_dir.extend_from_slice(&entry(b"ROMS       ", 0x10, roms_chain[0], 0));
+        fs.write_chain(&chain_d, &d);
+        root_dir.extend_from_slice(&entry(&to_83(dir)?, 0x10, chain_d[0], 0));
     }
     fs.write_chain(&root, &root_dir);
     if fs.next - 2 > TOTAL - RESERVED - NFATS * fat_sz {

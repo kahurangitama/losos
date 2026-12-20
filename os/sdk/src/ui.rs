@@ -81,6 +81,12 @@ impl Ui {
 }
 
 impl Obj {
+    /// Draw the OS status bar (clock, battery) on top of this object; for apps that draw their own page instead of [`Ui::page`].
+    pub fn status_bar(self) {
+        if self.api.size as usize >= core::mem::offset_of!(UiApi, status_bar) + core::mem::size_of::<usize>() {
+            (self.api.status_bar)(self.raw)
+        }
+    }
     pub fn clear(self) {
         (self.api.clear)(self.raw)
     }

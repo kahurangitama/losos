@@ -71,7 +71,7 @@ impl<'a> Sys<'a> {
         }
         // SAFETY: a non-null pointer from the OS is a `UiApi` that outlives the app.
         let api = unsafe { (self.0.ui)(self.0.ctx).as_ref() }?;
-        (api.size as usize >= core::mem::size_of::<sc_abi::UiApi>()).then_some(ui::Ui::new(api))
+        (api.size as usize >= core::mem::offset_of!(sc_abi::UiApi, set_pos) + core::mem::size_of::<usize>()).then_some(ui::Ui::new(api))
     }
 
     /// Start mono s16 output at `rate_hz` (one of `AUDIO_RATES`). False if unavailable: carry on silently.
