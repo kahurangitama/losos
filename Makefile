@@ -28,7 +28,7 @@ BRINGUP_STOP_US ?= 120000000
 APPS         = books calculator calendar clock counter keys files
 FAST_APPS    = nes gb music gallery
 
-.PHONY: test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup flash-audiolab fw-audiohook flash-audiohook flash-audiohook-open flash-audiohook-wide flash-audiohook-selftest emu-bringup plan plan-bringup emu emu-shot emu-test
+.PHONY: test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup flash-audiolab fw-audiohook flash-audiohook flash-audiohook-open flash-audiohook-wide flash-audiohook-selftest emu-bringup plan plan-bringup emu emu-shot
 test:
 	$(CARGO) test
 
@@ -64,7 +64,7 @@ vendor/ergo/e281/src/pinmap.rs:
 	$(CARGO) run -q -p mkapp -- pinmap --orig $(STOCK_FLASH) -o $@
 
 # Boot splash version: "<version>[-<TAG>].<build number>". The number goes up with every real firmware build (tools/next_build.sh);
-# emulator images carry the tag "emu". Example: make flash-lvgl TAG=beta  ->  0.1.0-beta.0007
+# emulator images carry the tag "emu". Example: make flash TAG=beta  ->  0.1.0-beta.0007
 TAG ?=
 export OS_TAG = $(TAG)
 
@@ -141,15 +141,6 @@ emu-shot: flash-emu sdimg
 	SDCARD=build/sd.img QUIET=1 KEYS="$(KEYS)" STOP_US=$(STOP_US) SHOT=build/shot.ppm $(EMU) build/flash_e281_emu.bin 100000000000
 	python3 -I $(HOME)/sc6531efm/tools/ppm2png.py build/shot.ppm build/shot.png
 
-# The scenarios press keys by position in the launcher, so they run on a card with the original apps only.
-TEST_APPS    = calculator calendar counter keys files
-sdimg-test: apps
-	$(CARGO) run -q -p mkapp -- image -o build/sd-test.img $(foreach a,$(TEST_APPS) $(FAST_APPS),build/apps/$(a).sexy)
-
-emu-test: flash-emu sdimg-test
-	mkdir -p build/emu
-	python3 -I tools/emu_test.py $(EMU) build/flash_e281_emu.bin build/sd-test.img build/emu
-
 emu-bringup: flash-bringup sdimg
 	SDCARD=build/sd.img QUIET=1 STOP_US=$(BRINGUP_STOP_US) SHOT=build/bringup.ppm $(EMU) build/flash_bringup.bin 100000000000
 	python3 -I $(HOME)/sc6531efm/tools/ppm2png.py build/bringup.ppm build/bringup.png
@@ -162,28 +153,8 @@ flash-audiohook-takeover:
 	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw build/audiohook_$(HOOK_FEATURE).bin --at 0x3a38a0 \
 	    --adi-hook-stub 0x$$(arm-none-eabi-nm build/target/hook-$(HOOK_FEATURE)/$(TARGET)/release/audiohook | awk '/ adi_hook$$/{print $$1}') -o build/flash_audiohook_$(HOOK_FEATURE).bin
 
-# EXPERIMENTAL LVGL UI (crates/shell). Separate outputs: the regular firmware images are not touched.
-.PHONY: fw-lvgl flash-lvgl flash-lvgl-emu emu-lvgl lvgl-preview
-fw-lvgl: vendor/ergo/e281/src/pinmap.rs
-	./tools/next_build.sh
-	mkdir -p build
-	$(CARGO) build -p dev-e281 --bin e281 --features lvgl --release --target $(TARGET) $(BUILD_STD) --target-dir build/target/lvgl
-	arm-none-eabi-objcopy -O binary build/target/lvgl/$(TARGET)/release/e281 build/e281_lvgl.bin
-	arm-none-eabi-size build/target/lvgl/$(TARGET)/release/e281
-
-flash-lvgl: fw-lvgl
-	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw build/e281_lvgl.bin --at 0x100000 -o build/flash_e281_lvgl.bin
-
-flash-lvgl-emu: export OS_TAG = emu
-flash-lvgl-emu: vendor/ergo/e281/src/pinmap.rs
-	mkdir -p build
-	$(CARGO) build -p dev-e281 --bin e281 --features lvgl,emu-end --release --target $(TARGET) $(BUILD_STD) --target-dir build/target/lvgl-emu
-	arm-none-eabi-objcopy -O binary build/target/lvgl-emu/$(TARGET)/release/e281 build/e281_lvgl_emu.bin
-	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw build/e281_lvgl_emu.bin --at 0x100000 -o build/flash_e281_lvgl_emu.bin
-
-emu-lvgl: flash-lvgl-emu sdimg
-	SDCARD=build/sd.img QUIET=1 GUI=1 $(EMU) build/flash_e281_lvgl_emu.bin 100000000000
-
-lvgl-preview:
-	mkdir -p build/lvgl-preview
-	$(CARGO) run -q -p sc-shell --example preview -- build/lvgl-preview
+# Host preview of the shell's screens (PPM files)
+.PHONY: ui-preview
+ui-preview:
+	mkdir -p build/ui-preview
+	$(CARGO) run -q -p sc-shell --example preview -- build/ui-preview

@@ -1,6 +1,6 @@
 # Firmware bundle optimizations
 
-Status: **notes only, nothing below is applied.** Measured 2026-12-19 on the LVGL firmware (`--features lvgl`, release), from the
+Status: **notes only, nothing below is applied.** Measured 2026-12-19 on the LVGL firmware (release), from the
 linker map (`-C link-arg=-Map=...`, input sections of `.text`), not from estimates.
 
 ## What the image contains
@@ -46,7 +46,7 @@ Items 1-3 together: image from 878 KB to roughly 420 KB.
 ## How to measure again
 
 ```sh
-cargo rustc -p dev-e281 --bin e281 --features lvgl --release --target thumbv5te-none-eabi \
+cargo rustc -p dev-e281 --bin e281 --release --target thumbv5te-none-eabi \
   -Z build-std=core -Z build-std-features=compiler-builtins-mem --target-dir build/target/lvgl-map -- -C link-arg=-Map=/tmp/e281.map
 ```
 Sum the input sections under `.text` in the map by archive member (LVGL objects are `N_M.o` inside `libsc_lvgl`; Rust is one `cgu` object
@@ -71,5 +71,5 @@ black on each side (`PAD` in the script), then dithered. It is drawn by `sc_gfx:
 
 The boot splash also shows the version, `<workspace version>[-<tag>].<build number>`, for example `0.1.0.0042` or `0.1.0-beta.0042`: the
 version is `[workspace.package] version` in `Cargo.toml`, the number is the counter in `.build_number` (repo root, not tracked) that
-`tools/next_build.sh` bumps on every `make fw`/`fw-lvgl`/`flash`/`flash-lvgl`, and the tag is `make ... TAG=beta`. Emulator images
-(`flash-emu`, `flash-lvgl-emu`) carry the tag `emu` and do not bump the number. `vendor/ergo/e281/build.rs` composes the string.
+`tools/next_build.sh` bumps on every `make fw`/`flash`, and the tag is `make ... TAG=beta`. Emulator images
+(`flash-emu`) carry the tag `emu` and do not bump the number. `vendor/ergo/e281/build.rs` composes the string.

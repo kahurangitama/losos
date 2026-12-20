@@ -12,7 +12,7 @@ sc-abi.workspace = true
 sc-sdk.workspace = true
 sc-hal.workspace = true
 sc-kernel.workspace = true
-sc-ui.workspace = true
+sc-shell = { path = "../../os/shell" }
 sc-appmgr.workspace = true
 app-counter = { path = "../../apps/counter" }
 png = "0.17"

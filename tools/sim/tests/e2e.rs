@@ -1,4 +1,5 @@
-use sim::{parse_script, run, W};
+use sc_appmgr::AppManager;
+use sim::{parse_script, run, SimStorage, W};
 use std::{fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
 
 /// Fresh, uniquely named fake SD card under the OS temp dir (never reuses or deletes anything).
@@ -29,9 +30,12 @@ fn px(fb: &[u16], x: usize, y: usize) -> u16 {
     fb[y * W as usize + x]
 }
 
-const MENU_BG: u16 = ((16u16 & 0xF8) << 8) | ((24 & 0xFC) << 3) | (48 >> 3);
-/// Cell 0 starts at x=1, y=20 (TOP); its selection frame is pure amber, cell 1 starts at x=81.
-const AMBER: u16 = ((255u16 & 0xF8) << 8) | ((176 & 0xFC) << 3);
+fn scan(sd: &PathBuf) -> (AppManager, sc_appmgr::ScanReport) {
+    let mut st = SimStorage(sd.clone());
+    let mut m = AppManager::new();
+    let r = m.scan(&mut st);
+    (m, r)
+}
 
 #[test]
 fn discovers_only_valid_app_files() {
@@ -40,14 +44,11 @@ fn discovers_only_valid_app_files() {
     add_app(&sd, "a.SEXY", "Alpha");
     fs::write(sd.join("apps/readme.txt"), b"not an app").unwrap();
     fs::write(sd.join("apps/broken.sexy"), vec![0xAAu8; 200]).unwrap();
-    let s = run(sd, parse_script("snap").unwrap());
-    // The broken .app was seen and refused (logged); the text file was ignored silently.
-    assert!(s.log.borrow().iter().any(|l| l.contains("rejected")));
-    let sh = s.sh.borrow();
-    // Alpha sorts first and is selected -> amber cell at the first grid position.
-    assert_eq!(px(&sh.snapshots[0], 5, 20), AMBER);
-    // Only two apps: the third grid cell is not drawn selected.
-    assert_ne!(px(&sh.snapshots[0], 165, 20), AMBER);
+    let (m, r) = scan(&sd);
+    // The broken package was seen and refused; the text file was ignored silently.
+    assert_eq!((r.registered, r.rejected), (2, 1));
+    let names: Vec<_> = m.apps().iter().map(|a| a.name().to_string()).collect();
+    assert_eq!(names, ["Alpha", "Beta"], "sorted by name");
 }
 
 #[test]
@@ -59,33 +60,36 @@ fn duplicate_ids_first_file_wins_and_corrupt_packages_are_refused() {
     let mut p = fs::read(sd.join("apps/a.sexy")).unwrap();
     p.truncate(p.len() - 1);
     fs::write(sd.join("apps/c.sexy"), p).unwrap();
-    let s = run(sd, parse_script("snap").unwrap());
-    assert!(s.log.borrow().iter().any(|l| l.contains("rejected")));
-    let sh = s.sh.borrow();
-    assert_eq!(px(&sh.snapshots[0], 5, 20), AMBER);
-    assert_ne!(px(&sh.snapshots[0], 85, 20), AMBER, "only one app registered");
+    let (m, r) = scan(&sd);
+    assert!(r.rejected >= 1);
+    assert_eq!(m.apps().len(), 1, "only one app registered");
+    assert_eq!(m.apps()[0].name(), "First");
 }
 
 #[test]
 fn launch_app_and_return_to_menu_on_end() {
     let sd = sdcard("launch");
     add_app(&sd, "counter.sexy", "Counter");
-    let s = run(sd, parse_script("ok,up,up,snap,end,snap").unwrap());
+    // Home -> OK opens the menu -> OK starts the only app -> End leaves it again
+    let s = run(sd, parse_script("wait500,snap,ok,wait500,snap,ok,wait500,snap,end,wait500,snap").unwrap());
     let sh = s.sh.borrow();
-    assert_ne!(sh.snapshots[0], sh.snapshots[1], "End must leave the app and redraw the menu");
-    assert_eq!(px(&sh.snapshots[0], 200, 150), 0, "inside the app: black background");
-    assert_eq!(px(&sh.snapshots[1], 200, 150), MENU_BG, "back in the menu: flat background");
+    let shots = &sh.snapshots;
+    assert_ne!(shots[0], shots[1], "OK opens the menu");
+    assert_ne!(shots[1], shots[2], "OK starts the app");
+    assert_eq!(shots[1], shots[3], "End leaves the app and shows the menu again");
+    assert_eq!(px(&shots[2], 200, 150), 0, "inside the app: black background");
 }
 
 #[test]
 fn empty_apps_dir_is_harmless() {
     let sd = sdcard("empty");
-    let s = run(sd, parse_script("ok,down,snap").unwrap());
-    assert!(s.log.borrow().is_empty());
+    let (m, r) = scan(&sd);
+    assert_eq!((m.apps().len(), r.registered, r.rejected), (0, 0, 0));
+    run(sd, parse_script("ok,snap").unwrap());
 }
 
 #[test]
-fn menu_shows_package_icon_and_no_icon_when_absent() {
+fn package_icons_are_found_when_present_and_absent_otherwise() {
     let sd = sdcard("icons");
     let green = 0x07E0u16.to_le_bytes();
     // RGB565 plane, then the alpha plane: solid green, except that the top-left pixel is fully transparent
@@ -100,18 +104,16 @@ fn menu_shows_package_icon_and_no_icon_when_absent() {
         })
         .collect();
     add_app_spec(&sd, "a.sexy", &spec("com.test.alpha", "Alpha", Some(own)));
-    add_app(&sd, "b.sexy", "Beta"); // no icon: only the label is drawn
-    let s = run(sd, parse_script("snap").unwrap());
-    let sh = s.sh.borrow();
-    let fb = &sh.snapshots[0];
-    assert_eq!(px(fb, 100, 300), MENU_BG, "flat background");
-    // Alpha's own icon (solid green) at the centre of the icon box: x = 1+23+16, y = 20+3+16.
-    assert_eq!(px(fb, 40, 39), 0x07E0);
-    // The transparent corner pixel of the icon box (x = 24, y = 23) shows the cell behind it, like its left neighbour.
-    assert_eq!(px(fb, 24, 23), px(fb, 23, 23));
-    assert_ne!(px(fb, 25, 23), px(fb, 23, 23));
-    // Beta (cell 1, x=81..) has no icon: the same spot in its icon box is plain background.
-    assert_eq!(px(fb, 81 + 23 + 16, 39), MENU_BG);
+    add_app(&sd, "b.sexy", "Beta"); // no icon
+    let (m, _) = scan(&sd);
+    let mut st = SimStorage(sd);
+    let side = sc_abi::ICON_SIDES[0];
+    let mut buf = vec![0u8; side * side * 3];
+    assert!(m.read_icon(&mut st, 0, side, &mut buf), "Alpha ships icons");
+    assert_eq!(&buf[..2], &green[..]);
+    assert_eq!(buf[side * side * 2], 0, "transparent corner");
+    assert_eq!(buf[side * side * 2 + 1], 255);
+    assert!(!m.read_icon(&mut st, 1, side, &mut buf), "Beta has none");
 }
 
 #[test]
@@ -127,7 +129,8 @@ fn add_native(sd: &PathBuf, file: &str, id: &str, name: &str, index: u32) {
 fn audio_api_streams_pcm_and_the_os_closes_it_when_the_app_returns() {
     let sd = sdcard("audio");
     add_native(&sd, "tone.sexy", "com.test.tone", "Tone", 1);
-    let s = run(sd, parse_script("ok,wait800").unwrap());
+    // Home -> OK opens the menu -> OK starts the only app
+    let s = run(sd, parse_script("wait500,ok,wait500,ok,wait800").unwrap());
     let a = s.audio.borrow();
     assert_eq!((a.opens, a.rate), (1, 8000));
     // The whole second reached the "DAC", in order, unmodified.

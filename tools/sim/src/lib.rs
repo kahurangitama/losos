@@ -223,15 +223,19 @@ pub type SimSystem = sc_kernel::System<SimDisplay, SimKeypad, SimStorage, SimPla
 pub struct Sim { pub sh: Handle, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>> }
 
 /// Build a system and run the home screen until the script runs out. Returns shared state.
+/// The shell and its UI toolkit keep global state: one simulated phone at a time, even when tests run in parallel.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn run(sdcard: PathBuf, script: Vec<Step>) -> Sim {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let sh = new_shared(script);
     let log = Rc::new(RefCell::new(vec![]));
     let audio = Rc::new(RefCell::new(AudioState::default()));
-    let arena: &'static mut [u32] = Box::leak(vec![0u32; 16 * 1024].into_boxed_slice());
+    let arena: &'static mut [u32] = Box::leak(vec![0u32; 256 * 1024].into_boxed_slice());
     let mut sys: SimSystem = sc_kernel::System::new(
         SimDisplay::new(sh.clone()), SimKeypad::new(sh.clone()), SimStorage(sdcard),
         SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone() }, arena);
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sc_ui::run(&mut sys)));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sc_shell::run(&mut sys, sc_shell::Hooks { backlight: |_| {}, ram_exec: |_| false, cpu_info: || [0; 3] })));
     let Err(p) = r;
     if p.downcast_ref::<ScriptDone>().is_none() { std::panic::resume_unwind(p) }
     Sim { sh, log, audio }

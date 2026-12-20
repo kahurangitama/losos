@@ -15,18 +15,15 @@ bench = false
 sc-abi.workspace = true
 sc-hal.workspace = true
 sc-kernel.workspace = true
-sc-ui.workspace = true
 sc-fat.workspace = true
 soc-sc6531e = { path = "../../../os/platform/sc6531" }
 drv-lcd-st7789 = { path = "../../../os/drivers/lcd/st7789" }
 drv-lcd-gc9307 = { path = "../../../os/drivers/lcd/gc9307" }
 sc-gfx.workspace = true
-sc-shell = { path = "../../../os/shell", optional = true }
+sc-shell = { path = "../../../os/shell" }
 
 [features]
 adc-capture = ["soc-sc6531e/adc-capture"]
-# experimental LVGL home screen instead of sc-ui (needs arm-none-eabi-gcc)
-lvgl = ["dep:sc-shell"]
 # Emulator measurements: the shell runs its UI benchmark after boot
 autobench = ["sc-shell/autobench"]
 # Check the assembly memcpy/memset/memcmp against byte loops at start; hang if they are wrong (use with the emulator)

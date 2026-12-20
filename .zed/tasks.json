@@ -4,28 +4,22 @@
 // Override the tool location with UNIFLASH_DIR and the stock dump with STOCK_FLASH.
 [
   {
-    "label": "Build firmware image (LVGL UI) -> build/flash_e281_lvgl.bin",
-    "command": "export PATH=$HOME/.rustup/toolchains/nightly-aarch64-apple-darwin/bin:$PATH && make flash-lvgl",
+    "label": "Build firmware image (native UI) -> build/flash_e281.bin",
+    "command": "export PATH=$HOME/.rustup/toolchains/nightly-aarch64-apple-darwin/bin:$PATH && make flash",
     "use_new_terminal": false,
     "allow_concurrent_runs": false,
     "reveal": "always",
     "hide": "never"
   },
   {
-    "label": "Build firmware image (classic UI) -> build/flash_e281.bin",
-    "command": "export PATH=$HOME/.rustup/toolchains/nightly-aarch64-apple-darwin/bin:$PATH && make flash",
+    "label": "Flash phone: build native-UI image, then write it (4 MiB at 0)",
+    "command": "export PATH=$HOME/.rustup/toolchains/nightly-aarch64-apple-darwin/bin:$PATH && make flash && ./tools/flash.sh build/flash_e281.bin",
     "allow_concurrent_runs": false,
     "reveal": "always"
   },
   {
-    "label": "Flash phone: build LVGL image, then write it (4 MiB at 0)",
-    "command": "export PATH=$HOME/.rustup/toolchains/nightly-aarch64-apple-darwin/bin:$PATH && make flash-lvgl && ./tools/flash.sh build/flash_e281_lvgl.bin",
-    "allow_concurrent_runs": false,
-    "reveal": "always"
-  },
-  {
-    "label": "Flash phone: write an existing image (build/flash_e281_lvgl.bin)",
-    "command": "./tools/flash.sh build/flash_e281_lvgl.bin",
+    "label": "Flash phone: write an existing image (build/flash_e281.bin)",
+    "command": "./tools/flash.sh build/flash_e281.bin",
     "allow_concurrent_runs": false,
     "reveal": "always"
   },

@@ -101,16 +101,11 @@ pub extern "C" fn __main() -> ! {
     while hw::millis().wrapping_sub(splash_at) < SPLASH_MS {
         hw::delay_ms(10);
     }
-    #[cfg(feature = "lvgl")]
-    {
-        #[cfg(feature = "selftest")]
-        if !soc::mem::self_test() {
-            loop {} // the memory routines are wrong: the benchmark screen never comes up
-        }
-        sc_shell::run(&mut sys, sc_shell::Hooks { backlight: set_backlight_percent, ram_exec, cpu_info });
+    #[cfg(feature = "selftest")]
+    if !soc::mem::self_test() {
+        loop {} // the memory routines are wrong: the benchmark screen never comes up
     }
-    #[cfg(not(feature = "lvgl"))]
-    sc_ui::run(&mut sys)
+    sc_shell::run(&mut sys, sc_shell::Hooks { backlight: set_backlight_percent, ram_exec, cpu_info })
 }
 
 /// Run the firmware from a copy in PSRAM (`on`) or in place from SPI flash, which is an order of magnitude slower.
@@ -131,7 +126,6 @@ fn ram_exec(on: bool) -> bool {
     }
 }
 
-#[cfg(feature = "lvgl")]
 fn cpu_info() -> [u32; 3] {
     [hw::rd(0x8b00_004c), soc::cpu::control_register(), soc::cpu::cache_type()]
 }

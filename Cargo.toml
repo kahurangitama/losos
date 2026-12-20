@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["os/lvgl", "os/nui", "os/shell", "os/image", 
-  "os/abi", "os/sdk", "apps/nes/core", "apps/gb/core", "apps/gb", "apps/nes", "apps/files", "os/usb-msc", "os/hal", "os/fat", "os/gfx", "os/kernel", "os/appmgr", "os/ui",
+  "os/abi", "os/sdk", "apps/nes/core", "apps/gb/core", "apps/gb", "apps/nes", "apps/files", "os/usb-msc", "os/hal", "os/fat", "os/gfx", "os/kernel", "os/appmgr",
   "os/platform/sc6531",
   "os/drivers/lcd/st7789", "os/drivers/lcd/gc9307",
   "tools/sim", "vendor/ergo/e281", "vendor/ergo/e281-hook",
@@ -9,7 +9,7 @@ members = ["os/lvgl", "os/nui", "os/shell", "os/image",
   "tools/mkapp",
 ]
 # Firmware crates cross-compile; host tools/tests use the host target.
-default-members = ["os/image", "os/lvgl", "os/nui", "os/shell", "os/image", "os/shell", "os/fat", "os/usb-msc", "apps/nes/core", "apps/gb/core", "apps/gb", "apps/nes", "apps/files", "os/abi", "os/sdk", "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/books", "apps/music", "apps/gallery", "os/hal", "os/gfx", "os/kernel", "os/appmgr", "os/ui", "tools/sim", "tools/mkapp"]
+default-members = ["os/image", "os/lvgl", "os/nui", "os/shell", "os/image", "os/shell", "os/fat", "os/usb-msc", "apps/nes/core", "apps/gb/core", "apps/gb", "apps/nes", "apps/files", "os/abi", "os/sdk", "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/books", "apps/music", "apps/gallery", "os/hal", "os/gfx", "os/kernel", "os/appmgr", "tools/sim", "tools/mkapp"]
 
 [workspace.package]
 edition = "2021"
@@ -24,7 +24,6 @@ sc-fat = { path = "os/fat" }
 sc-gfx = { path = "os/gfx" }
 sc-kernel = { path = "os/kernel" }
 sc-appmgr = { path = "os/appmgr" }
-sc-ui = { path = "os/ui" }
 sc-image = { path = "os/image" }
 
 [profile.release]

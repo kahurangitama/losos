@@ -23,7 +23,7 @@ the gain on the phone is expected in the same direction but is not known until t
 | Home redraw | 13 | 10 |
 | **CPU instructions in the run, excluding waiting for time or the panel** | 716,996 | 583,657 (-18.6 %) |
 
-Code size: 986,624 -> 986,268 bytes (text). Pictures: the 17 screens rendered by `make lvgl-preview` are bit-identical before and after.
+Code size: 986,624 -> 986,268 bytes (text). Pictures: the 17 screens rendered by `make ui-preview` are bit-identical before and after.
 
 ## Changes
 

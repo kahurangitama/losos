@@ -10,9 +10,9 @@ An LVGL 9.3 home screen and launcher, behind the `lvgl` feature of `dev-e281`. W
 
 ## Commands
 ```sh
-make lvgl-preview    # render the screens on the host -> build/lvgl-preview/*.ppm
-make emu-lvgl        # run in the emulator
-make flash-lvgl      # image for the phone -> build/flash_e281_lvgl.bin
+make ui-preview    # render the screens on the host -> build/ui-preview/*.ppm
+make emu        # run in the emulator
+make flash      # image for the phone -> build/flash_e281.bin
 ```
 
 ## Using it from an app
@@ -53,7 +53,7 @@ that nothing reads once this OS is installed). Nothing has to be set up.
 Booting only reads. The chip is first sent commands when something is saved, or when About phone > Hardware is opened,
 which runs the same checks without writing and shows the result.
 
-Flashing a full image (`build/flash_e281_lvgl.bin`) puts the stock bytes back in the region and so erases what was saved.
+Flashing a full image (`build/flash_e281.bin`) puts the stock bytes back in the region and so erases what was saved.
 Flashing only the ranges from `mkapp plan` keeps it.
 
 ## Phone memory
