@@ -241,6 +241,7 @@ Screens: build/debug/20261220-210013-85af53d5/017.png, …-210747-db0a17f5/017.p
   the raw interrupt controller. Inferred candidates, in order: no master clock reaching the sensor (CCIRMCK reads
   0x202008, drive-strength field [20:18] = 0 as in the stock's 0x2008, bit 21 undocumented), the sensor held in standby by
   a pin we do not drive, or a stream-on step that the trace did not capture. I2C answering does not prove MCLK.
-- [ ] Next: sample GPIO_49 (CCIRMCK) as an input for a few ms with the pad in GPIO mode both with and without the
-  clock tree enabled is not meaningful (GPIO mode disconnects the clock); instead compare the stock's full register set at
-  the moment of a running preview, or read the sensor registers on the stock firmware for a running reference.
+- [ ] Next: get a running reference. Either read the sensor registers and the CCIRMCK / clock / pad registers while the
+  stock firmware shows a live preview (needs the stock image on the handset), or trace the stock preview in the emulator
+  past the DCAM start for any later sensor write or clock change. Switching CCIRMCK to GPIO cannot test the clock,
+  because GPIO mode disconnects it.
