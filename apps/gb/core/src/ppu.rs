@@ -67,7 +67,20 @@ impl Gb {
                 self.objpal[4 + i] = self.dmg_pal[((self.obp1 >> (i * 2)) & 3) as usize];
             }
         }
+        for p in 0..8 {
+            self.set_pairs(p);
+        }
         self.pal_dirty = false;
+    }
+
+    /// Rebuild the two-pixel words of background palette `p` from `bgpal`.
+    fn set_pairs(&mut self, p: usize) {
+        let c = &self.bgpal[p * 4..p * 4 + 4];
+        let mut t = [0u32; 16];
+        for (n, e) in t.iter_mut().enumerate() {
+            *e = c[n & 3] as u32 | ((c[(n >> 2) & 3] as u32) << 16);
+        }
+        self.bgpair[p] = t;
     }
 
     pub(crate) fn pal_write(&mut self, obj: bool, v: u8) {
@@ -83,6 +96,7 @@ impl Gb {
             self.objpal[c] = cgb_color(w);
         } else {
             self.bgpal[c] = cgb_color(w);
+            self.set_pairs(c >> 2);
         }
     }
 
@@ -246,14 +260,27 @@ impl Gb {
         if x0 >= 0 && x0 as u32 + 8 <= SCREEN_W as u32 && skip == 0 && count == 8 {
             let x = x0 as usize;
             let fb = &mut self.fb.0[base + x..base + x + 8];
-            fb[0] = colors[(v & 3) as usize];
-            fb[1] = colors[((v >> 2) & 3) as usize];
-            fb[2] = colors[((v >> 4) & 3) as usize];
-            fb[3] = colors[((v >> 6) & 3) as usize];
-            fb[4] = colors[((v >> 8) & 3) as usize];
-            fb[5] = colors[((v >> 10) & 3) as usize];
-            fb[6] = colors[((v >> 12) & 3) as usize];
-            fb[7] = colors[((v >> 14) & 3) as usize];
+            if fb.as_ptr() as usize % 4 == 0 {
+                // two pixels per store
+                let t = &self.bgpair[(pal >> 2) & 7];
+                let w = fb.as_mut_ptr() as *mut u32;
+                // SAFETY: `fb` is 8 pixels (4 words) long and 4-byte aligned (checked).
+                unsafe {
+                    *w = t[(v & 15) as usize];
+                    *w.add(1) = t[((v >> 4) & 15) as usize];
+                    *w.add(2) = t[((v >> 8) & 15) as usize];
+                    *w.add(3) = t[((v >> 12) & 15) as usize];
+                }
+            } else {
+                fb[0] = colors[(v & 3) as usize];
+                fb[1] = colors[((v >> 2) & 3) as usize];
+                fb[2] = colors[((v >> 4) & 3) as usize];
+                fb[3] = colors[((v >> 6) & 3) as usize];
+                fb[4] = colors[((v >> 8) & 3) as usize];
+                fb[5] = colors[((v >> 10) & 3) as usize];
+                fb[6] = colors[((v >> 12) & 3) as usize];
+                fb[7] = colors[((v >> 14) & 3) as usize];
+            }
             if idx {
                 let b = &mut self.bgc[x..x + 8];
                 for k in 0..8 {

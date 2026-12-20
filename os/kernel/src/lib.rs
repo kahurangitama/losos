@@ -80,6 +80,10 @@ pub struct System<D, K, S, P> {
     /// System volume, applied on top of whatever volume the running app asks for.
     volume: u8,
     app_volume: u8,
+    /// `perm::*` bits the shell lets the next app use (it asks the user); cleared when the app ends.
+    grants: u32,
+    /// What the running app may use: what it asked for in its metadata and was granted.
+    pub(crate) app_perms: u32,
     pub display: D,
     pub keypad: K,
     pub storage: S,
@@ -91,7 +95,12 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
     /// `arena` is the RAM region app images are loaded into (word aligned by type).
     pub fn new(display: D, keypad: K, storage: S, platform: P, arena: &'static mut [u32]) -> Self {
         let backlight = Backlight { set: None, percent: 100, timeout_ms: 0, last_key_ms: 0, off: false, held: [0; 4], swallowed: 0 };
-        Self { ui: None, backlight, volume: 255, app_volume: 255, display, keypad, storage, platform, arena }
+        Self { ui: None, backlight, volume: 255, app_volume: 255, grants: 0, app_perms: 0, display, keypad, storage, platform, arena }
+    }
+
+    /// Allow the next app launched to use these `perm::*` bits, if it asks for them. Only for one launch.
+    pub fn grant_next_app(&mut self, perms: u32) {
+        self.grants = perms;
     }
 
     /// Put the backlight under the OS's control: `set` takes a level in percent.

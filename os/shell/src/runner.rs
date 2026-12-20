@@ -321,6 +321,11 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             Action::Launch(i) => {
                 held = None;
                 saver.flush(sys, &mut shell);
+                let wanted = mgr.apps().get(i).map_or(0, |a| a.permissions());
+                if wanted != 0 {
+                    let granted = permission_check(sys, mgr.apps()[i].id(), mgr.apps()[i].name(), wanted);
+                    sys.grant_next_app(granted);
+                }
                 if mgr.launch(sys, i).is_err() {
                     sys.log("launch failed");
                 }
@@ -1054,4 +1059,76 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
     sys.platform.audio_tune_set(7, 0); // keypad scan back to normal
     sys.platform.audio_close();
     shell.show_tests(ui, &Board::<S>::new(mgr, book_ref(), pictures, None), 8);
+}
+
+const PERMS_FILE: &str = "/saves/PERMS.DAT";
+const PERMS_MAX: usize = 32;
+
+fn id_hash(id: &str) -> u32 {
+    id.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
+}
+
+/// Records of `(id hash, granted bits)`, 8 bytes each, little endian.
+fn perms_load<S: Storage>(st: &mut S, buf: &mut [u8; PERMS_MAX * 8]) -> usize {
+    st.read(PERMS_FILE, 0, buf).map_or(0, |n| n / 8 * 8)
+}
+
+/// What the app may use out of `wanted`: the answer remembered on the card, else the user is asked (Allow is remembered when
+/// the card can be written; Deny is not, so the next launch asks again).
+fn permission_check<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, id: &str, name: &str, wanted: u32) -> u32 {
+    let h = id_hash(id);
+    let mut buf = [0u8; PERMS_MAX * 8];
+    let n = perms_load(&mut sys.storage, &mut buf);
+    let mut at = None;
+    for (k, r) in buf[..n].chunks_exact(8).enumerate() {
+        if u32::from_le_bytes([r[0], r[1], r[2], r[3]]) == h {
+            at = Some(k);
+            let have = u32::from_le_bytes([r[4], r[5], r[6], r[7]]);
+            if have & wanted == wanted {
+                return wanted;
+            }
+        }
+    }
+    if !permission_prompt(sys, name, wanted) {
+        return 0;
+    }
+    let (k, len) = match at {
+        Some(k) => (k, n),
+        None if n / 8 < PERMS_MAX => (n / 8, n + 8),
+        None => return wanted, // table full: allowed for this launch only
+    };
+    buf[k * 8..k * 8 + 4].copy_from_slice(&h.to_le_bytes());
+    buf[k * 8 + 4..k * 8 + 8].copy_from_slice(&wanted.to_le_bytes());
+    let _ = sys.storage.write_file(PERMS_FILE, &buf[..len]);
+    wanted
+}
+
+/// Full-screen question; true = Allow (OK / left soft key), false = Deny (right soft key / end).
+fn permission_prompt<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, name: &str, wanted: u32) -> bool {
+    use sc_gfx::{draw_text, fill_rect, rgb};
+    let (bg, fg, dim) = (rgb(8, 16, 28), rgb(240, 240, 240), rgb(150, 160, 175));
+    let d = &mut sys.display;
+    fill_rect(d, 0, 0, sc_lvgl::W, sc_lvgl::H, bg);
+    draw_text(d, 8, 20, b"Permission request", rgb(60, 230, 120), bg);
+    draw_text(d, 8, 44, name.as_bytes(), fg, bg);
+    draw_text(d, 8, 58, b"wants to:", dim, bg);
+    let mut y = 82;
+    for bit in 0..32 {
+        if let Some(t) = sc_abi::perm::describe(wanted & (1 << bit)) {
+            draw_text(d, 16, y, t.as_bytes(), fg, bg);
+            y += 16;
+        }
+    }
+    draw_text(d, 8, 290, b"OK: allow", fg, bg);
+    draw_text(d, 8, 304, b"Back: deny", fg, bg);
+    d.flush();
+    d.wait_idle();
+    loop {
+        let Some(e) = sys.next_event(u32::MAX) else { continue };
+        match (e.kind, e.key) {
+            (EV_QUIT, _) | (EV_KEY_DOWN, key::SOFT_R) | (EV_KEY_DOWN, key::END) => return false,
+            (EV_KEY_DOWN, key::OK) | (EV_KEY_DOWN, key::SOFT_L) => return true,
+            _ => {}
+        }
+    }
 }

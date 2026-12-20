@@ -267,21 +267,26 @@ unsafe fn hrow4(s: *const u32, d: *mut u32) {
 
 /// Rows `pair0*2 ..` of the 160x144 picture -> `pairs * 3` rows of the 240-wide 1.5x picture (3 output pixels per 2 source pixels,
 /// the middle one blended; 3 output rows per 2 source rows, the middle one blended), into the start of `dst`.
-fn scale_1_5(src: &[u16; SCREEN_W * SCREEN_H], pair0: usize, pairs: usize, dst: &mut [u16]) {
-    debug_assert!(src.as_ptr() as usize % 4 == 0 && dst.as_ptr() as usize % 4 == 0 && dst.len() >= pairs * 3 * OUT_W);
+///
+/// # Safety
+/// `dst` must be 4-byte aligned and point at `pairs * 3` rows `stride` pixels apart (`stride` even, at least `OUT_W`), each row
+/// with room for `OUT_W` pixels.
+unsafe fn scale_1_5(src: &[u16; SCREEN_W * SCREEN_H], pair0: usize, pairs: usize, dst: *mut u16, stride: usize) {
+    debug_assert!(src.as_ptr() as usize % 4 == 0 && dst as usize % 4 == 0 && stride % 2 == 0 && stride >= OUT_W);
     assert!(pair0 + pairs <= SCREEN_H / 2);
     let s = src.as_ptr() as *const u32;
-    let d = dst.as_mut_ptr() as *mut u32;
+    let d = dst as *mut u32;
+    let ds = stride / 2; // words between output rows
     const SW: usize = SCREEN_W / 2; // words per source row
     const DW: usize = OUT_W / 2; // words per output row
-    // SAFETY: `src` (Frame) and `dst` are 4-byte aligned; the assert and the length check keep every index inside them.
+    // SAFETY: `src` (Frame) is 4-byte aligned and the assert keeps its indices inside; `dst` is the caller's promise.
     unsafe {
         for k in 0..pairs {
             let s0 = s.add(2 * (pair0 + k) * SW);
             let s1 = s0.add(SW);
-            let d0 = d.add(3 * k * DW);
-            let d1 = d0.add(DW);
-            let d2 = d1.add(DW);
+            let d0 = d.add(3 * k * ds);
+            let d1 = d0.add(ds);
+            let d2 = d1.add(ds);
             for i in 0..SW / 2 {
                 hrow4(s0.add(2 * i), d0.add(3 * i));
                 hrow4(s1.add(2 * i), d2.add(3 * i));
@@ -781,9 +786,27 @@ fn play(sys: &Sys, ui: Option<Ui>, gb: &mut Gb, spath: &str, cfg: &mut Cfg) -> S
             if big {
                 for k in 0..SCREEN_H / 2 / STRIP_PAIRS {
                     let ts = sys.millis();
-                    scale_1_5(&gb.fb.0, k * STRIP_PAIRS, STRIP_PAIRS, &mut view[..]);
-                    scale_ms += sys.millis().wrapping_sub(ts);
-                    sys.blit(0, 20 + (k * STRIP_ROWS) as u16, OUT_W as u16, STRIP_ROWS as u16, &view[..OUT_W * STRIP_ROWS]);
+                    let y = 20 + (k * STRIP_ROWS) as u16;
+                    // With the `display.direct` permission the strip is scaled straight into the next frame (no copy);
+                    // otherwise (or if the OS says no) into `view` and handed over with `blit`.
+                    // SAFETY: the OS gives a 4-byte aligned pointer to STRIP_ROWS rows of OUT_W pixels; the closure checks
+                    // alignment and an even stride before writing.
+                    let done = unsafe {
+                        sys.display_direct(0, y, OUT_W as u16, STRIP_ROWS as u16, |p, stride| {
+                            if p as usize % 4 == 0 && stride % 2 == 0 {
+                                scale_1_5(&gb.fb.0, k * STRIP_PAIRS, STRIP_PAIRS, p, stride);
+                            } else {
+                                // cannot happen on this hardware; leave the rows as they were
+                            }
+                        })
+                    };
+                    if !done {
+                        unsafe { scale_1_5(&gb.fb.0, k * STRIP_PAIRS, STRIP_PAIRS, view.as_mut_ptr(), OUT_W) };
+                        scale_ms += sys.millis().wrapping_sub(ts);
+                        sys.blit(0, y, OUT_W as u16, STRIP_ROWS as u16, &view[..OUT_W * STRIP_ROWS]);
+                    } else {
+                        scale_ms += sys.millis().wrapping_sub(ts);
+                    }
                 }
             } else {
                 let x = (scr.width as usize - SCREEN_W) / 2;
@@ -1216,6 +1239,11 @@ mod tests {
         0
     }
 
+    extern "C" fn display_direct(_: *mut c_void, _: u16, _: u16, _: u16, _: u16, _: *mut u32) -> *mut u16 {
+        core::ptr::null_mut()
+    }
+    extern "C" fn display_direct_end(_: *mut c_void, _: u16, _: u16, _: u16, _: u16) {}
+
     fn api() -> &'static SysApi {
         Box::leak(Box::new(SysApi {
             abi_version: sc_abi::ABI_VERSION,
@@ -1242,6 +1270,8 @@ mod tests {
             file_write,
             file_remove,
             dir_make,
+            display_direct,
+            display_direct_end,
         }))
     }
 

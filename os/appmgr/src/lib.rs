@@ -57,14 +57,20 @@ pub struct AppInfo {
     id: [u8; NAME_LEN],
     id_len: u8,
     file: FileName,
+    permissions: u32,
 }
 
 impl AppInfo {
-    const EMPTY: Self = Self { name: [0; NAME_LEN], icon_off: [0; ICON_SIDES.len()], id: [0; NAME_LEN], id_len: 0, file: FileName::EMPTY };
+    const EMPTY: Self = Self { name: [0; NAME_LEN], icon_off: [0; ICON_SIDES.len()], id: [0; NAME_LEN], id_len: 0, file: FileName::EMPTY, permissions: 0 };
 
     pub fn name(&self) -> &str {
         let end = self.name.iter().position(|&c| c == 0).unwrap_or(NAME_LEN);
         core::str::from_utf8(&self.name[..end]).unwrap_or("?")
+    }
+
+    /// `perm::*` bits the app asks for.
+    pub fn permissions(&self) -> u32 {
+        self.permissions
     }
 
     /// Unique application id (reverse-DNS style).
@@ -99,6 +105,7 @@ fn read_info<S: Storage>(st: &mut S, f: &FileName, file_size: u32) -> Option<App
     info.name[..m.name.len()].copy_from_slice(m.name.as_bytes());
     info.id[..m.id.len()].copy_from_slice(m.id.as_bytes());
     info.id_len = m.id.len() as u8;
+    info.permissions = m.permissions;
     if hdr.has_resources() {
         let section = lay.res_off;
         for (i, side) in ICON_SIDES.into_iter().enumerate() {

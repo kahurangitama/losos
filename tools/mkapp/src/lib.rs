@@ -18,6 +18,7 @@ pub use img::png_to_icon;
 ///   "name": "Calculator",                // required, 1..=47 bytes
 ///   "vendor": "example",                 // optional
 ///   "schemes": ["calc"],                 // optional: intent schemes the app handles
+///   "permissions": ["display.direct"],   // optional: serious abilities the user is asked to allow
 ///   "icons": "icons",                    // optional directory with 24.png 32.png 48.png 64.png 128.png, RGBA, transparent outside the shape
 ///   "resources": [ { "id": 1, "type": "binary", "file": "data.bin" } ]   // optional; ids 0xFFF0 and up reserved
 /// }
@@ -29,6 +30,8 @@ pub struct AppSpec {
     pub name: String,
     pub vendor: String,
     pub schemes: Vec<String>,
+    /// `perm::*` bits the app asks for (manifest: `"permissions": ["display.direct"]`).
+    pub permissions: u32,
     /// RGB565+A8 icons, one per `ICON_SIDES` entry in that order, if the app has any. All five or none.
     pub icons: Option<Vec<Vec<u8>>>,
     /// Extra resources `(id, type, data)`.
@@ -52,7 +55,7 @@ impl AppSpec {
         use serde_json::Value;
         let v: Value = serde_json::from_str(text).map_err(|e| format!("metadata.json: {e}"))?;
         let obj = v.as_object().ok_or("metadata.json: top level must be an object")?;
-        const KNOWN: [&str; 6] = ["id", "name", "vendor", "schemes", "icons", "resources"];
+        const KNOWN: [&str; 7] = ["id", "name", "vendor", "schemes", "permissions", "icons", "resources"];
         if let Some(k) = obj.keys().find(|k| !KNOWN.contains(&k.as_str())) {
             return Err(format!("metadata.json: unknown key '{k}'"));
         }
@@ -68,6 +71,15 @@ impl AppSpec {
         if let Some(sc) = obj.get("schemes") {
             for s in sc.as_array().ok_or("metadata.json: 'schemes' must be an array")? {
                 spec.schemes.push(s.as_str().ok_or("metadata.json: schemes must be strings")?.to_string());
+            }
+        }
+        if let Some(ps) = obj.get("permissions") {
+            for p in ps.as_array().ok_or("metadata.json: 'permissions' must be an array")? {
+                let name = p.as_str().ok_or("metadata.json: permissions must be strings")?;
+                spec.permissions |= sc_abi::perm::from_name(name).ok_or_else(|| {
+                    let all: Vec<&str> = sc_abi::perm::TABLE.iter().map(|(n, _)| *n).collect();
+                    format!("metadata.json: unknown permission '{name}' (known: {})", all.join(", "))
+                })?;
             }
         }
         let read = |rel: &str| std::fs::read(base.join(rel)).map_err(|e| format!("{}: {e}", base.join(rel).display()));
@@ -92,7 +104,7 @@ impl AppSpec {
             }
         }
         // Validate identity now so errors point at the JSON, not at the packer.
-        Meta::build(&spec.id, &spec.name, &spec.vendor, &spec.scheme_refs()).map_err(|e| format!("metadata.json: {e:?} (check lengths and character sets)"))?;
+        Meta::build_with(&spec.id, &spec.name, &spec.vendor, &spec.scheme_refs(), spec.permissions).map_err(|e| format!("metadata.json: {e:?} (check lengths and character sets)"))?;
         Ok(spec)
     }
 
@@ -130,7 +142,7 @@ struct Exec {
 
 fn pack(spec: &AppSpec, x: Exec) -> Result<(Vec<u8>, Report), String> {
     let merr = |e| format!("metadata: {e:?}");
-    let meta_bytes = Meta::build(&spec.id, &spec.name, &spec.vendor, &spec.scheme_refs()).map_err(merr)?;
+    let meta_bytes = Meta::build_with(&spec.id, &spec.name, &spec.vendor, &spec.scheme_refs(), spec.permissions).map_err(merr)?;
     let mut items: Vec<(u16, u8, &[u8])> = vec![];
     if let Some(icons) = &spec.icons {
         if icons.len() != ICON_SIDES.len() {

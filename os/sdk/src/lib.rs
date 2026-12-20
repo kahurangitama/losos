@@ -114,6 +114,32 @@ impl<'a> Sys<'a> {
         }
     }
 
+    /// True if the OS has the direct display calls (they still return nothing without the `display.direct` permission).
+    pub fn has_direct(&self) -> bool {
+        self.has(core::mem::offset_of!(SysApi, display_direct_end) + core::mem::size_of::<usize>())
+    }
+
+    /// Write straight into the next frame: calls `f(first_pixel, stride)` with a pointer to pixel `(x, y)` of the rectangle and
+    /// the distance between rows in pixels, then marks the rectangle changed. `f` must write only inside the rectangle.
+    /// Returns false (without calling `f`) if the app has no `display.direct` permission, the OS lacks the call, or the
+    /// rectangle is not inside the screen: draw with [`Sys::blit`] then.
+    ///
+    /// # Safety
+    /// `f` gets raw pointers: every write must stay inside `w` pixels of each of the `h` rows.
+    pub unsafe fn display_direct(&self, x: u16, y: u16, w: u16, h: u16, f: impl FnOnce(*mut u16, usize)) -> bool {
+        if !self.has_direct() {
+            return false;
+        }
+        let mut stride = 0u32;
+        let p = (self.0.display_direct)(self.0.ctx, x, y, w, h, &mut stride);
+        if p.is_null() {
+            return false;
+        }
+        f(p, stride as usize);
+        (self.0.display_direct_end)(self.0.ctx, x, y, w, h);
+        true
+    }
+
     /// Name and size of the `index`-th regular file in `dir`. The name is copied into `name`.
     pub fn dir_entry(&self, dir: &str, index: u32, name: &mut [u8]) -> Option<(usize, u32)> {
         if !self.has_extended_api() {

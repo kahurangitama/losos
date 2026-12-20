@@ -41,9 +41,23 @@ offsets, sections fit `total_size`, resources flag agrees with the layout (no hi
     u8  name_len          (1..=47)
     u8  vendor_len        (0..=47)
     u8  scheme_count      (0..=8)
-    u8  flags             (MUST be 0)
+    u8  flags             (bit0: a u32 permission mask follows the scheme list; others MUST be 0)
     id, name, vendor      UTF-8, not NUL-terminated
     scheme_count * { u8 len (1..=16); lowercase ASCII bytes }   // intent schemes this app handles
+    [u32 permissions]     (iff flags bit0; little endian; bits the OS does not know make the package invalid)
+
+### Permissions
+
+An app asks for serious abilities in its metadata; it gets them only if the user agrees. The shell shows a question before
+the first launch (and whenever the app asks for more than was agreed); *Allow* is remembered in `/saves/PERMS.DAT`
+(keyed by a hash of the app id), *Deny* is not (it is asked again next time). The app is started either way: a call that
+needs a permission it does not hold fails (for example returns null), so an app must keep a fallback.
+
+| bit | name | what it allows |
+|---|---|---|
+| 0 | `display.direct` | `display_direct`: write pixels straight into the next frame (saves a copy; no clipping by the OS beyond the screen bounds) |
+
+In `metadata.json`: `"permissions": ["display.direct"]`.
 
 - id charset `[a-z0-9._-]`. Scheme charset `[a-z0-9+.-]`. Name/vendor: no control characters.
 - Duplicate id across files: first file in directory order wins, the rest are rejected.

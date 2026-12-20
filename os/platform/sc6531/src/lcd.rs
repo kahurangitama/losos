@@ -377,6 +377,20 @@ impl Display for LcdcDisplay {
         }
         self.touched(top);
     }
+    fn direct(&mut self, x: u16, y: u16, w: u16, h: u16) -> Option<(*mut u16, usize)> {
+        if w == 0 || h == 0 || x as u32 + w as u32 > self.w as u32 || y as u32 + h as u32 > self.h as u32 {
+            return None;
+        }
+        self.wait_done(); // never scribble over a frame the DMA is still reading
+        // SAFETY: inside the `w * h` pixels of `front` (checked above).
+        Some((unsafe { self.front.add(y as usize * self.w as usize + x as usize) }, self.w as usize))
+    }
+    fn direct_end(&mut self, _x: u16, y: u16, _w: u16, h: u16) {
+        if h > 0 && y < self.h {
+            self.changed.add(y, (y + h - 1).min(self.h - 1));
+            self.dirty = true;
+        }
+    }
     fn fill(&mut self, color: u16, mut count: u32) {
         self.wait_done();
         // SAFETY: as in `write_pixels`.

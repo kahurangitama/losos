@@ -21,6 +21,38 @@ pub const FLAG_RESOURCES: u8 = 1;
 pub const FLAG_SIM_NATIVE: u8 = 0x80;
 const KNOWN_FLAGS: u8 = FLAG_RESOURCES | FLAG_SIM_NATIVE;
 
+/// Metadata flag: a `u32` permission mask follows the scheme list (the last 4 bytes of the metadata).
+pub const META_FLAG_PERMS: u8 = 1;
+
+/// Permissions an app can ask for in its metadata. Calls that can hurt the user or other software are only answered when the
+/// app asked for the permission *and* the OS granted it (the shell asks the user the first time the app starts).
+/// New permissions are appended; a package that asks for one this OS does not know is refused.
+pub mod perm {
+    /// Write straight into the display's frame buffer (`SysApi::display_direct`): no clipping, no copy, a bug can garble the
+    /// screen (never memory outside the frame).
+    pub const DISPLAY_DIRECT: u32 = 1 << 0;
+
+    /// `(manifest name, what the user is told)`, indexed by bit number.
+    pub const TABLE: [(&str, &str); 1] = [("display.direct", "Draw straight to the screen")];
+    /// Every bit this OS knows.
+    pub const KNOWN: u32 = (1 << TABLE.len()) - 1;
+
+    /// The bit of a manifest name such as `"display.direct"`.
+    pub fn from_name(name: &str) -> Option<u32> {
+        TABLE.iter().position(|(n, _)| *n == name).map(|i| 1 << i)
+    }
+
+    /// The manifest name of a single permission bit.
+    pub fn name(bit: u32) -> Option<&'static str> {
+        (bit.is_power_of_two() && bit & KNOWN != 0).then(|| TABLE[bit.trailing_zeros() as usize].0)
+    }
+
+    /// The plain-language description of a single permission bit.
+    pub fn describe(bit: u32) -> Option<&'static str> {
+        (bit.is_power_of_two() && bit & KNOWN != 0).then(|| TABLE[bit.trailing_zeros() as usize].1)
+    }
+}
+
 pub const META_FIXED: usize = 7;
 pub const META_MAX: usize = 512;
 pub const STR_MAX: usize = 47;
@@ -183,8 +215,9 @@ impl Header {
 ///
 /// ```text
 /// u16 metadata_size (incl. these 7 bytes, <= 512) | u8 id_len | u8 name_len | u8 vendor_len
-/// | u8 scheme_count | u8 flags (0) | id | name | vendor | scheme_count * { u8 len; bytes }
+/// | u8 scheme_count | u8 flags | id | name | vendor | scheme_count * { u8 len; bytes } | [u32 permissions]
 /// ```
+/// `flags` bit 0 says the permission mask is present; all other bits must be 0.
 #[derive(Clone, Copy, Debug)]
 pub struct Meta<'a> {
     pub size: u16,
@@ -192,6 +225,8 @@ pub struct Meta<'a> {
     pub name: &'a str,
     pub vendor: &'a str,
     pub scheme_count: u8,
+    /// `perm::*` bits the app asks for (0 if the package has no permission field).
+    pub permissions: u32,
     schemes: &'a [u8],
 }
 
@@ -215,7 +250,7 @@ impl<'a> Meta<'a> {
     /// `b` must be exactly the metadata section.
     pub fn parse(b: &'a [u8]) -> Result<Self, HeaderError> {
         let bad = HeaderError::BadMeta;
-        if b.len() < META_FIXED || meta_size([b[0], b[1]])? as usize != b.len() || b[6] != 0 {
+        if b.len() < META_FIXED || meta_size([b[0], b[1]])? as usize != b.len() || b[6] & !META_FLAG_PERMS != 0 {
             return Err(bad);
         }
         let (il, nl, vl, sc) = (b[2] as usize, b[3] as usize, b[4] as usize, b[5]);
@@ -236,7 +271,22 @@ impl<'a> Meta<'a> {
         if name.chars().any(|c| c.is_control()) || vendor.chars().any(|c| c.is_control()) {
             return Err(bad);
         }
-        let meta = Meta { size: b.len() as u16, id: s(id_b)?, name, vendor, scheme_count: sc, schemes: &b[end_strs..] };
+        let has_perms = b[6] & META_FLAG_PERMS != 0;
+        let tail = &b[end_strs..];
+        if has_perms && tail.len() < 4 {
+            return Err(bad);
+        }
+        let (schemes, permissions) = if has_perms {
+            let (s, p) = tail.split_at(tail.len() - 4);
+            (s, u32::from_le_bytes([p[0], p[1], p[2], p[3]]))
+        } else {
+            (tail, 0)
+        };
+        // a package that wants something this OS does not have is refused rather than run without it
+        if permissions & !perm::KNOWN != 0 {
+            return Err(bad);
+        }
+        let meta = Meta { size: b.len() as u16, id: s(id_b)?, name, vendor, scheme_count: sc, permissions, schemes };
         // Walk the scheme list: it must fill the rest of the section exactly.
         let mut n = 0usize;
         let mut rest = meta.schemes;
@@ -262,14 +312,23 @@ impl<'a> Meta<'a> {
     /// Serialize into `out` (cleared first). Fails if anything exceeds the format limits.
     #[cfg(any(feature = "std", test))]
     pub fn build(id: &str, name: &str, vendor: &str, schemes: &[&str]) -> Result<std::vec::Vec<u8>, HeaderError> {
+        Self::build_with(id, name, vendor, schemes, 0)
+    }
+
+    /// Like [`Meta::build`], asking for the `perm::*` bits in `permissions` (no permission field when 0).
+    #[cfg(any(feature = "std", test))]
+    pub fn build_with(id: &str, name: &str, vendor: &str, schemes: &[&str], permissions: u32) -> Result<std::vec::Vec<u8>, HeaderError> {
         let mut v = std::vec![0u8; 2];
-        v.extend_from_slice(&[id.len() as u8, name.len() as u8, vendor.len() as u8, schemes.len() as u8, 0]);
+        v.extend_from_slice(&[id.len() as u8, name.len() as u8, vendor.len() as u8, schemes.len() as u8, if permissions != 0 { META_FLAG_PERMS } else { 0 }]);
         v.extend_from_slice(id.as_bytes());
         v.extend_from_slice(name.as_bytes());
         v.extend_from_slice(vendor.as_bytes());
         for s in schemes {
             v.push(s.len() as u8);
             v.extend_from_slice(s.as_bytes());
+        }
+        if permissions != 0 {
+            v.extend_from_slice(&permissions.to_le_bytes());
         }
         if v.len() > META_MAX {
             return Err(HeaderError::BadMeta);
@@ -402,6 +461,34 @@ mod tests {
         p.extend_from_slice(&[0, 0, 0, 0, 4, 0, 0, 0]);
         p.extend_from_slice(res);
         p
+    }
+
+    #[test]
+    fn permissions_round_trip_and_unknown_ones_are_refused() {
+        let m = Meta::build_with("com.x.app", "App", "X", &["sms"], perm::DISPLAY_DIRECT).unwrap();
+        let p = Meta::parse(&m).unwrap();
+        assert_eq!((p.permissions, p.schemes().collect::<std::vec::Vec<_>>()), (perm::DISPLAY_DIRECT, std::vec!["sms"]));
+        // none asked: no field, mask 0, and the old layout still parses
+        let none = Meta::build("com.x.app", "App", "X", &["sms"]).unwrap();
+        assert_eq!((none[6], Meta::parse(&none).unwrap().permissions), (0, 0));
+        assert_eq!(m.len(), none.len() + 4);
+        // a bit this OS does not know
+        let mut bad = m.clone();
+        let n = bad.len();
+        bad[n - 4..].copy_from_slice(&(perm::KNOWN + 1).next_power_of_two().to_le_bytes());
+        assert_eq!(Meta::parse(&bad).err(), Some(HeaderError::BadMeta));
+        // flag set but the field cut off, or a stray byte after the schemes without the flag
+        let mut cut = none.clone();
+        cut[6] = META_FLAG_PERMS;
+        assert_eq!(Meta::parse(&cut).err(), Some(HeaderError::BadMeta));
+        let mut other = none.clone();
+        other[6] = 2;
+        assert_eq!(Meta::parse(&other).err(), Some(HeaderError::BadMeta));
+        // names
+        assert_eq!(perm::from_name("display.direct"), Some(perm::DISPLAY_DIRECT));
+        assert_eq!(perm::from_name("nope"), None);
+        assert_eq!(perm::name(perm::DISPLAY_DIRECT), Some("display.direct"));
+        assert!(perm::describe(perm::DISPLAY_DIRECT).is_some() && perm::describe(3).is_none());
     }
 
     #[test]

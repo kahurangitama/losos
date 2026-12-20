@@ -80,3 +80,13 @@ fn sexy_files_get_short_sex_names_on_the_sd_image() {
     assert_eq!(&mkapp::fatimg::to_83("calculator.sexy").unwrap(), b"CALCULATSEX");
     assert!(mkapp::fatimg::to_83("bad.name1").is_err());
 }
+
+#[test]
+fn permissions_are_named_and_checked() {
+    let b = Path::new(".");
+    let s = AppSpec::from_json(r#"{"id":"com.x.a","name":"A","permissions":["display.direct"]}"#, b).unwrap();
+    assert_eq!(s.permissions, sc_abi::perm::DISPLAY_DIRECT);
+    assert_eq!(AppSpec::from_json(r#"{"id":"com.x.a","name":"A"}"#, b).unwrap().permissions, 0);
+    let e = AppSpec::from_json(r#"{"id":"com.x.a","name":"A","permissions":["root"]}"#, b).unwrap_err();
+    assert!(e.to_string().contains("display.direct"), "{e}");
+}

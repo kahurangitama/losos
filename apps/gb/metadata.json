@@ -2,5 +2,6 @@
   "id": "com.sc6531e.gb",
   "name": "Game Boy",
   "vendor": "sc6531e",
-  "icons": "icons"
+  "icons": "icons",
+  "permissions": ["display.direct"]
 }

@@ -17,7 +17,8 @@ $CARGO run -q -p mkapp -- elf --meta apps/gb/metadata.json build/gbbench/gb.elf 
 EXT=$(echo "${ROM##*.}" | tr a-z A-Z)
 $CARGO run -q -p mkapp -- image -o build/gbbench/sd.img build/gbbench/gb.sexy --rom "$ROM=GAME.$EXT"
 # Home -> OK opens the menu, whose centre tile is the only app (5th tile), OK starts it, OK starts the first ROM.
-K="8:4000000:100000,8:5500000:100000,8:8000000:100000"
+# (the app asks for the display.direct permission on launch: the second OK allows it)
+K="8:4000000:100000,8:5500000:100000,8:6800000:100000,8:8500000:100000"
 # (bench builds press their own buttons by frame number; these are only for non-bench use)
 t=11; while [ $t -lt ${PRESS_UNTIL:-0} ] && [ $t -lt $SECS ]; do K="$K,6:${t}000000:150000,8:${t}500000:150000"; t=$((t + 2)); done
 SHOT=build/gbbench/shot.ppm SDCARD=build/gbbench/sd.img QUIET=1 STOP_US=$((SECS * 1000000)) \

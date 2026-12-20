@@ -140,6 +140,21 @@ draw everything, then wait for the next event.
 The low-level calls are enough for games and simple tools (`apps/nes` blits whole frames). For anything that should look like the rest of the
 system, use the widget toolkit.
 
+### Direct display (needs the `display.direct` permission)
+
+```rust
+// metadata.json: "permissions": ["display.direct"]
+let ok = unsafe {
+    sys.display_direct(0, y, 240, rows, |p, stride| {
+        // p: pixel (0, y) of the next frame, RGB565; stride: pixels between rows. Write only inside the rectangle.
+    })
+};
+if !ok { /* not allowed, or no such call: draw into your own buffer and sys.blit() it */ }
+```
+
+The user is asked once (see [SEXY.md](SEXY.md)); a denied app still runs, so keep the `blit` fallback. Saves one copy of the
+picture per frame (about 2-3 ms for a full-width 216-row picture).
+
 ## 5. Widget toolkit (`Ui`)
 
 `sys.ui()` returns `Some(Ui)` on firmware that includes the LVGL-based toolkit and `None` otherwise (fall back to the calls in section 4).

@@ -119,6 +119,15 @@ pub trait Display {
     /// Enable workarounds for transfer glitches, if the display has any (on by default; off is for diagnostics).
     fn set_transfer_guard(&mut self, _on: bool) {}
 
+    /// Direct access to the pixels of the rectangle `(x, y, w, h)` (inside the screen) of the frame the next `flush` sends:
+    /// a pointer to its top-left pixel and the distance between rows in pixels. The caller writes the rectangle and then calls
+    /// [`Self::direct_end`]. `None` if the display has no frame buffer to hand out.
+    fn direct(&mut self, _x: u16, _y: u16, _w: u16, _h: u16) -> Option<(*mut u16, usize)> {
+        None
+    }
+    /// The rectangle given to [`Self::direct`] was written: send it with the next `flush`.
+    fn direct_end(&mut self, _x: u16, _y: u16, _w: u16, _h: u16) {}
+
     /// Fill the current window with `count` pixels of one colour.
     fn fill(&mut self, color: u16, mut count: u32) {
         let buf = [color; 64];

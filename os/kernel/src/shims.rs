@@ -40,6 +40,8 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             file_write: file_write::<D, K, S, P>,
             file_remove: file_remove::<D, K, S, P>,
             dir_make: dir_make::<D, K, S, P>,
+            display_direct: display_direct::<D, K, S, P>,
+            display_direct_end: display_direct_end::<D, K, S, P>,
         }
     }
 }
@@ -331,4 +333,25 @@ extern "C" fn dir_make<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut
     let s = unsafe { sys::<D, K, S, P>(ctx) };
     let Some(p) = path_arg(path, plen) else { return -1 };
     if s.storage.mkdir(p).is_ok() { 0 } else { -1 }
+}
+
+extern "C" fn display_direct<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, x: u16, y: u16, w: u16, h: u16, stride: *mut u32) -> *mut u16 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if s.app_perms & sc_abi::perm::DISPLAY_DIRECT == 0 {
+        return core::ptr::null_mut();
+    }
+    match s.display.direct(x, y, w, h) {
+        Some((p, st)) if !stride.is_null() => {
+            unsafe { *stride = st as u32 };
+            p
+        }
+        _ => core::ptr::null_mut(),
+    }
+}
+
+extern "C" fn display_direct_end<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, x: u16, y: u16, w: u16, h: u16) {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if s.app_perms & sc_abi::perm::DISPLAY_DIRECT != 0 {
+        s.display.direct_end(x, y, w, h);
+    }
 }

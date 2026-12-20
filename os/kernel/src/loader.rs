@@ -35,7 +35,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         let msize = meta_size(mb).map_err(LoadError::Header)?;
         let mut meta = [0u8; META_MAX];
         self.read_exact(path, HEADER_SIZE as u32, &mut meta[..msize as usize])?;
-        sc_abi::Meta::parse(&meta[..msize as usize]).map_err(LoadError::Header)?;
+        let requested = sc_abi::Meta::parse(&meta[..msize as usize]).map_err(LoadError::Header)?.permissions;
         let lay = hdr.layout(msize).map_err(LoadError::Header)?;
 
         let mem = hdr.mem_size().ok_or(LoadError::TooBig)? as usize;
@@ -60,11 +60,13 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         let n = uri.len().min(crate::MAX_URI);
         ub[..n].copy_from_slice(&uri.as_bytes()[..n]);
 
+        self.app_perms = requested & core::mem::take(&mut self.grants);
         let api = self.make_api();
         // SAFETY: image is loaded, zeroed, relocated and synced. `call_app` takes no `&mut` of
         // `self`; the app re-enters through `api.ctx` only.
         let code = unsafe { P::call_app(base, &hdr, &api as *const SysApi, ub.as_ptr()) };
         // The app may have left audio running: never let a finished app keep the speaker busy.
+        self.app_perms = 0;
         self.platform.audio_close();
         self.app_volume = 255;
         if let Some(ui) = self.ui {

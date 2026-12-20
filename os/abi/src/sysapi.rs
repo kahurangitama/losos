@@ -108,6 +108,15 @@ pub struct SysApi {
     pub file_remove: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize) -> i32,
     /// Create a folder. Returns 0 or <0.
     pub dir_make: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize) -> i32,
+
+    // ---- appended; check `size` first. Needs the `display.direct` permission (see `perm`). ----
+    /// Direct access to the pixels of the rectangle `(x, y, w, h)` of the next frame: returns a pointer to its top-left pixel
+    /// (RGB565, 2-byte aligned, 4-byte aligned when `x` is even) and stores the distance between rows, in pixels, in `*stride`.
+    /// Null if the app does not hold the permission, the rectangle is empty or not inside the screen, or the display has no
+    /// frame buffer. Write only inside the rectangle, then call `display_direct_end`; nothing is sent before that.
+    pub display_direct: extern "C" fn(ctx: *mut c_void, x: u16, y: u16, w: u16, h: u16, stride: *mut u32) -> *mut u16,
+    /// The rectangle is written; send it with the next frame.
+    pub display_direct_end: extern "C" fn(ctx: *mut c_void, x: u16, y: u16, w: u16, h: u16),
 }
 
 pub type DirEachFn = extern "C" fn(user: *mut c_void, name: *const u8, name_len: usize, size: u32, flags: u32);

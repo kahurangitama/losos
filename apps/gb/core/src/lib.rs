@@ -151,6 +151,8 @@ pub struct Gb {
     pub(crate) obj_ram: [u8; 64],
     /// RGB565 palette caches: 8 palettes x 4 colours each (DMG uses the first 4 of `bgpal`, first 8 of `objpal`).
     pub(crate) bgpal: [u16; 32],
+    /// Of `bgpal`: per palette, the two-pixel word (pixel 0 in the low half) for each pair of 2-bit colour indexes (derived).
+    pub(crate) bgpair: [[u32; 16]; 8],
     pub(crate) objpal: [u16; 32],
     pub(crate) pal_dirty: bool,
     /// The four grey shades a monochrome game is drawn with (a user setting, not part of a save state).
