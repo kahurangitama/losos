@@ -356,8 +356,8 @@ impl LcdcDisplay {
 
 impl Display for LcdcDisplay {
     #[cfg(feature = "usb-debug")]
-    fn debug_status(&self) -> Option<&'static str> {
-        Some(crate::usb::debug::status())
+    fn debug_status(&self) -> Option<&str> {
+        Some(self.console.status())
     }
 
     #[cfg(feature = "usb-debug")]

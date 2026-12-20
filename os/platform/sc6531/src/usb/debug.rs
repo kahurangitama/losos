@@ -5,14 +5,27 @@ use sc_hal::KeyEvent;
 #[derive(Default)]
 pub(crate) struct Console {
     started: bool,
+    trace: [u8; 14],
+    retry_at: Option<u32>,
     held: Option<(u16, u32)>,
 }
 
-pub(crate) fn status() -> &'static str {
-    match (r(CFG_VALUE) & 255, (r(USB_STS) >> 7) & 7) {
-        (1, _) => "USB debug configured",
-        (_, 1) => "USB debug addressed",
-        _ => "USB debug waiting",
+// SC6531E §3.5.2.1, PIN_CTRL_REG0 bit 0 releases the active-low PHY reset.
+const PIN_CTRL_REG0: usize = 0x8c00_0000;
+
+impl Console {
+    pub(crate) fn status(&self) -> &str {
+        match (r(CFG_VALUE) & 255, (r(USB_STS) >> 7) & 7) {
+            (1, _) => "USB debug configured",
+            (_, 1) => "USB debug addressed",
+            (_, 3..=5) => "USB suspended",
+            _ if rd(PIN_CTRL_REG0) & 1 == 0 => "USB PHY in reset",
+            _ if self.started && r(USB_CTRL) & 1 == 0 => {
+                core::str::from_utf8(&self.trace).unwrap_or("USB controller off")
+            }
+            _ if r(REQ_SETUP_LOW) != 0 => "USB setup pending",
+            _ => "USB default",
+        }
     }
 }
 
@@ -41,6 +54,8 @@ fn sample(addr: u32) -> Option<u32> {
         | 0x2050_0080 | 0x2050_0160 | 0x9000_0000 | 0x9000_0004 | 0x9000_0054 | 0x8700_0008
         | 0x8700_002c | 0x20d0_0000 | 0x20d0_0004 => Some(rd(addr as usize)),
         0x8c00_0100..=0x8c00_0138 if addr & 3 == 0 => Some(rd(addr as usize)),
+        // Analog-die reset status (base 0x82001400 + 0x168..=0x17c): read-only ADI reads.
+        0x8200_1568..=0x8200_157c if addr & 3 == 0 => Some(adi_read(addr)),
         0x2020_0000 | 0x2020_0004 | 0x2020_000c | 0x2020_0020 | 0x2020_0064
             if rd(0x2050_0080) & 2 != 0 =>
         {
@@ -52,13 +67,40 @@ fn sample(addr: u32) -> Option<u32> {
 
 impl Console {
     pub(crate) fn poll(&mut self, pixels: &[u16], width: u16, height: u16) -> Option<KeyEvent> {
-        if !self.started {
+        // Retry once after startup if USB_EN did not stick. Preserve live FDL sessions.
+        let retry = self
+            .retry_at
+            .is_some_and(|t| millis().wrapping_sub(t) < 0x8000_0000);
+        if retry {
+            self.retry_at = None;
+        }
+        if !self.started || (retry && r(CFG_VALUE) & 255 == 0 && r(USB_CTRL) & 1 == 0) {
+            // E281 stock Thumb 0x3389e..0x338d6, literals 0x33bc4/8.
+            // Enable the bus before touching USB_CTRL. Keep inherited USB power.
+            if !self.started {
+                self.trace = *b"USB ---/--- --";
+            }
+            let i = if self.started { 8 } else { 4 };
+            ahb_power_on(1 << 4);
+            set(0x8b00_0220, 1 << 5);
+            self.trace[12] = b'0' + ((rd(0x2050_0080) >> 4) & 1) as u8;
+            self.trace[13] = b'0' + ((rd(0x8b00_0220) >> 5) & 1) as u8;
             adi_write_clr(LDO_USB_REG0 as u32, 1);
             delay_ms(2);
-            w(USB_CTRL, r(USB_CTRL) | 1);
+            set(PIN_CTRL_REG0, 1);
+            delay_ms(2);
+            let ctrl = r(USB_CTRL);
+            self.trace[i] = b'0' + (ctrl & 3) as u8;
+            w(USB_CTRL, ctrl | 2); // SELF_PWR
+            w(USB_CTRL, r(USB_CTRL) | 1); // USB_EN
+            self.trace[i + 1] = b'0' + (r(USB_CTRL) & 3) as u8;
             w(ENDP_RST, 0xfff);
             w(ENDP_RST, 0);
             setup_endpoints();
+            self.trace[i + 2] = b'0' + (r(USB_CTRL) & 3) as u8;
+            if !self.started {
+                self.retry_at = Some(millis().wrapping_add(1000));
+            }
             self.started = true;
         }
         let now = millis();
@@ -119,6 +161,11 @@ impl Console {
                 if !crate::watchdog::arm_debug_reset() {
                     reply[5] = 3;
                 }
+            }
+            // Only HWRST_RTC (analog 0x17c, RTC-domain scratch, plain RW): arg = 'RTC' << 8 | value.
+            6 if arg >> 8 == 0x0052_5443 => {
+                adi_write(0x8200_157c, arg & 0xff);
+                reply[8..12].copy_from_slice(&adi_read(0x8200_157c).to_le_bytes());
             }
             _ => reply[5] = 1,
         }

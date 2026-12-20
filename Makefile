@@ -5,6 +5,8 @@
 #   make sdimg           FAT32 SD card image with /apps/*.sexy -> build/sd.img
 #   make pinmap          pin-mux table from YOUR stock dump -> vendor/ergo/e281/src/pinmap.rs (gitignored)
 #   make fw              e281 firmware -> build/e281.bin (+ size)
+#   make fw-debug       same plus the USB debug console (feature usb-debug) -> build/e281-debug.bin; NEVER ship this one
+#   make check-release  fail if build/e281.bin's ELF contains any debug-console code
 #   make flash-bringup   same, with the staged bring-up firmware -> build/flash_bringup.bin
 #   make emu-bringup    run the bring-up firmware in the emulator -> build/bringup.png
 #   make plan[-bringup] list the flash sectors that change + range files (flashes nothing)
@@ -28,7 +30,7 @@ BRINGUP_STOP_US ?= 120000000
 APPS         = books calculator calendar clock counter keys files
 FAST_APPS    = nes gb music gallery demo3d racer camera
 
-.PHONY: test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup flash-audiolab fw-audiohook flash-audiohook flash-audiohook-open flash-audiohook-wide flash-audiohook-selftest emu-bringup plan plan-bringup emu emu-shot
+.PHONY: fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup flash-audiolab fw-audiohook flash-audiohook flash-audiohook-open flash-audiohook-wide flash-audiohook-selftest emu-bringup plan plan-bringup emu emu-shot
 test:
 	$(CARGO) test
 
@@ -64,7 +66,7 @@ vendor/ergo/e281/src/pinmap.rs:
 	$(CARGO) run -q -p mkapp -- pinmap --orig $(STOCK_FLASH) -o $@
 
 # Boot splash version: "<version>[-<TAG>].<build number>". The number goes up with every real firmware build (tools/next_build.sh);
-# emulator images carry the tag "emu". Example: make flash TAG=beta  ->  0.2.1-beta.0007
+# emulator images carry the tag "emu". Example: make flash TAG=beta  ->  0.3.0-beta.0007
 TAG ?=
 export OS_TAG = $(TAG)
 
@@ -76,6 +78,18 @@ fw: vendor/ergo/e281/src/pinmap.rs
 	arm-none-eabi-objcopy -O binary build/target/$(TARGET)/release/bringup build/bringup.bin
 	arm-none-eabi-objcopy -O binary build/target/$(TARGET)/release/audiolab build/audiolab.bin
 	arm-none-eabi-size build/target/$(TARGET)/release/e281 build/target/$(TARGET)/release/bringup build/target/$(TARGET)/release/audiolab
+
+# Debug artifact: separate target dir so the release build is never contaminated by the feature.
+DEBUG_DIR = build/target/debug-console
+fw-debug: vendor/ergo/e281/src/pinmap.rs
+	./tools/next_build.sh
+	mkdir -p build
+	OS_TAG=dbg $(CARGO) build -p dev-e281 --bin e281 --features usb-debug --release --target $(TARGET) $(BUILD_STD) --target-dir $(DEBUG_DIR)
+	arm-none-eabi-objcopy -O binary $(DEBUG_DIR)/$(TARGET)/release/e281 build/e281-debug.bin
+
+# Release must carry no debug console: symbols and the protocol magic are searched in the ELF and the raw image.
+check-release: fw
+	./tools/check_release.sh build/target/$(TARGET)/release/e281 build/e281.bin
 
 flash: fw
 	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw build/e281.bin --at 0x100000 -o build/flash_e281.bin

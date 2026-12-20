@@ -36,7 +36,7 @@ Use one phone and one data cable. Avoid hubs that change USB paths.
    during transfer. The script verifies the full readback before requesting
    FDL reset, then waits up to 60 seconds for the matching build ID and saves
    a PNG. If FDL reset leaves the phone off, manual power-on is necessary.
-4. Try `tools/e281 info`. Settings → USB storage reports waiting, addressed or
+4. Try `tools/e281 info`. Settings → USB storage reports PHY reset, enable failed/lost, default, setup pending, suspended, addressed or
    configured in this build. A configured controller alone does not prove
    bulk transfers work. If the console is absent, use manual recovery.
 5. With the cable attached and no key held, run `tools/e281 probe-rom`.
@@ -190,3 +190,126 @@ length and build ID after deployment.
   validation. The CLI now reports detection and loader ACKs, polls waiting
   status every five seconds and prints transfer progress after completed
   blocks at one-second intervals. Eight Python tests passed.
+
+On E281 build 20261220-175712-8f7497ab, END 0xa4 was followed by a read
+timeout. A fresh manual verify matched all 4 MiB. After both FDL reset and
+cold boot the OS showed USB debug waiting and macOS exposed no debug
+interface. The next build explicitly releases USB_PORN (SC6531E §3.5.2.1)
+after powering the USB LDO. Build 20261220-180502-5f1e4652 matched on fresh manual verify after the
+same timeout. Settings showed USB controller off after reset. The driver now
+samples USB_EN after endpoint setup and retries once after one second if
+disabled and unconfigured. This retry still needs hardware verification.
+
+Build 20261220-180943-0dc4e876 matched on fresh manual verification.
+Settings reported USB enable failed and no debug interface appeared within
+60 seconds. A manual cycle now retries a timed-out flash readback once in
+a fresh loader session on the same USB port. Follow the reconnect prompt.
+It revalidates the saved image and backup and does not write again.
+
+### E281 USB startup experiment, 2026-12-20
+
+Stock flash SHA-256 e6950e4838447f0956fc3747367ccc6e8540f892d1628c7f8cf1cc67831a96e0.
+Thumb file offsets 0x3389e–0x3394c, literals 0x33bc4 and 0x33bc8.
+Stock writes 0x10 to AHB SET 0x20501080, sets bit 5 at 0x8b000220,
+then sets SELF_PWR and USB_EN separately. The exact function of bit 5
+is unconfirmed. The debug driver retains USB power to avoid losing a live
+FDL connection. It does not reproduce the stock LDO off/on sequence
+(helper at 0x333a8) or the intervening OS calls.
+
+If USB_EN remains clear, Settings shows USB abc/def gh. Each triplet
+reports USB_CTRL low two bits before enabling, immediately afterwards,
+and after endpoint setup. Dashes indicate no retry. The last two digits
+sample AHB bit 4 and 0x8b000220 bit 5 at the latest attempt.
+
+After tools/e281 build, cycle --write --manual --build-id ID regs:usb shot
+uses the unused local build once. Results go to a separate run directory.
+Use the original build ID for verification. Hardware validation pending.
+
+Hardware result for 20261220-183025-1cc7e171 on E281 after flashing:
+macOS showed the accessory prompt, Settings reported configured and EDB1
+returned the expected ID. USB_CTRL=3, USB_STS=0x18101, CFG_VALUE=1
+(build/debug/20261220-183546-560115cd). In Settings, the first Up had no
+visible effect at 500 ms. Down selected Phone settings (183600-b2e080b1).
+Up held 180 ms followed by 1000 ms restored USB storage, confirmed in
+build/debug/20261220-183613-9e6daf78/{000,003}.png. Verify UI transitions
+from screenshots. Cold start and watchdog entry remain untested on this build.
+
+Watchdog test on 20261220-183025-1cc7e171, no flash write: before probe-rom
+the OS reported uptime 1293223 ms. EDB1 acknowledged the watchdog request, USB
+session changed, and 1782:4d00 was not seen within 35 s. Five seconds later
+the same build answered tools/e281 info with uptime 40272 ms. The corrected
+watchdog mapping resets the SoC but does not enter BootROM without the bootkey.
+Navigation check in build/debug/20261220-185558-dd532294: soft_l then star
+unlocks; Down highlights the clock banner and Up clears it (180/1000 ms).
+
+### BootROM entry analysis (documentation only, no hardware access)
+
+SC6531E §10 (ROM code boot flow, Table 15-1): the BootROM decides between
+SPI NOR boot and USB/UART download from the usb_dload_en strap pin and the
+keyin0-keyout0 keypad state. A watchdog reset re-runs the ROM, so with the
+strap unchanged and the key not pressed it boots NOR. This matches the
+2026-12-20 watchdog test (SoC reset, normal OS, no 1782:4d00). The manual does
+not say the ROM reads any software flag. Software entry therefore needs the
+key contact to be simulated or VBUS power cycled with the key held; neither
+is available from the OS.
+Open lead: analog register HWRST_RTC (offset 0x17C, 8-bit RTC-domain
+RW scratch, survives reset; status in bits 15:8) and POR_SRC_FLAG /
+WDG_RST_MONITOR could carry a reboot-mode flag. The manual does not state
+that the ROM or FDL consult it. The stock string AUTODLOADER at 0x8ba4
+(strrefs.tsv) is unexplained. Next: read those registers, with a
+confirmed ADI base, before and after a watchdog reset.
+
+Hardware result for 20261220-190057-4577c9d3 (adds regs:reset, read-only ADI
+reads of 0x82001568..0x8200157c). Write ended with END 0xa4 and a readback
+timeout; read-only verification after a reconnect matched all 4 MiB. Analog
+registers 0x168..0x17c read 0x12, 0x0, 0x1fff, 0x630, 0x36d, 0x0 (HWRST_RTC=0)
+after FDL reset and again, unchanged, after a watchdog reset (uptime 43 s,
+no 1782:4d00 within 35 s). WDG_RST_MONITOR stayed 0, so it is not a reset-cause
+status, and no reboot-mode flag is visible. 0x168 is extrapolated from the
+register order. Next: write HWRST_RTC and see whether it survives the reset
+and whether the ROM reacts; that needs a write path and user approval.
+
+TEMPORARY: loader.program no longer reads flash back after the write; it only
+requests the FDL normal reset. Two tests are skipped. Restore the commented
+block in tools/debug/loader.py once flashing without the boot key works, and
+verify with tools/e281 verify --manual until then.
+
+Build 20261220-190855-4b9843a9 adds EDB1 opcode 6, a write of the low 8 bits
+of HWRST_RTC (0x8200157c, RTC domain, plain RW; only ARCH_EN is write
+protected) guarded by arg>>8 == 'RTC'. Host step rtc:VALUE prints the
+read-back. Experiment: regs:reset, rtc:0xa5, regs:reset, probe-rom, regs:reset.
+Hardware validation pending.
+
+Hardware result for 20261220-190855-4b9843a9 (flashed with post-write verify
+disabled; END 0xa4 then a reset timeout, read-only verify --manual after a
+reconnect matched all 4 MiB). HWRST_RTC (0x8200157c): 0x0000 before; write
+0xa5 read back 0x00a5, then 0xa5a5 (SET in [7:0], STS copy in [15:8]). After a
+watchdog reset (uptime 43 s) it read 0xa500: the STS byte survived, the SET
+byte cleared. No 1782:4d00 within 35 s. The other registers (0x168..0x178)
+were unchanged. So the flag persists across the watchdog reset in the status
+byte, but the BootROM did not act on it; whether FDL/ROM would act on a
+specific value is unknown. Shot: build/debug/20261220-191440-c4b588b9.
+
+HWRST_RTC value sweep (same build, one watchdog reset per value, no flash
+write). Written 0x01, 0xff, 0x55 after the earlier 0xa5. Read-back of the
+status byte after each reset: 0xa5, 0xff, 0xff, i.e. it behaves as a sticky OR
+of every value written since the RTC domain lost power (a5|01=a5, a5|ff=ff,
+ff|55=ff). The SET byte always clears on reset. No 1782:4d00 appeared within
+35 s in any run and uptime restarted at ~43 s each time. The BootROM does not
+use HWRST_RTC for download mode. The status byte stays at 0xff until RTC power
+is lost, so further value tests are not informative.
+
+TEMPORARY (supersedes the earlier note): loader.program now only writes. The
+handset backup and the post-write readback are commented out; the write is
+assumed to have completed. The merge base is debug-backups/last-image.bin, the
+image this tool wrote last, seeded from build 20261220-190855-4b9843a9
+(SHA-256 df40c18d...efe5e2, matched on device by verify --manual). Flash
+settings the OS saved after that write are overwritten. A reset timeout after
+END 0xa4 is reported and tolerated: reconnect USB without the boot key. The
+verify and backup commands are unchanged. Restore the commented blocks in
+tools/debug/loader.py when boot-key-free flashing is solved.
+
+After END 0xa4 FDL2 (BSL_FLASH_CFG_ERROR) ignored the reset in the same
+session; only a fresh session reset it. loader.reset_after_write now tries
+reset, then sync/connect/reset, then a USB bus reset plus sync/connect/reset,
+and only then asks for a reconnect. Hardware validation pending.

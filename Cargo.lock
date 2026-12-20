@@ -10,28 +10,28 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "app-books"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-sdk",
 ]
 
 [[package]]
 name = "app-calculator"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-sdk",
 ]
 
 [[package]]
 name = "app-calendar"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-sdk",
 ]
 
 [[package]]
 name = "app-camera"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-3d",
  "sc-image",
@@ -40,21 +40,21 @@ dependencies = [
 
 [[package]]
 name = "app-clock"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-sdk",
 ]
 
 [[package]]
 name = "app-counter"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-sdk",
 ]
 
 [[package]]
 name = "app-demo3d"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-3d",
  "sc-sdk",
@@ -62,14 +62,14 @@ dependencies = [
 
 [[package]]
 name = "app-files"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-sdk",
 ]
 
 [[package]]
 name = "app-gallery"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-image",
  "sc-sdk",
@@ -77,7 +77,7 @@ dependencies = [
 
 [[package]]
 name = "app-gb"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-abi",
  "sc-gb",
@@ -86,14 +86,14 @@ dependencies = [
 
 [[package]]
 name = "app-keys"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-sdk",
 ]
 
 [[package]]
 name = "app-music"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "miniz_oxide 0.8.9",
  "sc-sdk",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "app-nes"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-nes",
  "sc-sdk",
@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "app-racer"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-3d",
  "sc-sdk",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "dev-e281"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "drv-lcd-gc9307",
  "drv-lcd-st7789",
@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "dev-e281-hook"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "drv-lcd-gc9307",
  "drv-lcd-st7789",
@@ -165,7 +165,7 @@ dependencies = [
 
 [[package]]
 name = "dev-sim"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "app-counter",
  "mkapp",
@@ -180,14 +180,14 @@ dependencies = [
 
 [[package]]
 name = "drv-lcd-gc9307"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-hal",
 ]
 
 [[package]]
 name = "drv-lcd-st7789"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-hal",
 ]
@@ -252,7 +252,7 @@ dependencies = [
 
 [[package]]
 name = "mkapp"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "png",
  "sc-abi",
@@ -294,18 +294,18 @@ dependencies = [
 
 [[package]]
 name = "sc-3d"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-sdk",
 ]
 
 [[package]]
 name = "sc-abi"
-version = "0.2.1"
+version = "0.3.0"
 
 [[package]]
 name = "sc-appmgr"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-abi",
  "sc-hal",
@@ -314,18 +314,18 @@ dependencies = [
 
 [[package]]
 name = "sc-fat"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-hal",
 ]
 
 [[package]]
 name = "sc-gb"
-version = "0.2.1"
+version = "0.3.0"
 
 [[package]]
 name = "sc-gfx"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "font8x8",
  "sc-hal",
@@ -333,21 +333,21 @@ dependencies = [
 
 [[package]]
 name = "sc-hal"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-abi",
 ]
 
 [[package]]
 name = "sc-image"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "miniz_oxide 0.8.9",
 ]
 
 [[package]]
 name = "sc-kernel"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-abi",
  "sc-gfx",
@@ -356,25 +356,25 @@ dependencies = [
 
 [[package]]
 name = "sc-nes"
-version = "0.2.1"
+version = "0.3.0"
 
 [[package]]
 name = "sc-nui"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-hal",
 ]
 
 [[package]]
 name = "sc-sdk"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-abi",
 ]
 
 [[package]]
 name = "sc-shell"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-abi",
  "sc-appmgr",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "sc-usb-msc"
-version = "0.2.1"
+version = "0.3.0"
 
 [[package]]
 name = "serde"
@@ -439,7 +439,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "soc-sc6531e"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sc-abi",
  "sc-hal",

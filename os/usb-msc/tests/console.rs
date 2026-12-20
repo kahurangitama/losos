@@ -32,6 +32,9 @@ const STALL: u32 = 1 << 29;
 struct Bus {
     now: u32,
     setup: bool,
+    offline: bool,
+    enabled: bool,
+    writes: Vec<(usize, u32)>,
     request: [u8; 16],
     sent: Vec<u8>,
 }
@@ -42,6 +45,8 @@ thread_local! {
 
 fn r(addr: usize) -> u32 {
     match addr {
+        CFG_VALUE if BUS.with(|b| b.borrow().offline) => 0,
+        USB_CTRL => BUS.with(|b| b.borrow().enabled as u32),
         CFG_VALUE | INT_STS_ENDP2 => 1,
         INT_STS if BUS.with(|b| b.borrow().setup) => 1 << 8,
         INT_STS => 1 << 10,
@@ -51,10 +56,36 @@ fn r(addr: usize) -> u32 {
         _ => 0,
     }
 }
-fn w(_: usize, _: u32) {}
+fn w(addr: usize, value: u32) {
+    if addr == USB_CTRL {
+        BUS.with(|b| b.borrow_mut().writes.push((addr, value)));
+    }
+}
+fn ahb_power_on(bits: u32) {
+    BUS.with(|b| b.borrow_mut().writes.push((0x20501080, bits)));
+}
+fn set(addr: usize, bits: u32) {
+    BUS.with(|b| b.borrow_mut().writes.push((addr, bits)));
+}
 fn setup_endpoints() {}
 fn adi_write_clr(_: u32, _: u32) {}
+fn adi_read(addr: u32) -> u32 {
+    addr & 0xffff
+}
+fn adi_write(addr: u32, val: u32) {
+    assert_eq!(addr, 0x8200157c);
+    assert!(val <= 0xff);
+}
 fn rd(addr: usize) -> u32 {
+    if addr == 0x20500080 {
+        return 16;
+    }
+    if addr == 0x8b000220 {
+        return 32;
+    }
+    if addr == 0x8c000000 {
+        return 1;
+    }
     assert_eq!(addr, 0x8b00004c);
     0x12345678
 }
@@ -102,7 +133,7 @@ fn vendor_interface() {
     BUS.with(|b| b.borrow_mut().setup = true);
     console.poll(&[], 0, 0);
     assert_eq!(&reply()[14..17], &[0xff, 0x65, 1]);
-    assert_eq!(debug::status(), "USB debug configured");
+    assert_eq!(console.status(), "USB debug configured");
 }
 
 #[test]
@@ -146,11 +177,58 @@ fn allowed_registers_and_reset_guard() {
         console.poll(&[], 0, 0);
         assert_eq!(reply()[5], 1);
     }
-    assert_eq!(millis(), 2);
+    let initialized = millis();
+    assert_eq!(initialized, 4);
     request(5, 0x52535431);
     console.poll(&[], 0, 0);
     assert_eq!(reply()[5], 1);
     request(5, 0x52535432);
     console.poll(&[], 0, 0);
-    assert_eq!(millis(), 22002);
+    assert_eq!(millis() - initialized, 22000);
+}
+
+#[test]
+fn retry_disabled_controller_once() {
+    let mut console = debug::Console::default();
+    BUS.with(|b| b.borrow_mut().offline = true);
+    console.poll(&[], 0, 0);
+    assert_eq!(console.status(), "USB 000/--- 11");
+    delay_ms(1000);
+    console.poll(&[], 0, 0);
+    assert_eq!(millis(), 1008);
+    assert_eq!(console.status(), "USB 000/000 11");
+    let sequence = [
+        (0x20501080, 16),
+        (0x8b000220, 32),
+        (0x8c000000, 1),
+        (USB_CTRL, 2),
+        (USB_CTRL, 1),
+    ];
+    BUS.with(|b| assert_eq!(b.borrow().writes, sequence.repeat(2)));
+    delay_ms(1000);
+    console.poll(&[], 0, 0);
+    assert_eq!(millis(), 2008);
+}
+
+#[test]
+fn distinguish_lost_enable() {
+    let mut console = debug::Console::default();
+    BUS.with(|b| {
+        b.borrow_mut().offline = true;
+        b.borrow_mut().enabled = true;
+    });
+    console.poll(&[], 0, 0);
+    BUS.with(|b| b.borrow_mut().enabled = false);
+    assert_eq!(console.status(), "USB 111/--- 11");
+}
+
+#[test]
+fn hwrst_rtc_write_needs_magic() {
+    let mut console = debug::Console::default();
+    request(6, 0xa5);
+    console.poll(&[], 0, 0);
+    assert_eq!(reply()[5], 1);
+    request(6, 0x0052_5443_00 | 0xa5);
+    console.poll(&[], 0, 0);
+    assert_eq!(reply()[5], 0);
 }

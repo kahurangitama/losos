@@ -24,6 +24,7 @@ REGS = dict(clock=0x8b00004c, apb=0x8b0000a8, ahb=0x20500080,
 GROUPS = {
     "clock": ("clock", "apb", "ahb", "mclk", "0x8b000040", "0x8b0001c4", "0x8d200040", "0x20500160"),
     "pads": tuple(hex(a) for a in range(0x8c000100, 0x8c00013c, 4)),
+    "reset": tuple(hex(a) for a in range(0x82001568, 0x82001580, 4)),
     "usb": ("0x90000000", "usb", "0x90000054"),
     "ui": ("lcd", "0x20d00000", "keypad", "0x87000008"),
     "dcam": ("dcam", "0x20200004", "0x2020000c", "irq", "0x20200064"),
@@ -47,11 +48,8 @@ def build(out, tag):
         subprocess.run(cmd, cwd=ROOT, env=env, check=True)
 
     run("make", "pinmap")
-    run("tools/next_build.sh")
-    run("cargo", "build", "-p", "dev-e281", "--bin", "e281", "--features", "usb-debug",
-        "--release", "--target", "thumbv5te-none-eabi", "-Z", "build-std=core",
-        "-Z", "build-std-features=compiler-builtins-mem")
-    elf = ROOT / "build/target/thumbv5te-none-eabi/release/e281"
+    run("make", "fw-debug")  # bumps the build number, builds with usb-debug in its own target dir
+    elf = ROOT / "build/target/debug-console/thumbv5te-none-eabi/release/e281"
     fw = out / "firmware.bin"
     run("arm-none-eabi-objcopy", "-O", "binary", elf, fw)
     run("cargo", "run", "-q", "-p", "mkapp", "--", "flash", "--orig", STOCK,
@@ -198,6 +196,11 @@ class Console:
                 self.shot(path)
                 row["png"] = path.name
                 row["sha256"] = sha(path.read_bytes())
+            elif op == "rtc":
+                # Write HWRST_RTC (analog 0x17c) and show the read-back.
+                value, = struct.unpack_from("<I", self.request(6, 0x52544300 | int(args[0], 0)))
+                print(f"HWRST_RTC write 0x{int(args[0], 0):02x} read-back 0x{value:04x}")
+                row["value"] = value
             elif op == "regs":
                 row["values"] = {name: self.register(name) for name in GROUPS[args[0]]}
             elif op == "reg":
@@ -240,6 +243,8 @@ def validate(steps):
             continue
         if op == "key" and len(a) in (1, 2) and a[0] in KEYS and (len(a) == 1 or 20 <= int(a[1]) <= 5000):
             continue
+        if op == "rtc" and len(a) == 1 and 0 <= int(a[0], 0) <= 255:
+            continue
         if op == "wait" and len(a) == 1 and 0 <= int(a[0]) <= 600000:
             continue
         if op == "reg" and len(a) in (1, 2) and (a[0] in REGS or 0 <= int(a[0], 0) <= 0xffffffff):
@@ -255,6 +260,7 @@ def main():
         q = sub.add_parser(cmd)
         if cmd == "cycle":
             q.add_argument("--write", action="store_true", required=True)
+            q.add_argument("--build-id", help="use an unused local build instead of compiling")
         if cmd == "verify":
             q.add_argument("build_id", help="saved cycle ID to compare without writing")
         if cmd in ("backup", "cycle", "verify"):
@@ -281,15 +287,21 @@ def main():
     tag = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(4)
     out = ROOT / "build/debug" / tag
     out.mkdir(parents=True, mode=0o700)
-    if args.op in ("build", "cycle"):
+    if args.op == "build" or (args.op == "cycle" and args.build_id is None):
         build(out, tag)
     if args.op in ("backup", "cycle", "verify"):
         source = out
-        if args.op == "verify":
+        if args.op == "verify" or (args.op == "cycle" and args.build_id is not None):
             if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{8}", args.build_id):
                 p.error("invalid build ID")
             tag = args.build_id
             source = out.parent / tag
+            if args.op == "cycle":
+                meta = json.loads((source / "manifest.json").read_text())
+                if meta.get("build") != tag or tag.encode() not in (source / "firmware.bin").read_bytes():
+                    p.error("saved firmware ID mismatch")
+                if (source / "image.bin").exists() or (ROOT / "debug-backups" / tag).exists():
+                    p.error("build already used, use verify --manual instead")
         from loader import deploy
         port = deploy(source, STOCK, UF, args.manual, connect, discover, location,
                       write=args.op == "cycle", verify=args.op == "verify", hub=args.hub)
