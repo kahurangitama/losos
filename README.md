@@ -1,4 +1,4 @@
-# SC6531E feature-phone OS (Rust)
+# SC6531E feature-phone OS
 
 Small, `no_std`, no-heap, device-specific firmware for Spreadtrum SC6531E (ARM926EJ-S) phones.
 The OS ships no user applications: apps are separate `.sexy` files on a FAT32 SD card (`/apps`).
@@ -65,10 +65,6 @@ arena at load, then the CP15 I/D caches are synced.
 
 ## Known limits / not done
 
-- **Real hardware untested**; see `docs/BRINGUP.md` for the staged procedure and the list of unverified
-  assumptions (panel id, backlight wiring, power-key polarity, ...). Idle is a busy-wait on the 1 ms
-  counter (no IRQs wired), so it burns power. Code runs from flash (XIP) with caches off: slow but simple.
-- If the SD card is missing/not FAT32 the E281 firmware shows an error and retries every 2 s.
 - FAT: 8.3 names only, read-only, FAT32 only, 512-byte sectors, first partition.
 - No MMU/preemption: an app that ignores `EV_QUIT` hangs the phone (needs a watchdog).
 - `SysApi` is minimal (log, screen, rect, text, events, millis, file read/dir listing, blit, mono PCM audio). No telephony, SMS,
