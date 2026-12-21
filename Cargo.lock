@@ -429,6 +429,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-bluetooth"
+version = "0.4.0"
+
+[[package]]
 name = "sc-fat"
 version = "0.4.0"
 dependencies = [
@@ -589,6 +593,7 @@ name = "soc-sc6531e"
 version = "0.4.0"
 dependencies = [
  "sc-abi",
+ "sc-bluetooth",
  "sc-hal",
  "sc-ramboot",
  "sc-usb-msc",

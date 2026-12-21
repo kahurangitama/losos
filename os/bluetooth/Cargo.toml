@@ -1,0 +1,5 @@
+[package]
+name = "sc-bluetooth"
+version.workspace = true
+edition.workspace = true
+description = "Allocation-free Bluetooth Classic source protocol core"

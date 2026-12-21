@@ -1,11 +1,23 @@
 //! Bluetooth controller (a separate Cortex-M4) start test, reproducing what the stock "Bluetooth ON" does
 //! (`ps.bin 0x3c23a` -> `0x3bd00`, see docs/BLUETOOTH.md). Run only on request from the Hardware page; never at boot.
 //!
-//! Every step below is read from the stock instructions; what the registers mean is inferred. Not verified on hardware.
+//! E281 hardware observations and inferred register meanings are in docs/BLUETOOTH.md.
 use crate::hw::{clr, delay_ms, millis, rd, wr};
 
+#[cfg(not(feature = "bt-trial"))]
 static BLOB_A: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/blob_a.bin"));
+#[cfg(feature = "bt-trial")]
+#[link_section = ".bt_image"]
+static IMAGE_A: [u8; 0x37d4] = *include_bytes!(concat!(env!("OUT_DIR"), "/blob_a.bin"));
+#[cfg(feature = "bt-trial")]
+static BLOB_A: &[u8] = &IMAGE_A;
+#[cfg(not(feature = "bt-trial"))]
 static BLOB_B: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/blob_b.bin"));
+#[cfg(feature = "bt-trial")]
+#[link_section = ".bt_image"]
+static IMAGE_B: [u8; 0x326c8] = *include_bytes!(concat!(env!("OUT_DIR"), "/blob_b.bin"));
+#[cfg(feature = "bt-trial")]
+static BLOB_B: &[u8] = &IMAGE_B;
 
 const APB_STATUS: usize = 0x8b00_00a8; // read: clock enables
 const APB_ON: usize = 0x8b00_10a8; // write 1 = set
@@ -25,10 +37,6 @@ const WIN_BASE: usize = 0x0437_4000; // blob B, 240 KB reserved at the top of th
 const WIN_LEN: u32 = 0x3c000;
 const SHARED: usize = 0x3010_0000; // 1 KB dual-port memory shared with the M4
 
-extern "C" {
-    fn sc_clean_dcache(start: *const u8, len: usize);
-}
-
 fn copy(dst: usize, src: &[u8]) {
     for (i, w) in src.chunks(4).enumerate() {
         let mut b = [0u8; 4];
@@ -38,9 +46,49 @@ fn copy(dst: usize, src: &[u8]) {
 }
 
 static mut STEP: u32 = 0;
-/// Shared memory (256 words) as it was just before the reset release, and the walk position of the viewer (stages 11+).
+/// Shared memory 300 ms after the stage 11 probe starts.
+#[cfg(feature = "bt-trial")]
+static mut LIVE: [u32; 256] = [0; 256];
+
+#[cfg(feature = "bt-trial")]
+static mut LINK: [u32; 24 + 1280] = [0; 24 + 1280];
+
+/// UART2 snapshots before release and at the two mailbox samples.
+/// No TXD/RXD FIFO access, control writes or IRQ acknowledgements.
+#[cfg(feature = "bt-trial")]
+fn link_snapshot(stage: usize) {
+    for (i, offset) in [8, 12, 16, 24, 28, 32, 36, 44].into_iter().enumerate() {
+        unsafe { LINK[stage * 8 + i] = rd(0x8500_0000 + offset) };
+    }
+    if stage == 2 && rd(SHARED + 0x3dc) == 0x043a_6000 && rd(SHARED + 0x3e0) == 0x1400 {
+        // Fixed range inside the reserved window. Never dereference a device-supplied pointer.
+        crate::cpu::flush_inval_dcache(0x043a_6000 as *const u8, 0x1400);
+        for i in 0..1280 {
+            unsafe { LINK[24 + i] = rd(0x043a_6000 + 4 * i) };
+        }
+    }
+}
+
+/// Expose only the saved samples, never direct host-selected MMIO.
+#[cfg(feature = "bt-trial")]
+pub fn sample(index: u32) -> Option<u32> {
+    // SAFETY: Hardware page and console are serialized by the main loop.
+    unsafe {
+        match index {
+            0..=255 if STEP >= 10 => Some(SNAP[index as usize]),
+            256..=511 if STEP >= 11 => Some(LIVE[index as usize - 256]),
+            512..=1815 if STEP >= 11 => Some(LINK[index as usize - 512]),
+            1816..=1848 if STEP >= 12 => Some(mailbox::TRACE[index as usize - 1816]),
+            1849..=1852 if STEP >= 13 => Some(mailbox::RESULT[index as usize - 1849]),
+            1853..=1860 if STEP >= 13 => Some(mailbox::STATS[index as usize - 1853]),
+            _ => None,
+        }
+    }
+}
+
 static mut SNAP: [u32; 256] = [0; 256];
 static mut WALK: usize = 0;
+#[cfg(not(feature = "bt-trial"))]
 static mut WALK_P: usize = 0;
 /// IRAM above blob A (where the M4's stack would be, SP = 0x47d8 in its view = ARM9 0x40006fd8) and the parameter block, before the release.
 static mut SNAP_IRAM: [u32; 1024] = [0; 1024];
@@ -55,7 +103,7 @@ static mut WAS_OFF: bool = false;
 ///   2 blob A to the shared IRAM
 ///   3 execute in place from flash (the RAM copy of the firmware overlaps the window)
 ///   4 two test words in the window   5 first 64 KB of blob B   6 rest of blob B
-///   7 zero parameter block + cache clean + verify   8 window registers   9 control bits + clock bit 0
+///   7 install parameter block + cache clean + verify   8 window registers   9 control bits + clock bit 0
 ///   10 release the M4 reset, wait 300 ms, read the shared memory
 pub fn start() -> [u32; 4] {
     // SAFETY: single-threaded, only called from the UI loop.
@@ -64,10 +112,10 @@ pub fn start() -> [u32; 4] {
         unsafe { STEP = 0 };
         [code, v, 0, 0]
     };
-    if BLOB_A.is_empty() || BLOB_B.is_empty() {
+    if BLOB_A.len() != 0x37d4 || BLOB_B.len() != 0x326c8 {
         return fail(0xe0, 0);
     }
-    let mut info = 0;
+    let info;
     match step {
         1 => {
             // The stock code switches APB bit 29 on while it works (and back off after, if it was off).
@@ -95,6 +143,12 @@ pub fn start() -> [u32; 4] {
                 return fail(0xe2, info);
             }
         }
+        #[cfg(feature = "bt-trial")]
+        3 => {
+            // Linker reserves the physical window. Never remap a running RAM trial.
+            info = WIN_BASE as u32;
+        }
+        #[cfg(not(feature = "bt-trial"))]
         3 => {
             // The firmware normally runs from a copy of itself at 0x0430_0000.. (cpu::set_ram_exec) that reaches well past the window.
             // Go back to executing in place from flash first; settings can not be saved after this until the next boot.
@@ -117,12 +171,17 @@ pub fn start() -> [u32; 4] {
             info = rd(WIN_BASE + BLOB_B.len() - 4);
         }
         7 => {
-            // The first 272 bytes of the window are the parameter block stock fills from NV items; zero here.
+            #[cfg(feature = "bt-trial")]
+            match params::load() {
+                Some(block) => copy(WIN_BASE, &block),
+                None => return fail(0xe5, 0),
+            }
+            #[cfg(not(feature = "bt-trial"))]
             for i in 0..68 {
                 wr(WIN_BASE + i * 4, 0);
             }
-            // SAFETY: plain cache maintenance over the PSRAM window we just wrote.
-            unsafe { sc_clean_dcache(WIN_BASE as *const u8, BLOB_B.len()) };
+            // Include stage 4 scratch and invalidate before handing the window to the M4.
+            crate::cpu::flush_inval_dcache(WIN_BASE as *const u8, WIN_LEN as usize);
             info = rd(WIN_BASE + 0x1000);
             if info != u32::from_le_bytes(BLOB_B[0x1000..0x1004].try_into().unwrap()) {
                 return fail(0xe2, info);
@@ -138,6 +197,8 @@ pub fn start() -> [u32; 4] {
         9 => {
             clr(GLB_CTRL, 0x0008_0000 | 0x1c);
             wr(APB_ON, 1);
+            #[cfg(feature = "bt-trial")]
+            link_snapshot(0);
             info = rd(GLB_CTRL);
             for i in 0..256 {
                 unsafe { SNAP[i] = rd(SHARED + i * 4) };
@@ -170,22 +231,47 @@ pub fn start() -> [u32; 4] {
                 wr(APB_OFF, 1 << 29);
             }
             unsafe { WALK = 0 };
+            #[cfg(feature = "bt-trial")]
+            link_snapshot(1);
             unsafe { STEP = 10 };
             return [10, changed, moving, nonzero];
         }
         11 => {
-            // Is the M4 running? (a) did it write into IRAM above blob A (its stack), (b) into the parameter block at the window start,
-            // (c) does it write the shared memory again after we zero it?
+            // Preserve the live mailbox. The stock ARM9 checks +0x3f0 as a halfword.
             let iram = (0..1024).filter(|&i| rd(IRAM_TOP + i * 4) != unsafe { SNAP_IRAM[i] }).count() as u32;
             let param = (0..68).filter(|&i| rd(WIN_BASE + i * 4) != unsafe { SNAP_PARAM[i] }).count() as u32;
-            for i in 0..256 {
-                wr(SHARED + i * 4, 0);
-            }
+            let marker = rd(SHARED + 0x3f0) & 0xffff;
             delay_ms(300);
-            let again = (0..256).filter(|&i| rd(SHARED + i * 4) != 0).count() as u32;
+            let mut changed = 0;
+            for i in 0..256 {
+                let word = rd(SHARED + i * 4);
+                #[cfg(feature = "bt-trial")]
+                unsafe { LIVE[i] = word };
+                changed += (word != unsafe { SNAP[i] }) as u32;
+            }
+            #[cfg(feature = "bt-trial")]
+            link_snapshot(2);
             unsafe { STEP = 11 };
-            return [0xc, iram, param, again];
+            return [0xc, iram, param, marker << 16 | changed];
         }
+        #[cfg(feature = "bt-trial")]
+        0 => return fail(0xe0, 0),
+        #[cfg(feature = "bt-trial")]
+        13.. => {
+            let r = mailbox::scan(step == 13);
+            unsafe {
+                STEP = if step == 13 {13} else {14};
+                mailbox::RESULT = r;
+            }
+            return r;
+        }
+        #[cfg(feature = "bt-trial")]
+        12 => {
+            let result = mailbox::probe();
+            unsafe { STEP = 12 };
+            return result;
+        }
+        #[cfg(not(feature = "bt-trial"))]
         12 => {
             // Watch: sample the shared memory every 10 ms for 2 s. Row: [0xe, idx | distinct values << 16, first value, last value]
             // of the first word that changes (distinct counts the changes of that word).
@@ -219,10 +305,11 @@ pub fn start() -> [u32; 4] {
             unsafe { STEP = 12 };
             return [0xe, if idx == usize::MAX { 0xfff } else { idx as u32 | distinct << 16 }, first, last];
         }
+        #[cfg(not(feature = "bt-trial"))]
         _ => {
             // Viewer, part 1: the parameter-block words the controller changed (index, new, old), part 2: shared-memory pairs that are not zero.
             let mut j = unsafe { WALK_P };
-            while j < 68 && rd(WIN_BASE + j * 4) == unsafe { SNAP_PARAM[j] } {
+            while j < 68 && ((19..=20).contains(&j) || rd(WIN_BASE + j * 4) == unsafe { SNAP_PARAM[j] }) {
                 j += 1;
             }
             if j < 68 {
@@ -250,7 +337,8 @@ pub fn start() -> [u32; 4] {
 pub fn dump(out: &mut [u8]) -> usize {
     const PARTS: [(usize, usize); 3] = [(SHARED, 1024), (WIN_BASE, 272), (IRAM_DST, 0x4800)];
     let total: usize = PARTS.iter().map(|p| p.1).sum();
-    if out.len() < total {
+    // Do not access an unpowered controller from the Hardware page.
+    if unsafe { STEP } < 10 || out.len() < total {
         return 0;
     }
     let mut at = 0;
@@ -262,3 +350,8 @@ pub fn dump(out: &mut [u8]) -> usize {
     }
     at
 }
+
+#[cfg(feature = "bt-trial")]
+mod mailbox;
+#[cfg(feature = "bt-trial")]
+mod params;

@@ -194,6 +194,11 @@ impl Console {
                 adi_write(0x8200_157c, arg & 0xff);
                 reply[8..12].copy_from_slice(&adi_read(0x8200_157c).to_le_bytes());
             }
+            #[cfg(feature = "bt-trial")]
+            10 => match crate::bt::sample(arg) {
+                Some(v) => reply[8..12].copy_from_slice(&v.to_le_bytes()),
+                None => reply[5] = 1,
+            },
             // Word `arg` of the Camera frame register snapshot (RAM copy, no hardware access): address, value, total.
             8 => match crate::camera::snapshot_word(arg) {
                 Some((a, v)) => {

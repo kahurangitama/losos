@@ -1,6 +1,9 @@
 # Bluetooth on the SC6531E / E281 (research notes, 2026-12-19)
 
-Status: **nothing implemented.** These are the findings of a first look.
+Current work on feature/bluetooth targets the E281 as an A2DP **source**.
+The controller probe and the host protocol core are separate. Pairing and
+music playback over Bluetooth are not yet available. See the December 21
+experiments below. Earlier entries describe the state at the time.
 
 ## What the datasheet gives (chapter 7, `~/gigos/doc_sc6531e/kb/chapters/07-bluetooth.md`)
 - Bluetooth 2.1 + EDR controller with its own RF transceiver, run by an **independent Cortex-M4** ("BT_TOP") with 8 KB caches, a 1 KB dual-port
@@ -165,8 +168,187 @@ the 272-byte parameter block in the PSRAM window changed** (ordinary PSRAM, so s
 within 300 ms (live writer), the other 253 stayed zero. The random-looking shared-memory words from the first viewer (`b4bab8ac 8dce0281`, `10d01eb4 116b3796`)
 are therefore a one-time fill, not protocol. The viewer now lists the 4 changed parameter words first (`d.<idx> new old`), then the live shared-memory word.
 
-## Status: paused by the user (2026-12-19)
+## Historical pause (2026-12-19)
 Done: blobs located, stock "Bluetooth ON" traced, `bt.rs` start test (Hardware > "BT step" stages 1-12, OK = `/BTDUMP.BIN` dump) runs on the phone; M4 shows activity
 (param block words changed, live shared-memory word, descriptor-like `0x5000_0xxx` pointers).
 To resume: run stages 1-12 then OK, read `BTDUMP.BIN`; reverse the ps.bin shared-memory/IRQ driver (TB_CM42ARM*_INT) for the HCI link; then HCI Reset.
 Open: parameter block (NV items 0x192/0x1bb) content, RAM-exec/window overlap fix, none of this is committed.
+
+## 2026-12-21 · Controller and A2DP source
+
+E-BT-16 (observed, Thumb file offsets). PS SHA-256
+`4b9af0b58b84bb8b0321b67a6a39c0c212ca8d48536991a815a8de099d41d3dd`.
+ARM9 at 0x19dc..0x19f0 reads a halfword at 0x301003f0 and compares
+with 0x5a5a (pool 0x1d10). On mismatch it sets bit 16 at 0x8b000160.
+Meaning unknown. M4 blob B SHA-256
+`0466fd373a4bc3ccc2bc95462f6d9edf2b2fc8aad52044e25f14d8e418eb5d3e`.
+Thumb-2 offsets 0xb3e4..0xb400 use a base of 0x301003d4 and store
+0x1400 at +12, 0x13ff at +4, 0x043a6000 at +8 and 0x10037000 at +24.
+These are candidates for a ring descriptor. No HCI role is established.
+Stage 11 now compares shared words with stage 10 without zeroing them.
+
+### Reproduction
+
+Keep the locally extracted E281 blobs in build/bt. Run
+`E281_BT_TRIAL=1 tools/e281 ram-build` for an offline build or
+`E281_BT_TRIAL=1 tools/e281 ram-cycle shot` for a signed RAM test.
+See [RAM boot](RAM_BOOT.md) for key setup. The linker puts ARM9 code,
+controller source images and icon constants below 0x04374000, then
+places the remaining constants and .data load image at 0x043b0000.
+The intervening 240 KiB belongs to the controller. Ordinary RAM trials
+still disable the controller. BT trial stage 3 skips the NOR remap.
+
+On Settings → About phone → Hardware use the left softkey once per
+stage. Stop on error. After stage 11 use `tools/e281 run btsnap`.
+The local file contains two consecutive 1024-byte samples (little-endian,
+ARM9 base 0x30100000). Debug opcode 10 reads saved words only. Do not
+press OK on Hardware unless intentionally saving a dump to SD.
+
+### Protocol core
+
+`cargo test --offline -p sc-bluetooth` exercises a no_std initiator
+against synthetic responses. It expects complete AVDTP signaling SDUs,
+single-packet replies, an audio sink and a separately established media
+channel. It selects SBC stereo, 44.1 or 48 kHz, 16 blocks, 8 subbands,
+loudness. Input to media() is already encoded. Output is one RTP
+payload type 96 packet per call with complete frames only. The HCI
+module handles command completion and outgoing ACL fragmentation.
+No board transport is assumed. The caller must provide connection
+management, timeouts, controller credits and fresh RTP identifiers.
+
+References: [A2DP 1.4.1](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/a2dp_v1-4-1_1752513648/A2DP_v1.4.1/out/en/index-en.html)
+and [AVDTP 1.3](https://www.bluetooth.com/specifications/specs/a-v-distribution-transport-protocol-1-3/).
+
+### E-BT-17 · Live controller on RAM trials
+
+- Observed on E281, 20261221-020500-8ff91790 (SHA-256
+  `7de051e562d37ce49aa3ff73c521dac0456270b1d68c3ad8a852da9d77ece530`).
+  The ELF .bt_code ends at 0x04370010 exclusive. First upper section
+  starts at 0x043b0000. Build 20261221-020329-d54cca4e previously timed
+  out awaiting ACK. With the final signature ACK timeout raised to 45 s,
+  the 1015096-byte image transferred and verified in 30 s.
+  USB sample 20261221-020706-4ea97f28/003-bt.bin SHA-256
+  `8c03e8070852fef266620312644aab516a85a1e8caae904a86f1003f72008bf3`.
+  All four candidate descriptor values from E-BT-16 match. Only +0x3e4
+  changed (0x97d to 0x62f3). This exceeds 0x1400, so a simple byte index
+  into that region is unlikely.
+- Reproduced on 20261221-020838-078dc8c3 (SHA-256
+  `c9b22e3e9334f09cc3b46a35e985ac37d89d58b1e9fccd783e72b145321a53ed`).
+  USB sample 20261221-020958-5cd1a5db/005-link.bin SHA-256
+  `2b9199a4a478ee0a23213c5043c1061390214ece24dcb22305257f6371217285`.
+  `tools/e281 run btlink` saves three 32-byte register samples before
+  release and at stages 10 and 11. ARM9 UART2 (0x85000000, 32-bit
+  offsets 08/0c/10/18/1c/20/24/2c) read zero throughout. No FIFO reads.
+  The trailing 5120 bytes from 0x043a6000 were exactly the final 1736
+  bytes of blob B and zeros. No evidence for HCI traffic at that address.
+
+### E-BT-18 · Shared HCI transport
+
+Local init_042ca4e8.bin SHA-256
+`28f35aae50073e3817a99c55deb6ee493a28c1f11fd335f9a8b1d6163c91c744`,
+offset 0x1f40 (ARM9 VA 0x042cc428). The table lists 0x30100400 TX,
+0x301005f4 RX, 0x301003fc TX length, 0x301003f8 RX length, interrupt
+IDs 30 and 29 with Thumb callbacks 0x2a6fd and 0x2a71f, capacity 500.
+The payload area extends beyond the documented first KiB.
+PS Thumb file offsets 0x2a68e..0x2a6fa initialize the buffers.
+0x2a570..0x2a5f4 publishes TX length, copies data and sets bit 13
+at ARM9 MMIO 0x8b000160. RX handler 0x2a71e sets bit 14, and
+0x2a42c..0x2a540 copies received bytes, compares the hex string
+040e0401030c00 (successful HCI Reset), then sets bit 12.
+These observations supersede the UART-only hypothesis.
+
+### E-BT-19 · HCI verified on E281
+
+After the first eleven stages of the BT trial, press the left softkey
+once more on Hardware. Stage 12 sends only HCI Reset, then Read Buffer
+Size if Reset succeeds. Wait three seconds and run `tools/e281 run bthci`.
+A successful row shows `10: 1 0001 0007`. Debug opcode 10 reads an
+in-memory trace. The USB host cannot supply arbitrary HCI commands.
+No inquiry, pairing or calibration writes are included in this test.
+
+- 20261221-021208-d91a3765 firmware SHA-256
+  `16d504b6ff8175f65c894f6159f762e0daad99f2ef2882485c240ffd58ea4c6b`.
+  Reset responded with 7 bytes. The RX length remained nonzero after
+  notification and the second command was skipped. Results in
+  20261221-021330-13b871f9/results.json.
+- 20261221-021353-d66980da firmware SHA-256
+  `74a85337cfa4f386d34f3357daa861119d74ab7213369be1d6e277f005d1d1aa`.
+  Added TX acknowledgement and cleared the polling length before RX
+  release. Both events were observed in 20261221-021459-739a1953/results.json.
+  Reset returned `04 0e 04 01 03 0c 00`. Read Buffer Size returned
+  `04 0e 0b 01 05 10 00 fd 03 b4 05 00 09 00`. The ACL payload limit
+  is 1021 bytes with five credits. Keep each H4 ACL packet within
+  500 bytes (495 bytes of ACL data) until multi-transfer support is tested.
+  The host tests use these values and exercise credit exhaustion and recovery.
+  The current synchronous probe assumes one outstanding command and no
+  interleaved events. It is not a streaming driver.
+
+Pending: implement asynchronous HCI RX/TX and disconnect handling, establish
+the stock controller parameter requirements before radio use, add pairing,
+SDP discovery, L2CAP channel setup and an SBC encoder connected to the audio
+path. AVDTP and RTP have only been exercised with test vectors.
+
+### E-BT-20 · E281 local capabilities and NV layout
+
+Target receiver is OPPO Enco Buds3 Pro. [OPPO specifications](https://www.oppo.com/en/accessories/enco-buds3-pro/specs/)
+list SBC and AAC. Use SBC first. Neither pairing nor a media session has been tested.
+
+For current bt-trial builds stage 12 also reads local version, supported features
+and address status. Run `tools/e281 run btinfo`. The USB trace includes only
+an address classification. The test neither sends an inquiry nor connects to peers.
+The SD dump action is disabled in RAM trials.
+
+- Zero-filled parameters, 20261221-021937-9ffa1027, firmware SHA-256
+  `ba56ad88407cc04f433d240fd234033c63b41c84d377457fd777bd3dec9acedc`.
+  Capture 20261221-022043-264b38a0/results.json returned zero address
+  and feature bytes 0000000000000040.
+- Correction to earlier notes. In PS Thumb at 0x3bd7a..0x3bd98 the actual
+  NV IDs are 0xff + 0x92 = 0x191 (8 bytes) and 0xff + 0xbb = 0x1ba
+  (0xff + 0x0d = 268 bytes). The stock flash SHA-256 is
+  `e6950e4838447f0956fc3747367ccc6e8540f892d1628c7f8cf1cc67831a96e0`.
+  Five matching identity headers contain two distinct payloads. After
+  16 s of stock emulation (sc6531efm, STOP_US=16000000), only the
+  six-byte candidate at offset 0x3b6120 occurred in PSRAM (0x04344838).
+  The same record also occurs at header offsets 0x3f8c68 and 0x3fed98.
+  Check these three on the handset and compare both 268-byte records
+  at headers 0x3aea70 and 0x3b6240. Abort with E5 on mismatch. These
+  are fixed offsets specific to this flash layout.
+- `~/gigos/venv_emu/bin/python -B tools/bt_params.py` replays the stock
+  Thumb copy loops with synthetic bytes. Output bytes 76..81 are the
+  first six identity bytes. No personal data is printed or embedded.
+  The lab path assumes no compatibility-bit mask, uses the NV value
+  instead of an unverified OTP override at PS 0x3c14c, and uses board
+  flag zero at 0x3c168. Confirm these branches before over-air tests.
+- Handset parameters, 20261221-022345-1adc2f85, firmware SHA-256
+  `337abb82bce48b3d918813038c29f2793c06a5e13e9b41f7246f9f2ff3ea6ecd`.
+  Capture 20261221-022500-d87bd0f9/results.json returned HCI/LMP version
+  6, feature bytes ffff8dfedb3d7bc3, BR/EDR, SSP, extended inquiry
+  and a nonzero, nonbroadcast address. These are controller capabilities
+  only. The phone's flash and calibration records were not written.
+
+### E-BT-21 · Stock trim and bounded inquiry
+
+- Local PS Thumb 0x3c14c..0x3c166 calls 0xaf6c for chip value 0x000a0002.
+  That routine uses selector 14 at 0xaf74. Replayed PS 0x30638 and
+  ARM dispatch at 0x04002ac0 (init_04000000.bin SHA-256
+  `6689e400ea257195b6c312757d783cb21e9e28e7fed826972b1723fa3edb819f`)
+  with Unicorn. Selector 11 returned block 5 (known ADC path), selector
+  14 returned block 3. The shifts at 0xaf9e and 0x3c162 select bits
+  14..17. RAM trial uses the existing read-only eFuse routine and writes
+  the nibble to RAM parameter offset 248. No OTP programming.
+  For this E281 the stock boot model reads zero from 0x042d2670 and
+  0x042ca56c. Keep the compatibility bit intact and board flag zero.
+  Those two flags are stock emulation observations only.
+- E281 20261221-022825-36054d08 SHA-256
+  `0946032de24a9c014e78611708a46dab5d438e33b2b2a85d4d1520111e36a403`,
+  capture 20261221-022957-bf901481. HCI checks still pass, SSP and
+  extended inquiry available.
+- In this BT trial only, after checking step 12 on Hardware, one more
+  left softkey press runs an active 6.4 s BR/EDR inquiry. Leave the
+  phone idle for 10 s. `tools/e281 run btscan` reads the previous
+  result without starting a new inquiry. Status 0x11 means complete
+  with no exact Complete Local Name match, 0x12 one match, 0x13
+  ambiguous. 0xe6..0xe9 indicate preflight or configuration failure,
+  0xea controller error, 0xeb timeout. No addresses are exported.
+  A name is not proof of identity. No automatic pairing.
+  See [Bluetooth HCI](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html).

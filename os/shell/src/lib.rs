@@ -1324,7 +1324,7 @@ impl Shell {
             None => rows[8].1.write_str("No reading"),
         };
         let _ = match (h.bt_run, h.bt) {
-            (Some(r), _) if matches!(r[0], 0xb | 0xd | 0xe) => write!(rows[9].1, "{:x}.{:x} {:08x} {:08x}", r[0], r[1], r[2], r[3]),
+            (Some(r), _) if matches!(r[0], 0xb | 0xc | 0xd | 0xe) => write!(rows[9].1, "{:x}.{:x} {:08x} {:08x}", r[0], r[1], r[2], r[3]),
             (Some(r), _) => write!(rows[9].1, "{:x}: {:x} {:04x} {:04x}", r[0], r[1], r[2] & 0xffff, r[3] & 0xffff),
             (None, Some(b)) => write!(rows[9].1, "{:x} {:x} {:x} {:x}", b[0] >> 15 & 1, b[1], b[2], b[3]),
             (None, None) => rows[9].1.write_str("No reading"),

@@ -140,7 +140,7 @@ impl Platform for Sc6531ePlatform {
     fn jack_raw(&mut self) -> Option<[u8; 4]> {
         Some(crate::power::jack_raw())
     }
-    #[cfg(not(feature = "ram-trial"))]
+    #[cfg(any(not(feature = "ram-trial"), feature = "bt-trial"))]
     fn bt_start(&mut self) -> Option<[u32; 4]> {
         Some(crate::bt::start())
     }

@@ -59,6 +59,8 @@ def build(api, out, tag, resident):
     pubfile = out / "ram.pub"
     pubfile.write_bytes(pub)
     feature = "ram-resident" if resident else "ram-trial"
+    if not resident and os.getenv("E281_BT_TRIAL") == "1":
+        feature = "bt-trial"
     env = dict(os.environ, E281_RAM_PUBLIC=str(pubfile), OS_TAG=feature,
                E281_DEBUG_ID=tag, STOCK_FLASH=str(api.STOCK))
     nightly = Path.home() / ".rustup/toolchains/nightly-aarch64-apple-darwin/bin"
@@ -127,7 +129,14 @@ def upload(dev, tag, data, sig):
             raise RuntimeError("RAM transfer deadline exceeded")
         if dev.write(2, frame, 2000) != 64:
             raise RuntimeError("short RAM transfer")
-        ack = bytes(dev.read(0x83, 64, 15000))
+        # The final frame verifies up to 1 MiB on the ARM9 before acknowledging.
+        final = struct.unpack_from("<I", frame, 4)[0] == BEGIN + 2
+        if final:
+            print("Waiting for device signature verification", flush=True)
+        try:
+            ack = bytes(dev.read(0x83, 64, 45000 if final else 15000))
+        except OSError as exc:
+            raise RuntimeError(f"RAM acknowledgement failed at frame {i}: {exc}") from exc
         if len(ack) != 64 or ack[:8] != frame[:8]:
             raise RuntimeError("missing or stale RAM acknowledgement")
         if ack[8]:

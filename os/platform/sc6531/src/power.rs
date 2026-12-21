@@ -96,6 +96,12 @@ impl Calibration {
     }
 }
 
+/// Stock PS 0xaf6c selects block 3 via selector 14 and takes bits 14..17.
+#[cfg(feature = "bt-trial")]
+pub(super) fn bt_trim() -> Option<u32> {
+    efuse_read(3).map(|v| (v >> 14) & 15)
+}
+
 /// Read one efuse block, with the register sequence of the vendor firmware's routine at 0xafb6. The only command
 /// ever given to the controller is "read": efuse bits cannot be un-burned.
 fn efuse_read(block: u32) -> Option<u32> {

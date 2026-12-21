@@ -22,6 +22,8 @@ class RamTests(unittest.TestCase):
         dev.read.side_effect = [f[:8] + bytes(56) for f in frames]
         ram.upload(dev, self.tag, self.data, bytes(64))
         self.assertEqual(dev.write.call_count, len(frames))
+        self.assertEqual([call.args[2] for call in dev.read.call_args_list],
+                         [15000] * (len(frames) - 1) + [45000])
 
     def test_fail_closed(self):
         for ack in [b"", bytes(64), struct.pack("<4sIB55x", b"RAM1", ram.BEGIN, 5)]:
