@@ -362,6 +362,10 @@ impl<B: BlockDevice> Storage for Fat<B> {
         self.write_file_at(path, data)
     }
 
+    fn append(&mut self, path: &str, data: &[u8]) -> Result<(), Error> {
+        self.append_at(path, data)
+    }
+
     fn remove(&mut self, path: &str) -> Result<(), Error> {
         self.remove_at(path)
     }

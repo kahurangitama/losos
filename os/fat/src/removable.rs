@@ -63,6 +63,9 @@ impl<D: BlockDevice> Storage for Removable<D> {
     fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), Error> {
         on_card!(self, v => v.write_file(path, data))
     }
+    fn append(&mut self, path: &str, data: &[u8]) -> Result<(), Error> {
+        on_card!(self, v => v.append(path, data))
+    }
     fn remove(&mut self, path: &str) -> Result<(), Error> {
         on_card!(self, v => v.remove(path))
     }

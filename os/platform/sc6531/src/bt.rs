@@ -46,12 +46,25 @@ fn copy(dst: usize, src: &[u8]) {
 }
 
 static mut STEP: u32 = 0;
+#[cfg(feature = "bt-trial")]
+static mut FIRST_START: bool = true;
 /// Shared memory 300 ms after the stage 11 probe starts.
 #[cfg(feature = "bt-trial")]
 static mut LIVE: [u32; 256] = [0; 256];
 
 #[cfg(feature = "bt-trial")]
 static mut LINK: [u32; 24 + 1280] = [0; 24 + 1280];
+
+#[cfg(feature = "bt-trial")]
+static mut RF: [u32; 4] = [0; 4];
+
+/// Compare the M4's radio startup writes without changing those registers.
+#[cfg(feature = "bt-trial")]
+fn rf_snapshot(at: usize) {
+    let ldo = crate::hw::adi_read_checked(0x8200_146c).map_or(2, |v| v & 1);
+    let glb_bit = (rd(0x8b00_02c8) >> 11) & 1;
+    unsafe { RF[at] = ldo | glb_bit << 2 };
+}
 
 /// UART2 snapshots before release and at the two mailbox samples.
 /// No TXD/RXD FIFO access, control writes or IRQ acknowledgements.
@@ -81,6 +94,8 @@ pub fn sample(index: u32) -> Option<u32> {
             1816..=1848 if STEP >= 12 => Some(mailbox::TRACE[index as usize - 1816]),
             1849..=1852 if STEP >= 13 => Some(mailbox::RESULT[index as usize - 1849]),
             1853..=1860 if STEP >= 13 => Some(mailbox::STATS[index as usize - 1853]),
+            1861..=1864 if STEP >= 13 => Some(RF[index as usize - 1861]),
+            1865..=1928 => Some(pairing::sample(index as usize - 1865)),
             _ => None,
         }
     }
@@ -106,6 +121,269 @@ static mut WAS_OFF: bool = false;
 ///   7 install parameter block + cache clean + verify   8 window registers   9 control bits + clock bit 0
 ///   10 release the M4 reset, wait 300 ms, read the shared memory
 pub fn start() -> [u32; 4] {
+    #[cfg(feature = "bt-trial")]
+    if pairing::active() {
+        return unsafe { LAST_RUN };
+    }
+    let r = start_step();
+    // SAFETY: single-threaded, only called from the UI loop.
+    unsafe { LAST_RUN = r };
+    r
+}
+
+#[cfg(feature = "bt-trial")]
+pub fn visible(on: bool) -> Result<(), u16> {
+    if !on {
+        if pairing::active() {
+            stop_pairing();
+        }
+        return Ok(());
+    }
+    start_pairing(None)
+}
+
+#[cfg(feature = "bt-trial")]
+pub fn pair_laptop(addr: [u8; 6]) -> Result<(), u16> {
+    start_pairing(Some(addr))
+}
+
+#[cfg(feature = "bt-trial")]
+fn start_pairing(peer: Option<[u8; 6]>) -> Result<(), u16> {
+    if unsafe { STEP < 12 } || pairing::active() {
+        return Err(0x0c1a);
+    }
+    let found = unsafe { (*core::ptr::addr_of!(mailbox::LAST)).as_ref() };
+    // Major device class 4: audio.
+    let audio = found.is_some_and(|s| {
+        s.devices[..s.found as usize].iter().any(|d| Some(d.addr) == peer && d.class[1] & 0x1f == 4)
+    });
+    let scan = if peer.is_some() { 0 } else { 3 };
+    match mailbox::pairing_setup(scan) {
+        Ok(()) => {
+            pairing::begin(peer, audio);
+            let c = status().controller.unwrap_or_default();
+            pairing::set_acl(c.acl_bytes, c.acl_packets);
+            Ok(())
+        }
+        Err(op) => {
+            stop_pairing();
+            Err(op)
+        }
+    }
+}
+
+#[cfg(feature = "bt-trial")]
+fn stop_pairing() {
+    wr(RESET_SET, M4_RESET);
+    // Restore IRAM access and power off in the stock shutdown order.
+    crate::hw::set(GLB_CTRL, 0x0008_0000 | 0x1c);
+    wr(APB_OFF, 0x21);
+    crate::hw::set(PD_B, 1 << 18);
+    crate::hw::set(PD_B, 1 << 16);
+    crate::hw::set(PD_A, 1 << 25);
+    let start = millis();
+    while (rd(PD_STATUS) >> 10) & 0x1f != 7 && millis().wrapping_sub(start) < 100 {}
+    pairing::stop();
+    unsafe {
+        STEP = 0;
+        // The next start reloads the original controller image and its RAM tables.
+        FIRST_START = true;
+    }
+}
+
+#[cfg(feature = "bt-trial")]
+pub fn pair_poll() -> Option<sc_hal::BtPair> {
+    let result = pairing::poll();
+    if matches!(result, Some(sc_hal::BtPair::Failed(_))) {
+        stop_pairing();
+    }
+    result
+}
+
+/// Extended inquiry from stage 12 on, as stage 14 of `start` does.
+#[cfg(feature = "bt-trial")]
+pub fn search() -> Option<[u32; 4]> {
+    if pairing::active() || unsafe { STEP < 12 } {
+        return None;
+    }
+    unsafe { RF[3] = u32::MAX };
+    let r = mailbox::scan(false);
+    unsafe {
+        STEP = 14;
+        mailbox::RESULT = r;
+        LAST_RUN = r;
+    }
+    Some(r)
+}
+
+/// The stock shutdown order of `stop_pairing`; nothing to do before stage 1.
+#[cfg(feature = "bt-trial")]
+pub fn off() {
+    if unsafe { STEP > 0 } || pairing::active() {
+        stop_pairing();
+    }
+}
+
+#[cfg(feature = "bt-trial")]
+pub fn file() -> Option<sc_hal::BtPart<'static>> {
+    pairing::file()
+}
+
+#[cfg(feature = "bt-trial")]
+pub fn bond() -> Option<([u8; 6], [u8; 16], bool)> {
+    pairing::bond()
+}
+
+/// Wait for a known device without pairing again.
+#[cfg(feature = "bt-trial")]
+pub fn restore(addr: [u8; 6], key: [u8; 16], audio: bool) -> bool {
+    if unsafe { STEP < 12 } || pairing::active() {
+        return false;
+    }
+    if mailbox::pairing_setup(2).is_err() {
+        stop_pairing();
+        return false;
+    }
+    pairing::begin_bonded(addr, key, audio);
+    let c = status().controller.unwrap_or_default();
+    pairing::set_acl(c.acl_bytes, c.acl_packets);
+    true
+}
+
+#[cfg(feature = "bt-trial")]
+pub fn send_want() -> Option<(u32, &'static mut [u8])> {
+    pairing::send_want()
+}
+
+#[cfg(feature = "bt-trial")]
+pub fn send_loaded(ok: bool) {
+    pairing::send_loaded(ok)
+}
+
+#[cfg(feature = "bt-trial")]
+pub fn send_start(name: &[u8], size: usize) -> bool {
+    pairing::send_start(name, size)
+}
+
+#[cfg(feature = "bt-trial")]
+pub fn send_progress() -> Option<sc_bluetooth::opp_client::Progress> {
+    pairing::send_progress()
+}
+
+#[cfg(feature = "bt-trial")]
+pub fn file_offer() -> Option<(&'static [u8], Option<u32>)> {
+    pairing::offer()
+}
+
+#[cfg(feature = "bt-trial")]
+pub fn file_answer(accept: bool) {
+    pairing::answer(accept);
+}
+
+#[cfg(feature = "bt-trial")]
+pub fn file_done(stored: bool) {
+    pairing::file_done(stored);
+}
+
+#[cfg(feature = "bt-trial")]
+pub fn pair_confirm(accept: bool) {
+    pairing::confirm(accept);
+}
+
+#[cfg(feature = "bt-trial")]
+pub fn link_test(addr: [u8; 6]) -> Result<(), u8> {
+    if pairing::active() || unsafe { STEP < 13 } {
+        return Err(0xff);
+    }
+    let result = mailbox::link_test(addr);
+    // A timeout could leave a pending page or an open link. Reset ends either.
+    if matches!(result, Err(0xff)) {
+        wr(RESET_SET, M4_RESET);
+        unsafe { STEP = 0 };
+    }
+    result
+}
+
+/// Result of the last `start` call, for the Bluetooth page.
+static mut LAST_RUN: [u32; 4] = [0; 4];
+
+/// Decode what the test has seen so far. Only saved results, no controller access.
+#[cfg(feature = "bt-trial")]
+pub fn status() -> sc_hal::BtStatus {
+    use sc_hal::{BtController, BtDevice, BtScan, BtStatus};
+    // SAFETY: single-threaded, only called from the UI loop.
+    let (step, last) = unsafe { (STEP, LAST_RUN) };
+    let mut out = BtStatus {
+        stage: step.min(255) as u8,
+        error: if matches!(last[0], 0xe0..=0xe5 | 0xec) { last[0] as u8 } else { 0 },
+        ..Default::default()
+    };
+    if step >= 12 {
+        let t = unsafe { mailbox::TRACE };
+        // One captured Command Complete: words [.., .., .., length, packet 0..15].
+        let event = |at: usize, op: u16, size: usize| -> Option<[u8; 16]> {
+            let n = t[at + 3] as usize;
+            let mut b = [0u8; 16];
+            for i in 0..4 {
+                b[4 * i..4 * i + 4].copy_from_slice(&t[at + 4 + i].to_le_bytes());
+            }
+            let o = op.to_le_bytes();
+            (n == size + 7 && b[..3] == [4, 14, size as u8 + 4] && b[3] != 0 && b[4..7] == [o[0], o[1], 0]).then_some(b)
+        };
+        let mut c = BtController { reset: event(0, 0x0c03, 0).is_some(), ..Default::default() };
+        if let Some(b) = event(8, 0x1005, 7) {
+            c.acl_bytes = u16::from_le_bytes([b[7], b[8]]);
+            c.acl_packets = u16::from_le_bytes([b[10], b[11]]);
+        }
+        if let Some(b) = event(16, 0x1001, 8) {
+            c.hci_version = b[7];
+            c.lmp_version = b[10];
+        }
+        if let Some(b) = event(24, 0x1003, 8) {
+            let mut f = [0; 8];
+            f.copy_from_slice(&b[7..15]);
+            c.features = Some(f);
+        }
+        c.address_ok = t[32] == 3;
+        out.controller = Some(c);
+    }
+    if step >= 13 {
+        let (r, st) = unsafe { (mailbox::RESULT, mailbox::STATS) };
+        let mut scan = BtScan {
+            mode: st[0] as u8,
+            status: r[0] as u8,
+            hci_status: r[3] as u8,
+            ms: st[1],
+            frames: st[3],
+            results: st[4],
+            ignored: st[5],
+            stray: st[6],
+            reports: r[1] as u16,
+            runs: unsafe { mailbox::RUNS },
+            ..Default::default()
+        };
+        if let Some(s) = unsafe { (*core::ptr::addr_of!(mailbox::LAST)).as_ref() } {
+            scan.device_count = s.found;
+            scan.dropped = s.dropped;
+            for (d, f) in scan.devices.iter_mut().zip(&s.devices[..s.found as usize]) {
+                *d = BtDevice {
+                    addr: f.addr,
+                    class: u32::from_le_bytes([f.class[0], f.class[1], f.class[2], 0]),
+                    rssi: f.rssi,
+                    name: f.name,
+                    name_len: f.name_len,
+                    short_name: f.short_name,
+                    heard: f.heard,
+                    target: f.target,
+                };
+            }
+        }
+        out.scan = Some(scan);
+    }
+    out
+}
+
+fn start_step() -> [u32; 4] {
     // SAFETY: single-threaded, only called from the UI loop.
     let step = unsafe { STEP } + 1;
     let fail = |code: u32, v: u32| -> [u32; 4] {
@@ -172,7 +450,7 @@ pub fn start() -> [u32; 4] {
         }
         7 => {
             #[cfg(feature = "bt-trial")]
-            match params::load() {
+            match params::load(unsafe { FIRST_START }) {
                 Some(block) => copy(WIN_BASE, &block),
                 None => return fail(0xe5, 0),
             }
@@ -198,7 +476,10 @@ pub fn start() -> [u32; 4] {
             clr(GLB_CTRL, 0x0008_0000 | 0x1c);
             wr(APB_ON, 1);
             #[cfg(feature = "bt-trial")]
-            link_snapshot(0);
+            {
+                rf_snapshot(0);
+                link_snapshot(0);
+            }
             info = rd(GLB_CTRL);
             for i in 0..256 {
                 unsafe { SNAP[i] = rd(SHARED + i * 4) };
@@ -212,6 +493,8 @@ pub fn start() -> [u32; 4] {
         }
         10 => {
             // Release: stock writes the reset-set and then the reset-clear bit.
+            #[cfg(feature = "bt-trial")]
+            unsafe { FIRST_START = false };
             wr(RESET_SET, M4_RESET);
             wr(RESET_CLEAR, M4_RESET);
             delay_ms(300);
@@ -250,7 +533,10 @@ pub fn start() -> [u32; 4] {
                 changed += (word != unsafe { SNAP[i] }) as u32;
             }
             #[cfg(feature = "bt-trial")]
-            link_snapshot(2);
+            {
+                rf_snapshot(1);
+                link_snapshot(2);
+            }
             unsafe { STEP = 11 };
             return [0xc, iram, param, marker << 16 | changed];
         }
@@ -258,6 +544,7 @@ pub fn start() -> [u32; 4] {
         0 => return fail(0xe0, 0),
         #[cfg(feature = "bt-trial")]
         13.. => {
+            unsafe { RF[3] = u32::MAX };
             let r = mailbox::scan(step == 13);
             unsafe {
                 STEP = if step == 13 {13} else {14};
@@ -267,7 +554,14 @@ pub fn start() -> [u32; 4] {
         }
         #[cfg(feature = "bt-trial")]
         12 => {
+            // Stock PS 0x3c224..0x3c22c publishes SYSTMR_MS after ready.
+            wr(SHARED + 0x32c, millis());
             let result = mailbox::probe();
+            rf_snapshot(2);
+            if result[0] == 0xec {
+                wr(RESET_SET, M4_RESET);
+                return fail(0xec, result[1]);
+            }
             unsafe { STEP = 12 };
             return result;
         }
@@ -353,5 +647,7 @@ pub fn dump(out: &mut [u8]) -> usize {
 
 #[cfg(feature = "bt-trial")]
 mod mailbox;
+#[cfg(feature = "bt-trial")]
+mod pairing;
 #[cfg(feature = "bt-trial")]
 mod params;

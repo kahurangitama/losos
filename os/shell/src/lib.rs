@@ -2,6 +2,7 @@
 #![no_std]
 
 mod appui;
+mod bluetooth;
 mod clock;
 mod contacts;
 mod cpuinfo;
@@ -92,6 +93,21 @@ pub enum Action {
     ColorTest,
     /// Run `Platform::bt_start` (Bluetooth controller start test) and show the result on the Hardware page.
     BtStart,
+    /// Start or stop the laptop-side Bluetooth discovery test.
+    BtVisible,
+    BtConfirm(bool),
+    /// Accept or decline the offered file.
+    BtOffer(bool),
+    /// Send picture `n` of the picture list to the paired device.
+    BtSend(usize),
+    /// Forget the paired device and switch Bluetooth off.
+    BtUnpair,
+    BtPairLaptop([u8; 6]),
+    BtLinkTest([u8; 6]),
+    /// Settings > Bluetooth: switch the controller on (all start stages) or off.
+    BtPower(bool),
+    /// Settings > Bluetooth: extended inquiry, names included.
+    BtSearch,
     /// Write the Bluetooth controller's memory to `/BTDUMP.BIN` on the SD card (`Platform::bt_dump`).
     BtDump,
     /// Run entry `n` of [`tests::TESTS`]; the host does it and shows the result with `show_table` or goes back with `show_tests`.
@@ -135,6 +151,14 @@ pub enum Screen {
     Tests,
     /// The result of one test
     Table,
+    /// Bluetooth test details (from the Hardware page).
+    Bluetooth,
+    /// Settings > Bluetooth.
+    BtSettings,
+    /// A file offered over Bluetooth: accept or decline.
+    BtOffer,
+    /// Choose a picture to send over Bluetooth.
+    BtSend,
 }
 
 /// Outcome of the last attempt to load or save settings and contacts.
@@ -161,6 +185,15 @@ pub struct Hardware {
     pub bt: Option<[u32; 4]>,
     /// Result of `Platform::bt_start`, once run.
     pub bt_run: Option<[u32; 4]>,
+    /// See `Platform::bt_status`, refreshed after each step.
+    pub bt_status: Option<sc_hal::BtStatus>,
+    /// A scan is about to run (the page is drawn once before the 10 s wait).
+    pub bt_busy: bool,
+    /// Start time of the visibility window or the opcode that failed.
+    pub bt_visible: Option<Result<u32, u16>>,
+    pub bt_pair: Option<sc_hal::BtPair>,
+    pub bt_link: Option<Result<(), u8>>,
+    pub bt_link_busy: bool,
     /// Speaker amplifier selector reading (shown on the Hardware page).
     pub pa_reading: Option<u16>,
     /// DMA channels that have link lists (bit n-1 = channel n), see `Platform::dma_full_channels`.
@@ -201,6 +234,8 @@ pub struct Shell {
     found: [u16; contacts::MAX + 1],
     editor: editor::Editor,
     pub hardware: Hardware,
+    /// Settings > Bluetooth state.
+    pub bt: bluetooth::BtUi,
     /// Where the wallpaper came from: `#2` for a built-in one, a path for a picture, empty if none was chosen.
     wallpaper_source: settings::Source,
     /// Wall-clock seconds minus RTC seconds, and the RTC reading when that was established.
@@ -314,7 +349,7 @@ const SETTINGS: [(Icon, &str); 9] = [
     (Icon::Sym(sym::AUDIO), "Alarm"),
     (Icon::Sym(sym::VOLUME), "Sound"),
     (Icon::Person, "Profiles"),
-    (Icon::Sym(sym::WIFI), "Connectivity"),
+    (Icon::Sym(sym::BLUETOOTH), "Bluetooth"),
     (Icon::Sym(sym::SD_CARD), "USB storage"),
     (Icon::Sym(sym::SETTINGS), "Phone settings"),
     (Icon::Info, "About phone"),
@@ -342,6 +377,7 @@ impl Shell {
             found: [0; contacts::MAX + 1],
             editor: editor::Editor::new(),
             hardware: Hardware::default(),
+            bt: bluetooth::BtUi::default(),
             wallpaper_source: settings::Source::NONE,
             clock_offset: None,
             number: [0; 32],
@@ -506,6 +542,10 @@ impl Shell {
             Screen::EditContact => self.edit_contact_screen(root),
             Screen::DeleteContact => self.delete_contact_screen(root, host),
             Screen::Hardware => self.hardware_screen(root),
+            Screen::Bluetooth => self.bluetooth_screen(root),
+            Screen::BtSettings => self.bt_settings_screen(root),
+            Screen::BtOffer => self.bt_offer_screen(root),
+            Screen::BtSend => self.bt_send_screen(root, host),
             Screen::Volume => self.volume_screen(root),
             Screen::Dial => self.dial(root, host),
             Screen::Lock => self.lock(root),
@@ -954,6 +994,7 @@ impl Shell {
                         "Phone settings" => self.show(ui, host, PhoneSettings, 0),
                         "About phone" => self.show(ui, host, About, 0),
                         "Tests" => self.show(ui, host, Tests, 0),
+                        "Bluetooth" => self.show(ui, host, BtSettings, 0),
                         _ => self.toast(ui, "Not available yet"),
                     }
                 }
@@ -1016,8 +1057,60 @@ impl Shell {
                 if k == key::OK {
                     return Action::BtDump;
                 }
-                if back {
+                if k == key::RIGHT {
+                    self.show(ui, host, Bluetooth, 0)
+                } else if back {
                     self.show(ui, host, About, 0)
+                }
+            }
+            BtSettings => return self.bt_settings_key(ui, host, k),
+            BtSend => match k {
+                key::UP => self.step(host, -1),
+                key::DOWN => self.step(host, 1),
+                key::SOFT_R | key::END => self.show(ui, host, BtSettings, 0),
+                key::OK | key::SOFT_L if host.picture_count() > 0 => return Action::BtSend(self.sel),
+                _ => {}
+            },
+            BtOffer => {
+                return match k {
+                    key::OK | key::SOFT_L => Action::BtOffer(true),
+                    key::SOFT_R | key::END => Action::BtOffer(false),
+                    _ => Action::None,
+                };
+            }
+            Bluetooth => {
+                use sc_hal::BtPair;
+                if matches!(self.hardware.bt_pair, Some(BtPair::Confirm(_))) {
+                    if k == key::OK || k == key::SOFT_L {
+                        return Action::BtConfirm(true);
+                    }
+                    if back || k == key::LEFT {
+                        return Action::BtConfirm(false);
+                    }
+                    return Action::None;
+                }
+                let paired = self.hardware.bt_pair == Some(BtPair::Paired);
+                let visible = self.hardware.bt_visible.is_some_and(|v| v.is_ok()) || paired;
+                if k == key::SOFT_L {
+                    return if visible { Action::BtVisible } else { Action::BtStart };
+                }
+                if k == key::OK && !paired && self.hardware.bt_status.is_some_and(|s| {
+                    s.error == 0 && s.controller.is_some_and(|c| c.address_ok)
+                }) {
+                    return Action::BtVisible;
+                }
+                if matches!(k, key::RIGHT | key::CALL) && !visible {
+                    if let Some(addr) = self.bt_laptop() {
+                        return if k == key::RIGHT {
+                            Action::BtPairLaptop(addr)
+                        } else {
+                            Action::BtLinkTest(addr)
+                        };
+                    }
+                }
+                if back || k == key::LEFT {
+                    self.slide = -SLIDE_PX;
+                    self.show(ui, host, Hardware, 0)
                 }
             }
             About | Results => {
@@ -1341,6 +1434,202 @@ impl Shell {
         softkeys(root, "BT step", "Back");
     }
 
+    fn bluetooth_screen(&mut self, root: Obj) {
+        title(root, "Bluetooth");
+        let st = self.hardware.bt_status;
+        let busy = self.hardware.bt_busy;
+        let mut rs = BtRows { rows: core::array::from_fn(|_| ("", Text::new(), TEXT)), n: 0 };
+        let Some(st) = st else {
+            let _ = rs.row("Controller", TEXT).write_str("not on this build");
+            return self.bt_rows(root, &rs.rows[..rs.n], "Step");
+        };
+        let stage = st.stage;
+        let ctl = rs.row("Controller", if st.error != 0 { BAD } else { TEXT });
+        let _ = match (st.error, stage, st.controller) {
+            (e @ 1.., _, _) => write!(ctl, "error {e:x} (press Step)"),
+            (_, 0, _) => ctl.write_str("off (press Step x12)"),
+            (_, 1..=9, _) => write!(ctl, "loading, step {stage}/12"),
+            (_, 10 | 11, _) => write!(ctl, "M4 running, step {stage}/12"),
+            (_, _, Some(c)) if c.reset => ctl.write_str("HCI ready"),
+            _ => ctl.write_str("HCI no answer"),
+        };
+        if let Some(c) = st.controller.filter(|c| c.reset) {
+            let _ = write!(rs.row("Version", TEXT), "HCI {} LMP {}, ACL {}x{}", c.hci_version, c.lmp_version, c.acl_bytes, c.acl_packets);
+            let t = rs.row("Features", TEXT);
+            if let Some(f) = c.features {
+                let _ = write!(t, "{}{}{}", if f[4] & 32 == 0 { "BR/EDR " } else { "" }, if f[6] & 8 != 0 { "SSP " } else { "" }, if f[6] & 1 != 0 { "EIR " } else { "" });
+            }
+            let _ = t.write_str(if c.address_ok { "addr ok" } else { "NO ADDR" });
+        }
+        use sc_hal::BtPair;
+        match self.hardware.bt_pair {
+            Some(BtPair::Confirm(code)) => {
+                let _ = write!(rs.row("Passkey", GOOD), "{code:06}");
+                let _ = rs.row("", TEXT).write_str("Compare with the Mac's code");
+                return self.bt_rows(root, &rs.rows[..rs.n], "Match");
+            }
+            Some(BtPair::Paired) => {
+                let _ = rs.row("Pairing", GOOD).write_str("Paired for this boot");
+                return self.bt_rows(root, &rs.rows[..rs.n], "Stop");
+            }
+            Some(BtPair::Connecting) => {
+                let _ = rs.row("Pairing", accent()).write_str("Connecting...");
+                let _ = rs.row("", TEXT).write_str("Check the Mac for a prompt");
+                return self.bt_rows(root, &rs.rows[..rs.n], "Stop");
+            }
+            Some(BtPair::Failed(status)) => {
+                let msg = rs.row("Pairing", BAD);
+                if status == 0xff {
+                    let _ = msg.write_str("Timed out");
+                } else {
+                    let _ = write!(msg, "Failed ({status:02X})");
+                }
+            }
+            _ => {}
+        }
+        match self.hardware.bt_visible {
+            Some(Ok(_)) => {
+                let _ = rs.row("Visible", GOOD).write_str("LosOS BT (60 s)");
+                let _ = rs.row("", TEXT).write_str("Select LosOS BT on the Mac");
+                return self.bt_rows(root, &rs.rows[..rs.n], "Stop");
+            }
+            Some(Err(op)) => {
+                let _ = write!(rs.row("Visibility", BAD), "HCI {op:04X} failed");
+            }
+            None => {}
+        }
+        if self.hardware.bt_link_busy {
+            let _ = rs.row("Laptop", accent()).write_str("Connecting...");
+            return self.bt_rows(root, &rs.rows[..rs.n], "");
+        }
+        match self.hardware.bt_link {
+            Some(Ok(())) => {
+                let _ = rs.row("Laptop", GOOD).write_str("ACL link verified");
+            }
+            Some(Err(0xff)) => {
+                let _ = rs.row("Laptop", BAD).write_str("Test timed out");
+            }
+            Some(Err(status)) => {
+                let _ = write!(rs.row("Laptop", BAD), "HCI status {status:02X}");
+            }
+            None => {}
+        }
+        let next_scan_basic = stage == 12;
+        match (busy, st.scan) {
+            (true, _) => {
+                let _ = write!(rs.row("Scan", accent()), "{} running...", if next_scan_basic { "standard" } else { "extended" });
+                let _ = rs.row("Wait", accent()).write_str("10 s, keys do not work");
+            }
+            (false, None) if stage >= 12 => {
+                let _ = rs.row("Scan", TEXT).write_str("not run (press Scan)");
+            }
+            (false, None) => {}
+            (false, Some(sc)) => {
+                let mode = match sc.mode { 0 => "standard", 1 => "rssi", _ => "extended" };
+                let _ = write!(rs.row("Scan", TEXT), "#{} {} {}.{} s", sc.runs, mode, sc.ms / 1000, sc.ms / 100 % 10);
+                let (text, color) = match sc.status {
+                    0x11 if sc.device_count == 0 => ("done, nobody answered", BAD),
+                    0x11 => ("done", TEXT),
+                    0x12 => ("done, earbuds found", GOOD),
+                    0x13 => ("done, name seen twice", BAD),
+                    0xe6 => ("not ready (no addr)", BAD),
+                    0xe7 => ("event mask refused", BAD),
+                    0xe8 => ("mode refused", BAD),
+                    0xe9 => ("mailbox busy", BAD),
+                    0xea => ("controller error", BAD),
+                    0xeb => ("no end (timeout)", BAD),
+                    _ => ("?", BAD),
+                };
+                let r = rs.row("Result", color);
+                let _ = r.write_str(text);
+                if sc.status == 0xea {
+                    let _ = write!(r, " {:02x}", sc.hci_status);
+                }
+                let _ = write!(rs.row("Events", TEXT), "{} in, {} answers, {} bad", sc.frames, sc.results, sc.ignored + sc.stray);
+                let target = sc.devices[..sc.device_count as usize].iter().find(|d| d.target);
+                match target {
+                    Some(d) => {
+                        let t = rs.row("Earbuds", GOOD);
+                        let _ = t.write_str("visible = pairing mode");
+                        if let Some(r) = d.rssi {
+                            let _ = write!(t, ", {r} dBm");
+                        }
+                    }
+                    None if sc.device_count == 0 && sc.status == 0x11 => {
+                        let _ = rs.row("Earbuds", BAD).write_str("not heard: no radio?");
+                    }
+                    None => {
+                        let _ = rs.row("Earbuds", BAD).write_str("not heard (pairing mode?)");
+                    }
+                }
+                let mut shown = 0;
+                for d in &sc.devices[..sc.device_count as usize] {
+                    if rs.n >= 9 {
+                        break;
+                    }
+                    shown += 1;
+                    let mut name = [0u8; 14];
+                    let len = (d.name_len as usize).min(name.len());
+                    for (o, &b) in name.iter_mut().zip(&d.name[..len]) {
+                        *o = if (0x20..0x7f).contains(&b) { b } else { b'?' };
+                    }
+                    let name = if len == 0 { "(no name)" } else { core::str::from_utf8(&name[..len]).unwrap_or("?") };
+                    let t = rs.row("", if d.target { GOOD } else { TEXT });
+                    let _ = write!(t, "{name} {} ..{:02X}{:02X}", class_name(d.class), d.addr[1], d.addr[0]);
+                    if let Some(r) = d.rssi {
+                        let _ = write!(t, " {r}");
+                    }
+                }
+                let more = sc.dropped as usize + sc.device_count as usize - shown;
+                if more != 0 && rs.n < 10 {
+                    let _ = write!(rs.row("", SUB), "+{more} more devices");
+                }
+            }
+        }
+        if !busy && rs.n < 11 {
+            let hint = match stage {
+                0..=11 => "Step = next start stage",
+                _ if self.bt_laptop().is_some() => "Right = pair with Mac",
+                _ if st.controller.is_some_and(|c| c.address_ok) => "OK = pair from Mac",
+                _ => "",
+            };
+            let _ = rs.row("Next", SUB).write_str(hint);
+        }
+        let soft = if stage >= 12 { "Scan" } else { "Step" };
+        self.bt_rows(root, &rs.rows[..rs.n], soft)
+    }
+
+    fn bt_laptop(&self) -> Option<[u8; 6]> {
+        let scan = self.hardware.bt_status?.scan?;
+        let mut computers = scan.devices[..scan.device_count as usize]
+            .iter()
+            .filter(|d| d.class >> 8 & 0x1f == 1);
+        let laptop = computers.next()?;
+        (computers.next().is_none() && scan.dropped == 0).then_some(laptop.addr)
+    }
+
+    fn bt_rows(&self, root: Obj, rows: &[(&str, Text, u32)], soft: &str) {
+        let card = root.rect(8, 54, 224, rows.len() as i32 * 21 + 2).fill_opa(card(), 140, 10);
+        for (i, (k, v, color)) in rows.iter().enumerate() {
+            let y = i as i32 * 21;
+            if k.is_empty() {
+                card.label(10, y + 4, 204, Font::S12, *color, Align::Left, v.as_str());
+            } else {
+                card.label(10, y + 4, 70, Font::S12, SUB, Align::Left, k);
+                card.label(72, y + 4, 142, Font::S12, *color, Align::Right, v.as_str());
+            }
+            if i + 1 < rows.len() {
+                card.rect(10, y + 20, 204, 1).fill(line(), 0);
+            }
+        }
+        let right = if matches!(self.hardware.bt_pair, Some(sc_hal::BtPair::Confirm(_))) {
+            "Reject"
+        } else {
+            "Back"
+        };
+        softkeys(root, soft, right);
+    }
+
     fn results(&mut self, root: Obj) {
         title(root, "UI benchmark");
         let b = self.bench;
@@ -1374,3 +1663,37 @@ fn contact_label<H: Host>(host: &H, entry: u16) -> &str {
     }
 }
 
+
+struct BtRows {
+    rows: [(&'static str, Text, u32); 11],
+    n: usize,
+}
+
+impl BtRows {
+    fn row(&mut self, k: &'static str, color: u32) -> &mut Text {
+        self.rows[self.n].0 = k;
+        self.rows[self.n].2 = color;
+        self.n += 1;
+        &mut self.rows[self.n - 1].1
+    }
+}
+
+const BAD: u32 = 0xf87171;
+const GOOD: u32 = 0x4ade80;
+
+/// Short Class of Device label (major class, and the audio minor class).
+fn class_name(cod: u32) -> &'static str {
+    match (cod >> 8 & 0x1f, cod >> 2 & 0x3f) {
+        (4, 1) => "headset",
+        (4, 2) => "handsfree",
+        (4, 5) => "speaker",
+        (4, 6) => "headphones",
+        (4, 8) => "car",
+        (4, _) => "audio",
+        (1, _) => "computer",
+        (2, _) => "phone",
+        (5, _) => "input",
+        (7, _) => "watch",
+        _ => "other",
+    }
+}

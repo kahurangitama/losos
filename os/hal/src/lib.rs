@@ -158,6 +158,15 @@ pub trait Keypad {
 }
 
 /// Read-only view of the SD card filesystem (the OS never writes apps).
+/// A part of a file received over Bluetooth.
+pub struct BtPart<'a> {
+    pub name: &'a [u8],
+    pub data: &'a [u8],
+    pub first: bool,
+    /// The file ends here: complete, or broken off (then what is stored is to be deleted).
+    pub end: Option<bool>,
+}
+
 pub trait Storage {
     /// Call `f(name, size)` for each regular file in `dir`.
     fn list(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32)) -> Result<(), Error>;
@@ -181,6 +190,10 @@ pub trait Storage {
         Err(Error::Unsupported)
     }
     fn write_file(&mut self, _path: &str, _data: &[u8]) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+    /// Add `data` to the end of an existing file.
+    fn append(&mut self, _path: &str, _data: &[u8]) -> Result<(), Error> {
         Err(Error::Unsupported)
     }
     /// Delete a file or an empty folder.
@@ -465,6 +478,65 @@ pub trait Platform {
     fn bt_dump(&mut self, _out: &mut [u8]) -> usize {
         0
     }
+    /// Everything the Bluetooth test knows, decoded for the Bluetooth page. `None` if the board has no Bluetooth test.
+    fn bt_status(&mut self) -> Option<BtStatus> {
+        None
+    }
+    /// Toggle the temporary Bluetooth Classic discovery test.
+    fn bt_visible(&mut self, _on: bool) -> Option<Result<(), u16>> {
+        None
+    }
+    /// Test a Bluetooth Classic ACL connection to the selected peer.
+    fn bt_link_test(&mut self, _addr: [u8; 6]) -> Option<Result<(), u8>> {
+        None
+    }
+    /// Start pairing with a peer selected from the current inquiry result.
+    fn bt_pair_laptop(&mut self, _addr: [u8; 6]) -> Option<Result<(), u16>> {
+        None
+    }
+    fn bt_pair_poll(&mut self) -> Option<BtPair> {
+        None
+    }
+    fn bt_pair_confirm(&mut self, _accept: bool) {}
+    /// The next part of a file received over Bluetooth. The sender waits until `bt_file_done` says whether it is stored.
+    fn bt_file(&mut self) -> Option<BtPart<'_>> {
+        None
+    }
+    fn bt_file_done(&mut self, _stored: bool) {}
+    /// A file the sender wants to push, waiting for the user: `(name, size)`.
+    fn bt_file_offer(&mut self) -> Option<(&[u8], Option<u32>)> {
+        None
+    }
+    fn bt_file_answer(&mut self, _accept: bool) {}
+    /// The link key of the device just paired, once: `(address, key)`. Store it to reconnect without a code.
+    fn bt_bond(&mut self) -> Option<([u8; 6], [u8; 16], bool)> {
+        None
+    }
+    /// Wait for a known device (a stored bond) without pairing.
+    fn bt_restore(&mut self, _addr: [u8; 6], _key: [u8; 16], _audio: bool) -> bool {
+        false
+    }
+    /// The next part of the file being sent: read it from this file offset, filling the buffer, then call
+    /// `bt_send_loaded`.
+    fn bt_send_want(&mut self) -> Option<(u32, &mut [u8])> {
+        None
+    }
+    /// The part has been read, or cannot be and the transfer ends.
+    fn bt_send_loaded(&mut self, _ok: bool) {}
+    /// Send a file of `size` bytes as `name` to the paired device. False while a transfer is in progress or nothing is
+    /// paired.
+    fn bt_send_start(&mut self, _name: &[u8], _size: usize) -> bool {
+        false
+    }
+    fn bt_send_poll(&mut self) -> BtSend {
+        BtSend::Idle
+    }
+    /// Extended inquiry (names included) once the controller is up. `None` if it is not up or the board has no Bluetooth.
+    fn bt_search(&mut self) -> Option<[u32; 4]> {
+        None
+    }
+    /// Power the controller down; the next `bt_start` begins again at stage 1.
+    fn bt_off(&mut self) {}
     /// Raw registers of the battery measurement, to show when [`Platform::battery`] fails.
     fn battery_registers(&mut self) -> Option<[u16; 4]> {
         None
@@ -507,6 +579,97 @@ pub trait Platform {
 pub mod camera;
 pub mod vibra;
 pub mod records;
+
+/// What the controller answered to the HCI start-up commands.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct BtController {
+    pub reset: bool,
+    /// From Read Buffer Size: ACL payload limit and credits. 0 if not answered.
+    pub acl_bytes: u16,
+    pub acl_packets: u16,
+    /// From Read Local Version. 0 if not answered.
+    pub hci_version: u8,
+    pub lmp_version: u8,
+    /// From Read Local Supported Features.
+    pub features: Option<[u8; 8]>,
+    /// The local address is set (not all zero, not all ones).
+    pub address_ok: bool,
+}
+
+/// One device that answered the inquiry. The name comes from its extended inquiry response, if it sent one.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct BtDevice {
+    pub addr: [u8; 6],
+    /// Class of Device, 24 bits.
+    pub class: u32,
+    /// dBm, only from RSSI or extended results.
+    pub rssi: Option<i8>,
+    pub name: [u8; 24],
+    pub name_len: u8,
+    /// The name was shortened by the device (EIR type 8).
+    pub short_name: bool,
+    /// Number of responses heard from it.
+    pub heard: u16,
+    /// The name is exactly the receiver we look for.
+    pub target: bool,
+}
+
+/// The last inquiry.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct BtScan {
+    /// 0 standard, 1 with RSSI, 2 extended.
+    pub mode: u8,
+    /// 0x11 done, nothing matched / 0x12 receiver found / 0x13 several matches / 0xe6..0xe9 set-up failed / 0xea controller error / 0xeb timeout.
+    pub status: u8,
+    /// HCI status of Inquiry Complete, 255 if it never came.
+    pub hci_status: u8,
+    pub ms: u32,
+    /// H4 events received, of them inquiry results, not understood, bytes outside any event.
+    pub frames: u32,
+    pub results: u32,
+    pub ignored: u32,
+    pub stray: u32,
+    /// Responses counted (may repeat a device).
+    pub reports: u16,
+    pub devices: [BtDevice; 6],
+    pub device_count: u8,
+    /// Devices beyond those kept in `devices`.
+    pub dropped: u16,
+    /// Number of scans run since the controller started.
+    pub runs: u16,
+}
+
+/// What the Bluetooth page shows.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct BtStatus {
+    /// Last start stage done (0 = not started, 12 = HCI up, 13+ = scans).
+    pub stage: u8,
+    /// Error code of the last step (0xe0.. as in `bt_start`), 0 if none.
+    pub error: u8,
+    /// Set from stage 12 on.
+    pub controller: Option<BtController>,
+    pub scan: Option<BtScan>,
+}
+
+/// Progress of a file sent over Bluetooth.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BtSend {
+    Idle,
+    /// Percent acknowledged.
+    Busy(u8),
+    Done,
+    /// 1 no link, 2 no push service, 3 RFCOMM, 4 OBEX connect, 5 refused, 6 other.
+    Failed(u8),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BtPair {
+    Waiting,
+    Connecting,
+    Confirm(u32),
+    Paired,
+    Failed(u8),
+}
 
 /// What [`Platform::probe_flash`] found.
 #[derive(Clone, Copy, PartialEq, Debug)]

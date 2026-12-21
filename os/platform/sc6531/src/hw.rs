@@ -63,6 +63,13 @@ pub fn adi_read(addr: u32) -> u32 {
     rd(ADI_RD_DATA) & 0xffff
 }
 
+/// Read an ADI register for diagnostics, retaining a timeout as missing data.
+#[cfg(feature = "bt-trial")]
+pub fn adi_read_checked(addr: u32) -> Option<u32> {
+    wr(ADI_RD_CMD, addr & 0xfff);
+    spin(|| rd(ADI_RD_DATA) & (1 << 31) == 0).then(|| rd(ADI_RD_DATA) & 0xffff)
+}
+
 pub fn adi_write(addr: u32, val: u32) {
     spin(|| rd(ADI_FIFO_STS) & (1 << 22) == 0); // FIFO not full
     wr(addr as usize, val);

@@ -1,9 +1,8 @@
 # Bluetooth on the SC6531E / E281 (research notes, 2026-12-19)
 
 Current work on feature/bluetooth targets the E281 as an A2DP **source**.
-The controller probe and the host protocol core are separate. Pairing and
-music playback over Bluetooth are not yet available. See the December 21
-experiments below. Earlier entries describe the state at the time.
+Pairing and file transfer (Object Push, both ways) work, see E-BT-33 to
+E-BT-35. Music playback over Bluetooth is not yet available. Earlier entries describe the state at the time.
 
 ## What the datasheet gives (chapter 7, `~/gigos/doc_sc6531e/kb/chapters/07-bluetooth.md`)
 - Bluetooth 2.1 + EDR controller with its own RF transceiver, run by an **independent Cortex-M4** ("BT_TOP") with 8 KB caches, a 1 KB dual-port
@@ -204,6 +203,26 @@ The local file contains two consecutive 1024-byte samples (little-endian,
 ARM9 base 0x30100000). Debug opcode 10 reads saved words only. Do not
 press OK on Hardware unless intentionally saving a dump to SD.
 
+### E-BT-35 · Object Push in both directions
+
+Verified against macOS on 2026-12-21 and 2026-12-22 in RAM trials.
+Server `os/bluetooth/src/opp.rs`, client `opp_client.rs`, board glue
+`os/platform/sc6531/src/bt/pairing.rs`.
+
+- Files stream between the card and a 64 KB ring in 32 KB parts, so RAM
+  does not limit the size. FAT32 limits a file to 4 GiB minus 1 byte. The
+  largest file actually transferred is 1.5 MB.
+- Phone to Mac: 170,884 B in 30.2 s including connecting, identical by `cmp`.
+- Mac to phone: 170,884 B in 35.2 s and 1,499,444 B in 318.8 s, 4.6 KB/s.
+  The card copy of the larger file was not compared byte for byte.
+- The rate is far below the link limit. Gaps of 37 and 67 ms between
+  frames are unexplained. No other peer has been measured.
+- macOS grants 0 RFCOMM credits and drops replies in credit mode. The PN
+  reply therefore declines credit flow. UIH from the responder uses CR=0
+  and the MSC reply echoes the full body.
+- Test: `tools/bt/opp_send.swift` on the Mac, then `tools/e281 run btpair`
+  for the trace.
+
 ### Protocol core
 
 `cargo test --offline -p sc-bluetooth` exercises a no_std initiator
@@ -352,3 +371,278 @@ The SD dump action is disabled in RAM trials.
   0xea controller error, 0xeb timeout. No addresses are exported.
   A name is not proof of identity. No automatic pairing.
   See [Bluetooth HCI](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html).
+
+### E-BT-22 · Inquiry hears nothing with discoverable peers
+
+- E281 RAM trial 20261221-024847-a0668521, firmware SHA-256
+  `ea00333cd0138b775b0e3bb15f0a32dcceb9059d69a30e93f63345599a4cfcb8`.
+  HCI checks pass as in E-BT-21. Captures 20261221-025029-797643b8
+  (step 13 basic, step 14 extended) and 20261221-025251-7ad1cdfa
+  (extended, with the target earbuds in pairing mode and a smartphone
+  on its Bluetooth settings screen next to the handset).
+- Every run: 10242 ms, 2 frames (Command Status, Inquiry Complete
+  status 0), 0 result events, 0 ignored, 0 stray. The controller runs
+  the full 8 x 1.28 s inquiry but receives no responses.
+- Conclusion (inferred): the host/mailbox path works; the radio does not
+  transmit or receive. Suspects: the 268-byte NV record 0x1ba (RF/
+  calibration), unverified PS branches at 0x3c14c/0x3c168, and stock
+  steps after reset release that `bt.rs` does not reproduce (vendor HCI
+  commands, RF/analog enables). No connection or A2DP test is possible
+  until inquiry sees at least one peer. Two more control runs
+  (20261221-025352-6c9a7994, peers still discoverable) gave the same result.
+
+### E-BT-23 · Optional stock IRAM patch path
+
+- Static trace of `ps.bin` (SHA-256
+  `4b9af0b58b84bb8b0321b67a6a39c0c212ca8d48536991a815a8de099d41d3dd`):
+  at file offset `0x3bd10`, the loader queries resource item 5 via
+  `0x6e8d8(5)` and `0x6e8f8(5)`. If the returned pointer is neither null nor
+  `-1`, it copies the returned length to ARM9 IRAM VA `0x4000a000`.
+- The item accessors `0x6e8d8(5)` / `0x6e8f8(5)` call the PS collection
+  validator at `0x6e864`, which checks `DRPS` / `COLB` metadata. Its root
+  lookup passes through init code at `0x040036d5` and an opaque ROM trampoline
+  at `0x51c5`. `tools/tres_parse.py` parses the separate `rsrc.bin` TRES UI
+  groups and cannot establish item-5 presence or size in this runtime path.
+  The static slot result and handset probe are recorded in E-BT-25/26.
+- The stock startup caller at `0x3c23a` invokes `0x2a68e` at `0x3c264` after
+  setup calls; its role and RF relevance are refined in E-BT-27.
+- `0x32452(0)` toggles bit 20 in RAM state at `0x042cc600`, not an MMIO
+  register, and remains a weaker RF lead.
+
+### E-BT-24 · Parameter tail depends on stock RAM flags
+
+- Re-running `tools/bt_params.py` against the pinned PS image reports
+  `variant byte offsets [252]`. This is a synthetic replay of the copy loop,
+  not a handset observation.
+- PS at file offset `0x3bda4` calls a thunk to user code at VA `0x0833f65f`
+  (user.bin SHA-256
+  `cd798d16c6f78551df1214a0c6d44741833de3d9afb58e5515a42003313dea10`).
+  Its getter reads byte `0x042d2670`. If nonzero, PS at `0x3bdac` clears bit
+  3 of NV byte 66 before packing. `params.rs` currently preserves that bit;
+  this matches stock only when the flag is zero.
+- PS at `0x3c168` calls its helper at file offset `0x88a`, which reads the
+  word at `0x042ca56c`. The stock packer sets output byte 252 to 1 only when
+  that word equals `0x00000d09`; `params.rs` currently leaves it zero.
+  The stock emulator observed zero at both RAM locations, but neither value
+  has been confirmed on the handset.
+- These are stock-initialized RAM values, not NV bytes. The custom RAM trial
+  does not establish that the corresponding stock globals are initialized,
+  so reading them there could yield stale data. Do not change the parameter
+  packer until both branch inputs are observed on a valid stock-initialized
+  path.
+
+### E-BT-25 · Resource probe environment on the handset
+
+- RAM trial `20261221-040224-8cd13c9f`, firmware SHA-256
+  `4eb33b8a5eeb22ca54d7174f4772fea49a304a3f5bcbbe0cebde30b41a52ff56`.
+  Flash was not written. Inquiry completed in 10,242 ms with two HCI frames
+  and zero inquiry-result events.
+- A metadata-only probe compared four instruction/data signatures before
+  attempting the accessor: bit 0 = PS function at `0x6e864`, bit 1 =
+  init code at `0x040036d4`, bit 2 = init trampoline at `0x04004bbc`,
+  bit 3 = its `0x51c5` target literal. Result mask `0x1` confirms the PS
+  image is present at its expected address, but the init helpers are not
+  resident. The accessor was not called; no pointer or resource bytes were
+  exported.
+
+### E-BT-26 · Item 5 is absent in the pinned stock PS image
+
+- Static trace in PS SHA-256
+  `4b9af0b58b84bb8b0321b67a6a39c0c212ca8d48536991a815a8de099d41d3dd`:
+  helper at file offset `0x51c4` returns `0x434`. `0x6e7ac` dispatches
+  resource ID 5 to the root slot at `0x434 + 8 + 4*5 = 0x450`; that word is
+  `0xffffffff`. The neighboring ID-1 slot at `0x440` points to `0x000b0dc0`,
+  matching the DRPS container start.
+- `0x6e7ac` converts the invalid slot to `-1`; `0x6e864` rejects null/`-1`,
+  so `0x6e8d8(5)` returns null and stock skips the optional copy at `0x3bd10`.
+  For this exact PS image, item 5 is not a missing patch explanation. No
+  resource content was exported.
+- Remaining leads: verify the parameter-tail flags on stock-initialized
+  hardware and locate any vendor HCI/RF enable sequence before changing
+  controller startup.
+
+### E-BT-27 · Post-ready setup starts a shared-data service task
+
+- Static trace in the same pinned PS image (SHA-256 as E-BT-26): startup
+  caller `0x3c23a` calls `0x31b72(1)`, `0x32452(0)`, the optional
+  copy wrapper `0x3bd00`, the ready wait `0x3c1fa`, then `0x2a68e` at
+  `0x3c264`. In `0x2a68e`, several buffers are zeroed through `0x14cb4`
+  (which delegates to fill routine `0x8ee48`), a state byte is set, and a
+  task is created with entry `0x2a3f3` and literal name `SHMDATAREADTIMER`.
+  It then invokes `0x10a8` twice on service-object handles. `0x10a8` forwards
+  to `0xbad2`, which looks up a handle in a 58-entry object table and updates
+  its associated state/notification data.
+- The task entry waits on a service handle and processes shared-buffer data;
+  the inspected setup/task instructions do not issue an HCI command or
+  directly access an RF/MMIO register. This supports classifying
+  `0x2a68e` as host-side shared-data/service initialization, not an observed
+  RF-enable sequence. Indirect effects or dependencies elsewhere remain
+  unknown, so omitting it is not proven harmless to the full stock stack.
+- No RAM copy or handset experiment was made. Next: inspect the two
+  parameter-branch inputs on a valid stock-initialized path and search for
+  separate vendor HCI/RF startup commands; do not copy vendor code into the
+  reserved region.
+
+### E-BT-28 · Stock user-facing pairing and file-transfer workflow
+
+- In `rsrc.bin` (SHA-256
+  `a674714d97e42942a70d05c39206d9f1dbb962284effb319b69127af42d5c31b`),
+  help text at file offsets `0xc80b0`, `0xc80ec`, and `0xc8144` says to open
+  Bluetooth, set visibility to show for discovery, and use Paired device to
+  list paired devices or add a new one. Other labels include Found the device,
+  Pairing failed, Send via bluetooth, Bluetooth file storage, and Receive
+  data. `user.bin` also contains `application/sdp` and `OBEX Object Push`.
+  This is concrete evidence that the stock MMI exposes peer discovery,
+  pairing, and file-transfer workflows suitable for a computer; it does not
+  prove a successful over-air session on this handset.
+- In `user.bin` (SHA-256
+  `cd798d16c6f78551df1214a0c6d44741833de3d9afb58e5515a42003313dea10`,
+  ARM9 base `0x08000000`), the event parser at `0x81d7504`, called by
+  `0x81d7d78`, references `+PASSKEYREQ:` (`0x81d716c`),
+  `+PAIRCOMPLETE:0/1` (`0x81d75bc`/`0x81d75cc`), and
+  `+CONNECTED`/`+DISCONNECTED` (`0x81d75dc`/`0x81d75e8`). This confirms
+  host-side handling for passkey, pairing-result, and link-state
+  notifications. The meaning of the `PAIRCOMPLETE` status values and the
+  underlying HCI opcode sequence remain to be traced.
+- The stock enable path and controller load/reset sequence are already
+  recorded in E-BT-09..13. The remaining useful trace is the MMI
+  “add new device” action through inquiry, connection, authentication, SDP,
+  and OBEX; no A2DP dependency is needed for this baseline.
+
+### E-BT-29 · Laptop-side discovery
+
+- In the signed BT RAM trial, open Hardware → Bluetooth and complete the
+  twelve startup steps. OK enables Classic inquiry scan for up to 60 s
+  with the complete name `LosOS BT` in the extended inquiry response.
+  Search from the laptop while that row is visible. Stop, Back, and the
+  timeout end the window. This is a radio test with page scan disabled.
+  [Bluetooth Core HCI specification](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html)
+- E281 trial `20261221-191229-9a3d6864` (1,016,304 bytes, SHA-256
+  `a6b3ddb80d91a589f0127d657947740892f18d0a4eecabcef764258acdef05a7`).
+  Capture `20261221-191359-daff950b/035.png` shows successful HCI
+  configuration for visibility. An E281 inquiry afterward completed in
+  10,242 ms with two frames and zero responses
+  (`20261221-191452-1a0d40fc/results.json`). The Mac's scripted Classic
+  inquiry timed out without a start callback, so it did not validate
+  reception.
+
+### E-BT-30 · Stock HCI startup handshake
+
+- In the pinned PS image, Thumb `0x3c224..0x3c22c` stores the value of
+  the system millisecond counter at shared ARM9 VA `0x3010032c` after
+  readiness. The call chain `0x178fe → 0x84b6 → 0x325f8 → 0xf4ae`
+  reads `0x8100300c`. The trial writes this timestamp before HCI setup.
+- In the pinned user image, ARM9 Thumb VA `0x083768f0..0x08376976`
+  copies 13 bytes from `0x08376ba4` via PS Thumb `0x3c2e2` to shared
+  ARM9 VA `0x30100335`. It then sends H4 `01 a1 fc 03 00 00 01`,
+  waits for the flag set by receipt of `04 0e 06 01 a1 fc 00 00 01`
+  (PS `0x2a4c4..0x2a4dc`, expected bytes encoded at `0x2a7a4`),
+  and sends HCI Reset. The stock shutdown path sends the same vendor
+  opcode with the last byte zero. The exact internal effect is unknown.
+- The RAM trial now reproduces the startup block and handshake before
+  Reset. Stage 12 reports `ec` and holds the M4 in reset if the expected
+  reply is missing or differs. The USB console exposes no new command
+  input.
+- E281 trial `20261221-191708-4eb0bc32` (1,016,308 bytes, SHA-256
+  `c50061c374900923b1d9f89c84eb82adca9c7bbcd8a7431ae25207d8373c78fb`)
+  passed the handshake, Reset, buffer-size, version, features, and address
+  checks. Basic and extended inquiry each completed in 10,243 ms with
+  zero responses and no malformed events
+  (`20261221-191843-036fbfea/results.json`). The visibility commands
+  succeeded again. The user checked macOS Nearby Devices during the
+  test and did not see the handset.
+
+### E-BT-31 · Radio supply readback and first-start flag
+
+- Stock PS `0x3c2ce..0x3c2dc` sets bit 0 of ADI `0x8200146c` at
+  shutdown. SC6531E analog-register section 13.1.1.28 identifies bit 0
+  as `LDO_BTPA_PD`. Blob B M4 Thumb-2 `0x1000dff4..0x1000e00c`
+  stores zero at that address and sets bit 11 at `0x8b0002c8`.
+  The trial samples these two bits around startup and during inquiry.
+  Read the saved samples with `tools/e281 run btrf` after a scan.
+- Control trial `20261221-192333-d5d07fef` (SHA-256
+  `3c5a4101aa20dd8f89fa737e043f97a800ead81835899dcc947f79b1fb7ee1eb`)
+  measured `LDO_BTPA_PD=1` before reset release and `0` after M4
+  startup, after HCI initialization, and during inquiry. GLB bit 11
+  changed from 0 to 1 by the end of HCI initialization. The scan
+  completed with zero replies. The regulator bit reflects a control
+  setting and does not measure the supply voltage or RF output.
+- Pinned init image `init_042ca4e8.bin` (hash in E-BT-18), offset
+  `0x3b74`, initializes ARM9 RAM halfword `0x042ce05c` to 1.
+  Stock PS Thumb `0x3c12e..0x3c144` copies that halfword into
+  parameter bytes 244–245 and clears the source. The Unicorn replay
+  in `tools/bt_params.py` now checks this input against the pinned
+  init image and confirms the first startup sets byte 244 to 1.
+  Stock emulation at 16 s also retains that halfword as 1 and reports
+  stock chip selector `0x000a0002` at `0x042ca564`, corroborating
+  the eFuse trim branch for this image in the model.
+  M4 Thumb-2 `0x1000b22c..0x1000b23c` reads the field twice, with a
+  distinct branch at `0x1000e264` for value 1. The trial now supplies
+  the stock value at the first M4 release in each OS boot.
+- E281 trial `20261221-192510-69708534` (SHA-256
+  `3b2fb49c9ac4acf7b9a5f378c3df6ccfbcc87bce0689810474d6254679dbe9c2`)
+  received one response each in basic and extended inquiry. The
+  extended result displayed the laptop as a MacBook Pro, class
+  computer. See `040.png` and `results.json` in that trial directory.
+
+### E-BT-32 · Phone-initiated laptop link test
+
+- Run extended inquiry from the Bluetooth page. When a single computer
+  is found and there are no dropped devices, Call tests a connection
+  to that computer. The phone sends HCI Create Connection, checks the
+  peer address and ACL link type in Connection Complete, then closes
+  the link with HCI Disconnect. Pairing and application traffic are
+  outside this test.
+  [Bluetooth Core HCI specification](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html)
+- E281 trial `20261221-192801-c013ca00` (1,016,392 bytes, SHA-256
+  `1d1b4df81ad9d3f42e8a4439b1e3c85f1fd761af1c0e081c325680b83facfa0c`)
+  discovered the MacBook Pro and reported `ACL link verified` after a
+  successful Connection Complete and Disconnection Complete. The
+  phone screen is captured in `040.png`. A second connection and
+  disconnect passed in `20261221-193027-9d7240cf/002.png`, followed by
+  another successful extended inquiry. The firmware ran from PSRAM.
+
+### E-BT-33 · Pairing initiated from the Mac
+
+- On the Bluetooth page of the RAM trial, complete controller startup,
+  press OK, and select **LosOS BT** in macOS Bluetooth settings within
+  60 seconds. The phone now provides both a local name and an extended
+  inquiry name, advertises a phone Class of Device, and enables both
+  inquiry scan and page scan. Compare the six digits shown on both
+  devices and only accept when they match. Stop turns the controller
+  off. The phone holds one authenticated bond in RAM for this boot.
+  [Bluetooth Core HCI specification](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html)
+- First incoming test `20261221-193607-3443cec5` accepted the Mac's
+  page. The Mac's pairing helper ended before confirmation. Adding HCI
+  Authentication Requested after Connection Complete reached the numeric
+  comparison callback on both devices in `20261221-193925-4160608d`.
+  Event sequence captured in `20261221-194150-611f7360/results.json`.
+  That attempt timed out while the screenshot comparison tool was
+  running. `tools/e281 run btpair` exposes opcodes, event codes and
+  status bytes. Passkeys, addresses and bond keys are excluded.
+- A retry after the timeout reproduced stage 2 error `e2` when the M4
+  had been held in reset without restoring IRAM ownership. Stop now
+  restores the stock ownership bits at ARM9 MMIO `0x8b000280` and
+  powers the M4 domain down, following PS Thumb `0x3c27e` and
+  `0x31b72(0)`.
+- Trial `20261221-194353-998df8c2` (1,016,920 bytes, SHA-256
+  `6512d63099eda95f90de0c1cfcd97c2b48ecc7f2cc7fa026e7455b2c149a691e`)
+  restarted after failure without a RAM reboot. Both devices displayed
+  matching six-digit codes. The phone returned success for HCI User
+  Confirmation Request Reply. The Mac helper invoked Apple's
+  confirmation API, but macOS logged a pending confirmation timeout.
+  The controller reported Simple Pairing Complete status `05` and the
+  Mac reported no bond. See `20261221-195051-cda0a475/results.json`.
+  Completion through macOS System Settings remains to be verified.
+
+### E-BT-34 · Pairing initiated from the phone
+
+- After the user reported no confirmation prompt, capture
+  `20261221-195731-60bb4b3e/001.png` showed `ACL link verified`.
+  The earlier Right action only opened and closed a test link, so
+  it could not generate a pairing prompt.
+- Right now starts pairing with the single computer in the current
+  scan result. Call runs the standalone ACL test. On a successful page,
+  the phone requests SSP authentication and displays the comparison
+  code. The laptop can present its pairing dialog in response to this
+  request without first finding LosOS BT in its device list.

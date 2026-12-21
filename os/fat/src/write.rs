@@ -246,6 +246,57 @@ impl<B: BlockDevice> Fat<B> {
         Ok(())
     }
 
+    /// Add `data` to the end of an existing file. The size in the entry changes last.
+    pub(crate) fn append_at(&mut self, path: &str, data: &[u8]) -> Result<(), Error> {
+        self.writable()?;
+        let (dir, name) = self.parent_of(path)?;
+        let e = self.search(dir, &name)?.found.filter(|e| !e.is_dir).ok_or(Error::NotFound)?;
+        let mut entry = [0u8; 512];
+        self.dev.read_block(e.lba, &mut entry)?;
+        let size = u32le(&entry, e.off + 28);
+        let end = size.checked_add(data.len() as u32).ok_or(Error::TooLarge)?;
+        let cbytes = self.spc * 512;
+        let mut first = e.cluster;
+        let mut c = 0; // the cluster being filled; 0 = none yet
+        if size > 0 {
+            c = first;
+            for _ in 0..(size - 1) / cbytes {
+                c = self.next_cluster(c)?;
+            }
+            if !self.valid(c) {
+                return Err(Error::Io);
+            }
+        }
+        let (mut pos, mut done) = (size, 0);
+        while done < data.len() {
+            if pos % cbytes == 0 {
+                let n = self.alloc()?;
+                if c == 0 {
+                    first = n;
+                } else {
+                    self.set_fat(c, n)?;
+                }
+                c = n;
+            }
+            let lba = self.cluster_lba(c) + pos % cbytes / 512;
+            let at = (pos % 512) as usize;
+            let n = (512 - at).min(data.len() - done);
+            let mut b = [0u8; 512];
+            if at > 0 {
+                self.dev.read_block(lba, &mut b)?;
+            }
+            b[at..at + n].copy_from_slice(&data[done..done + n]);
+            self.put_sector(lba, &b)?;
+            pos += n as u32;
+            done += n;
+        }
+        let d = &mut entry[e.off..e.off + 32];
+        d[20..22].copy_from_slice(&((first >> 16) as u16).to_le_bytes());
+        d[26..28].copy_from_slice(&(first as u16).to_le_bytes());
+        d[28..32].copy_from_slice(&end.to_le_bytes());
+        self.put_sector(e.lba, &entry)
+    }
+
     pub(crate) fn remove_at(&mut self, path: &str) -> Result<(), Error> {
         self.writable()?;
         let (dir, name) = self.parent_of(path)?;
@@ -366,6 +417,24 @@ mod tests {
         assert_eq!(f.read("/SHOT0001.BMP", 0, &mut [0; 4]), Err(Error::NotFound));
         assert_eq!(free_clusters(&mut f), free);
         assert!(fats_agree(&f));
+    }
+
+    #[test]
+    fn append_in_uneven_parts() {
+        let mut f = empty(64);
+        let free = free_clusters(&mut f);
+        let all: Vec<u8> = (0..6000u32).map(|i| (i * 7 / 3) as u8).collect();
+        for cuts in [vec![0, 512, 1024, 6000], vec![700, 701, 1536, 5000, 6000], vec![1024, 1024, 6000]] {
+            f.write_file("/BT0001.MP3", &all[..cuts[0]]).unwrap();
+            f.write_file("/OTHER.TXT", b"in between").unwrap();
+            for w in cuts.windows(2) {
+                f.append("/BT0001.MP3", &all[w[0]..w[1]]).unwrap();
+                assert_eq!(read_all(&mut f, "/BT0001.MP3"), all[..w[1]]);
+            }
+            assert_eq!(free_clusters(&mut f), free - 12 - 1);
+            assert_eq!(read_all(&mut f, "/OTHER.TXT"), b"in between");
+        }
+        assert_eq!(f.append("/NONE.MP3", b"x"), Err(Error::NotFound));
     }
 
     #[test]

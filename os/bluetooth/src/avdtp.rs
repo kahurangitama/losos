@@ -128,6 +128,15 @@ impl Source {
         self.state = Close;
         Ok(())
     }
+    /// The peer started or suspended the stream.
+    pub fn peer_set(&mut self, on: bool) -> Result<(), Error> {
+        let (from, to) = if on { (State::Suspended, State::Streaming) } else { (State::Streaming, State::Suspended) };
+        if self.state != from {
+            return Err(Error::WrongState);
+        }
+        self.state = to;
+        Ok(())
+    }
     fn transition(&mut self, from: State, to: State) -> Result<(), Error> {
         if self.state != from {
             return Err(Error::WrongState);

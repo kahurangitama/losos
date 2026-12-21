@@ -100,6 +100,12 @@ impl<A: Storage, B: Storage> Storage for Mounted<A, B> {
             None => self.main.write_file(path, data),
         }
     }
+    fn append(&mut self, path: &str, data: &[u8]) -> Result<(), Error> {
+        match self.inner(path) {
+            Some(_) => Err(Error::Unsupported),
+            None => self.main.append(path, data),
+        }
+    }
     fn remove(&mut self, path: &str) -> Result<(), Error> {
         match self.inner(path) {
             Some(_) => Err(Error::Unsupported),

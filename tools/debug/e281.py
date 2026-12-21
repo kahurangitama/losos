@@ -271,6 +271,23 @@ class Console:
                     row.update(zip(keys, (struct.unpack_from("<I", self.request(10,j))[0]
                                           for j in range(1853,1861))))
                 print(row)
+            elif op == "btrf":
+                phases = ("before_m4", "after_m4", "after_hci", "inquiry")
+                for j, phase in enumerate(phases, 1861):
+                    value, = struct.unpack_from("<I", self.request(10, j))
+                    pd = value & 3
+                    row[phase] = dict(btpa_power_down=pd if pd < 2 else None,
+                                      glb_2c8_bit_11=None if value == 0xffffffff else (value >> 2) & 1)
+                print(row)
+            elif op == "btpair":
+                for key, span in (("events", range(1865, 1897)), ("opp", range(1897, 1921))):
+                    row[key] = [f"{word:08x}" for j in span
+                                if (word := struct.unpack_from("<I", self.request(10, j))[0])]
+                keys = ("tx_taken", "tx_timeout", "tx_flag_left", "tx_wait_ms",
+                        "rx_flag", "rx_no_flag", "rx_flag_left", "unused")
+                row["mail"] = dict(zip(keys, (struct.unpack_from("<I", self.request(10, j))[0]
+                                              for j in range(1921, 1929))))
+                print(row)
             elif op == "btlink":
                 data = b"".join(self.request(10, j)[:4] for j in range(512, 1816))
                 path = out / f"{i:03}-link.bin"
@@ -344,7 +361,7 @@ def validate(steps):
         op, *a = step.split(":")
         if op == "regs" and len(a) == 1 and a[0] in GROUPS:
             continue
-        if op in ("shot", "snap", "msclog", "btsnap", "btlink", "bthci", "btinfo", "btscan", "btstats") and not a:
+        if op in ("shot", "snap", "msclog", "btsnap", "btlink", "bthci", "btinfo", "btscan", "btstats", "btrf", "btpair") and not a:
             continue
         if op == "key" and len(a) in (1, 2) and a[0] in KEYS and (len(a) == 1 or 20 <= int(a[1]) <= 5000):
             continue

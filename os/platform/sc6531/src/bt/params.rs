@@ -13,7 +13,7 @@ fn record<const N: usize>(header: usize, id: u16) -> Option<[u8; N]> {
     Some(bytes)
 }
 
-pub(super) fn load() -> Option<[u8; 272]> {
+pub(super) fn load(first_start: bool) -> Option<[u8; 272]> {
     let addr = record::<8>(0x003b_611c, 0x191)?;
     if addr != record::<8>(0x003f_8c68, 0x191)?
         || addr != record::<8>(0x003f_ed98, 0x191)?
@@ -37,6 +37,8 @@ pub(super) fn load() -> Option<[u8; 272]> {
     let mut out = [0; 272];
     out[..244].copy_from_slice(&nv[..244]);
     out[76..82].copy_from_slice(&addr[..6]);
+    // Stock PS 0x3c12e takes this flag from initialized RAM once per boot.
+    out[244] = u8::from(first_start);
     out[248..252].copy_from_slice(&trim.to_le_bytes());
     out[256..270].copy_from_slice(&nv[252..266]);
     Some(out)

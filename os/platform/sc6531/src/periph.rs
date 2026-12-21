@@ -148,6 +148,84 @@ impl Platform for Sc6531ePlatform {
     fn bt_dump(&mut self, out: &mut [u8]) -> usize {
         crate::bt::dump(out)
     }
+    #[cfg(feature = "bt-trial")]
+    fn bt_status(&mut self) -> Option<sc_hal::BtStatus> {
+        Some(crate::bt::status())
+    }
+    #[cfg(feature = "bt-trial")]
+    fn bt_visible(&mut self, on: bool) -> Option<Result<(), u16>> {
+        Some(crate::bt::visible(on))
+    }
+    #[cfg(feature = "bt-trial")]
+    fn bt_link_test(&mut self, addr: [u8; 6]) -> Option<Result<(), u8>> {
+        Some(crate::bt::link_test(addr))
+    }
+    #[cfg(feature = "bt-trial")]
+    fn bt_pair_laptop(&mut self, addr: [u8; 6]) -> Option<Result<(), u16>> {
+        Some(crate::bt::pair_laptop(addr))
+    }
+    #[cfg(feature = "bt-trial")]
+    fn bt_pair_poll(&mut self) -> Option<sc_hal::BtPair> {
+        crate::bt::pair_poll()
+    }
+    #[cfg(feature = "bt-trial")]
+    fn bt_file(&mut self) -> Option<sc_hal::BtPart<'_>> {
+        crate::bt::file()
+    }
+    #[cfg(feature = "bt-trial")]
+    fn bt_bond(&mut self) -> Option<([u8; 6], [u8; 16], bool)> {
+        crate::bt::bond()
+    }
+    #[cfg(feature = "bt-trial")]
+    fn bt_restore(&mut self, addr: [u8; 6], key: [u8; 16], audio: bool) -> bool {
+        crate::bt::restore(addr, key, audio)
+    }
+    #[cfg(feature = "bt-trial")]
+    fn bt_send_want(&mut self) -> Option<(u32, &mut [u8])> {
+        crate::bt::send_want().map(|(at, b)| (at, b))
+    }
+    #[cfg(feature = "bt-trial")]
+    fn bt_send_loaded(&mut self, ok: bool) {
+        crate::bt::send_loaded(ok)
+    }
+    #[cfg(feature = "bt-trial")]
+    fn bt_send_start(&mut self, name: &[u8], size: usize) -> bool {
+        crate::bt::send_start(name, size)
+    }
+    #[cfg(feature = "bt-trial")]
+    fn bt_send_poll(&mut self) -> sc_hal::BtSend {
+        use sc_bluetooth::opp_client::Progress;
+        match crate::bt::send_progress() {
+            None => sc_hal::BtSend::Idle,
+            Some(Progress::Working(p)) => sc_hal::BtSend::Busy(p),
+            Some(Progress::Done) => sc_hal::BtSend::Done,
+            Some(Progress::Failed(c)) => sc_hal::BtSend::Failed(c),
+        }
+    }
+    #[cfg(feature = "bt-trial")]
+    fn bt_file_offer(&mut self) -> Option<(&[u8], Option<u32>)> {
+        crate::bt::file_offer()
+    }
+    #[cfg(feature = "bt-trial")]
+    fn bt_file_answer(&mut self, accept: bool) {
+        crate::bt::file_answer(accept);
+    }
+    #[cfg(feature = "bt-trial")]
+    fn bt_file_done(&mut self, stored: bool) {
+        crate::bt::file_done(stored);
+    }
+    #[cfg(feature = "bt-trial")]
+    fn bt_pair_confirm(&mut self, accept: bool) {
+        crate::bt::pair_confirm(accept);
+    }
+    #[cfg(feature = "bt-trial")]
+    fn bt_search(&mut self) -> Option<[u32; 4]> {
+        crate::bt::search()
+    }
+    #[cfg(feature = "bt-trial")]
+    fn bt_off(&mut self) {
+        crate::bt::off();
+    }
     fn bt_probe(&mut self) -> Option<[u32; 4]> {
         Some(crate::hw::bt_probe())
     }

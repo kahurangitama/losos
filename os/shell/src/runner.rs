@@ -1,5 +1,5 @@
 //! Connects the shell to a real [`System`]: keys, display, app launching, the benchmark.
-use crate::pictures::Pictures;
+use crate::pictures::{self, Pictures};
 use crate::sweep::{self, sine, Sweep};
 use crate::{contacts::ENCODED_MAX as BOOK_MAX, draw, settings, wallpaper, Action, Bench, Contacts, Host, Info, Saving, Screen, Shell};
 use sc_hal::records as store;
@@ -137,6 +137,13 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     let mut star: Option<bool> = None;
     // Up or Call pressed on Home, and when it counts as a long press; a short press is delivered on release
     let mut long: Option<(u16, u32)> = None;
+    // Second of the visibility countdown last drawn on Settings > Bluetooth.
+    let mut bt_second = 0;
+    // The file coming in over Bluetooth: where it is stored and how much of it.
+    let mut bt_path = [0u8; 16];
+    let mut bt_len = 0u32;
+    let mut bt_send_path = [0u8; pictures::PATH];
+    let mut bt_send_len = 0;
     loop {
         if shell.color_mode() != applied_mode {
             applied_mode = shell.color_mode();
@@ -157,6 +164,135 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         }
         if let Some(message) = saver.tick(sys, &mut shell, now) {
             shell.toast(&ui, message);
+        }
+        if matches!(shell.screen(), Screen::Bluetooth | Screen::BtSettings) && shell.hardware.bt_status.is_none() {
+            shell.hardware.bt_status = sys.platform.bt_status();
+            if shell.hardware.bt_status.is_some() {
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), shell.screen(), 0);
+            }
+        }
+        if let Some(pair) = sys.platform.bt_pair_poll() {
+            if shell.hardware.bt_pair != Some(pair) {
+                let was = shell.hardware.bt_pair.replace(pair);
+                if matches!(pair, sc_hal::BtPair::Paired | sc_hal::BtPair::Failed(_)) {
+                    shell.hardware.bt_visible = None;
+                    shell.hardware.bt_status = sys.platform.bt_status();
+                }
+                let settings = shell.screen() == Screen::BtSettings;
+                if matches!(shell.screen(), Screen::Bluetooth | Screen::BtSettings) {
+                    let sel = if settings { shell.sel } else { 0 };
+                    shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), shell.screen(), sel);
+                }
+                if settings {
+                    let message = match (was, pair) {
+                        (_, sc_hal::BtPair::Paired) => {
+                            bt_save_bond(sys, &shell);
+                            Some("Paired")
+                        }
+                        (Some(sc_hal::BtPair::Waiting), sc_hal::BtPair::Failed(0xff)) => Some("No longer visible"),
+                        (Some(sc_hal::BtPair::Confirm(_)), sc_hal::BtPair::Failed(_)) => Some("Pairing cancelled"),
+                        (_, sc_hal::BtPair::Failed(0xff)) => Some("Pairing timed out"),
+                        (_, sc_hal::BtPair::Failed(_)) => Some("Pairing failed"),
+                        _ => None,
+                    };
+                    if let Some(m) = message {
+                        shell.toast(&ui, m);
+                    }
+                }
+            }
+        }
+        if shell.bt.sending {
+            if let Some((at, buf)) = sys.platform.bt_send_want() {
+                let path = core::str::from_utf8(&bt_send_path[..bt_send_len]).unwrap_or("");
+                let mut n = 0;
+                while n < buf.len() {
+                    match sys.storage.read(path, at + n as u32, &mut buf[n..]) {
+                        Ok(0) | Err(_) => break,
+                        Ok(r) => n += r,
+                    }
+                }
+                let ok = n == buf.len();
+                sys.platform.bt_send_loaded(ok);
+            }
+            let polled = sys.platform.bt_send_poll();
+            match polled {
+                sc_hal::BtSend::Done => shell.bt.last = Some(0),
+                sc_hal::BtSend::Failed(c) => shell.bt.last = Some(c),
+                _ => {}
+            }
+            let result = match polled {
+                sc_hal::BtSend::Done => Some("Sent"),
+                sc_hal::BtSend::Failed(2) => Some("It cannot receive files"),
+                sc_hal::BtSend::Failed(5) => Some("Refused by the device"),
+                sc_hal::BtSend::Failed(_) => Some("Could not send"),
+                _ => None,
+            };
+            if let Some(m) = result {
+                shell.bt.sending = false;
+                shell.toast(&ui, m);
+            }
+        }
+        let offer = sys.platform.bt_file_offer().map(|(n, size)| {
+            let mut b = [0u8; 48];
+            b[..n.len()].copy_from_slice(n);
+            (b, n.len(), size)
+        });
+        match (offer, shell.screen() == Screen::BtOffer) {
+            (Some((name, len, size)), false) => {
+                shell.bt.back = Some((shell.screen(), shell.sel));
+                shell.bt_set_offer(&name[..len], size);
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::BtOffer, 0);
+            }
+            (None, true) => {
+                let (screen, sel) = shell.bt.back.take().unwrap_or((Screen::Home, 0));
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), screen, sel);
+            }
+            _ => {}
+        }
+        if let Some(part) = sys.platform.bt_file() {
+            if part.first {
+                bt_len = 0;
+            }
+            let (data, end) = (part.data, part.end);
+            let stored = end != Some(false) && if part.first {
+                bt_store(&mut sys.storage, part.name, data, &mut bt_path)
+            } else {
+                bt_append(&mut sys.storage, bt_name(&bt_path), bt_len, data)
+            };
+            bt_len += data.len() as u32;
+            if !stored {
+                // Do not leave half a file; `bt_path` is empty when none was created.
+                let _ = sys.storage.remove(bt_name(&bt_path));
+            }
+            sys.platform.bt_file_done(stored);
+            if end.is_some() || !stored {
+                shell.toast(&ui, match (end, stored) {
+                    (Some(false), _) => "Transfer interrupted",
+                    (_, true) => "File received",
+                    _ => "Could not save file",
+                });
+                bt_path = [0; 16];
+                if stored {
+                    unsafe { (*core::ptr::addr_of_mut!(PICTURES)).scan(&mut sys.storage) };
+                }
+            }
+        }
+        // A failed pairing powers the controller down: bring it back while the user wants it on.
+        if shell.screen() == Screen::BtSettings && shell.bt.want && !shell.bt_on() {
+            bt_power_on(sys, &mut ui, &mut shell, &mgr, pictures);
+        }
+        if shell.screen() == Screen::BtSettings && shell.hardware.bt_visible.is_some_and(|v| v.is_ok()) && shell.toast.is_none() {
+            let left = sc_hal::BtPair::Waiting == shell.hardware.bt_pair.unwrap_or(sc_hal::BtPair::Waiting);
+            let second = now / 1000;
+            if left && second != bt_second {
+                bt_second = second;
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::BtSettings, shell.sel);
+            }
+        }
+        if !matches!(shell.screen(), Screen::Bluetooth | Screen::BtSettings) && shell.hardware.bt_visible.is_some_and(|v| v.is_ok()) {
+            shell.hardware.bt_visible = sys.platform.bt_visible(false).and_then(Result::err).map(Err);
+            shell.hardware.bt_pair = None;
+            shell.hardware.bt_status = sys.platform.bt_status();
         }
         let hardware_page = shell.screen() == Screen::Hardware;
         // the chip is only talked to when somebody wants to see the answer, not on every boot
@@ -208,7 +344,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         }
         ui.run(&mut sys.display, now);
         // `next_event` presents what was just drawn.
-        let ev = sys.next_event(if ui.animating() || held.is_some() { 4 } else { 30 });
+        let ev = sys.next_event(if ui.animating() || held.is_some() || shell.bt.sending { 4 } else { 30 });
         let now = sys.platform.millis();
         let mut pressed = None;
         match ev {
@@ -443,8 +579,124 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 audio_session(sys, &mut ui, &mut shell, &mgr, pictures);
             }
             Action::BtStart => {
+                if shell.hardware.bt_pair == Some(sc_hal::BtPair::Paired) {
+                    shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Bluetooth, 0);
+                    continue;
+                }
+                shell.hardware.bt_visible = None;
+                shell.hardware.bt_pair = None;
+                shell.hardware.bt_link = None;
+                let from = shell.screen();
+                // From stage 12 on a step is a 10 s scan that blocks the loop: say so on screen first.
+                if shell.hardware.bt_status.is_some_and(|b| b.stage >= 12 && b.error == 0) {
+                    shell.hardware.bt_busy = true;
+                    shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Bluetooth, 0);
+                    render_fast(sys, &mut ui);
+                }
                 shell.hardware.bt_run = sys.platform.bt_start();
-                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Hardware, 0);
+                shell.hardware.bt_status = sys.platform.bt_status();
+                shell.hardware.bt_busy = false;
+                let details = from == Screen::Bluetooth || shell.hardware.bt_status.is_some_and(|b| b.stage >= 12);
+                let to = if details { Screen::Bluetooth } else { Screen::Hardware };
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), to, 0);
+            }
+            Action::BtVisible => {
+                let on = !shell.hardware.bt_visible.is_some_and(|v| v.is_ok())
+                    && shell.hardware.bt_pair != Some(sc_hal::BtPair::Paired);
+                shell.hardware.bt_pair = None;
+                shell.hardware.bt_visible = sys.platform.bt_visible(on).and_then(|r| match r {
+                    Ok(()) => on.then(|| Ok(sys.platform.millis())),
+                    Err(op) => Some(Err(op)),
+                });
+                shell.hardware.bt_status = sys.platform.bt_status();
+                if on {
+                    shell.bt_set_peer(None);
+                }
+                let (to, sel) = (shell.screen(), shell.sel);
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), to, sel);
+                if to == Screen::BtSettings && matches!(shell.hardware.bt_visible, Some(Err(_))) {
+                    shell.toast(&ui, "Could not become visible");
+                }
+            }
+            Action::BtConfirm(accept) => sys.platform.bt_pair_confirm(accept),
+            Action::BtUnpair => {
+                let _ = sys.storage.remove(BOND_FILE);
+                shell.bt.want = false;
+                sys.platform.bt_off();
+                shell.hardware.bt_visible = None;
+                shell.hardware.bt_pair = None;
+                shell.bt_set_peer(None);
+                shell.hardware.bt_status = sys.platform.bt_status();
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::BtSettings, 0);
+            }
+            Action::BtSend(i) => {
+                let (path, size) = (pictures.path(i).as_bytes(), pictures.size(i));
+                let message = if size == 0 {
+                    "Could not send"
+                } else if sys.platform.bt_send_start(pictures.name(i).as_bytes(), size as usize) {
+                    bt_send_path[..path.len()].copy_from_slice(path);
+                    bt_send_len = path.len();
+                    shell.bt.sending = true;
+                    "Sending..."
+                } else {
+                    "Bluetooth is busy"
+                };
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::BtSettings, 0);
+                shell.toast(&ui, message);
+            }
+            Action::BtOffer(accept) => {
+                sys.platform.bt_file_answer(accept);
+                let (screen, sel) = shell.bt.back.take().unwrap_or((Screen::Home, 0));
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), screen, sel);
+            }
+            Action::BtPairLaptop(addr) => {
+                shell.hardware.bt_pair = None;
+                shell.bt_set_peer(Some(addr));
+                shell.hardware.bt_visible = sys.platform.bt_pair_laptop(addr).map(|r| r.map(|()| sys.platform.millis()));
+                shell.hardware.bt_status = sys.platform.bt_status();
+                if shell.hardware.bt_visible.is_some_and(|v| v.is_ok()) {
+                    shell.hardware.bt_pair = Some(sc_hal::BtPair::Connecting);
+                }
+                let (to, sel) = (shell.screen(), shell.sel);
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), to, sel);
+                if to == Screen::BtSettings && matches!(shell.hardware.bt_visible, Some(Err(_))) {
+                    shell.toast(&ui, "Could not start pairing");
+                }
+            }
+            Action::BtPower(on) => {
+                shell.bt.want = on;
+                if on {
+                    bt_power_on(sys, &mut ui, &mut shell, &mgr, pictures);
+                } else {
+                    sys.platform.bt_off();
+                    shell.hardware.bt_visible = None;
+                    shell.hardware.bt_pair = None;
+                    shell.bt_set_peer(None);
+                    shell.hardware.bt_status = sys.platform.bt_status();
+                    shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::BtSettings, 0);
+                }
+            }
+            Action::BtSearch => {
+                shell.bt.busy = Some("Searching...");
+                let sel = shell.sel;
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::BtSettings, sel);
+                render_fast(sys, &mut ui);
+                let r = sys.platform.bt_search();
+                shell.bt.busy = None;
+                shell.hardware.bt_status = sys.platform.bt_status();
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::BtSettings, sel);
+                if !r.is_some_and(|r| matches!(r[0], 0x11..=0x13)) {
+                    shell.toast(&ui, "Search failed");
+                }
+            }
+            Action::BtLinkTest(addr) => {
+                shell.hardware.bt_link_busy = true;
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Bluetooth, 0);
+                render_fast(sys, &mut ui);
+                shell.hardware.bt_link = sys.platform.bt_link_test(addr);
+                shell.hardware.bt_status = sys.platform.bt_status();
+                shell.hardware.bt_link_busy = false;
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Bluetooth, 0);
             }
             Action::BtDump => {
                 let mut buf = [0u8; 20480];
@@ -474,6 +726,39 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
 }
 
 /// The contact book, for reading. Callers must not keep the reference across code that changes the book.
+/// Run every start stage of the controller, with "Turning on..." on screen. On failure the switch goes back to off.
+fn bt_power_on<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui, shell: &mut Shell, mgr: &AppManager, pictures: &Pictures) {
+    shell.bt.busy = Some("Turning on...");
+    shell.hardware.bt_visible = None;
+    shell.hardware.bt_pair = None;
+    shell.show(ui, &Board::new(mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::BtSettings, 0);
+    render_fast(sys, ui);
+    let mut last = 0;
+    for _ in 0..16 {
+        shell.hardware.bt_run = sys.platform.bt_start();
+        shell.hardware.bt_status = sys.platform.bt_status();
+        let Some(st) = shell.hardware.bt_status else { break };
+        if st.error != 0 || st.stage >= 12 || st.stage <= last {
+            break;
+        }
+        last = st.stage;
+    }
+    shell.bt.busy = None;
+    let ok = shell.bt_on();
+    if ok {
+        bt_restore_bond(sys, shell);
+    }
+    if !ok {
+        shell.bt.want = false;
+        sys.platform.bt_off();
+        shell.hardware.bt_status = sys.platform.bt_status();
+    }
+    shell.show(ui, &Board::new(mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::BtSettings, 0);
+    if !ok {
+        shell.toast(ui, "Could not turn on Bluetooth");
+    }
+}
+
 fn book_ref() -> &'static Contacts {
     // SAFETY: single-threaded; see above.
     unsafe { &*core::ptr::addr_of!(CONTACTS) }
@@ -1136,5 +1421,92 @@ fn permission_prompt<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut S
             (EV_KEY_DOWN, key::OK) | (EV_KEY_DOWN, key::SOFT_L) => return true,
             _ => {}
         }
+    }
+}
+
+/// Store a received file as `/BTnnnn.EXT` (8.3 names only); the first free number wins.
+fn bt_store<S: Storage>(st: &mut S, name: &[u8], data: &[u8], path: &mut [u8; 16]) -> bool {
+    let ext = name.iter().rposition(|&b| b == b'.').map(|i| &name[i + 1..]).unwrap_or(&[]);
+    let mut e = [b'D', b'A', b'T'];
+    let clean: [u8; 3] = core::array::from_fn(|i| ext.get(i).copied().filter(u8::is_ascii_alphanumeric).map_or(0, |c| c.to_ascii_uppercase()));
+    if !ext.is_empty() && clean.iter().take(ext.len().min(3)).all(|&c| c != 0) {
+        e = [clean[0], if ext.len() > 1 { clean[1] } else { b' ' }, if ext.len() > 2 { clean[2] } else { b' ' }];
+    }
+    let elen = e.iter().rposition(|&c| c != b' ').map_or(3, |i| i + 1);
+    for n in 1..10000u32 {
+        let mut b = [0u8; 16];
+        b[0] = b'/';
+        b[1] = b'B';
+        b[2] = b'T';
+        for (i, d) in [1000, 100, 10, 1].into_iter().enumerate() {
+            b[3 + i] = b'0' + (n / d % 10) as u8;
+        }
+        b[7] = b'.';
+        b[8..8 + elen].copy_from_slice(&e[..elen]);
+        let Ok(p) = core::str::from_utf8(&b[..8 + elen]) else { return false };
+        if st.read(p, 0, &mut [0u8; 1]).is_ok() {
+            continue;
+        }
+        *path = b;
+        if st.write_file(p, data).is_err() {
+            return false;
+        }
+        return bt_verify(st, p, 0, data);
+    }
+    false
+}
+
+fn bt_name(path: &[u8; 16]) -> &str {
+    let n = path.iter().position(|&b| b == 0).unwrap_or(16);
+    core::str::from_utf8(&path[..n]).unwrap_or("")
+}
+
+fn bt_append<S: Storage>(st: &mut S, p: &str, at: u32, data: &[u8]) -> bool {
+    data.is_empty() || (st.append(p, data).is_ok() && bt_verify(st, p, at, data))
+}
+
+/// Read it back: the toast only says "received" when the card holds exactly these bytes, up to the end of the file.
+fn bt_verify<S: Storage>(st: &mut S, p: &str, at: u32, data: &[u8]) -> bool {
+    let mut chunk = [0u8; 512];
+    let mut off = 0;
+    while off < data.len() {
+        let want = chunk.len().min(data.len() - off);
+        match st.read(p, at + off as u32, &mut chunk[..want]) {
+            Ok(n) if n > 0 && chunk[..n] == data[off..off + n] => off += n,
+            _ => return false,
+        }
+    }
+    st.read(p, at + off as u32, &mut chunk[..1]).is_ok_and(|n| n == 0)
+}
+
+const BOND_FILE: &str = "/BTBOND.BIN";
+
+/// Keep the link key of the device just paired: address, key, name length (bit 7: a headset) and name.
+fn bt_save_bond<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &Shell) {
+    let Some((addr, key, audio)) = sys.platform.bt_bond() else { return };
+    let mut b = [0u8; 47];
+    b[..6].copy_from_slice(&addr);
+    b[6..22].copy_from_slice(&key);
+    let n = (shell.bt.peer_len as usize).min(24);
+    b[22] = n as u8 | (audio as u8) << 7;
+    b[23..23 + n].copy_from_slice(&shell.bt.peer_name[..n]);
+    let _ = sys.storage.write_file(BOND_FILE, &b);
+}
+
+/// Wait for the device paired earlier, without a code.
+fn bt_restore_bond<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell) {
+    let mut b = [0u8; 47];
+    if !matches!(sys.storage.read(BOND_FILE, 0, &mut b), Ok(47)) || b[22] & 0x7f > 24 {
+        return;
+    }
+    let audio = b[22] & 0x80 != 0;
+    b[22] &= 0x7f;
+    let (addr, key): ([u8; 6], [u8; 16]) = (b[..6].try_into().unwrap(), b[6..22].try_into().unwrap());
+    if sys.platform.bt_restore(addr, key, audio) {
+        shell.bt.peer = Some(addr);
+        shell.bt.peer_name = [0; 24];
+        shell.bt.peer_name[..b[22] as usize].copy_from_slice(&b[23..23 + b[22] as usize]);
+        shell.bt.peer_len = b[22];
+        shell.hardware.bt_pair = Some(sc_hal::BtPair::Paired);
     }
 }
