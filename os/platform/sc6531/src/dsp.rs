@@ -35,6 +35,10 @@ const SETUP_DATA: usize = 0x6f6 / 2;
 const SETUP_WORDS: usize = 0x280;
 /// A message id, its value, "taken" from us, and a word the stock sets to 0x8181 before the first command.
 const MESSAGE: usize = 0x7f8;
+/// A ring of 7 the DSP adds to while it receives blocks and reports with event 0x27; it stops with error 0x1900 when the ring is full.
+const EXTRA: u16 = 0x27;
+const EXTRA_IN: usize = 0x7de;
+const EXTRA_OUT: usize = 0x7df;
 const TAKEN: usize = 0x7fa;
 const CONTROL: usize = 0x7f0;
 const HELLO: usize = 0x7ff;
@@ -42,6 +46,51 @@ const HELLO: usize = 0x7ff;
 const FIXES: u16 = 0;
 const SETUP_END: u16 = 16;
 const CONFIRMED: u16 = 15;
+
+/// The frame queue: 26 records of 11 words, one per TDMA frame, 3 more words for each in a second area, last written and
+/// last read record. Stock 0x3645c.
+const FRAMES: usize = 0;
+const FRAMES_MORE: usize = 0xeea / 2;
+const FRAME_IN: usize = 0x23c / 2;
+const FRAME_OUT: usize = 0x23e / 2;
+const FRAME_SLOTS: u16 = 26;
+/// Record kinds: do nothing for one frame, for a number of frames. Neither uses the radio.
+const IDLE: u16 = 0;
+const SKIP: u16 = 1;
+/// Look for the synchronisation bursts of one channel for `SEARCH_FRAMES` frames and decode them. Stock 0x593b8.
+const SEARCH: u16 = 9;
+const SEARCH_FRAMES: u16 = 26;
+/// Decoded bursts, 6 of 36 words, last written and last read. Stock 0x36862.
+const BURSTS: usize = 0x40c / 2;
+const BURST_IN: usize = 0x5bc / 2;
+const BURST_OUT: usize = 0x5be / 2;
+const BURST_SLOTS: u16 = 6;
+/// Kind of a decoded synchronisation burst.
+const SYNC: u16 = 1;
+/// A block on a normal channel, one record for each of its four bursts; type and answer kind of the broadcast channel.
+const NORMAL: u16 = 2;
+const BROADCAST: u16 = 7;
+const HYPERFRAME: u32 = 0x29_7000;
+/// Highest gain setting the stock uses.
+const GAIN_MAX: u16 = 45;
+/// How far below the measured level to receive: 4 to 12 below reads every block, 4 above hardly any (docs/GSM.md E-030).
+const GAIN_BELOW: u16 = 8;
+/// Measure the level of up to 6 channels.
+const MEASURE: u16 = 11;
+/// Answers: channel, level * 16, unknown, state (1 = good, 2 and 3 = other gain needed).
+const LEVELS: usize = 0x5c0 / 2;
+const LEVEL_IN: usize = 0x6b0 / 2;
+const LEVEL_OUT: usize = 0x6b2 / 2;
+const LEVEL_SLOTS: u16 = 30;
+/// The DSP's channel numbers: 1-124 GSM 900, 125-498 DCS 1800 (512-885), 499-547 E-GSM (975-1023). Stock 0x5fdd4.
+const CHANNELS: usize = 547;
+/// Supply of the radio part: bit 0 = off. Read only here.
+const LDO_RF: u32 = 0x8200_149c;
+/// In a record's first word: tell us when it is reached.
+const TELL: u16 = 0x8200;
+/// Commands (first word) the stock gives before the first frame: meaning unknown, start the frames.
+const BEFORE_START: u16 = 47;
+const START: u16 = 1;
 
 /// The phone's fixed NV: records of id, length, data, each at a multiple of 4. Read only, it holds the calibration and the IMEI.
 const NV: usize = 0x003b_0004;
@@ -174,7 +223,7 @@ fn start(p: &mut DspProbe) -> DspState {
     DspState::Started
 }
 
-/// Start the DSP, watch it for a second, put it back into reset.
+/// Start the DSP, set it up, let it count frames for a moment, put it back into reset.
 pub fn probe() -> DspProbe {
     let mut p = DspProbe::default();
     if crate::audio::speaker_enabled() {
@@ -209,13 +258,20 @@ fn event() -> Option<[u16; 5]> {
     let next = (last + 1) & 7;
     let e = core::array::from_fn(|i| get(EVENTS + next as usize * 5 + i));
     put_sure(EVENT_OUT, next);
+    // the stock drops the entries too (0x57ee8)
+    if e[0] & 0xff == EXTRA {
+        put_sure(EXTRA_OUT, get(EXTRA_IN));
+    }
     Some(e)
 }
 
 /// Give a set-up command; its data is already in place.
 fn command(id: u16, words: u16) -> bool {
+    send([0, id, words, 0, 0])
+}
+fn send(c: [u16; 5]) -> bool {
     let next = (get(COMMAND_IN) + 1) & 7;
-    [0, id, words, 0, 0].into_iter().enumerate().for_each(|(i, w)| put(COMMANDS + next as usize * 5 + i, w));
+    c.into_iter().enumerate().for_each(|(i, w)| put(COMMANDS + next as usize * 5 + i, w));
     if get(COMMAND_OUT) == next || !put_sure(COMMAND_IN, next) {
         return false;
     }
@@ -294,6 +350,244 @@ fn end_setup() -> bool {
     command(SETUP_END, 0) && until(100, || get(COMMAND_OUT) == get(COMMAND_IN))
 }
 
+/// How strong each channel is. Receives only. Stock 0x58146 (request), 0x3626a and 0x6657c (answers).
+fn levels(p: &mut DspProbe) {
+    const NONE: u16 = 0xffff;
+    p.radio_power = crate::hw::adi_read(LDO_RF);
+    let Some(first) = nv(1).and_then(|r| r.get(0x58)).map(|g| g / 2) else { return };
+    let mut gain = [first; CHANNELS + 1];
+    let mut level = [NONE; CHANNELS + 1];
+    let (mut at, mut pass, mut rest) = (1, 0, 0);
+    let mut number = p.frame_next;
+    let t = millis();
+    while pass < 3 && millis().wrapping_sub(t) < 3000 {
+        if let Some(e) = event() {
+            note(p, e);
+        }
+        while get(LEVEL_IN) != get(LEVEL_OUT) {
+            let next = (get(LEVEL_OUT) + 1) % LEVEL_SLOTS;
+            let [channel, value, _, state] = core::array::from_fn(|i| get(LEVELS + next as usize * 4 + i));
+            if !put_sure(LEVEL_OUT, next) {
+                return;
+            }
+            p.answers[(state as usize).min(3)] += 1;
+            let c = channel as usize;
+            if !(1..=CHANNELS).contains(&c) {
+                continue;
+            }
+            // 2 and 3: the gain did not fit, the value says which one to try
+            let better = (value.wrapping_add(8) >> 4).min(63) as u8;
+            if state == 1 || better == gain[c] {
+                level[c] = value;
+            } else {
+                gain[c] = better;
+            }
+        }
+        if (get(FRAME_IN) + FRAME_SLOTS - get(FRAME_OUT)) % FRAME_SLOTS >= 4 {
+            continue;
+        }
+        let mut wanted = [NONE; 6];
+        for w in &mut wanted {
+            while at <= CHANNELS && level[at] != NONE {
+                at += 1;
+            }
+            if at <= CHANNELS {
+                *w = (gain[at] as u16) << 10 | at as u16;
+                at += 1;
+            }
+        }
+        if wanted[0] != NONE {
+            queue_channels(MEASURE, number, 0, &wanted);
+        } else {
+            // let the last answers arrive before the next pass
+            queue(IDLE, number, 0);
+            rest += 1;
+            if rest == 10 {
+                (at, rest, pass) = (1, 0, pass + 1);
+            }
+        }
+        number += 1;
+    }
+    for c in 1..=CHANNELS {
+        if level[c] == NONE {
+            continue;
+        }
+        p.measured += 1;
+        let mut new = (c as u16, level[c]);
+        for s in &mut p.strongest {
+            if s.0 == 0 || new.1 > s.1 {
+                core::mem::swap(s, &mut new);
+            }
+        }
+        p.weakest = if p.measured == 1 { level[c] } else { p.weakest.min(level[c]) };
+    }
+    p.frame_next = number;
+}
+
+/// Look for a cell on each of the strongest channels. Receives only. Stock 0x50ab4 (request), 0x50ef2 and 0x52210 (answer).
+fn search(p: &mut DspProbe) {
+    let mut number = p.frame_next;
+    p.events = 0;
+    p.first = Default::default();
+    for (channel, level) in p.strongest {
+        if channel == 0 {
+            break;
+        }
+        let gain = ((level + 8) >> 4).saturating_sub(GAIN_BELOW).min(GAIN_MAX);
+        for _ in 0..2 {
+            // the number is the frame the record ends in
+            let end = number + SEARCH_FRAMES as u32 - 1;
+            let mut r = record(SEARCH, end, SEARCH_FRAMES);
+            r[1] |= 0x10;
+            r[4] = 0xff;
+            r[6] = gain << 10 | channel;
+            r[10] = 0x3ff;
+            let t = millis();
+            while !push(&r, &[0xffff; 3]) {
+                if millis().wrapping_sub(t) > 200 {
+                    return;
+                }
+            }
+            number = end + 1;
+            p.searches += 1;
+            let mut idle = 0;
+            let mut found = None;
+            while idle < 12 && millis().wrapping_sub(t) < 400 {
+                if let Some(e) = event() {
+                    note(p, e);
+                }
+                if get(BURST_IN) != get(BURST_OUT) {
+                    let next = (get(BURST_OUT) + 1) % BURST_SLOTS;
+                    let w: [u16; 11] = core::array::from_fn(|i| get(BURSTS + next as usize * 36 + i));
+                    if !put_sure(BURST_OUT, next) {
+                        return;
+                    }
+                    p.bursts += 1;
+                    if p.bursts == 1 {
+                        p.burst = w;
+                    }
+                    if w[0] == SYNC && w[1] == 0 {
+                        found = Some(w);
+                        if p.found == 0 {
+                            p.burst = w;
+                        }
+                        if let Some(c) = p.cells.get_mut(p.found as usize) {
+                            *c = (channel, [w[9], w[10]]);
+                        }
+                        p.found += 1;
+                    }
+                }
+                if (get(FRAME_IN) + FRAME_SLOTS - get(FRAME_OUT)) % FRAME_SLOTS < 4 {
+                    queue(IDLE, number, 0);
+                    number += 1;
+                    idle += 1;
+                }
+            }
+            if let Some(w) = found {
+                if p.system[2][2] == 0 {
+                    number = broadcast(p, number, gain << 10 | channel, &w);
+                }
+                break;
+            }
+        }
+    }
+    p.frame_next = number;
+}
+
+/// Frames to add to our count to get the network's, from a decoded sync burst. Stock 0x67f96 and 0x560c4.
+fn network_offset(w: &[u16; 11]) -> u32 {
+    let [b0, b1] = w[9].to_be_bytes().map(u32::from);
+    let [b2, b3] = w[10].to_be_bytes().map(u32::from);
+    let t1 = (b0 & 3) << 9 | b1 << 1 | b2 >> 7;
+    let t2 = (b2 & 0x7f) >> 2;
+    let t3 = ((b2 & 3) << 1 | b3 & 1) * 10 + 1;
+    let network = 51 * ((t3 + 52 - t2) % 26) + t3 + 1326 * t1;
+    let ours = w[2] as u32 | (w[3] as u32 & 0xff) << 16;
+    let [length, left] = w[4].to_be_bytes().map(u32::from);
+    (network + 2 * HYPERFRAME + length - ours - left) % HYPERFRAME
+}
+
+/// Where a block of the common channels is counted in `DspProbe::common` (GSM 04.08, 9.1.18-9.1.25).
+fn common(good: bool, block: &[u8; 23]) -> usize {
+    match block[2] {
+        _ if !good => 1,
+        // type 1 whose one identity has no digits
+        0x21 if block[4] == 1 && block[5] & 7 == 0 => 2,
+        0x21 | 0x22 | 0x24 => 3,
+        0x39 | 0x3a | 0x3f => 4,
+        _ => 5,
+    }
+}
+
+/// Read the broadcast and the common channels of the cell just found for two seconds. Receives only. Stock 0x594de. Returns the next frame number.
+fn broadcast(p: &mut DspProbe, mut number: u32, radio: u16, sync: &[u16; 11]) -> u32 {
+    let offset = network_offset(sync);
+    let mut r = record(NORMAL, 0, 0);
+    // the training sequence is the low half of the cell's colour code
+    r[4] = (sync[9] >> 10 & 7) << 8;
+    r[6] = radio;
+    r[10] = 0x1ff;
+    let end = number + 440;
+    p.events = 0;
+    p.first = Default::default();
+    p.blocks_asked = 0;
+    p.blocks = (0, 0);
+    p.system = Default::default();
+    p.common = [0; 6];
+    let t = millis();
+    let mut part = 4;
+    while number < end && millis().wrapping_sub(t) < 3000 {
+        if let Some(e) = event() {
+            note(p, e);
+        }
+        if get(BURST_IN) != get(BURST_OUT) {
+            let next = (get(BURST_OUT) + 1) % BURST_SLOTS;
+            let w: [u16; 21] = core::array::from_fn(|i| get(BURSTS + next as usize * 36 + i));
+            if !put_sure(BURST_OUT, next) {
+                break;
+            }
+            let good = w[0] == BROADCAST && w[1] == 0;
+            let block: [u8; 23] = core::array::from_fn(|i| w[9 + i / 2].to_be_bytes()[i % 2]);
+            // the answer carries the number of the block's last frame
+            let last = (w[2] as u32 | (w[3] as u32 & 0xff) << 16) + offset;
+            if last % HYPERFRAME % 51 != 5 {
+                p.common[common(good, &block)] += 1;
+            } else if good {
+                p.blocks.0 += 1;
+                // System Information 1-4 have message types 0x19-0x1c
+                if let Some(s) = block[2].checked_sub(0x19).and_then(|i| p.system.get_mut(i as usize)) {
+                    *s = block;
+                }
+            } else {
+                p.blocks.1 += 1;
+            }
+        }
+        if (get(FRAME_IN) + FRAME_SLOTS - get(FRAME_OUT)) % FRAME_SLOTS >= 4 {
+            continue;
+        }
+        // blocks start at 2 (broadcast), 6, 12, 16, 22 ... 46 (common); between them are the synchronisation bursts
+        let place = (number + offset) % HYPERFRAME % 51;
+        if part == 4 && matches!(place % 10, 2 | 6) {
+            part = 0;
+            if place == 2 {
+                p.blocks_asked += 1;
+            } else {
+                p.common[0] += 1;
+            }
+        }
+        if part < 4 {
+            r[1] = ((number >> 16) as u16) << 9 | BROADCAST << 4 | part;
+            r[2] = number as u16;
+            push(&r, &[0xffff; 3]);
+            part += 1;
+        } else {
+            queue(IDLE, number, 0);
+        }
+        number += 1;
+    }
+    number
+}
+
 fn listen(p: &mut DspProbe) {
     delay_ms(1);
     (0..HELLO).filter(|i| !(0x7e0..CONTROL).contains(i)).for_each(|i| put(i, 0));
@@ -314,11 +608,75 @@ fn listen(p: &mut DspProbe) {
         p.fixes.1 += ok as u8;
     }
     p.ready = ok && rest.is_empty() && end_setup() && calibrate(p) && end_setup();
+    if p.ready {
+        frames(p);
+        levels(p);
+        search(p);
+    }
+    p.message = (get(MESSAGE), get(MESSAGE + 1));
+}
+
+/// Queue a frame record without radio work; `number` is the frame it ends in.
+fn queue(kind: u16, number: u32, count: u16) -> bool {
+    queue_channels(kind, number, count, &[0xffff; 6])
+}
+/// The same with the channels to measure, each with its gain in bits 15:10; 0xffff = none.
+fn queue_channels(kind: u16, number: u32, count: u16, channels: &[u16; 6]) -> bool {
+    let mut r = record(kind, number, count);
+    r[6..10].copy_from_slice(&channels[..4]);
+    push(&r, &[channels[4], channels[5], 0xffff])
+}
+/// An empty frame record. Stock 0x5810c.
+fn record(kind: u16, number: u32, count: u16) -> [u16; 11] {
+    [kind, ((number >> 16) as u16) << 9, number as u16, count, 0, 0, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff]
+}
+fn push(r: &[u16; 11], more: &[u16; 3]) -> bool {
+    let next = (get(FRAME_IN) + 1) % FRAME_SLOTS;
+    if next == get(FRAME_OUT) {
+        return false;
+    }
+    more.iter().enumerate().for_each(|(i, &w)| put(FRAMES_MORE + next as usize * 3 + i, w));
+    r.iter().enumerate().for_each(|(i, &w)| put(FRAMES + next as usize * 11 + i, w));
+    put_sure(FRAME_IN, next)
+}
+
+/// Start the frame count as the stock does (0x3544c) and keep it fed with idle frames for 1.5 s; the radio stays unused.
+fn frames(p: &mut DspProbe) {
+    const WAIT: u16 = 100;
+    let mut number = WAIT as u32 - 1;
+    let mut ok = send([BEFORE_START, 1, 0, 0, 0]) && queue(SKIP, number, WAIT);
+    for _ in 0..4 {
+        number += 1;
+        ok = ok && queue(IDLE, number, 0);
+    }
+    if !ok {
+        return;
+    }
+    put(FRAMES + 2 * 11, get(FRAMES + 2 * 11) | TELL);
+    if !send([START, 0, 0, 0, 0]) {
+        return;
+    }
     let t = millis();
-    while millis().wrapping_sub(t) < 1000 {
+    let mut last = get(FRAME_OUT);
+    let mut first_at = 0;
+    while millis().wrapping_sub(t) < 700 {
         if let Some(e) = event() {
             note(p, e);
         }
+        let out = get(FRAME_OUT);
+        if out != last {
+            let now = millis().wrapping_sub(t);
+            if p.frames == 0 {
+                first_at = now;
+            }
+            p.frames += (out + FRAME_SLOTS - last) % FRAME_SLOTS;
+            p.frame_ms = (first_at, now);
+            last = out;
+        }
+        if (get(FRAME_IN) + FRAME_SLOTS - out) % FRAME_SLOTS < 4 {
+            number += 1;
+            queue(IDLE, number, 0);
+        }
     }
-    p.message = (get(MESSAGE), get(MESSAGE + 1));
+    p.frame_next = number + 1;
 }

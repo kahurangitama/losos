@@ -654,17 +654,37 @@ fn modem_dsp<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D,
         DspState::Stopped => "stopped",
         DspState::Started => "started",
     });
-    let _ = write!(t.add("Patch")[0], "{} blocks, {} ms", s.block, s.load_ms);
-    let _ = write!(t.add("ROM fixes")[0], "{} of {}", s.fixes.1, s.fixes.0);
-    let _ = write!(t.add("Tables")[0], "{} of {}", s.tables.1, s.tables.0);
-    let _ = t.add("Set-up")[0].write_str(if s.ready { "taken" } else { "no" });
-    let _ = write!(t.add("Events in 1 s")[0], "{}", s.events);
-    let [a, b, c, d] = s.first;
-    let _ = write!(t.add("First")[0], "{:x}:{:x} {:x}:{:x}", a.0, a.1, b.0, b.1);
-    let _ = write!(t.add("")[0], "{:x}:{:x} {:x}:{:x}", c.0, c.1, d.0, d.1);
-    let _ = write!(t.note[0], "message {:x}:{:x}", s.message.0, s.message.1);
-    let [a, b, c] = s.regs;
-    let _ = write!(t.note[1], "{a:x} {b:x} {c:x}, {:x} {:x}", s.words[0], s.words[1]);
+    let _ = write!(t.add("Set-up")[0], "{}/{} {}/{} {}", s.fixes.1, s.fixes.0, s.tables.1, s.tables.0, if s.ready { "ok" } else { "no" });
+    let [a, b, c, d] = s.answers;
+    let _ = write!(t.add("Levels")[0], "{}: {a} {b} {c} {d}", s.measured);
+    let arfcn = |c: u16| match c {
+        0..=124 => c,
+        125..=498 => c + 387,
+        _ => c + 476,
+    };
+    let [a, b, ..] = s.strongest.map(|(c, l)| (arfcn(c), l / 16));
+    let _ = write!(t.add("Strongest")[0], "{}={} {}={}", a.0, a.1, b.0, b.1);
+    let _ = write!(t.add("Cells")[0], "{} of {}, {} bursts", s.found, s.searches, s.bursts);
+    let [x, ..] = s.cells;
+    let _ = write!(t.add("Channel data")[0], "{} {:04x}{:04x}", arfcn(x.0), x.1[0], x.1[1]);
+    let seen = s.system.map(|b| if b[2] == 0 { '-' } else { '+' });
+    let _ = write!(t.add("Broadcast")[0], "{}/{} {}bad {}{}{}{}", s.blocks.0, s.blocks_asked, s.blocks.1, seen[0], seen[1], seen[2], seen[3]);
+    let network = t.add("Network");
+    match sc_gsm::system::Cell::from_type3(&s.system[2]) {
+        Some(c) => {
+            let width = if c.long_network { 3 } else { 2 };
+            let _ = write!(network[0], "{:03}-{:0width$} {:x}/{:x}", c.country, c.network, c.area, c.id);
+        }
+        None => {
+            let _ = network[0].write_str("-");
+        }
+    }
+    let [asked, bad, empty, pages, given, other] = s.common;
+    let _ = write!(t.note[0], "CCCH {asked}: {bad}bad {empty}- {pages}page {given}ch {other}?");
+    let _ = write!(t.note[1], "{:x}:{:x} sync", s.message.0, s.message.1);
+    for w in &s.burst[4..9] {
+        let _ = write!(t.note[1], " {w:x}");
+    }
 }
 
 /// Power the camera sensor, scan its I2C bus, show what answered (docs/CAMERA.md).

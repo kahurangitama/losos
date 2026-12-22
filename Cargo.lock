@@ -547,6 +547,7 @@ dependencies = [
  "sc-abi",
  "sc-appmgr",
  "sc-gfx",
+ "sc-gsm",
  "sc-hal",
  "sc-image",
  "sc-kernel",

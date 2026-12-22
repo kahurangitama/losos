@@ -45,7 +45,7 @@ on the first idle). Test: Settings > Tests > Light sleep. The phone passed this 
 | 7 | ~~JPEG decoder~~ works on the phone (docs/JPEG_HW.md); ~~LCDC layers, rotation~~ work (docs/LCD_LAYERS.md); ~~Motion-JPEG films~~ play without sound (apps/video); JPEG encoder | - | no |
 | 8 | USB mass storage | first run on the phone (USB LDO and clock registers unknown) | draft exists |
 | 9 | Deep sleep; RTC wake from off written, see above | phone | no |
-| 10 | GSM/GPRS, SIM, DSP | very large; RF calibration, reception | DSP runs its patch and takes its set-up and calibration on the phone; SIM driver runs on the phone, no card read yet; SMS formats host-tested (docs/GSM.md) |
+| 10 | GSM/GPRS, SIM, DSP | very large; RF calibration, reception | on the phone the DSP finds real cells and reads their broadcast and common channels (receive only); SIM driver runs on the phone, no card read yet; SMS formats host-tested (docs/GSM.md) |
 | 11 | Bluetooth (Cortex-M4) | no M4 image found in stock flash | no |
 
 Watchdog first flash: boot loop means a blocking step (SD scan, flash save, picture decode) is longer than 20 s, or the vendor left a shorter period running; switch it off in Tests. Test the reset itself with Tests > Watchdog reset test.

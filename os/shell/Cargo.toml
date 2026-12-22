@@ -12,6 +12,7 @@ sc-kernel.workspace = true
 sc-gfx.workspace = true
 sc-appmgr.workspace = true
 sc-image.workspace = true
+sc-gsm = { path = "../gsm" }
 sc-nui = { path = "../nui" }
 
 [dev-dependencies]

@@ -33,6 +33,32 @@ pub struct DspProbe {
     pub tables: (u8, u8),
     /// It took the end of the set-up from the queue.
     pub ready: bool,
+    /// Frame records it took after the start, and when it took the first and the last, in ms.
+    pub frames: u16,
+    pub frame_ms: (u32, u32),
+    /// Number for the next frame record.
+    pub frame_next: u32,
+    /// Level measurement: supply register of the radio, answers by state (0, 1 = good, 2, 3), channels with a level.
+    pub radio_power: u32,
+    pub answers: [u16; 4],
+    pub measured: u16,
+    /// Strongest channels (DSP channel number, level * 16) and the lowest level.
+    pub strongest: [(u16, u16); 6],
+    pub weakest: u16,
+    /// Search for cells on the strongest channels: requests, decoded bursts, the first one, cells (channel, its data).
+    pub searches: u16,
+    pub bursts: u16,
+    pub burst: [u16; 11],
+    pub found: u16,
+    pub cells: [(u16, [u16; 2]); 4],
+    /// Broadcast channel of the first cell that could be read: blocks asked for and read (good, bad), System Information 1-4
+    /// (all zero = not seen).
+    pub blocks_asked: u16,
+    pub blocks: (u16, u16),
+    pub system: [[u8; 23]; 4],
+    /// Its common channels: blocks asked for, bad, empty pages, pages, channel assignments, others. Only counted: the
+    /// pages name other people's phones.
+    pub common: [u16; 6],
     /// Its events other than confirmations, and the first ones (kind, value).
     pub events: u16,
     pub first: [(u16, u16); 4],
