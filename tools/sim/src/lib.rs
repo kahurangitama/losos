@@ -6,9 +6,10 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 pub const W: u16 = 240;
 pub const H: u16 = 320;
+const MIN_KHZ: u32 = 87_500;
 
 /// Table of host-native apps; `.sexy` entry_offset indexes into it.
-pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_counter::app_main, tone_app];
+pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_counter::app_main, tone_app, app_radio::app_main];
 
 /// Test app: plays one second of a 500 Hz square wave at 8 kHz through the System API and returns WITHOUT
 /// closing audio (the OS must do that).
@@ -58,6 +59,8 @@ pub struct Shared {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
     Key(u16),
+    /// Press or release, for keys that are held.
+    Hold(u16, bool),
     Snap,
     /// `n` keypad polls that return nothing (lets virtual time pass without finishing the script).
     Wait(u32),
@@ -73,6 +76,11 @@ pub fn parse_script(s: &str) -> Result<Vec<Step>, String> {
     s.split(',').filter(|t| !t.is_empty()).map(|t| {
         Ok(match t {
             "snap" => Step::Snap,
+            // press4 ... release4: a held key
+            w if w.starts_with("press") || w.starts_with("release") => match (parse_script(w.trim_start_matches("press").trim_start_matches("release"))?.pop(), w.starts_with("press")) {
+                (Some(Step::Key(k)), down) => Step::Hold(k, down),
+                _ => return Err(format!("bad key in '{t}'")),
+            },
             w if w.starts_with("wait") => Step::Wait(w[4..].parse().map_err(|_| format!("bad wait '{t}'"))?),
             "up" => Step::Key(key::UP),
             "down" => Step::Key(key::DOWN),
@@ -82,6 +90,7 @@ pub fn parse_script(s: &str) -> Result<Vec<Step>, String> {
             "end" => Step::Key(key::END),
             "softl" => Step::Key(key::SOFT_L),
             "softr" => Step::Key(key::SOFT_R),
+            "star" => Step::Key(key::STAR),
             d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => Step::Key(key::DIGIT0 + (d.as_bytes()[0] - b'0') as u16),
             _ => return Err(format!("unknown key '{t}'")),
         })
@@ -123,6 +132,7 @@ impl Keypad for SimKeypad {
             match sh.script.remove(0) {
                 Step::Snap => { let f = sh.fb.clone(); sh.snapshots.push(f); }
                 Step::Wait(n) => { if n > 1 { sh.script.insert(0, Step::Wait(n - 1)); } return None; }
+                Step::Hold(key, pressed) => return Some(KeyEvent { key, pressed }),
                 Step::Key(k) => { self.held = Some(k); return Some(KeyEvent { key: k, pressed: true }); }
             }
         }
@@ -154,9 +164,12 @@ impl Storage for SimStorage {
     }
 }
 
+/// What the simulated receiver hears, in kHz.
+pub const RADIO_STATIONS: [u32; 7] = [88_400, 91_200, 95_100, 98_000, 101_500, 103_600, 104_800];
+
 /// Virtual clock: `idle` advances time instantly. Exits the idle loop of the OS once the
 /// key script is exhausted (there is nothing left that could wake the system).
-pub struct SimPlatform { pub sh: Handle, pub now: u32, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>> }
+pub struct SimPlatform { pub sh: Handle, pub now: u32, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>>, pub radio: Option<(u32, bool, u32)>, pub radio_volume: u8 }
 #[derive(Debug)]
 pub struct ScriptDone;
 
@@ -212,6 +225,31 @@ impl Platform for SimPlatform {
         a.open = false;
         a.queue.clear();
     }
+    // `radio`: where it is, whether the last search failed, when it is ready. Like the real one it searches 2 MHz at a time.
+    fn radio_open(&mut self) -> bool {
+        self.radio = Some((MIN_KHZ, false, self.now));
+        self.radio_volume = 0;
+        true
+    }
+    fn radio_start(&mut self, khz: u32, seek: i32) -> bool {
+        let found = (1..=20).map(|i| khz as i32 + i * 100 * seek.signum()).find(|k| RADIO_STATIONS.contains(&(*k as u32)));
+        let at = if seek == 0 { khz } else { found.unwrap_or(khz as i32 + 2100 * seek.signum()) as u32 };
+        self.radio = Some((at.clamp(MIN_KHZ, 108_000), seek != 0 && found.is_none(), self.now + 100));
+        true
+    }
+    fn radio_status(&mut self) -> Option<sc_abi::RadioStatus> {
+        let (khz, failed, _) = self.radio.filter(|r| self.now >= r.2)?;
+        let station = !failed && RADIO_STATIONS.contains(&khz);
+        Some(sc_abi::RadioStatus { khz, level: if station { 220 } else { 112 }, flags: station as u32 * 3 | (self.radio_volume > 0) as u32 * 4, rssi: 0, offset: 0 })
+    }
+    fn radio_close(&mut self) {
+        self.radio = None;
+    }
+    fn radio_volume(&mut self, level: u8) -> bool {
+        self.radio_volume = level;
+        self.log.borrow_mut().push(format!("radio volume {level}"));
+        self.radio.is_some()
+    }
     unsafe fn call_app(_base: *mut u8, hdr: &Header, api: *const SysApi, _uri: *const u8) -> i32 {
         assert!(hdr.is_sim(), "simulator cannot execute ARM images");
         NATIVE_APPS[hdr.entry_offset as usize](api)
@@ -234,7 +272,7 @@ pub fn run(sdcard: PathBuf, script: Vec<Step>) -> Sim {
     let arena: &'static mut [u32] = Box::leak(vec![0u32; 256 * 1024].into_boxed_slice());
     let mut sys: SimSystem = sc_kernel::System::new(
         SimDisplay::new(sh.clone()), SimKeypad::new(sh.clone()), SimStorage(sdcard),
-        SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone() }, arena);
+        SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone(), radio: None, radio_volume: 0 }, arena);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sc_shell::run(&mut sys, sc_shell::Hooks { backlight: |_| {}, ram_exec: |_| false, cpu_info: || [0; 3] })));
     let Err(p) = r;
     if p.downcast_ref::<ScriptDone>().is_none() { std::panic::resume_unwind(p) }

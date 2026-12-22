@@ -9,6 +9,8 @@
 #![allow(static_mut_refs)]
 use crate::hw;
 
+pub mod fm;
+
 const VBC: u32 = 0x8200_3000;
 const AUD: u32 = 0x8a00_2000;
 const MODULE_EN0: u32 = 0x8200_1408;
@@ -144,8 +146,12 @@ fn wait_bits(reg: u32, mask: u32, ms: u32) -> bool {
     false
 }
 
+/// The amplifier enables of `B` ("state 3").
+const AMP_A: u32 = 0x580;
+
 /// vendor 0x4852c. Returns true if the clock-ready bits (B+0x54 bits 12 and 10) came up.
-fn stock_init() -> bool {
+/// The vendor's defaults switch the loudspeaker amplifier on during the calibration (it crackles); not if `quiet`.
+fn stock_init(quiet: bool) -> bool {
     if hw::adi_read(B + 0x54) & 0x1400 == 0x1400 {
         return true; // already up (the vendor routine returns early)
     }
@@ -157,7 +163,8 @@ fn stock_init() -> bool {
         *s = hw::adi_read(B + 4 * i as u32) as u16;
     }
     for (i, v) in ANA_DEFAULT.iter().enumerate() {
-        hw::adi_write(B + 4 * i as u32, *v as u32);
+        let off = if quiet && i == 0 { AMP_A } else { 0 };
+        hw::adi_write(B + 4 * i as u32, *v as u32 & !off);
     }
     hw::adi_write(B + 0x50, 0);
     fld(true, B + 0x1c, 0x04);
@@ -209,14 +216,14 @@ fn rmw(reg: u32, keep: u32, or: u32) {
 
 /// vendor 0x487d0 (open, "on" path): AUD_EN, power/clock bits, 0x48360, init, then the last enables.
 /// (The vendor also calls 0x484fe, which writes a register in another block; not replicated.)
-fn stock_open() -> bool {
+fn stock_open(quiet: bool) -> bool {
     fld(true, MODULE_EN0, 0x10);
     fld(true, B, 0x8000); // 0x4832e
     fld(true, B, 0x2000); // 0x48e5a(0)
     fld(true, B, 0x0200);
     fld(true, B + 0x10, 0x2000 | 0x1000 | 0x0800); // 0x48360(1)
     rmw(B + 0x10, !0xf, 0xd);
-    let ok = stock_init();
+    let ok = stock_init(quiet);
     fld(true, B + 0x2c, 0x20); // 0x487be(1)
     fld(true, B, 0x1000); // 0x485e4(1)
     fld(true, B, 0x0800); // 0x48e74(1)
@@ -265,15 +272,17 @@ fn aud_wr(off: u32, v: u32) {
     hw::wr((AUD + off) as usize, v);
 }
 
-/// DAC path from reset to "playing whatever the VBC is fed", amplifier still off.
-fn codec_on() {
+/// DAC path from reset to "playing whatever the VBC is fed", amplifier still off. If `quiet`, no mixer is connected either.
+fn codec_on(quiet: bool) {
     stock_aud_reset();
     stock_vbc_on();
-    stock_open();
+    stock_open(quiet);
     stock_play();
     fld(true, B + 0x10, 0x0180);
     fld(true, B + 0x1c, 0x3823);
-    fld(true, B + 0x20, 0x1ba4);
+    if !quiet {
+        fld(true, B + 0x20, 0x1ba4);
+    }
     fld(true, 0x8200_12b8, 0x1f);
     fld(true, 0x8200_12b0, 0x14);
     apply_tune_analog();
@@ -429,7 +438,7 @@ pub fn tune_set(i: usize, v: u8) {
 
 /// Once per boot: clocks, and the analog-die setup the stock firmware does while booting. Without the latter (most
 /// likely the 26 MHz oscillator's supply, 0x3c at reset and 0x4b in stock) the DAC is silent.
-fn power_on() {
+fn power_on(quiet: bool) {
     hw::wr(APB_EN_SET, 1 << 28);
     hw::adi_write_or(MODULE_EN0, 1 << 4);
     hw::adi_write_or(ARM_CLK_EN0, 1 << 7 | 1 << 1 | 1);
@@ -452,7 +461,7 @@ fn power_on() {
         hw::wr(0x8b00_2068, 1 << 18);
         hw::delay_ms(5);
     }
-    codec_on();
+    codec_on(quiet);
     hw::adi_write_or(MODULE_EN0, 0xbf);
     hw::adi_write_or(ARM_CLK_EN0, 0xe7);
     hw::adi_write_or(0x8200_1410, 0xe);
@@ -495,6 +504,14 @@ const BLOCK_DONE: u32 = 1 << 9;
 #[repr(C, align(32))]
 struct Buffers([[i16; BUF]; 2]);
 static mut BUFS: Buffers = Buffers([[0; BUF]; 2]);
+
+/// Part of a DMA buffer, for Bluetooth sound while the DAC is closed.
+#[cfg(feature = "bt-trial")]
+pub fn spare<const N: usize>() -> &'static mut [i16; N] {
+    const { assert!(N <= BUF) };
+    // SAFETY: single-threaded, and the DMA is stopped.
+    unsafe { &mut *core::ptr::addr_of_mut!(BUFS.0[0]).cast() }
+}
 
 struct State {
     powered: bool,
@@ -546,12 +563,13 @@ pub fn open(rate_hz: u32) -> bool {
     if rate_hz == 0 || rate_hz > DAC_RATE {
         return false;
     }
+    fm::close();
     close();
     if !s.powered {
-        power_on();
+        power_on(false);
         s.powered = true;
     }
-    codec_on();
+    codec_on(false);
     speaker(true);
     (s.rate, s.data, s.running, s.phase, s.prev) = (rate_hz, 0, false, 0, 0);
     (s.staged, s.staged_at) = (0, 0);

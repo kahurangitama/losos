@@ -7,7 +7,8 @@ MEMORY
   ROM (r)   : ORIGIN = 0x043b0000, LENGTH = 0x50000
   RAM (rwx) : ORIGIN = 0x04100000, LENGTH = 0x00200000
 }
-_arena_size = 1M;
+/* 32K less than the flash build: the 18 and 12 px font bitmaps are in RAM here. */
+_arena_size = 992K;
 _stack_size = 64K;
 
 /* Consume code and selected constants before the common link.x places
@@ -23,6 +24,7 @@ SECTIONS {
   .bt_icons : ALIGN(4) {
     _sbticons = .;
     *(.rodata.*BUILTIN_ICONS3S64* .rodata.*BUILTIN_ICONSs0_3S64* .rodata.*BUILTIN_ICONSs1_3S64*)
+    *(.rodata.*F18_BITMAP* .rodata.*F12_BITMAP*)
     . = ALIGN(4);
     _ebticons = .;
   } > RAM AT > GAP

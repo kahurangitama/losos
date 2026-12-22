@@ -4,7 +4,7 @@ use crate::tags::{Cover, CoverKind};
 use miniz_oxide::inflate::core::{decompress, inflate_flags as flag, DecompressorOxide};
 use miniz_oxide::inflate::TINFLStatus;
 
-pub const SIZE: usize = 160;
+pub const SIZE: usize = 136;
 pub type Image = [u16; SIZE * SIZE];
 
 fn rgb565(r: u8, g: u8, b: u8) -> u16 {

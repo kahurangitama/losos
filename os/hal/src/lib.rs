@@ -415,6 +415,23 @@ pub trait Platform {
         -1
     }
     fn camera_close(&mut self) {}
+    /// Power the FM receiver up. False if the board has none or it does not answer.
+    fn radio_open(&mut self) -> bool {
+        false
+    }
+    /// Tune to `khz` (`seek` = 0) or start looking for the next station above (> 0) or below (< 0) it.
+    fn radio_start(&mut self, _khz: u32, _seek: i32) -> bool {
+        false
+    }
+    /// None while the receiver tunes or seeks.
+    fn radio_status(&mut self) -> Option<sc_abi::RadioStatus> {
+        None
+    }
+    fn radio_close(&mut self) {}
+    /// 0 (silent) to `RADIO_VOLUME_MAX`.
+    fn radio_volume(&mut self, _level: u8) -> bool {
+        false
+    }
     /// Switch the torch (flashlight) LED. False if the board has none. Off at boot.
     fn set_torch(&mut self, _on: bool) -> bool {
         false

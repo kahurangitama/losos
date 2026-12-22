@@ -116,6 +116,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-radio"
+version = "0.4.0"
+dependencies = [
+ "sc-sdk",
+]
+
+[[package]]
 name = "bitflags"
 version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -222,6 +229,7 @@ name = "dev-sim"
 version = "0.4.0"
 dependencies = [
  "app-counter",
+ "app-radio",
  "mkapp",
  "png",
  "sc-abi",

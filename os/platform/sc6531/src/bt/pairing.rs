@@ -1,8 +1,9 @@
 //! One Bluetooth Classic bond in the RAM trial. The controller runs SSP.
-use super::{mailbox, millis};
+use super::{mailbox, millis, sound};
 use sc_bluetooth::a2dp::{self, A2dp, Link};
 use sc_bluetooth::hci;
 use sc_bluetooth::opp::{Offer, Opp, Sink, CLIENT_CID};
+use sc_bluetooth::sbc;
 use sc_bluetooth::opp_client::{Client, Progress, NAME_MAX};
 use sc_hal::BtPair;
 
@@ -200,6 +201,8 @@ struct Session {
     a2dp: A2dp,
     a2dp_at: u32,
     a2dp_seen: Link,
+    /// While the stream to the headset runs.
+    encoder: Option<sbc::Encoder>,
 }
 
 impl Session {
@@ -246,6 +249,7 @@ impl Session {
             a2dp: A2dp::new(1),
             a2dp_at: 0,
             a2dp_seen: Link::Idle,
+            encoder: None,
         }
     }
 
@@ -558,6 +562,11 @@ impl Session {
                 p[2..4].copy_from_slice(&cid.to_le_bytes());
                 self.tx = Some((p, 4 + n));
                 self.sent = 0;
+            } else if let Some((cid, n)) = self.sound_packet(&mut p[4..]) {
+                p[..2].copy_from_slice(&(n as u16).to_le_bytes());
+                p[2..4].copy_from_slice(&cid.to_le_bytes());
+                self.tx = Some((p, 4 + n));
+                self.sent = 0;
             }
         }
         if self.pending.is_some() || self.command.is_some() || self.credits == 0 {
@@ -581,6 +590,13 @@ impl Session {
             }
         }
         false
+    }
+
+    fn sound_packet(&mut self, out: &mut [u8]) -> Option<(u16, usize)> {
+        let count = self.a2dp.room(out.len()).min(5);
+        let mut frames = [0u8; 5 * 118];
+        let n = sound::packet(self.encoder.as_mut()?, count, &mut frames)?;
+        self.a2dp.media(&frames[..n], out)
     }
 
     fn sending(&self) -> bool {
@@ -642,6 +658,9 @@ impl Session {
                 Link::Failed(code) => (0xff, code),
             };
             otrace(4, a, b, 0);
+            let codec = self.a2dp.source().codec().filter(|_| link == Link::Streaming);
+            sound::stream(codec.map_or(0, |c| c.hz));
+            self.encoder = codec.map(sbc::Encoder::new);
         }
     }
 
@@ -826,7 +845,39 @@ pub(super) fn send_progress() -> Option<Progress> {
     s.client.started().then(|| s.client.progress())
 }
 
+/// Bluetooth is on and the paired device is a headset.
+pub(super) fn headset() -> bool {
+    session().is_some_and(|s| s.audio && s.state == BtPair::Paired)
+}
+
+/// Keep the sound going while an application runs: the shell does not poll then.
+pub(super) fn sound_step() {
+    if headset() {
+        if let Some(s) = session() {
+            s.step();
+        }
+    }
+}
+
+/// Close the link before the controller loses power, or the peer refuses to connect again until it times out.
+pub(super) fn hang_up() {
+    let Some(s) = session() else { return };
+    let Some([lo, hi]) = s.handle else { return };
+    let start = millis();
+    // Reason: ended by the user.
+    let mut sent = false;
+    let mut buf = [0; 500];
+    while s.handle.is_some() && millis().wrapping_sub(start) < 500 {
+        sent = sent || mailbox::send(&[1, 6, 4, 3, lo, hi, 0x13]);
+        if let Some(n) = mailbox::receive(&mut buf, 0) {
+            s.feed(&buf[..n]);
+        }
+        crate::hw::delay_ms(2);
+    }
+}
+
 pub(super) fn stop() {
+    sound::stream(0);
     Receiver(false).end(false);
     unsafe { LIVE = NO_SESSION };
 }

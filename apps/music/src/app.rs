@@ -22,6 +22,10 @@ const TRACK_BG: u16 = rgb(52, 52, 66);
 const ROW_H: u16 = 24;
 const ROWS: usize = 11;
 const LIST_Y: u16 = 24;
+/// The player shows this one as a volume bar.
+const VOLUME_TOAST: &str = "Volume";
+/// Left / Right held this long in the player winds through the song instead of changing it.
+const HOLD_MS: u32 = 450;
 const GAINS: [u8; 17] = [0, 4, 6, 9, 13, 18, 25, 34, 46, 62, 82, 106, 134, 166, 200, 228, 255];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -29,8 +33,10 @@ enum Screen {
     Songs,
     Playlists,
     Queue,
-    /// the tracks of one playlist
+    /// the tracks of one playlist or artist
     Playlist,
+    Artists,
+    Home,
     Playing,
 }
 
@@ -45,9 +51,14 @@ struct State {
     screen: Screen,
     /// screen to return to from Playing
     back: Screen,
-    sel: [usize; 4],
-    top: [usize; 4],
-    /// tracks of the open playlist
+    sel: [usize; 6],
+    top: [usize; 6],
+    /// the first track of each artist, by name
+    artists: [u16; MAX_TRACKS],
+    artist_count: usize,
+    /// where the open playlist or artist was picked
+    view_from: Screen,
+    /// tracks of the open playlist or artist
     view: [u16; MAX_TRACKS],
     view_len: usize,
     queue: [u16; MAX_TRACKS],
@@ -89,19 +100,23 @@ struct State {
     dec_n: u32,
     loop_max: u32,
     last_pump: u32,
+    /// Left or Right is down in the player, since when
+    held: Option<(u16, u32)>,
+    /// winding: the position to continue from, and when it last moved
+    wind: Option<(u32, u32)>,
 }
 
 static mut LIB: Library = Library::new();
 static mut DEC: Decoder = Decoder::new();
 static mut ART: cover::Image = [0; SIZE * SIZE];
 static mut ST: State = State {
-    screen: Screen::Songs, back: Screen::Songs, sel: [0; 4], top: [0; 4],
+    screen: Screen::Songs, back: Screen::Songs, sel: [0; 6], top: [0; 6], artists: [0; MAX_TRACKS], artist_count: 0, view_from: Screen::Playlists,
     view: [0; MAX_TRACKS], view_len: 0, queue: [0; MAX_TRACKS], qlen: 0, order: [0; MAX_TRACKS], at: 0,
     shuffle: false, repeat: Repeat::Off, volume: 10, rng: 1,
     loaded: false, paused: false, path: [0; 512], path_len: 0, size: 0, tags: Tags::new(), has_cover: false,
     error: "", failures: 0, ended: None, pcm: [0; FRAME_MAX], pcm_at: 0, pcm_len: 0,
     dirty: true, shown_second: 0, toast: "", toast_until: 0,
-    end_ms: 0, armed: false, dry: 0, late_max: 0, dec_max: 0, dec_sum: 0, dec_n: 0, loop_max: 0, last_pump: 0,
+    end_ms: 0, armed: false, dry: 0, late_max: 0, dec_max: 0, dec_sum: 0, dec_n: 0, loop_max: 0, last_pump: 0, held: None, wind: None,
 };
 
 struct App<'a> {
@@ -177,6 +192,9 @@ impl App<'_> {
         };
         if !self.st.has_cover {
             self.st.has_cover = folder_cover(self.sys, path, self.art);
+        }
+        if self.st.has_cover && self.ui.is_some() {
+            modern::prepare_cover(self.art);
         }
         let mut f = SdFile { sys: self.sys, path, size: self.st.size };
         let opened = match Kind::from_name(path) {
@@ -257,7 +275,7 @@ impl App<'_> {
             }
             return false;
         }
-        if !self.st.loaded || self.st.paused {
+        if !self.st.loaded || self.st.paused || self.st.wind.is_some() {
             return false;
         }
         let now = self.sys.millis();
@@ -309,11 +327,41 @@ impl App<'_> {
         n > 0
     }
 
+    /// While Left / Right is held: move the position, 10 times the normal speed and 30 times after two seconds.
+    fn wind(&mut self) {
+        let Some((k, since)) = self.st.held else { return };
+        let now = self.sys.millis();
+        let held = now.wrapping_sub(since);
+        if held < HOLD_MS || !self.st.loaded {
+            return;
+        }
+        let (at, last) = self.st.wind.unwrap_or((self.dec.position_ms(), now));
+        let by = now.wrapping_sub(last) * if held < HOLD_MS + 2000 { 10 } else { 30 };
+        let to = if k == key::RIGHT { (at + by).min(self.dec.info.duration_ms) } else { at.saturating_sub(by) };
+        self.st.wind = Some((to, now));
+    }
+
+    /// Left / Right released: continue from the new place, or change the song after a short press.
+    fn release(&mut self, k: u16) {
+        if !self.st.held.is_some_and(|h| h.0 == k) {
+            return;
+        }
+        self.st.held = None;
+        if let Some((to, _)) = self.st.wind.take() {
+            self.seek_to(to);
+        } else {
+            self.key(k);
+        }
+    }
+
     fn seek(&mut self, delta_ms: i32) {
+        self.seek_to((self.dec.position_ms() as i32 + delta_ms).max(0) as u32);
+    }
+
+    fn seek_to(&mut self, to: u32) {
         if !self.st.loaded {
             return;
         }
-        let to = (self.dec.position_ms() as i32 + delta_ms).max(0) as u32;
         let path = core::str::from_utf8(&self.st.path[..self.st.path_len]).unwrap_or("");
         self.dec.seek(&mut SdFile { sys: self.sys, path, size: self.st.size }, to);
         (self.st.pcm_at, self.st.pcm_len, self.st.ended, self.st.shown_second) = (0, 0, None, u32::MAX);
@@ -348,6 +396,8 @@ impl App<'_> {
             Screen::Playlists => self.lib.list_count,
             Screen::Queue => self.st.qlen,
             Screen::Playlist => self.st.view_len,
+            Screen::Artists => self.st.artist_count,
+            Screen::Home => 5,
             Screen::Playing => 0,
         }
     }
@@ -430,7 +480,7 @@ impl App<'_> {
     fn draw_playing(&mut self) {
         self.sys.fill_rect(0, 0, 240, 304, BG);
         if self.st.has_cover {
-            self.sys.blit(40, 10, SIZE as u16, SIZE as u16, &self.art[..]);
+            self.sys.blit((240 - SIZE as u16) / 2, 10, SIZE as u16, SIZE as u16, &self.art[..]);
         } else {
             // placeholder: a note on a tile
             self.sys.fill_rect(40, 10, 160, 160, BAR);
@@ -477,7 +527,7 @@ impl App<'_> {
 
     fn draw_progress(&mut self) {
         let dur = self.dec.info.duration_ms;
-        let pos = if self.st.loaded { self.dec.position_ms().min(dur) } else { 0 };
+        let pos = if self.st.loaded { self.st.wind.map_or(self.dec.position_ms(), |w| w.0).min(dur) } else { 0 };
         let second = pos / 1000 + if self.st.paused { 1 << 30 } else { 0 };
         if second == self.st.shown_second {
             return;
@@ -503,15 +553,22 @@ impl App<'_> {
         self.sys.audio_close();
         (self.st.qlen, self.st.loaded, self.st.ended, self.st.view_len) = (0, false, None, 0);
         let sys = self.sys;
-        sys.fill_rect(0, 0, 240, 320, BG);
-        self.centered(130, "Looking for music...", FG);
+        let label = self.ui.map(|ui| self.draw_scan_ui(ui));
+        if label.is_none() {
+            sys.fill_rect(0, 0, 240, 320, BG);
+            self.centered(130, "Looking for music...", FG);
+        }
         sys.poll_event(0); // present the message
         let mut early = None;
         self.lib.scan(sys, |found| {
             let mut b = [0u8; 10];
             let n = fmt_u32(found as u32, &mut b);
-            sys.fill_rect(0, 150, 240, 8, BG);
-            sys.text(120 - n.len() as u16 * 4, 150, n, ACCENT, BG);
+            if let Some(l) = label {
+                l.set_text(n);
+            } else {
+                sys.fill_rect(0, 150, 240, 8, BG);
+                sys.text(120 - n.len() as u16 * 4, 150, n, ACCENT, BG);
+            }
             // presents the counter, and lets End cancel out of the app afterwards
             if let Some(e) = sys.poll_event(0) {
                 if e.kind == EV_QUIT {
@@ -522,8 +579,57 @@ impl App<'_> {
         if self.lib.truncated {
             self.toast("Library full, some skipped");
         }
-        self.st.screen = Screen::Songs;
+        self.find_artists();
+        self.st.screen = if self.ui.is_some() { Screen::Home } else { Screen::Songs };
         self.st.dirty = true;
+    }
+
+    fn find_artists(&mut self) {
+        self.st.artist_count = 0;
+        for id in 0..self.lib.count {
+            let folded = |id: usize| self.lib.artist(id).bytes().map(|b| b.to_ascii_lowercase());
+            if self.lib.artist(id).is_empty() {
+                continue;
+            }
+            let n = self.st.artist_count;
+            if let Err(at) = self.st.artists[..n].binary_search_by(|&t| folded(t as usize).cmp(folded(id))) {
+                self.st.artists.copy_within(at..n, at + 1);
+                self.st.artists[at] = id as u16;
+                self.st.artist_count += 1;
+            }
+        }
+    }
+
+    fn home_key(&mut self, k: u16) -> bool {
+        let sel = self.st.sel[Screen::Home as usize];
+        self.st.sel[Screen::Home as usize] = match k {
+            key::UP => [4, 4, 0, 1, 2][sel],
+            key::DOWN => [2, 3, 4, 4, 0][sel],
+            key::LEFT => (sel + 4) % 5,
+            key::RIGHT => (sel + 1) % 5,
+            _ => sel,
+        };
+        match k {
+            key::SOFT_R => return false,
+            key::POUND => self.rescan(),
+            key::OK | key::SOFT_L => match sel {
+                0 => self.st.screen = Screen::Songs,
+                1 => self.st.screen = Screen::Artists,
+                2 => self.st.screen = Screen::Playlists,
+                3 => self.st.screen = Screen::Queue,
+                _ if self.st.qlen > 0 => (self.st.back, self.st.screen) = (Screen::Home, Screen::Playing),
+                _ if self.lib.count > 0 => {
+                    self.st.rng ^= self.sys.millis() | 1;
+                    let first = self.random() as usize % self.lib.count;
+                    self.st.shuffle = true;
+                    let n = self.lib.count as u16;
+                    self.play_list(0..n, first);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        true
     }
 
     fn key(&mut self, k: u16) -> bool {
@@ -544,6 +650,9 @@ impl App<'_> {
                 key::UP | key::DOWN => {
                     self.st.volume = if k == key::UP { (self.st.volume + 1).min(16) } else { self.st.volume.saturating_sub(1) };
                     self.sys.audio_volume(GAINS[self.st.volume]);
+                    if self.ui.is_some() {
+                        self.toast(VOLUME_TOAST);
+                    }
                 }
                 key::RIGHT => self.step(true, true),
                 key::LEFT => {
@@ -568,10 +677,17 @@ impl App<'_> {
                         Repeat::One => Repeat::Off,
                     }
                 }
+                key::SOFT_L if self.ui.is_some() => {
+                    self.st.screen = Screen::Queue;
+                    self.st.sel[Screen::Queue as usize] = if self.st.qlen > 0 { self.st.order[self.st.at] as usize } else { 0 };
+                }
                 key::SOFT_R | key::SOFT_L => self.st.screen = self.st.back,
                 _ => {}
             }
             return true;
+        }
+        if screen == Screen::Home {
+            return self.home_key(k);
         }
         let i = screen as usize;
         let len = self.list_len();
@@ -579,6 +695,9 @@ impl App<'_> {
         match k {
             key::UP if len > 0 => self.st.sel[i] = (sel + len - 1) % len,
             key::DOWN if len > 0 => self.st.sel[i] = (sel + 1) % len,
+            // a page up or down
+            key::LEFT if self.ui.is_some() => self.st.sel[i] = sel.saturating_sub(modern::ROWS_M),
+            key::RIGHT if self.ui.is_some() => self.st.sel[i] = (sel + modern::ROWS_M).min(len.saturating_sub(1)),
             key::LEFT | key::RIGHT => {
                 let tabs = [Screen::Songs, Screen::Playlists, Screen::Queue];
                 let cur = if screen == Screen::Playlist { 1 } else { i };
@@ -589,7 +708,8 @@ impl App<'_> {
                 self.st.screen = Screen::Playing;
             }
             key::SOFT_R => match screen {
-                Screen::Playlist => self.st.screen = Screen::Playlists,
+                Screen::Playlist => self.st.screen = self.st.view_from,
+                _ if self.ui.is_some() => self.st.screen = Screen::Home,
                 _ => return false,
             },
             key::POUND if screen == Screen::Songs => self.rescan(),
@@ -616,7 +736,17 @@ impl App<'_> {
                 }
                 Screen::Playlists => {
                     self.st.view_len = self.lib.load_playlist(self.sys, sel, &mut self.st.view);
-                    self.st.screen = Screen::Playlist;
+                    (self.st.screen, self.st.view_from) = (Screen::Playlist, Screen::Playlists);
+                    (self.st.sel[3], self.st.top[3]) = (0, 0);
+                }
+                Screen::Artists => {
+                    let artist = self.lib.artist(self.st.artists[sel] as usize);
+                    self.st.view_len = 0;
+                    for id in (0..self.lib.count).filter(|&id| self.lib.artist(id).eq_ignore_ascii_case(artist)) {
+                        self.st.view[self.st.view_len] = id as u16;
+                        self.st.view_len += 1;
+                    }
+                    (self.st.screen, self.st.view_from) = (Screen::Playlist, Screen::Artists);
                     (self.st.sel[3], self.st.top[3]) = (0, 0);
                 }
                 _ => {
@@ -702,6 +832,7 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
             match (app.st.screen == Screen::Playing, app.ui) {
                 (true, Some(ui)) => app.draw_playing_ui(ui),
                 (true, None) => app.draw_playing(),
+                (false, Some(ui)) if app.st.screen == Screen::Home => app.draw_home_ui(ui),
                 (false, Some(ui)) => app.draw_list_ui(ui),
                 (false, None) => app.draw_list(),
             }
@@ -714,12 +845,15 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
             }
         }
         let shown = (app.st.path_len, app.st.loaded, app.current());
+        app.wind();
         let busy = app.pump();
         if shown != (app.st.path_len, app.st.loaded, app.current()) {
             app.st.dirty = true;
         }
         let wait = if busy {
             0
+        } else if app.st.held.is_some() {
+            20
         } else if (app.st.loaded && !app.st.paused) || app.st.ended.is_some() {
             5
         } else {
@@ -728,7 +862,16 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
         if let Some(e) = sys.poll_event(wait) {
             match e.kind {
                 EV_QUIT => break,
-                EV_KEY_DOWN if !app.key(e.key) => break,
+                EV_KEY_DOWN if app.st.screen == Screen::Playing && matches!(e.key, key::LEFT | key::RIGHT) => {
+                    (app.st.held, app.st.wind) = (Some((e.key, sys.millis())), None);
+                }
+                EV_KEY_DOWN => {
+                    (app.st.held, app.st.wind) = (None, None);
+                    if !app.key(e.key) {
+                        break;
+                    }
+                }
+                EV_KEY_UP => app.release(e.key),
                 _ => {}
             }
         }

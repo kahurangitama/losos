@@ -10,6 +10,8 @@ pub(crate) struct Console {
     trace: [u8; 14],
     retry_at: Option<u32>,
     held: Option<(u16, u32)>,
+    #[cfg(feature = "ram-trial")]
+    value: u32,
 }
 
 // SC6531E §3.5.2.1, PIN_CTRL_REG0 bit 0 releases the active-low PHY reset.
@@ -219,6 +221,31 @@ impl Console {
                         reply[16..20].copy_from_slice(&(n as u32).to_le_bytes());
                     }
                     None => reply[5] = 1,
+                }
+            }
+            // FM receiver bring-up, one register at a time: 11 = remember a value, 12 = write it, 13 = read.
+            #[cfg(feature = "ram-trial")]
+            11 => self.value = arg,
+            #[cfg(feature = "ram-trial")]
+            12 if crate::fm::is_register(arg) => wr(arg as usize, self.value),
+            #[cfg(feature = "ram-trial")]
+            13 if arg & 3 == 0 && matches!(arg, 0x8200_1400..=0x8200_15ff) => reply[8..12].copy_from_slice(&adi_read(arg).to_le_bytes()),
+            #[cfg(feature = "ram-trial")]
+            13 if arg & 3 == 0 && matches!(arg, 0x8b00_0000..=0x8b00_03ff) => reply[8..12].copy_from_slice(&rd(arg as usize).to_le_bytes()),
+            #[cfg(feature = "ram-trial")]
+            13 if crate::fm::is_register(arg) => reply[8..12].copy_from_slice(&rd(arg as usize).to_le_bytes()),
+            // The peaks the self-test of the radio's sound path saw, and the amplifier and mixer registers now.
+            #[cfg(feature = "ram-trial")]
+            14 => {
+                for (out, v) in reply[8..40].chunks_exact_mut(4).zip(crate::audio::fm::seen()) {
+                    out.copy_from_slice(&v.to_le_bytes());
+                }
+            }
+            // The recording for Bluetooth: DMA position, samples, rate.
+            #[cfg(all(feature = "ram-trial", feature = "bt-trial"))]
+            15 => {
+                for (out, v) in reply[8..20].chunks_exact_mut(4).zip(crate::audio::fm::record::seen()) {
+                    out.copy_from_slice(&v.to_le_bytes());
                 }
             }
             #[cfg(any(feature = "ram-resident", feature = "ram-trial"))]

@@ -1250,6 +1250,19 @@ mod tests {
         -1
     }
     extern "C" fn camera_close(_: *mut c_void) {}
+    extern "C" fn radio_open(_: *mut c_void) -> i32 {
+        0
+    }
+    extern "C" fn radio_start(_: *mut c_void, _: u32, _: i32) -> i32 {
+        0
+    }
+    extern "C" fn radio_status(_: *mut c_void, _: *mut sc_abi::RadioStatus) -> i32 {
+        0
+    }
+    extern "C" fn radio_close(_: *mut c_void) {}
+    extern "C" fn radio_volume(_: *mut c_void, _: u32) -> i32 {
+        0
+    }
 
     fn api() -> &'static SysApi {
         Box::leak(Box::new(SysApi {
@@ -1282,6 +1295,11 @@ mod tests {
             camera_open,
             camera_frame,
             camera_close,
+            radio_open,
+            radio_start,
+            radio_status,
+            radio_close,
+            radio_volume,
         }))
     }
 

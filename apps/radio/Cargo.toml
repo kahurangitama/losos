@@ -1,0 +1,16 @@
+[package]
+name = "app-radio"
+version.workspace = true
+edition.workspace = true
+description = "FM radio: scale, station search, saved stations"
+
+[dependencies]
+sc-sdk.workspace = true
+
+[features]
+device = []
+
+[[bin]]
+name = "radio"
+path = "src/bin/radio.rs"
+required-features = ["device"]

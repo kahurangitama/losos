@@ -71,6 +71,8 @@ static mut IMPORTED: Contacts = Contacts::new();
 /// Stand-ins for the contact-list timings, so that they do not depend on what is on the card.
 static mut BENCH_CONTACTS: Contacts = Contacts::new();
 
+/// The app the FM side key opens.
+const RADIO_ID: &str = "com.sc6531e.radio";
 const REPEAT_DELAY_MS: u32 = 400;
 /// Settings are saved once they have stopped changing for this long.
 const SAVE_DELAY_MS: u32 = 800;
@@ -445,7 +447,12 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         }
         let Some(k) = pressed else { continue };
         let before = shell.screen();
-        let action = shell.key(&mut ui, &mut Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), k);
+        // the FM side key opens the radio, except on the lock screen
+        let radio = (k == key::EXT_A && before != Screen::Lock).then(|| mgr.apps().iter().position(|a| a.id() == RADIO_ID)).flatten();
+        let action = match radio {
+            Some(i) => Action::Launch(i),
+            None => shell.key(&mut ui, &mut Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), k),
+        };
         // No card at boot: look again when the launcher is opened (at most every 20 s, the search takes about a second)
         if shell.screen() == Screen::Menu && before != Screen::Menu && sys.storage.card_missing() && sys.storage.retry_mount() {
             card_appeared(sys, &mut mgr, &mut shell);

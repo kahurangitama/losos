@@ -127,6 +127,44 @@ pub struct SysApi {
     pub camera_frame: extern "C" fn(ctx: *mut c_void, dst: *mut u16, w: u16, h: u16) -> i32,
     /// Power the camera down.
     pub camera_close: extern "C" fn(ctx: *mut c_void),
+
+    // ---- appended; check `size` first ----
+    /// Power the FM receiver up (it works without a headset). Returns 1, or 0 if the phone has none or it does not answer.
+    pub radio_open: extern "C" fn(ctx: *mut c_void) -> i32,
+    /// Tune to `khz` (87500..=108000) with `seek` = 0, or look for the next station above (`seek` > 0) or below (< 0) it.
+    /// Returns 1 if started; `radio_status` tells when it ended.
+    pub radio_start: extern "C" fn(ctx: *mut c_void, khz: u32, seek: i32) -> i32,
+    /// Returns 1 and fills `*out`, or 0 while the receiver is busy or closed.
+    pub radio_status: extern "C" fn(ctx: *mut c_void, out: *mut RadioStatus) -> i32,
+    /// Power the receiver down (the OS also does it when the app returns).
+    pub radio_close: extern "C" fn(ctx: *mut c_void),
+
+    // ---- appended; check `size` first ----
+    /// Volume of the radio, 0 (silent, also after `radio_open`) to `RADIO_VOLUME_MAX`; headphones only. It fades, and is silent
+    /// while the receiver is busy. Returns 1, or 0 if the receiver is closed.
+    pub radio_volume: extern "C" fn(ctx: *mut c_void, level: u32) -> i32,
+}
+
+pub const RADIO_VOLUME_MAX: u8 = 10;
+
+/// What `radio_status` tells.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct RadioStatus {
+    /// Where the receiver is.
+    pub khz: u32,
+    /// Signal strength, 0..=512 (weak signals are below about 80).
+    pub level: u32,
+    /// Bit 0: there is a station. Bit 1: the last tune or seek succeeded. Bit 2: it can be heard.
+    pub flags: u32,
+    /// Raw signal and frequency error registers, for diagnostics.
+    pub rssi: u32,
+    pub offset: u32,
+}
+
+impl RadioStatus {
+    pub const STATION: u32 = 1;
+    pub const SOUND: u32 = 4;
 }
 
 /// What `camera_open` tells about the sensor.

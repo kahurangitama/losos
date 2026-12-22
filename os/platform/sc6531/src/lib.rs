@@ -11,6 +11,7 @@ pub mod bf30a2;
 pub mod camera;
 pub mod camrec;
 pub mod cpu;
+pub mod fm;
 pub mod hw;
 pub mod lcd;
 #[cfg(target_os = "none")]

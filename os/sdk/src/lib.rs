@@ -4,7 +4,7 @@
 
 pub mod ui;
 
-pub use sc_abi::{key, AUDIO_RATES, Event, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_NONE, EV_QUIT, EV_TIMER};
+pub use sc_abi::{key, AUDIO_RATES, Event, RadioStatus, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_NONE, EV_QUIT, EV_TIMER};
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> u16 {
     ((r as u16 & 0xF8) << 8) | ((g as u16 & 0xFC) << 3) | (b as u16 >> 3)
@@ -170,6 +170,37 @@ impl<'a> Sys<'a> {
         if self.has_camera() {
             (self.0.camera_close)(self.0.ctx)
         }
+    }
+
+    fn has_radio(&self) -> bool {
+        self.has(core::mem::offset_of!(SysApi, radio_close) + core::mem::size_of::<usize>())
+    }
+
+    /// Power the FM receiver up. False if the phone has none, it does not answer or the OS lacks the calls.
+    pub fn radio_open(&self) -> bool {
+        self.has_radio() && (self.0.radio_open)(self.0.ctx) == 1
+    }
+
+    /// Tune to `khz` (`seek` = 0), or look for the next station above (> 0) or below (< 0) it.
+    pub fn radio_start(&self, khz: u32, seek: i32) -> bool {
+        self.has_radio() && (self.0.radio_start)(self.0.ctx, khz, seek) == 1
+    }
+
+    /// None while the receiver tunes or seeks.
+    pub fn radio_status(&self) -> Option<RadioStatus> {
+        let mut s = RadioStatus::default();
+        (self.has_radio() && (self.0.radio_status)(self.0.ctx, &mut s) == 1).then_some(s)
+    }
+
+    pub fn radio_close(&self) {
+        if self.has_radio() {
+            (self.0.radio_close)(self.0.ctx)
+        }
+    }
+
+    /// Volume of the radio in the headphones, 0 to `RADIO_VOLUME_MAX`. False if the OS cannot play it.
+    pub fn radio_volume(&self, level: u8) -> bool {
+        self.has(core::mem::offset_of!(SysApi, radio_volume) + core::mem::size_of::<usize>()) && (self.0.radio_volume)(self.0.ctx, level as u32) == 1
     }
 
     /// Name and size of the `index`-th regular file in `dir`. The name is copied into `name`.

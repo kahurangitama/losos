@@ -184,7 +184,7 @@ passes the host tests and the emulator boot.
   Put the number (bank * 16 + bit) in `periph.rs`. Check the pin mux as well if the diff shows a function change.
 
 ## FM radio (research only)
-- FM register block at `0x400B_0000` (APB; datasheet 8.3, about 90 registers: `FM_CTRL` 0x00, `FM_EN` 0x04, `CHAN` 0x0c, `BAND_LMT`
+- FM register block at `0x8800_2000` (the driver's address on the E281; an earlier version of this note wrongly said `0x400B_0000`; datasheet 8.3, about 90 registers: `FM_CTRL` 0x00, `FM_EN` 0x04, `CHAN` 0x0c, `BAND_LMT`
   0x1c, `BAND_SPACE` 0x20, `INT_EN/CLR/STS` 0x30/34/38, `HW_MUTE` 0x84, `IIS_CONFIG1-4` 0x108..0x114...). It needs the 64 MHz clock
   (stock names it `CLK_64M_FM`) and talks to the RF front end through its own RF SPI master (`RFCTRL` 0x24).
 - Seek/tune is a hardware state machine: write the channel, set `FM_EN`, wait for the interrupt (`INT_STS`), read RSSI/status
@@ -305,3 +305,16 @@ frame-rate whine in a shared supply. The Audio test page now has a **Panel** row
 column inversion (DINV 0, `E8 = 0x02 0x00`, the quietest) / 87 Hz (`E8 = 0x10 0x00`). If the pitch follows the setting, the panel is
 the source and the fix is the frame-rate command in the init sequence.
 
+## FM radio: sound and RDS (measured on the phone, 2026-12-22)
+
+- The receiver's signal joins behind the DAC gain (`VBC+0x44`), which does not touch it. Its volume is the side tone gain (`VBC+0x78/0x7c`
+  bits 10:4): `0x18` = 0 dB, a **higher** code is **quieter**, 0.75 dB a step (48 steps: peak 17706 -> 222).
+- `B+0x20` bits 2 and 7 also reach the loudspeaker, with `B & 0x580` = 0 and `B+0x20 & 0x1823` = 0. With them on and digital silence, bus
+  activity is audible.
+- ADC data goes to memory through DMA request 9 (`0x20102020`), at about 32 kHz.
+- RDS: the datasheet (8.4 D) names `FM_RDS_REG0..11` and `FM_RDS_BUF` but gives no addresses. With the receiver running, no register of the page
+  the ARM9 sees (`0x88002000..0x88002fff`) fits: `+0x150..0x15c`, `+0x178..0x3fc` and `+0x480..0xffc` ignore writes, the RDS bits 3:1 of `INT_EN`
+  too, and `+0x160` is `DB_COMP`. Stock never touches RDS.
+- The datasheet's FM chapter gives other base addresses, `0x400b0000`, `0x400b1000`, `0x400b2000`; `0x400b0000` is also the FM base of the SC2342
+  in Spreadtrum's Linux driver, so the chapter may describe another chip. Not checked: whether the M4 sees those pages here.
+- RDS in software is not possible from the VBC data: 32 kHz sound in all 16 `dump_mod` settings, the 57 kHz subcarrier is not in it.

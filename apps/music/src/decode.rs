@@ -152,7 +152,15 @@ impl Decoder {
     }
 
     /// Prepare to play `s`. Only one decoder can be in use at a time (they share the C heap).
-    pub fn open<S: Src>(&mut self, s: &mut S, kind: Kind) -> Result<Info, &'static str> {
+    pub fn open<S: Src>(&mut self, s: &mut S, named: Kind) -> Result<Info, &'static str> {
+        // files are often misnamed (M4A saved as .mp3): the contents decide
+        let mut h = [0u8; 12];
+        let kind = match s.read_at(0, &mut h) {
+            12 if &h[4..8] == b"ftyp" => Kind::M4a,
+            12 if &h[..4] == b"RIFF" && &h[8..] == b"WAVE" => Kind::Wav,
+            12 if &h[..3] == b"ID3" && named != Kind::Adts => Kind::Mp3,
+            _ => named,
+        };
         unsafe { USED = 0 };
         (self.kind, self.pos, self.toc, self.decimate, self.data) = (kind, 0, None, 1, 0);
         self.info = Info { rate: 0, duration_ms: 0 };

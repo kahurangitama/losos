@@ -43,6 +43,11 @@ impl Platform for Sc6531ePlatform {
     fn idle(&mut self, max_ms: u32) {
         // wake in time to end a vibration pulse
         let max_ms = crate::vibra::limit(max_ms);
+        #[cfg(feature = "bt-trial")]
+        {
+            crate::fm::sound_poll();
+            crate::bt::sound_poll();
+        }
         if !(crate::sleep::enabled() && crate::sleep::light_sleep(max_ms)) {
             delay_ms(max_ms.max(1));
         }
@@ -310,22 +315,60 @@ impl Platform for Sc6531ePlatform {
     fn sync_code(&mut self, start: *const u8, len: usize) {
         crate::cpu::sync_code(start, len)
     }
+    fn radio_open(&mut self) -> bool {
+        crate::fm::open()
+    }
+    fn radio_start(&mut self, khz: u32, seek: i32) -> bool {
+        crate::fm::start(khz, seek)
+    }
+    fn radio_status(&mut self) -> Option<sc_abi::RadioStatus> {
+        crate::fm::status()
+    }
+    fn radio_close(&mut self) {
+        crate::fm::close()
+    }
+    fn radio_volume(&mut self, level: u8) -> bool {
+        crate::fm::volume(level)
+    }
     fn audio_open(&mut self, rate_hz: u32) -> bool {
+        #[cfg(feature = "bt-trial")]
+        if crate::bt::sound::open(rate_hz) {
+            return true;
+        }
         crate::audio::open(rate_hz)
     }
     fn audio_write(&mut self, pcm: &[i16]) -> usize {
+        #[cfg(feature = "bt-trial")]
+        if crate::bt::sound::active() {
+            let n = crate::bt::sound::write(pcm);
+            crate::bt::sound_poll();
+            return n;
+        }
         crate::audio::write(pcm)
     }
     fn audio_space(&self) -> usize {
+        #[cfg(feature = "bt-trial")]
+        if crate::bt::sound::active() {
+            crate::bt::sound_poll();
+            return crate::bt::sound::space();
+        }
         crate::audio::space()
     }
     fn audio_set_volume(&mut self, volume: u8) {
+        #[cfg(feature = "bt-trial")]
+        crate::bt::sound::set_volume(volume);
         crate::audio::set_volume(volume)
     }
     fn audio_close(&mut self) {
+        #[cfg(feature = "bt-trial")]
+        crate::bt::sound::close();
         crate::audio::close()
     }
     fn audio_dry(&self) -> u32 {
+        #[cfg(feature = "bt-trial")]
+        if crate::bt::sound::active() {
+            return crate::bt::sound::dry();
+        }
         crate::audio::dry()
     }
     fn audio_speaker(&mut self, on: bool) {

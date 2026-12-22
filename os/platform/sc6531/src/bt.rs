@@ -97,6 +97,7 @@ pub fn sample(index: u32) -> Option<u32> {
             1861..=1864 if STEP >= 13 => Some(RF[index as usize - 1861]),
             1865..=1928 => Some(pairing::sample(index as usize - 1865)),
             1929..=1932 => Some(LAST_RUN[index as usize - 1929]),
+            1933..=1936 => Some(sound::sample(index - 1933)),
             _ => None,
         }
     }
@@ -136,6 +137,7 @@ pub fn start() -> [u32; 4] {
 pub fn visible(on: bool) -> Result<(), u16> {
     if !on {
         if pairing::active() {
+            pairing::hang_up();
             stop_pairing();
         }
         return Ok(());
@@ -192,6 +194,20 @@ fn stop_pairing() {
     }
 }
 
+/// A headset is connected.
+#[cfg(feature = "bt-trial")]
+pub fn headset() -> bool {
+    pairing::headset()
+}
+
+/// Serve the headset while an application plays.
+#[cfg(feature = "bt-trial")]
+pub fn sound_poll() {
+    if sound::active() {
+        pairing::sound_step();
+    }
+}
+
 #[cfg(feature = "bt-trial")]
 pub fn pair_poll() -> Option<sc_hal::BtPair> {
     let result = pairing::poll();
@@ -221,6 +237,7 @@ pub fn search() -> Option<[u32; 4]> {
 #[cfg(feature = "bt-trial")]
 pub fn off() {
     if unsafe { STEP > 0 } || pairing::active() {
+        pairing::hang_up();
         stop_pairing();
     }
 }
@@ -650,5 +667,7 @@ pub fn dump(out: &mut [u8]) -> usize {
 mod mailbox;
 #[cfg(feature = "bt-trial")]
 mod pairing;
+#[cfg(feature = "bt-trial")]
+pub mod sound;
 #[cfg(feature = "bt-trial")]
 mod params;

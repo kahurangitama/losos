@@ -15,6 +15,7 @@ sc-kernel.workspace = true
 sc-shell = { path = "../../os/shell" }
 sc-appmgr.workspace = true
 app-counter = { path = "../../apps/counter" }
+app-radio = { path = "../../apps/radio" }
 png = "0.17"
 
 [dev-dependencies]

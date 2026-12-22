@@ -45,6 +45,11 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             camera_open: camera_open::<D, K, S, P>,
             camera_frame: camera_frame::<D, K, S, P>,
             camera_close: camera_close::<D, K, S, P>,
+            radio_open: radio_open::<D, K, S, P>,
+            radio_start: radio_start::<D, K, S, P>,
+            radio_status: radio_status::<D, K, S, P>,
+            radio_close: radio_close::<D, K, S, P>,
+            radio_volume: radio_volume::<D, K, S, P>,
         }
     }
 }
@@ -391,4 +396,33 @@ extern "C" fn camera_close<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: 
     if s.app_perms & sc_abi::perm::CAMERA != 0 {
         s.platform.camera_close();
     }
+}
+
+extern "C" fn radio_open<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) -> i32 {
+    unsafe { sys::<D, K, S, P>(ctx) }.platform.radio_open() as i32
+}
+
+extern "C" fn radio_start<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, khz: u32, seek: i32) -> i32 {
+    unsafe { sys::<D, K, S, P>(ctx) }.platform.radio_start(khz, seek) as i32
+}
+
+extern "C" fn radio_status<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, out: *mut sc_abi::RadioStatus) -> i32 {
+    if out.is_null() || !out.is_aligned() {
+        return 0;
+    }
+    match unsafe { sys::<D, K, S, P>(ctx) }.platform.radio_status() {
+        Some(s) => {
+            unsafe { *out = s };
+            1
+        }
+        None => 0,
+    }
+}
+
+extern "C" fn radio_close<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) {
+    unsafe { sys::<D, K, S, P>(ctx) }.platform.radio_close();
+}
+
+extern "C" fn radio_volume<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, level: u32) -> i32 {
+    unsafe { sys::<D, K, S, P>(ctx) }.platform.radio_volume(level.min(sc_abi::RADIO_VOLUME_MAX as u32) as u8) as i32
 }

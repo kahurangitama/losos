@@ -24,9 +24,9 @@ fn main() {
                 t.title.as_str(), t.artist.as_str(), t.album.as_str(), t.cover.map(|c| (c.kind, c.len)));
             std::fs::write(&a[2], pcm).unwrap();
             if let Some(c) = t.cover {
-                let mut img = Box::new([0u16; 160 * 160]);
+                let mut img = Box::new([0u16; app_music::cover::SIZE * app_music::cover::SIZE]);
                 println!("cover decoded: {}", app_music::cover::decode(&mut s, &c, &mut img));
-                let mut ppm = b"P6\n160 160\n255\n".to_vec();
+                let mut ppm = format!("P6\n{0} {0}\n255\n", app_music::cover::SIZE).into_bytes();
                 for p in img.iter() {
                     ppm.extend_from_slice(&[((p >> 11) << 3) as u8, ((p >> 5 & 63) << 2) as u8, ((p & 31) << 3) as u8]);
                 }

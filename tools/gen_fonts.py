@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Converts the LVGL Montserrat font sources (4 bpp, uncompressed) into compact Rust tables for the native UI (os/nui).
 Usage: gen_fonts.py > os/nui/src/fontdata.rs   (run from the repository root; the font sources are in os/nui/fonts).
+Cyrillic comes from os/nui/fonts/cyrillic.txt (tools/cyrillic_glyphs.swift, the same Montserrat Medium), at 12-18 px, without kerning.
 Kept: ASCII 0x20-0x7e, U+00B0, U+2022 and the symbols listed in `pub mod sym` of the UI crate. Bitmaps are re-packed so that every
 row starts on a byte boundary (two pixels per byte, high nibble first)."""
 import re, sys, glob
 SRC = 'os/nui/fonts/lv_font_montserrat_%d.c'
 SIZES = [12, 14, 16, 18, 28, 48]
+cyrillic = [l.split() for l in open('os/nui/fonts/cyrillic.txt')]
 syms = sorted(set(int(m, 16) for m in re.findall(r'\\u\{([0-9a-f]+)\}', open('os/nui/src/sym.rs').read())))
 want = list(range(0x20, 0x7f)) + [0xb0, 0x2022] + syms
 
@@ -56,10 +58,20 @@ for size in SIZES:
             bm += [(row[i] << 4) | row[i + 1] for i in range(0, len(row), 2)]
         glyphs.append((off, adv, w, h, xo, yo))
         lmap.append(left[g]); rmap.append(right[g])
+    for l in cyrillic:
+        cp, adv, w, h, xo, yo = map(int, l[1:7])
+        if int(l[0]) != size or cp in keep: continue
+        off = len(bm)
+        for y in range(h):
+            row = [int(c, 16) for c in l[7][y * w:(y + 1) * w]]
+            if len(row) % 2: row.append(0)
+            bm += [(row[i] << 4) | row[i + 1] for i in range(0, len(row), 2)]
+        glyphs.append((off, adv, w, h, xo, yo)); keep.append(cp); lmap.append(0); rmap.append(0)
     name = 'F%d' % size
     out.append('static %s_BITMAP: [u8; %d] = [%s];' % (name, len(bm), ','.join(map(str, bm))))
     out.append('static %s_GLYPHS: [Glyph; %d] = [Glyph { off: 0, adv: 0, w: 0, h: 0, xo: 0, yo: 0 },%s];' % (name, len(glyphs) + 1, ','.join('Glyph{off:%d,adv:%d,w:%d,h:%d,xo:%d,yo:%d}' % g for g in glyphs)))
     extra = [(cp, i + 1) for i, cp in enumerate(keep) if cp >= 0x7f]
+    extra.sort()
     out.append('static %s_EXTRA: [(u16, u16); %d] = [%s];' % (name, len(extra), ','.join('(%d,%d)' % e for e in extra)))
     out.append('static %s_LEFT: [u8; %d] = [%s];' % (name, len(lmap), ','.join(map(str, lmap))))
     out.append('static %s_RIGHT: [u8; %d] = [%s];' % (name, len(rmap), ','.join(map(str, rmap))))

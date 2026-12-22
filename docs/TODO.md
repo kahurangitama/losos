@@ -16,6 +16,20 @@ Status legend: [ ] open, [~] partly done, [x] done.
       range writes (see docs/BRINGUP.md). Document a verified procedure.
 
 ## OS / platform
+- [ ] **System volume**: the OS owns the volume, not each app. Today Music (`audio_volume` with its own table), GB, NES and Radio
+      (`radio_volume`) each keep and set their own level.
+      - One level and one mute kept by the OS, for every source: PCM (`audio_*`), FM (`radio_*`), Bluetooth headset. Separate levels
+        per output (headphones, loudspeaker, Bluetooth) are to be decided.
+      - Calls to read and change it, behind a new permission (`perm::TABLE`, e.g. `audio.volume`), so that only apps that declare
+        it can control the volume; others only play. Radio and Music ask the OS instead of keeping a level.
+      - The drivers map the level to their hardware (PCM: software gain; FM: VBC gains) and keep their hard caps: no app can go
+        above them. Quietest level and fade-in at start stay.
+      - The OS picks the output before any sound hardware is switched on: Bluetooth headset, else wired headphones, else the
+        loudspeaker (only if allowed). An output that is not chosen is never powered, not even during codec start-up: the vendor's
+        calibration defaults switch the loudspeaker amplifier on for up to a second (`stock_init`; the radio already avoids it).
+        Needs the polarity of the jack detector (`power::jack_raw`) confirmed on the phone.
+      - Decide: a common volume overlay drawn by the OS, whether the level survives a restart, how old apps that call
+        `audio_volume` behave (relative to the system level).
 - [ ] FAT: long file names (read), write support (saves, settings).
 - [~] System API: audio API + sim and SC6531E backends done (docs/AUDIO.md). Missing: File write, RTC, power/battery, SMS/telephony (modem is not initialised at all).
 - [ ] Apps: pause/exit confirmation, per-app settings, key repeat.
