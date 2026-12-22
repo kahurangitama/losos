@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["os/bluetooth", "os/ramboot", "os/nui", "os/shell", "os/image",
+members = ["os/bluetooth", "os/gsm", "os/ramboot", "os/nui", "os/shell", "os/image",
   "os/abi", "os/sdk", "os/engine3d", "apps/nes/core", "apps/gb/core", "apps/gb", "apps/demo3d", "apps/racer", "apps/nes", "apps/files", "os/usb-msc", "os/hal", "os/fat", "os/gfx", "os/kernel", "os/appmgr",
   "os/platform/sc6531",
   "os/drivers/lcd/st7789", "os/drivers/lcd/gc9307",
@@ -9,7 +9,7 @@ members = ["os/bluetooth", "os/ramboot", "os/nui", "os/shell", "os/image",
   "tools/mkapp",
 ]
 # Firmware crates cross-compile; host tools/tests use the host target.
-default-members = ["os/bluetooth", "os/image", "os/nui", "os/shell", "os/image", "os/shell", "os/fat", "os/usb-msc", "apps/nes/core", "apps/gb/core", "apps/gb", "apps/demo3d", "apps/racer", "os/engine3d", "apps/nes", "apps/files", "os/abi", "os/sdk", "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/books", "apps/music", "apps/gallery", "apps/camera", "apps/paint", "apps/radio", "apps/recorder", "os/hal", "os/gfx", "os/kernel", "os/appmgr", "tools/sim", "tools/mkapp"]
+default-members = ["os/bluetooth", "os/gsm", "os/image", "os/nui", "os/shell", "os/image", "os/shell", "os/fat", "os/usb-msc", "apps/nes/core", "apps/gb/core", "apps/gb", "apps/demo3d", "apps/racer", "os/engine3d", "apps/nes", "apps/files", "os/abi", "os/sdk", "apps/counter", "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/books", "apps/music", "apps/gallery", "apps/camera", "apps/paint", "apps/radio", "apps/recorder", "os/hal", "os/gfx", "os/kernel", "os/appmgr", "tools/sim", "tools/mkapp"]
 
 [workspace.package]
 edition = "2021"

@@ -402,6 +402,10 @@ pub trait Platform {
     fn vibrate(&mut self, _ms: u32) -> bool {
         false
     }
+    /// Power the SIM card in `slot` (0 or 1), read its network and message store, power it down (read-only; Tests page). Default: unsupported.
+    fn sim_probe(&mut self, _slot: u8) -> sim::SimProbe {
+        sim::SimProbe::default()
+    }
     /// Power up the camera sensor and probe the bus for what answers (read-only; for the Tests page). Default: unsupported.
     fn camera_probe(&mut self) -> camera::CameraProbe {
         camera::CameraProbe::default()
@@ -625,6 +629,7 @@ pub trait Platform {
 }
 
 pub mod camera;
+pub mod sim;
 pub mod vibra;
 pub mod records;
 

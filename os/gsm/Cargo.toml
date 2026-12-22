@@ -1,0 +1,5 @@
+[package]
+name = "sc-gsm"
+version.workspace = true
+edition.workspace = true
+description = "Allocation-free GSM protocol core: SIM card (T=0, GSM 11.11) and SMS (GSM 03.38/03.40/04.11)"

@@ -58,6 +58,14 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             camera_frame(sys, &mut t);
             true
         }
+        "SIM card 1" => {
+            sim_card(sys, &mut t, 0);
+            true
+        }
+        "SIM card 2" => {
+            sim_card(sys, &mut t, 1);
+            true
+        }
         "Light sleep" => {
             let want = !sys.platform.sleep_on();
             sys.platform.set_sleep(want);
@@ -355,6 +363,40 @@ fn watchdog_reset<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Syst
     sys.display.wait_idle();
     sys.platform.set_watchdog(false);
     sys.platform.idle(3000);
+}
+
+/// Read the SIM card in a slot and show what it is (docs/GSM.md). Identities are cut short, so a photo of the screen gives nothing away.
+fn sim_card<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table, slot: u8) {
+    use sc_hal::sim::SimState;
+    t.reset(if slot == 0 { "SIM card 1" } else { "SIM card 2" }, ["Result", "", ""]);
+    let s = sys.platform.sim_probe(slot);
+    let state = match s.state {
+        SimState::Unsupported => {
+            let _ = t.note[0].write_str("This board has no SIM driver");
+            return;
+        }
+        SimState::NoAnswer => "no answer",
+        SimState::BadAnswer => "bad answer",
+        SimState::Failed => "FAILED",
+        SimState::PinNeeded => "PIN needed",
+        SimState::Blocked => "PIN blocked",
+        SimState::Ready => "ready",
+    };
+    let _ = t.add("Card")[0].write_str(state);
+    if s.atr_len > 0 {
+        let _ = write!(t.add("Supply, line")[0], "{} mV  {}", s.mv, s.line);
+        let _ = write!(t.add("Serial")[0], "...{}", core::str::from_utf8(&s.iccid_tail).unwrap_or(""));
+        let _ = write!(t.add("Network")[0], "{}", core::str::from_utf8(&s.network).unwrap_or(""));
+        let _ = t.add("Name")[0].write_str(s.name());
+        let _ = write!(t.add("PIN tries")[0], "{}", s.tries);
+        let _ = write!(t.add("SMS slots")[0], "{}  {}", s.sms_slots, if s.has_centre { "centre ok" } else { "no centre" });
+        let _ = write!(t.add("Status word")[0], "{:04x}", s.sw);
+    }
+    for b in &s.atr[..(s.atr_len as usize).min(20)] {
+        let _ = write!(t.note[0], "{b:02x}");
+    }
+    let [a, b, c, d] = s.regs;
+    let _ = write!(t.note[1], "{a:x} {b:x} {c:x} {d:x}");
 }
 
 /// Power the camera sensor, scan its I2C bus, show what answered (docs/CAMERA.md).

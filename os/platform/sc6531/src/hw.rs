@@ -90,6 +90,9 @@ const AHB_PWR_ON: usize = 0x2050_1080;
 const AHB_RST_SET: usize = 0x2050_1040;
 const AHB_RST_CLR: usize = 0x2050_2040;
 const APB_PWR_ON: usize = 0x8b00_10a8;
+const APB_PWR_OFF: usize = 0x8b00_20a8;
+const APB_RST_SET: usize = 0x8b00_1068;
+const APB_RST_CLR: usize = 0x8b00_2068;
 
 pub fn ahb_power_on(bits: u32) {
     wr(AHB_PWR_ON, bits)
@@ -102,6 +105,14 @@ pub fn ahb_reset(bits: u32) {
 }
 pub fn apb_power_on(bits: u32) {
     wr(APB_PWR_ON, bits)
+}
+pub fn apb_power_off(bits: u32) {
+    wr(APB_PWR_OFF, bits)
+}
+pub fn apb_reset(bits: u32) {
+    wr(APB_RST_SET, bits);
+    delay_ms(1);
+    wr(APB_RST_CLR, bits);
 }
 
 // ---------------------------------------------------------------- chip id

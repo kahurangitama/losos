@@ -31,7 +31,7 @@ Status legend: [ ] open, [~] partly done, [x] done.
       - Decide: a common volume overlay drawn by the OS, whether the level survives a restart, how old apps that call
         `audio_volume` behave (relative to the system level).
 - [ ] FAT: long file names (read), write support (saves, settings).
-- [~] System API: audio API + sim and SC6531E backends done (docs/AUDIO.md). Missing: File write, RTC, power/battery, SMS/telephony (modem is not initialised at all).
+- [~] System API: audio API + sim and SC6531E backends done (docs/AUDIO.md). Missing: File write, RTC, power/battery, SMS/telephony (started: docs/GSM.md; the modem is not initialised yet).
 - [ ] Apps: pause/exit confirmation, per-app settings, key repeat.
 - [ ] Watchdog/timeout for apps that ignore `EV_QUIT`.
 

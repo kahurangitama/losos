@@ -476,6 +476,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-gsm"
+version = "0.4.0"
+
+[[package]]
 name = "sc-hal"
 version = "0.4.0"
 dependencies = [
@@ -620,6 +624,7 @@ version = "0.4.0"
 dependencies = [
  "sc-abi",
  "sc-bluetooth",
+ "sc-gsm",
  "sc-hal",
  "sc-ramboot",
  "sc-usb-msc",

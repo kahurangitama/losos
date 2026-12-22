@@ -101,6 +101,9 @@ impl Platform for Sc6531ePlatform {
     fn camera_close(&mut self) {
         self.preview = None;
     }
+    fn sim_probe(&mut self, slot: u8) -> sc_hal::sim::SimProbe {
+        crate::sim::probe(slot as usize)
+    }
     fn camera_probe(&mut self) -> sc_hal::camera::CameraProbe {
         self.camera_close();
         crate::camera::probe(0, &mut |_| {})

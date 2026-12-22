@@ -22,6 +22,7 @@ mod nor;
 pub mod nor;
 pub mod periph;
 pub mod power;
+pub mod sim;
 pub mod sleep;
 pub mod watchdog;
 pub mod usb;
