@@ -6,4 +6,5 @@ pub mod avdtp;
 pub mod hci;
 pub mod inquiry;
 pub mod opp;
+pub mod sbc;
 pub mod opp_client;

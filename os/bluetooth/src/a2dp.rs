@@ -75,6 +75,20 @@ impl A2dp {
         &mut self.source
     }
 
+    /// How many SBC frames fit one media packet of at most `space` bytes; 0 unless the stream runs.
+    pub fn room(&self, space: usize) -> usize {
+        match (self.link, self.source.codec()) {
+            (Link::Streaming, Some(c)) => ((space.min(self.chans[1].mtu as usize)).saturating_sub(13) / c.frame_len()).min(15),
+            _ => 0,
+        }
+    }
+
+    /// Wrap encoded frames in a media packet for `out`: the channel to send it on and its length.
+    pub fn media(&mut self, frames: &[u8], out: &mut [u8]) -> Option<(u16, usize)> {
+        let n = self.source.media(frames, out).ok()?;
+        Some((self.chans[1].remote, n))
+    }
+
     /// Negotiation is under way.
     pub fn busy(&self) -> bool {
         self.count > 0 || matches!(self.link, Link::Signal | Link::Setup | Link::Media)

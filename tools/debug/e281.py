@@ -287,6 +287,7 @@ class Console:
                         "rx_flag", "rx_no_flag", "rx_flag_left", "unused")
                 row["mail"] = dict(zip(keys, (struct.unpack_from("<I", self.request(10, j))[0]
                                               for j in range(1921, 1929))))
+                row["start"] = [f"{struct.unpack_from('<I', self.request(10, j))[0]:x}" for j in range(1929, 1933)]
                 print(row)
             elif op == "btlink":
                 data = b"".join(self.request(10, j)[:4] for j in range(512, 1816))

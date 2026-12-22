@@ -96,6 +96,7 @@ pub fn sample(index: u32) -> Option<u32> {
             1853..=1860 if STEP >= 13 => Some(mailbox::STATS[index as usize - 1853]),
             1861..=1864 if STEP >= 13 => Some(RF[index as usize - 1861]),
             1865..=1928 => Some(pairing::sample(index as usize - 1865)),
+            1929..=1932 => Some(LAST_RUN[index as usize - 1929]),
             _ => None,
         }
     }

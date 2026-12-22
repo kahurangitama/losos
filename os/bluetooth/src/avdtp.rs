@@ -298,7 +298,7 @@ impl Source {
 }
 
 // Stereo without joint bits: two header bytes and 16 four-bit scale factors.
-fn crc(f: &[u8]) -> u8 {
+pub(crate) fn crc(f: &[u8]) -> u8 {
     let mut v = 0x0fu8;
     for &b in f[1..3].iter().chain(&f[4..12]) {
         v ^= b;
