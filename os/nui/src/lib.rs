@@ -3,13 +3,8 @@
 #![no_std]
 
 mod font;
-#[cfg(not(feature = "vector-font"))]
-mod fontdata;
-#[cfg(feature = "vector-font")]
-#[path = "fontsyms.rs"]
 mod fontdata;
 mod gfx;
-#[cfg(feature = "vector-font")]
 mod svf;
 pub mod sym;
 
@@ -58,6 +53,11 @@ pub enum Font {
     S18,
     S28,
     S48,
+}
+
+/// Width in pixels of the one line `s`.
+pub fn text_width(f: Font, s: &[u8]) -> i32 {
+    font::text_width(tree::FONTS[f as usize], s)
 }
 
 #[derive(Clone, Copy, PartialEq)]

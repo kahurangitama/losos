@@ -39,7 +39,7 @@ tools/e281 run key:ok wait:50 key:down wait:50 shot
 After a reboot the phone sits on Home. A toast such as "Clock not set - press OK to set it" can swallow the first
 key, so start every walk with `key:end` (back to Home / dismiss), then go on.
 
-The keypad locks after **1 minute** of no key presses (default; Settings > Phone settings). The lock screen says
+The keypad locks after **1 minute** of no key presses (default; Settings > Display). The lock screen says
 "Keypad locked - Press Unlock, then *". To unlock: `key:soft_l wait:500 key:star wait:800`. A long script that pauses
 for more than a minute will find the phone locked and every key will do the wrong thing. Take a screenshot before
 assuming where you are.
@@ -50,15 +50,16 @@ Home: left softkey **Menu**, right softkey **Contacts**.
 
 1. From Home press `soft_l`: the app grid opens. The selection starts on the middle tile ("3D Demo"). The **Settings
    gear is the tile directly to the left**: `key:left` then `key:ok`.
-2. Settings is a list, first row selected. Order: Display, Alarm, Sound, Profiles, **Bluetooth**, USB storage, Phone
-   settings, About phone, Tests. Bluetooth is the 5th row: `key:down` four times, then `key:ok`.
+2. Settings is a list of groups, first row selected; each opens a short page (`os/shell/src/menus.rs`): Profiles,
+   Display, Appearance, Sound, **Connections** (Bluetooth, USB storage), Date & time (Set the clock, Alarm),
+   Language & input, System (Import contacts, Tests, Reset settings), About phone.
 3. `soft_r` (Back) or `end` goes back one level (`end` on Home does nothing harmful).
 
 Walk to the Bluetooth page, as one command:
 
 ```
 tools/e281 run key:end wait:50 key:soft_l wait:100 key:left wait:50 key:ok wait:100 \
-  key:down wait:50 key:down wait:50 key:down wait:50 key:down wait:50 key:ok wait:100 shot
+  key:down wait:50 key:down wait:50 key:down wait:50 key:down wait:50 key:ok wait:100 key:ok wait:100 shot
 ```
 
 ## Settings > Bluetooth page

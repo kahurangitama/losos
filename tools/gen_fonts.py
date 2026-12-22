@@ -1,22 +1,18 @@
 #!/usr/bin/env python3
-"""Converts the LVGL Montserrat font sources (4 bpp, uncompressed) into compact Rust tables for the native UI (os/nui).
+"""Converts the LVGL Montserrat font sources (4 bpp, uncompressed) into compact Rust tables for the native UI (os/nui):
+the icons and the line heights. Letters come from the outline font os/nui/fonts/ui.svf, only what it lacks is kept here.
 Usage: gen_fonts.py > os/nui/src/fontdata.rs   (run from the repository root; the font sources are in os/nui/fonts).
-Cyrillic comes from os/nui/fonts/cyrillic.txt (tools/cyrillic_glyphs.swift, the same Montserrat Medium), at 12-18 px, without kerning.
-`gen_fonts.py icons > os/nui/src/fontsyms.rs` keeps only what the outline font fonts/ui.svf lacks, for the `vector-font` build.
 Kept: ASCII 0x20-0x7e, U+00B0, U+2022 and the symbols listed in `pub mod sym` of the UI crate. Bitmaps are re-packed so that every
 row starts on a byte boundary (two pixels per byte, high nibble first)."""
-import re, struct, sys, glob
+import re, struct, sys
 SRC = 'os/nui/fonts/lv_font_montserrat_%d.c'
 SIZES = [12, 14, 16, 18, 28, 48]
-cyrillic = [l.split() for l in open('os/nui/fonts/cyrillic.txt')]
 syms = sorted(set(int(m, 16) for m in re.findall(r'\\u\{([0-9a-f]+)\}', open('os/nui/src/sym.rs').read())))
 want = list(range(0x20, 0x7f)) + [0xb0, 0x2022] + syms
 
-outline = set()
-if sys.argv[1:] == ['icons']:
-    svf = open('os/nui/fonts/ui.svf', 'rb').read()
-    n, at = struct.unpack_from('<HI', svf, 18)
-    outline = {struct.unpack_from('<I', svf, at + 6 * i)[0] for i in range(n)}
+svf = open('os/nui/fonts/ui.svf', 'rb').read()
+n, at = struct.unpack_from('<HI', svf, 18)
+outline = {struct.unpack_from('<I', svf, at + 6 * i)[0] for i in range(n)}
 
 def arr(src, name, ctype):
     m = re.search(r'static (?:LV_ATTRIBUTE_LARGE_CONST )?const %s %s\[\] = \{(.*?)\n\};' % (ctype, name), src, re.S)
@@ -42,15 +38,10 @@ for size in SIZES:
             for i, u in enumerate(lst): cp2gid[rs + u] = gs + i
         else:
             raise SystemExit('cmap type %s not handled' % ty)
-    left = arr(src, 'kern_left_class_mapping', 'uint8_t'); right = arr(src, 'kern_right_class_mapping', 'uint8_t')
-    pairs = arr(src, 'kern_class_values', 'int8_t')
-    rcnt = int(re.search(r'\.right_class_cnt\s*=\s*(\d+)', src).group(1)); lcnt = int(re.search(r'\.left_class_cnt\s*=\s*(\d+)', src).group(1))
-    kscale = int(re.search(r'\.kern_scale = (\d+)', src).group(1))
-    assert len(pairs) == lcnt * rcnt, (size, len(pairs), lcnt, rcnt)
     # renumber: 0 = none
     # symbols are only used at small sizes; the big clock fonts keep ASCII, the degree sign and the bullet
     keep = [cp for cp in want if cp in cp2gid and cp not in outline and (size < 28 or cp not in syms)]
-    glyphs, bm, lmap, rmap = [], [], [0], [0]
+    glyphs, bm = [], []
     for cp in keep:
         g = cp2gid[cp]
         bi, adv, w, h, xo, yo = dsc[g]
@@ -64,27 +55,13 @@ for size in SIZES:
             if len(row) % 2: row.append(0)
             bm += [(row[i] << 4) | row[i + 1] for i in range(0, len(row), 2)]
         glyphs.append((off, adv, w, h, xo, yo))
-        lmap.append(left[g]); rmap.append(right[g])
-    for l in cyrillic:
-        cp, adv, w, h, xo, yo = map(int, l[1:7])
-        if int(l[0]) != size or cp in keep or cp in outline: continue
-        off = len(bm)
-        for y in range(h):
-            row = [int(c, 16) for c in l[7][y * w:(y + 1) * w]]
-            if len(row) % 2: row.append(0)
-            bm += [(row[i] << 4) | row[i + 1] for i in range(0, len(row), 2)]
-        glyphs.append((off, adv, w, h, xo, yo)); keep.append(cp); lmap.append(0); rmap.append(0)
     name = 'F%d' % size
-    if outline: lmap, rmap, pairs = [], [], []  # the outline font has no kerning
     out.append('static %s_BITMAP: [u8; %d] = [%s];' % (name, len(bm), ','.join(map(str, bm))))
     out.append('static %s_GLYPHS: [Glyph; %d] = [Glyph { off: 0, adv: 0, w: 0, h: 0, xo: 0, yo: 0 },%s];' % (name, len(glyphs) + 1, ','.join('Glyph{off:%d,adv:%d,w:%d,h:%d,xo:%d,yo:%d}' % g for g in glyphs)))
     extra = [(cp, i + 1) for i, cp in enumerate(keep) if cp >= 0x7f]
     extra.sort()
     out.append('static %s_EXTRA: [(u16, u16); %d] = [%s];' % (name, len(extra), ','.join('(%d,%d)' % e for e in extra)))
-    out.append('static %s_LEFT: [u8; %d] = [%s];' % (name, len(lmap), ','.join(map(str, lmap))))
-    out.append('static %s_RIGHT: [u8; %d] = [%s];' % (name, len(rmap), ','.join(map(str, rmap))))
-    out.append('static %s_PAIRS: [i8; %d] = [%s];' % (name, len(pairs), ','.join(map(str, pairs))))
-    out.append('pub static %s: Font = Font { ppem: %d, slot: %d, line: %d, base: %d, kern_scale: %d, rcnt: %d, glyphs: &%s_GLYPHS, bitmap: &%s_BITMAP, extra: &%s_EXTRA, left: &%s_LEFT, right: &%s_RIGHT, pairs: &%s_PAIRS };' % (name, size if outline else 0, SIZES.index(size), line, base, kscale, rcnt, name, name, name, name, name, name))
+    out.append('pub static %s: Font = Font { ppem: %d, slot: %d, line: %d, base: %d, glyphs: &%s_GLYPHS, bitmap: &%s_BITMAP, extra: &%s_EXTRA };' % (name, size, SIZES.index(size), line, base, name, name, name))
     out.append('')
     print('%d px: %d glyphs, %d bitmap bytes' % (size, len(glyphs), len(bm)), file=sys.stderr)
 print('\n'.join(out))

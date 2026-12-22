@@ -240,6 +240,7 @@ pub enum Icon {
     Sun,
     Info,
     Search,
+    Clock,
 }
 
 /// Draw an icon in a ~24x24 box at (x, y). Icons the built-in symbol font lacks are made of rounded rectangles.
@@ -248,6 +249,11 @@ pub fn icon(p: Obj, i: Icon, x: i32, y: i32, c: u32) {
     match i {
         Icon::Sym(s) => {
             b.label(0, 3, 24, Font::S18, c, Align::Center, s);
+        }
+        Icon::Clock => {
+            let o = b.rect(1, 1, 22, 22).fill_opa(c, 0, 11).border(c, 2);
+            o.rect(8, 3, 2, 7).fill(c, 1);
+            o.rect(8, 8, 6, 2).fill(c, 1);
         }
         Icon::Person => {
             b.rect(7, 1, 10, 10).fill(c, 5);

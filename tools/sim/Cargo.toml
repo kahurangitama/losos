@@ -16,11 +16,9 @@ sc-shell = { path = "../../os/shell" }
 sc-appmgr.workspace = true
 app-counter = { path = "../../apps/counter" }
 app-radio = { path = "../../apps/radio" }
+app-recorder = { path = "../../apps/recorder" }
 app-files = { path = "../../apps/files" }
 png = "0.17"
 
 [dev-dependencies]
 mkapp = { path = "../mkapp" }
-
-[features]
-vector-font = ["sc-shell/vector-font"]

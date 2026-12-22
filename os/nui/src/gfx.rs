@@ -505,21 +505,14 @@ pub unsafe fn text_line(cv: &Canvas, clip: &Rect, f: &Font, x: i32, y: i32, c: u
         let more = i < s.len();
         let n = if more { f.gid(font::next_char(s, &mut i)) } else { 0 };
         if g != 0 {
-            #[cfg(feature = "vector-font")]
-            let outline = g & font::OUTLINE != 0;
-            #[cfg(not(feature = "vector-font"))]
-            let outline = false;
-            if outline {
-                #[cfg(feature = "vector-font")]
-                {
-                    let b = crate::svf::bitmap(f.slot as usize, f.ppem, g ^ font::OUTLINE);
-                    glyph(cv, clip, b.bits, b.w as i32, b.h as i32, px_ + b.x as i32, top - b.top as i32, c, fg);
-                }
+            if g & font::OUTLINE != 0 {
+                let b = crate::svf::bitmap(f.slot as usize, f.ppem, g ^ font::OUTLINE);
+                glyph(cv, clip, b.bits, b.w as i32, b.h as i32, px_ + b.x as i32, top - b.top as i32, c, fg);
             } else {
                 let gl = &f.glyphs[g];
                 glyph(cv, clip, f.bitmap.as_ptr().add(gl.off as usize), gl.w as i32, gl.h as i32, px_ + gl.xo as i32, top - gl.h as i32 - gl.yo as i32, c, fg);
             }
-            px_ += f.advance(g, n);
+            px_ += f.advance(g);
             if px_ >= clip.x1 {
                 return;
             }

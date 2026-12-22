@@ -10,6 +10,7 @@ mod draw;
 mod editor;
 mod home;
 pub mod lang;
+mod menus;
 mod launcher;
 mod personal;
 mod charge;
@@ -30,6 +31,7 @@ pub use runner::{run, Hooks};
 use core::fmt::Write;
 use draw::*;
 use sc_abi::key;
+use sc_kernel::input::{self, Used};
 use sc_nui::{sym, Align, Font, Obj, Ui};
 
 /// What the shell needs from the outside world.
@@ -47,6 +49,10 @@ pub trait Host {
     }
     fn picture_name(&self, _index: usize) -> &str {
         ""
+    }
+    /// Give a key to the text entry of the OS, which reads its dictionaries from the card.
+    fn type_key(&self, k: u16, text: &mut [u8], len: &mut usize, now: u32) -> Used {
+        input::get().key(&mut input::NoCard, k, text, len, now)
     }
     /// Read the icon of app `index` whose side is `side` (24, 32, 48, 64 or 128) into `out`, which is exactly
     /// `sc_abi::icon_bytes(side)` bytes: `side * side` RGB565 pixels (little-endian), then `side * side` alpha bytes. False if the app ships no icons; its tile is then a letter.
@@ -131,7 +137,8 @@ pub enum Screen {
     DeleteContact,
     Hardware,
     Settings,
-    Display,
+    /// A page of rows: entry `settings_sel` of `menus::GROUPS`.
+    Group,
     Brightness,
     Volume,
     Dial,
@@ -141,7 +148,6 @@ pub enum Screen {
     Theme,
     FontSize,
     Profiles,
-    PhoneSettings,
     DateTime,
     Reset,
     Language,
@@ -257,6 +263,7 @@ pub struct Shell {
     /// The first key of the unlock sequence has been pressed.
     unlocking: bool,
     settings_sel: usize,
+    group_sel: usize,
     brightness: u32,
     /// Volume bars of each profile.
     volumes: [usize; PROFILES.len()],
@@ -269,6 +276,8 @@ pub struct Shell {
     /// The languages on the card, and the chosen one. The choice is kept while its pack is missing.
     pub languages: lang::Languages,
     pub(crate) language: lang::Code,
+    /// The chosen text entry layout (`sc_kernel::input`), for the saved settings.
+    pub(crate) input_method: input::Code,
     lock_time: usize,
     font_size: usize,
     /// Index into `MENU_LAYOUTS`: 0 = grid 3x3, 1 = list, 2 = large icon, 3 = grid 4x4
@@ -358,17 +367,6 @@ const FADE_MS: u32 = 110;
 /// The launcher entries that are part of the OS; every app on the SD card gets a tile of its own after them.
 const BUILTIN: [&str; 4] = ["Phone", "Contacts", "Messages", "Settings"];
 const MAX_TILES: usize = MAX_ROWS;
-const SETTINGS: [(Icon, &str); 9] = [
-    (Icon::Sun, "Display"),
-    (Icon::Sym(sym::AUDIO), "Alarm"),
-    (Icon::Sym(sym::VOLUME), "Sound"),
-    (Icon::Person, "Profiles"),
-    (Icon::Sym(sym::BLUETOOTH), "Bluetooth"),
-    (Icon::Sym(sym::SD_CARD), "USB storage"),
-    (Icon::Sym(sym::SETTINGS), "Phone settings"),
-    (Icon::Info, "About phone"),
-    (Icon::Sym(sym::LOOP), "Tests"),
-];
 /// The character a keypad key types, if it is one that can be dialled.
 fn dial_char(k: u16) -> Option<u8> {
     match k {
@@ -400,6 +398,7 @@ impl Shell {
             dial_from_home: false,
             unlocking: false,
             settings_sel: 0,
+            group_sel: 0,
             brightness: 8,
             volumes: PROFILES.map(|p| p.1),
             profile: 0,
@@ -408,6 +407,7 @@ impl Shell {
             color_mode: sc_hal::ColorMode::Rgb565,
             languages: lang::Languages::new(),
             language: lang::ENGLISH,
+            input_method: [0; 4],
             lock_time: 2,
             font_size: 0,
             menu_layout: 0,
@@ -575,12 +575,11 @@ impl Shell {
             Screen::Theme => self.theme_screen(root),
             Screen::FontSize => self.font_screen(root),
             Screen::Profiles => self.profiles_screen(root),
-            Screen::PhoneSettings => self.phone_settings(root),
             Screen::DateTime => self.date_time(root),
             Screen::Reset => self.reset_screen(root),
             Screen::Language => self.language_screen(root),
             Screen::Settings => self.settings(root),
-            Screen::Display => self.display(root),
+            Screen::Group => self.group_screen(root),
             Screen::Brightness => self.brightness_screen(root),
             Screen::About => self.about(root, host),
             Screen::Results => self.results(root),
@@ -717,7 +716,6 @@ impl Shell {
         draw::charge_animation(now_ms);
         self.update_notices(ui, host);
         self.check_alarm(ui, host);
-        self.editor.tick(now_ms);
         let minute = clock::get(now_ms).map(|t| t.minute);
         if minute != self.shown_minute {
             self.shown_minute = minute;
@@ -789,12 +787,16 @@ impl Shell {
                     self.show(ui, host, Home, 0)
                 }
                 key::OK if self.notice_target().is_some() => match self.notice_target() {
-                    Some(home::NoticeKind::LowBattery) => self.show(ui, host, Hardware, 0),
+                    Some(home::NoticeKind::LowBattery) => {
+                        self.enter_group(menus::GROUPS.len() - 1, 0);
+                        self.show(ui, host, Hardware, 0)
+                    }
                     Some(home::NoticeKind::Alarm) => {
                         self.drop_notice(home::NoticeKind::Alarm);
                         self.show(ui, host, Home, 0)
                     }
                     _ => {
+                        self.enter_group(menus::TIME, 0);
                         self.edit = clock::get(self.now).unwrap_or(clock::DEFAULT);
                         self.field_fresh = true;
                         self.show(ui, host, DateTime, 0)
@@ -970,7 +972,7 @@ impl Shell {
                     return Action::DeleteContact(self.found[self.contact] as usize);
                 }
             }
-            EditContact => match self.editor.key(k, self.now) {
+            EditContact => match self.editor.key(k, |text, len| host.type_key(k, text, len, self.now)) {
                 editor::Outcome::Editing => self.show(ui, host, EditContact, 0),
                 editor::Outcome::Save => return Action::SaveContact,
                 editor::Outcome::Cancel if self.editor.contact().is_some() => self.show(ui, host, Contact, 2),
@@ -1003,53 +1005,15 @@ impl Shell {
                 _ if back => self.show(ui, host, Menu, self.menu_sel),
                 _ if ok => {
                     self.settings_sel = self.sel;
-                    match SETTINGS[self.sel].1 {
-                        "USB storage" => return Action::UsbStorage,
-                        "Alarm" => {
-                            self.alarm_edit = true;
-                            self.edit = clock::DateTime { hour: self.alarm_h, minute: self.alarm_m, ..clock::DEFAULT };
-                            self.field_fresh = true;
-                            self.show(ui, host, DateTime, 0)
-                        }
-                        "Display" => self.show(ui, host, Display, 0),
-                        "Sound" => self.show(ui, host, Volume, 0),
+                    match menus::GROUPS[self.sel].name {
                         "Profiles" => self.show(ui, host, Profiles, self.profile),
-                        "Phone settings" => self.show(ui, host, PhoneSettings, 0),
                         "About phone" => self.show(ui, host, About, 0),
-                        "Tests" => self.show(ui, host, Tests, 0),
-                        "Bluetooth" => self.show(ui, host, BtSettings, 0),
-                        _ => self.toast(ui, "Not available yet"),
+                        _ => self.show(ui, host, Group, 0),
                     }
                 }
                 _ => {}
             },
-            Display => match k {
-                key::UP => self.step(host, -1),
-                key::DOWN => self.step(host, 1),
-                _ if back => self.show(ui, host, Settings, self.settings_sel),
-                _ if ok => match self.sel {
-                    0 => self.show(ui, host, Wallpapers, self.wallpaper_sel),
-                    1 => self.show(ui, host, Theme, theme_index()),
-                    2 => self.show(ui, host, Brightness, 0),
-                    4 => self.show(ui, host, FontSize, self.font_size),
-                    3 => {
-                        self.backlight_time = (self.backlight_time + 1) % BACKLIGHT_TIMES.len();
-                        self.show(ui, host, Display, 3)
-                    }
-                    5 => {
-                        self.lock_time = (self.lock_time + 1) % LOCK_TIMES.len();
-                        self.show(ui, host, Display, 5)
-                    }
-                    _ => {
-                        self.color_mode = match self.color_mode {
-                            sc_hal::ColorMode::Rgb565 => sc_hal::ColorMode::Rgb666,
-                            sc_hal::ColorMode::Rgb666 => sc_hal::ColorMode::Rgb565,
-                        };
-                        self.show(ui, host, Display, 6)
-                    }
-                },
-                _ => {}
-            },
+            Group => return self.group_key(ui, host, k),
             Volume => match k {
                 key::LEFT | key::DOWN | key::RIGHT | key::UP => {
                     let up = k == key::RIGHT || k == key::UP;
@@ -1057,7 +1021,7 @@ impl Shell {
                     *v = if up { (*v + 1).min(8) } else { v.saturating_sub(1) };
                     self.show(ui, host, Volume, 0);
                 }
-                _ if ok || back => self.show(ui, host, Settings, self.settings_sel),
+                _ if ok || back => self.show_group(ui, host),
                 _ => {}
             },
             Brightness => match k {
@@ -1066,10 +1030,10 @@ impl Shell {
                     self.brightness = if up { (self.brightness + 1).min(8) } else { (self.brightness - 1).max(1) };
                     self.show(ui, host, Brightness, 0);
                 }
-                _ if ok || back => self.show(ui, host, Display, 2),
+                _ if ok || back => self.show_group(ui, host),
                 _ => {}
             },
-            Wallpapers | WallpaperPreview | Theme | FontSize | Profiles | PhoneSettings | DateTime | Reset | Language => {
+            Wallpapers | WallpaperPreview | Theme | FontSize | Profiles | DateTime | Reset | Language => {
                 return self.personal_key(ui, host, k);
             }
             About if k == key::SOFT_L || k == key::OK => self.show(ui, host, Hardware, 0),
@@ -1138,7 +1102,7 @@ impl Shell {
             }
             About | Results => {
                 if ok || back {
-                    self.show(ui, host, Settings, self.settings_sel)
+                    self.show_group(ui, host)
                 }
             }
         }
@@ -1273,54 +1237,6 @@ impl Shell {
             self.rows[i] = Some(r);
         }
         self.count = 4;
-        softkeys(root, "Select", "Back");
-    }
-
-    fn settings(&mut self, root: Obj) {
-        title(root, "Settings");
-        let l = self.make_list(root, 54, 234, 39);
-        for (i, (ic, t)) in SETTINGS.into_iter().enumerate() {
-            let r = l.rect(2, i as i32 * 39 + 1, 219, 36);
-            icon(r, ic, 10, 7, TEXT);
-            r.label(44, 10, 150, Font::S14, TEXT, Align::Left, tr(t));
-            r.label(192, 11, 18, Font::S12, TEXT, Align::Right, sym::RIGHT);
-            if i + 1 < SETTINGS.len() {
-                l.rect(14, i as i32 * 39 + 38, 196, 1).fill(line(), 0);
-            }
-            self.rows[i] = Some(r);
-        }
-        self.count = SETTINGS.len();
-        softkeys(root, "Select", "Back");
-    }
-
-    fn display(&mut self, root: Obj) {
-        title(root, "Display");
-        let items = [
-            ("Wallpaper", if self.wallpaper_source.is_file() { self.wallpaper_name.as_str() } else { tr(self.wallpaper_name.as_str()) }),
-            ("Theme", tr(THEMES[theme_index()].name)),
-            ("Brightness", ""),
-            ("Backlight time", tr(BACKLIGHT_TIMES[self.backlight_time].1)),
-            ("Font size", tr(FONT_SIZES[self.font_size])),
-            ("Auto-lock", tr(LOCK_TIMES[self.lock_time].1)),
-            ("Colour mode", self.color_mode.name()),
-        ];
-        for (i, (k, v)) in items.into_iter().enumerate() {
-            // seven rows must end above the soft keys, hence the tighter pitch than the other lists
-            let y = 52 + i as i32 * 34;
-            let r = root.rect(8, y, 224, 32);
-            r.label(10, 8, 130, Font::S14, TEXT, Align::Left, tr(k));
-            r.label(120, 9, 93, Font::S12, SUB, Align::Right, v).ellipsis(15);
-            if i == 2 {
-                for b in 0..8 {
-                    r.rect(118 + b * 12, 10, 10, 12).fill(if (b as u32) < self.brightness { accent() } else { off() }, 3);
-                }
-            }
-            if i + 1 < items.len() {
-                root.rect(18, y + 33, 206, 1).fill(line(), 0);
-            }
-            self.rows[i] = Some(r);
-        }
-        self.count = items.len();
         softkeys(root, "Select", "Back");
     }
 

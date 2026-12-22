@@ -3,8 +3,8 @@
 How sound works on the SC6531E, and the audio API the OS gives to apps. Part 1 is for app authors, part 2 for whoever
 touches the driver. The history of how this was found is in [AUDIO_LOG.md](AUDIO_LOG.md).
 
-**Status:** speaker playback works on the Ergo E281 (NES app with APU sound). Headphones, microphone, FM and call audio are
-not implemented.
+**Status:** speaker playback works on the Ergo E281 (NES app with APU sound). The microphone and FM work
+too. A headphone mode and call audio are not implemented.
 
 - [1. OS Audio API](#1-os-audio-api)
 - [2. Chip audio subsystem](#2-chip-audio-subsystem)
@@ -273,6 +273,13 @@ in front.
 `close()` turns the amplifier off (`B+0x20` bit 0), clears `VBC+0x18` and stops both channels. Clocks and the codec stay
 powered.
 
+## Microphone
+
+`os/platform/sc6531/src/audio/mic.rs`; the sequence and its stock addresses are in the file. The analog outputs stay off while
+recording. Rates are multiples of 4000 Hz up to 48 kHz, there is no 44.1 kHz. `gain` 0..=255 selects PGA step 0..=7. Noise of a quiet
+room at 16 kHz (rms, 16-bit): 0.6 at step 0, 2.9 at 4, 5.9 at 5, 18 at 6 and 7. The first 125 ms are dropped (the DC settles) and
+a low-cut filter follows.
+
 # 3. Debugging
 
 | Symptom | Look at |
@@ -327,9 +334,9 @@ Headset detection (2026-12-19, **polarity not yet confirmed on a phone**): the O
 (`power::jack_raw`: pad inputs `0x8a001000` and the analog die's inputs 16-23 at ADI `0x82001200`; datasheet 5.18: 20 = headset
 button, 21 = headset detect, 18 = charger interrupt). It treats analog input 21 high as "plugged", shows a speaker glyph in the status bar,
 toasts on change, and prints both raw bytes on Settings > About > Hardware ("Jack inputs"). Nothing is rerouted yet: the headphone
-mixer bits are always on, so a headset plays together with the loudspeaker unless Settings > Phone settings > Speaker is Off.
+mixer bits are always on, so a headset plays together with the loudspeaker unless Settings > Sound > Speaker is Off.
 
-Not started: a proper headphone mode (speaker off when plugged), the headset button, microphone, FM radio, call audio.
+Not started: a proper headphone mode (speaker off when plugged), the headset button, the headset's microphone, call audio.
 
 # Audio sweep (lab)
 

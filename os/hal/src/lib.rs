@@ -196,6 +196,14 @@ pub trait Storage {
     fn append(&mut self, _path: &str, _data: &[u8]) -> Result<(), Error> {
         Err(Error::Unsupported)
     }
+    /// Overwrite part of an existing file, which does not grow.
+    fn patch(&mut self, _path: &str, _offset: u32, _data: &[u8]) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+    /// Give a file or folder a new (long) name in the same folder.
+    fn rename(&mut self, _path: &str, _name: &str) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
     /// Delete a file or an empty folder.
     fn remove(&mut self, _path: &str) -> Result<(), Error> {
         Err(Error::Unsupported)
@@ -588,6 +596,19 @@ pub trait Platform {
     fn audio_set_volume(&mut self, _volume: u8) {}
     /// Stop playback and drop queued samples. Must be harmless when audio is not open.
     fn audio_close(&mut self) {}
+    /// Record the microphone: mono, signed 16-bit, at `rate_hz` (see `sc_abi::MIC_RATES`). Stops playback. `gain`: 0 = quietest ..=
+    /// 255 = loudest.
+    fn mic_open(&mut self, _rate_hz: u32, _gain: u8) -> bool {
+        false
+    }
+    /// Take the oldest recorded samples, without waiting. `None` if nothing is being recorded, also when other sound ended it.
+    /// `pcm` has room for at least 512 samples.
+    fn mic_read(&mut self, _pcm: &mut [i16]) -> Option<usize> {
+        None
+    }
+    fn mic_gain(&mut self, _gain: u8) {}
+    /// Harmless when nothing is being recorded.
+    fn mic_close(&mut self) {}
     /// Transfer control to a loaded app. Default: jump to `base + entry_offset`.
     ///
     /// # Safety

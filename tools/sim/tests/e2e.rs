@@ -159,3 +159,57 @@ fn files_sends_a_file_by_bluetooth_when_allowed() {
     assert_eq!(files_send("bt-deny", "softr,wait50,down,star,wait50,end,wait100"), [""; 0]);
     assert_eq!(files_send("bt-end", "ok,wait50,down,star,wait10,end,wait100"), ["bt send a note.txt 50000", "bt cancelled"]);
 }
+
+/// The recording app on an empty card; `key` answers the permission question. The log and the card.
+fn record(tag: &str, key: &str) -> (Vec<String>, PathBuf) {
+    let sd = sdcard(tag);
+    let s = mkapp::AppSpec { permissions: sc_abi::perm::MICROPHONE, ..spec("com.test.mic", "Mic", None) };
+    fs::write(sd.join("apps/mic.sexy"), mkapp::sim_app(&s, 4).unwrap()).unwrap();
+    let r = run(sd.clone(), parse_script(&format!("wait500,ok,wait500,ok,wait100,{key},wait300")).unwrap());
+    let log = r.log.borrow().iter().filter(|l| l.starts_with("mic")).cloned().collect();
+    (log, sd)
+}
+
+#[test]
+fn recording_needs_the_permission_and_ends_with_the_app() {
+    let (log, sd) = record("mic-ok", "ok");
+    assert_eq!(log, ["mic 16000", "mic off"]);
+    let f = fs::read(sd.join("Моя нотатка.bin")).unwrap();
+    assert!(f.len() >= 6400 && f.starts_with(b"head") && !sd.join("REC.BIN").exists());
+    let (log, sd) = record("mic-deny", "softr");
+    assert!(log.is_empty() && !sd.join("REC.BIN").exists());
+}
+
+/// A card with the voice recorder, after `keys` in it.
+fn recorder(tag: &str, keys: &str) -> (PathBuf, sim::Sim) {
+    let sd = sdcard(tag);
+    let s = mkapp::AppSpec { permissions: sc_abi::perm::MICROPHONE | sc_abi::perm::BLUETOOTH, ..spec("com.sc6531e.recorder", "Recorder", None) };
+    fs::write(sd.join("apps/recorder.sexy"), mkapp::sim_app(&s, 5).unwrap()).unwrap();
+    fs::create_dir_all(sd.join("input")).unwrap();
+    let r = run(sd.clone(), parse_script(&format!("wait500,ok,wait500,ok,wait300,ok,wait1500,{keys},wait300,end,wait500")).unwrap());
+    (sd, r)
+}
+
+#[test]
+fn recorder_keeps_what_was_said_and_plays_it_quietly() {
+    // three seconds, a mark, a pause, two seconds more, stop, listen, louder once
+    let (sd, r) = recorder("rec", "ok,wait1000,pound,wait2000,ok,wait1500,ok,wait2000,softr,wait300,ok,wait300,up,wait6500");
+    let f = fs::read(sd.join("Recordings/Запис 001.mp3")).unwrap();
+    assert!(f.starts_with(b"ID3"));
+    let sound = (f.len() - 1024) as f32 / 16_000.0;
+    assert!(sound > 4.7, "{sound} s");
+    let a = r.audio.borrow();
+    assert_eq!(a.rate, 48_000);
+    assert!((a.played.len() as f32 / 48_000.0 - sound).abs() < 0.2, "{} played", a.played.len());
+    assert!(a.played.iter().any(|s| s.abs() > 1000) && a.played[..480].iter().all(|s| s.abs() < 600), "fades in");
+    assert_eq!(a.loudest, 6, "the second step");
+}
+
+#[test]
+fn recorder_finishes_when_the_app_is_closed() {
+    let (sd, _) = recorder("rec-end", "ok,wait2000");
+    let f = fs::read(sd.join("Recordings/Запис 001.mp3")).unwrap();
+    assert!(f.len() > 1024 + 28_000 && f[1024] == 0xff);
+    let (sd, _) = recorder("rec-cancel", "ok,wait1500,ok,softl,wait100,softl,wait300");
+    assert_eq!(fs::read_dir(sd.join("Recordings")).unwrap().count(), 0);
+}

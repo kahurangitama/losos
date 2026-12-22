@@ -4,6 +4,6 @@
 converted by LVGL 9 (MIT, see `LICENCE-LVGL.txt`). They are only input for `tools/gen_fonts.py`, which writes
 `os/nui/src/fontdata.rs`; they are not compiled.
 
-`ui.svf` (feature `vector-font`) holds the outlines of PT Sans Caption, © ParaType, SIL Open Font License 1.1, Reserved Font Names
-"PT Sans", "PT Serif" and "ParaType". `os/nui/src/svf.rs` draws it at run time; the FontAwesome symbols stay bitmaps, in
-`os/nui/src/fontsyms.rs` (`tools/gen_fonts.py icons`).
+`ui.svf` holds the outlines of PT Sans Caption, © ParaType, SIL Open Font License 1.1, Reserved Font Names
+"PT Sans", "PT Serif" and "ParaType". `os/nui/src/svf.rs` draws it at run time; only the
+FontAwesome symbols are bitmaps, in `os/nui/src/fontdata.rs`.

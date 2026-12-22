@@ -1,6 +1,7 @@
 //! Kernel/core. Single core, cooperative, no heap: one fixed app arena, one foreground app.
 #![no_std]
 
+pub mod input;
 mod loader;
 mod shims;
 

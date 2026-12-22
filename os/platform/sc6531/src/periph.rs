@@ -338,7 +338,21 @@ impl Platform for Sc6531ePlatform {
     fn radio_volume(&mut self, level: u8) -> bool {
         crate::fm::volume(level)
     }
+    fn mic_open(&mut self, rate_hz: u32, gain: u8) -> bool {
+        self.audio_close();
+        crate::audio::mic::open(rate_hz, gain)
+    }
+    fn mic_read(&mut self, pcm: &mut [i16]) -> Option<usize> {
+        crate::audio::mic::read(pcm)
+    }
+    fn mic_gain(&mut self, gain: u8) {
+        crate::audio::mic::set_gain(gain)
+    }
+    fn mic_close(&mut self) {
+        crate::audio::mic::close()
+    }
     fn audio_open(&mut self, rate_hz: u32) -> bool {
+        crate::audio::mic::close();
         #[cfg(feature = "bt-trial")]
         if crate::bt::sound::open(rate_hz) {
             return true;

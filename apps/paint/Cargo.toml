@@ -1,0 +1,5 @@
+[package]
+name = "app-paint"
+version.workspace = true
+edition.workspace = true
+description = "Software drawing for apps with their own look"

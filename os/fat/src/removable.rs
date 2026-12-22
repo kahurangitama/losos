@@ -66,6 +66,12 @@ impl<D: BlockDevice> Storage for Removable<D> {
     fn append(&mut self, path: &str, data: &[u8]) -> Result<(), Error> {
         on_card!(self, v => v.append(path, data))
     }
+    fn patch(&mut self, path: &str, offset: u32, data: &[u8]) -> Result<(), Error> {
+        on_card!(self, v => v.patch(path, offset, data))
+    }
+    fn rename(&mut self, path: &str, name: &str) -> Result<(), Error> {
+        on_card!(self, v => v.rename(path, name))
+    }
     fn remove(&mut self, path: &str) -> Result<(), Error> {
         on_card!(self, v => v.remove(path))
     }

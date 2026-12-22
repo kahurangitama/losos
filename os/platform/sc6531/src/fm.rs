@@ -486,7 +486,7 @@ pub fn sound_poll() {
     } else if headset && !record::on() && s.busy.is_none() && s.volume != 0 {
         sound(s);
     }
-    record::take(|pcm| {
+    record::take(usize::MAX, |pcm| {
         if !out::active() {
             out::open(record::rate());
         }

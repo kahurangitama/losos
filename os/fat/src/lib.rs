@@ -28,6 +28,10 @@ pub struct Fat<B> {
     fat_sz: u32,
     /// where the next search for a free cluster starts
     next_free: u32,
+    /// Free clusters by the FSInfo sector's count, kept up to date; `None`: that sector does not know.
+    free: Option<u32>,
+    free_dirty: bool,
+    info_lba: u32,
     /// date and time written into new directory entries (DOS format)
     stamp: (u16, u16),
     cache: [u8; 512],
@@ -55,6 +59,14 @@ const MAX_RUN: usize = 16;
 /// Longest long name we report or match, in UTF-8 bytes.
 const NAME_CAP: usize = 255;
 
+/// Where a long-name entry keeps its 13 letters.
+const LFN_AT: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+
+/// Names differ only in the case of letters.
+fn same_name(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || a.chars().flat_map(char::to_lowercase).eq(b.chars().flat_map(char::to_lowercase))
+}
+
 /// Collects the long-name entries that precede a short entry.
 struct LongName {
     units: [u16; 260],
@@ -77,8 +89,7 @@ impl LongName {
             self.next = 0xff;
             return;
         }
-        const AT: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
-        for (i, &o) in AT.iter().enumerate() {
+        for (i, &o) in LFN_AT.iter().enumerate() {
             self.units[(seq as usize - 1) * 13 + i] = u16::from_le_bytes([d[o], d[o + 1]]);
         }
         self.next = seq - 1;
@@ -128,7 +139,7 @@ const EOC: u32 = 0x0FFF_FFF8;
 
 impl<B: BlockDevice> Fat<B> {
     pub fn new(dev: B) -> Result<Self, Error> {
-        let mut f = Fat { dev, fat12: false, root_lba: 0, root_sectors: 0, part_lba: 0, spc: 0, fat_lba: 0, data_lba: 0, root: 0, clusters: 0, nfats: 0, fat_sz: 0, next_free: 2, stamp: (0x5021, 0), cache: [0; 512], cache_lba: 0, cache_ok: false, cursor: Cursor { path: [0; CURSOR_PATH], path_len: 0, first: 0, size: 0, index: 0, cluster: 0 } };
+        let mut f = Fat { dev, fat12: false, root_lba: 0, root_sectors: 0, part_lba: 0, spc: 0, fat_lba: 0, data_lba: 0, root: 0, clusters: 0, nfats: 0, fat_sz: 0, next_free: 2, free: None, free_dirty: false, info_lba: 0, stamp: (0x5021, 0), cache: [0; 512], cache_lba: 0, cache_ok: false, cursor: Cursor { path: [0; CURSOR_PATH], path_len: 0, first: 0, size: 0, index: 0, cluster: 0 } };
         f.sector(0)?;
         // MBR (no BPB jump byte at 0 and a partition type of FAT32) -> follow the first partition.
         if f.cache[0] != 0xEB && f.cache[0] != 0xE9 && f.cache[510] == 0x55 && f.cache[511] == 0xAA {
@@ -163,7 +174,20 @@ impl<B: BlockDevice> Fat<B> {
         if f.fat12 && f.clusters >= 4085 {
             return Err(Error::Unsupported); // FAT16
         }
+        let info = u16le(&f.cache, 48);
+        if !f.fat12 && info != 0 && info != 0xffff {
+            f.info_lba = f.part_lba + info;
+            f.read_info();
+        }
         Ok(f)
+    }
+
+    fn read_info(&mut self) {
+        self.free = None;
+        self.free_dirty = false;
+        if self.info_lba != 0 && self.sector(self.info_lba).is_ok() && self.cache[..4] == *b"RRaA" && self.cache[484..488] == *b"rrAa" {
+            self.free = Some(u32le(&self.cache, 488)).filter(|&n| n <= self.clusters);
+        }
     }
 
     fn sector(&mut self, lba: u32) -> Result<(), Error> {
@@ -260,7 +284,7 @@ impl<B: BlockDevice> Fat<B> {
             let want = to_83(comp);
             let mut found = None;
             self.walk_dir(cur.0, &mut |n, long, dir, cl, sz| {
-                if Some(*n) == want || long.is_some_and(|l| l.eq_ignore_ascii_case(comp)) {
+                if Some(*n) == want || long.is_some_and(|l| same_name(l, comp)) {
                     found = Some((if cl == 0 { 0 } else { cl }, sz, dir));
                     true
                 } else {
@@ -305,6 +329,10 @@ impl<B: BlockDevice> Fat<B> {
             if d && (n[0] == b'.') {
                 return false; // "." and ".."
             }
+            // The "._*" metadata macOS leaves next to every file: its short name looks like a real file's.
+            if !long_names && long.is_some_and(|l| l.starts_with("._")) {
+                return false;
+            }
             let mut buf = [0u8; 12];
             if let Some(s) = long.filter(|_| long_names).or_else(|| short_name(n, &mut buf)) {
                 f(s, size, d);
@@ -325,6 +353,7 @@ impl<B: BlockDevice> Storage for Fat<B> {
         self.cursor.path_len = 0;
         self.cursor.index = 0;
         self.next_free = 2;
+        self.read_info();
     }
     fn list(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32)) -> Result<(), Error> {
         self.list_ex(dir, &mut |n, s, d| {
@@ -343,10 +372,17 @@ impl<B: BlockDevice> Storage for Fat<B> {
     }
 
     fn space(&mut self, _path: &str) -> Option<(u32, Option<u32>)> {
-        let kib = |clusters: u32| (clusters as u64 * self.spc as u64 / 2) as u32;
+        let spc = self.spc as u64;
+        let kib = |clusters: u32| (clusters as u64 * spc / 2) as u32;
         let total = kib(self.clusters);
         if !self.fat12 {
-            return Some((total, None)); // counting free clusters means reading a FAT of megabytes
+            // counting free clusters means reading a FAT of megabytes
+            let Some(free) = self.free else { return Some((total, None)) };
+            if core::mem::take(&mut self.free_dirty) && self.sector(self.info_lba).is_ok() {
+                self.cache[488..492].copy_from_slice(&free.to_le_bytes());
+                let _ = self.dev.write_block(self.info_lba, &self.cache);
+            }
+            return Some((total, Some(kib(free))));
         }
         let mut free = 0;
         for c in 2..self.clusters + 2 {
@@ -364,6 +400,14 @@ impl<B: BlockDevice> Storage for Fat<B> {
 
     fn append(&mut self, path: &str, data: &[u8]) -> Result<(), Error> {
         self.append_at(path, data)
+    }
+
+    fn patch(&mut self, path: &str, offset: u32, data: &[u8]) -> Result<(), Error> {
+        self.patch_at(path, offset, data)
+    }
+
+    fn rename(&mut self, path: &str, name: &str) -> Result<(), Error> {
+        self.rename_at(path, name)
     }
 
     fn remove(&mut self, path: &str) -> Result<(), Error> {
@@ -534,6 +578,17 @@ mod tests {
             assert_eq!(f.read("/somear~1.mp3", 4, &mut b), Ok(4));
             assert_eq!(b, [4, 5, 6, 7]);
         }
+    }
+
+    #[test]
+    fn short_listing_skips_mac_metadata() {
+        let mut e = long_entries("._radio.sexy", b"_RADIO~1SEX");
+        e.push(short_entry(b"_RADIO~1SEX", 3, 1200));
+        e.extend(long_entries("radio.sexy", b"RADIO~1 SEX"));
+        e.push(short_entry(b"RADIO~1 SEX", 3, 1200));
+        let mut f = volume(&e, &[]);
+        assert_eq!(names(&mut f, false), ["RADIO~1.SEX"]);
+        assert_eq!(names(&mut f, true), ["._radio.sexy", "radio.sexy"]);
     }
 
     #[test]

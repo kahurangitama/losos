@@ -1,5 +1,6 @@
 pub mod elf;
 pub mod img;
+pub mod input;
 pub mod lang;
 pub mod fatimg;
 pub mod flash;

@@ -152,6 +152,56 @@ pub struct SysApi {
     /// `bt_send::IDLE` if this app has sent nothing.
     pub bt_send_status: extern "C" fn(ctx: *mut c_void) -> i32,
     pub bt_send_cancel: extern "C" fn(ctx: *mut c_void),
+
+    // ---- appended; check `size` first. Text entry ----
+    /// Copy the name of layout `index` ("English", "Українська T9") into `buf`. Returns its length in bytes, 0 past the last one.
+    pub input_name: extern "C" fn(ctx: *mut c_void, index: u32, buf: *mut u8, cap: usize) -> i32,
+    /// Use layout `index`, here and in the rest of the OS. Returns 1, or 0 if it cannot be loaded (then it is English).
+    pub input_select: extern "C" fn(ctx: *mut c_void, index: u32) -> i32,
+    /// Start with a text field, or finish the word being entered before the text is used or changed. `flags`: `text_entry::NAMES`.
+    pub input_open: extern "C" fn(ctx: *mut c_void, flags: u32),
+    /// Handle a pressed key for the UTF-8 text `text[..*len]`, which may grow up to `cap` bytes. Returns `text_entry::UNUSED`, `USED`
+    /// or `NO_WORD`.
+    pub input_key: extern "C" fn(ctx: *mut c_void, key: u32, text: *mut u8, cap: usize, len: *mut usize) -> i32,
+    /// For drawing the field: layout | case (`text_entry::CASE_*`) << 8 | bytes of the unfinished word at the end of the text << 16.
+    pub input_state: extern "C" fn(ctx: *mut c_void) -> u32,
+
+    // ---- appended; check `size` first. Need the `microphone` permission ----
+    /// Record the microphone: mono signed 16-bit PCM at one of `MIC_RATES`. Playback stops, and starting playback ends the recording.
+    /// `gain`: 0 (quietest) to 255. Returns 0, or <0 if there is no microphone or no permission.
+    pub mic_open: extern "C" fn(ctx: *mut c_void, rate_hz: u32, gain: u32) -> i32,
+    /// Take up to `count` (at least 512) recorded samples without waiting. Returns how many, or <0 if nothing is being recorded any
+    /// more. The OS keeps about 0.3 s at 48 kHz, 0.9 s at 16 kHz; what does not fit is lost.
+    pub mic_read: extern "C" fn(ctx: *mut c_void, pcm: *mut i16, count: usize) -> i32,
+    /// Change the gain while recording.
+    pub mic_gain: extern "C" fn(ctx: *mut c_void, gain: u32),
+    /// Stop recording (the OS also does it when the app returns).
+    pub mic_close: extern "C" fn(ctx: *mut c_void),
+
+    // ---- appended; check `size` first. Only a writable card supports these ----
+    /// Add to the end of the file at `path`, which is created if missing. Returns 0 or <0.
+    pub file_append: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize, data: *const u8, len: usize) -> i32,
+    /// Overwrite part of an existing file; it does not grow. Returns 0 or <0.
+    pub file_patch: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize, offset: u32, data: *const u8, len: usize) -> i32,
+    /// Give the file or folder at `path` a new name in its folder; any letters, not only 8.3. Returns 0 or <0 (also if the name is
+    /// taken).
+    pub file_rename: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize, name: *const u8, name_len: usize) -> i32,
+    /// Size of the card and free space on it, in KiB, in `out[0]` and `out[1]` (`u32::MAX`: not known). Returns 0 or <0.
+    pub card_space: extern "C" fn(ctx: *mut c_void, out: *mut u32) -> i32,
+}
+
+/// Text entry: `SysApi::input_*`.
+pub mod text_entry {
+    /// `input_open`: a capital at the start of every word, not only of the text.
+    pub const NAMES: u32 = 1;
+    pub const UNUSED: i32 = 0;
+    pub const USED: i32 = 1;
+    /// The dictionary has no word with these keys; the key was not taken.
+    pub const NO_WORD: i32 = 2;
+    pub const CASE_AUTO: u32 = 0;
+    pub const CASE_LOWER: u32 = 1;
+    pub const CASE_UPPER: u32 = 2;
+    pub const CASE_DIGITS: u32 = 3;
 }
 
 /// Results of `SysApi::bt_send` and `SysApi::bt_send_status`.
@@ -274,6 +324,8 @@ pub struct UiApi {
 }
 
 /// Sample rates every audio backend must accept (the hardware DAC supports more).
+/// Rates `mic_open` accepts.
+pub const MIC_RATES: [u32; 6] = [8000, 12000, 16000, 24000, 32000, 48000];
 pub const AUDIO_RATES: [u32; 9] = [8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000];
 
 /// Signature of an app entry point. Return value is the exit code.

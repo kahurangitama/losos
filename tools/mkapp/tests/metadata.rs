@@ -11,6 +11,9 @@ fn every_app_metadata_json_loads_and_ships_all_icon_sizes() {
     for e in std::fs::read_dir(root().join("apps")).unwrap() {
         let dir = e.unwrap().path();
         let app = dir.file_name().unwrap().to_str().unwrap().to_string();
+        if app == "paint" {
+            continue; // a library
+        }
         let s = AppSpec::load(&dir.join("metadata.json")).unwrap_or_else(|e| panic!("{app}: {e}"));
         assert_eq!(s.id, format!("com.sc6531e.{app}"));
         let icons = s.icons.unwrap_or_else(|| panic!("{app} ships no icons"));

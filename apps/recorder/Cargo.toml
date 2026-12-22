@@ -1,0 +1,17 @@
+[package]
+name = "app-recorder"
+version.workspace = true
+edition.workspace = true
+description = "Voice recorder: MP3 and WAV, marks, playback"
+
+[dependencies]
+app-paint.workspace = true
+sc-sdk.workspace = true
+
+[features]
+device = []
+
+[[bin]]
+name = "recorder"
+path = "src/bin/recorder.rs"
+required-features = ["device"]

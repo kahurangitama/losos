@@ -55,13 +55,16 @@ fn language_packs() {
     let mut texts = Vec::new();
     let sources: Vec<String> = fs::read_dir(root.join("src")).unwrap().map(|e| fs::read_to_string(e.unwrap().path()).unwrap_or_default()).collect();
     for s in &sources {
-        for call in [" tr(", "title(root, ", "softkeys(root, ", ".toast(", ".say("] {
+        for call in [" tr(", "title(root, ", "softkeys(root, ", ".toast(", ".say(", "(Icon::", " name: "] {
             literals(s.split("#[cfg(test)]\nmod").next().unwrap(), call, &mut texts);
         }
     }
     assert!(texts.len() > 200, "{}", texts.len());
     for e in fs::read_dir(root.join("../../lang")).unwrap() {
         let p = e.unwrap().path();
+        if p.is_dir() {
+            continue; // lang/input: text entry modules
+        }
         let text = fs::read_to_string(&p).unwrap();
         let have = mkapp::lang::parse(&text).unwrap().texts;
         let missing: Vec<_> = texts.iter().filter(|t| !have.iter().any(|h| h.0 == **t)).collect();

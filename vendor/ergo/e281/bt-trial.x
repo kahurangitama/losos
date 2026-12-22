@@ -7,8 +7,8 @@ MEMORY
   ROM (r)   : ORIGIN = 0x043b0000, LENGTH = 0x50000
   RAM (rwx) : ORIGIN = 0x04100000, LENGTH = 0x00200000
 }
-/* 32K less than the flash build: the 18 and 12 px font bitmaps are in RAM here. */
-_arena_size = 992K;
+/* 48K less than the flash build: some icons and the cache of drawn letters are in RAM here. */
+_arena_size = 976K;
 _stack_size = 64K;
 
 /* Consume code and selected constants before the common link.x places
@@ -18,13 +18,13 @@ SECTIONS {
     KEEP(*(.vectors))
     *(.text .text.*)
     *(.bt_image)
-    /* Smaller sizes of three of the four icon sets; the fourth (s_) goes to ROM. */
-    *(.rodata.*BUILTIN_ICONS3S48* .rodata.*BUILTIN_ICONSs0_3S[1-5]* .rodata.*BUILTIN_ICONSs1_3S[1-5]*)
+    /* Smaller sizes of the icon sets; what is not named here (s_, 32 px of s1_) goes to ROM. */
+    *(.rodata.*BUILTIN_ICONS3S48* .rodata.*BUILTIN_ICONSs0_3S[1-3]*)
   } > CODE
   .bt_icons : ALIGN(4) {
     _sbticons = .;
+    *(.rodata.*BUILTIN_ICONSs0_3S48* .rodata.*BUILTIN_ICONSs1_3S48*)
     *(.rodata.*BUILTIN_ICONS3S64* .rodata.*BUILTIN_ICONSs0_3S64* .rodata.*BUILTIN_ICONSs1_3S64*)
-    *(.rodata.*F18_BITMAP* .rodata.*F12_BITMAP*)
     . = ALIGN(4);
     _ebticons = .;
   } > RAM AT > GAP

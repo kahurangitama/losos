@@ -5,6 +5,7 @@ const USAGE: &str = "usage:
   mkapp elf   --meta apps/X/metadata.json app.elf -o out.sexy
   mkapp image -o sd.img  a.sexy b.sexy ... [--rom f.nes[=NAME.NES]]  (FAT32 image with /apps/* and /roms/*)
   mkapp lang  lang/uk.txt -o uk.lng   (interface language, docs/LANGUAGES.md)
+  mkapp input lang/input/uk.txt [-w words.txt] -o uk.inp   (text entry and T9, docs/LANGUAGES.md)
   mkapp pinmap --orig flash.bin -o pinmap.rs
   mkapp plan --orig stock.bin --new patched.bin -o outdir   (range files + checklist; flashes nothing)
   mkapp flash --orig flash.bin --fw fw.bin [--at 0x100000] [--adi-hook-stub 0xADDR] -o out.bin";
@@ -40,6 +41,12 @@ fn main() {
         "lang" => {
             let text = args.iter().find(|a| a.ends_with(".txt")).unwrap_or_else(|| die(USAGE));
             mkapp::lang::build(&String::from_utf8(read(text)).unwrap_or_else(|_| die("not UTF-8")))
+        }
+        "input" => {
+            let utf8 = |b| String::from_utf8(b).unwrap_or_else(|_| die("not UTF-8"));
+            let text = args.get(1).unwrap_or_else(|| die(USAGE));
+            let words = get("-w").map_or(String::new(), |w| utf8(read(&w)));
+            mkapp::input::build(&utf8(read(text)), &words).inspect(|b| eprintln!("{out}: {} bytes, largest slot {}", b.len(), mkapp::input::largest_slot(b)))
         }
         "image" => {
             // mkapp image -o sd.img a.app b.app --rom game.nes=GAME.NES ...

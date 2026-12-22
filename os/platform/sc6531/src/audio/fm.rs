@@ -85,7 +85,7 @@ fn direction([silence, unity, up, down]: [i32; 4]) -> Option<i32> {
 }
 
 /// Fill both DAC buffers with a square wave; the VBC repeats them for ever. It must be stopped.
-fn fill(level: i16) {
+pub(super) fn fill(level: i16) {
     for half in [0, SECOND_BUFFER] {
         hw::wr(SWITCHES, CPU_ACCESS | half);
         for i in 0..FRAME {
@@ -196,7 +196,6 @@ pub fn open() -> bool {
     if s.open || s.refused {
         return s.open;
     }
-    #[cfg(feature = "bt-trial")]
     record::stop();
     super::close();
     // SAFETY: single-threaded.
@@ -231,8 +230,7 @@ pub fn open() -> bool {
     true
 }
 
-/// The receiver's sound recorded into memory, for the Bluetooth headset. The analog outputs stay off.
-#[cfg(feature = "bt-trial")]
+/// The receiver's sound recorded into memory, for the Bluetooth headset, or the microphone's. The analog outputs stay off.
 pub mod record {
     use super::*;
 
@@ -241,29 +239,34 @@ pub mod record {
     const CHANNEL: u32 = 5;
     const CH: usize = 0x2010_1000 + (CHANNEL as usize - 1) * 0x40;
     const REQUEST: usize = 0x2010_2020;
-    const HALF: usize = BUF / 2 / FRAME * FRAME;
     /// The rate is measured over this time.
     const PROBE_MS: u32 = 150;
 
     struct Record {
         on: bool,
+        /// The microphone, not the receiver.
+        mic: bool,
         half: usize,
+        /// Samples in a half.
+        size: usize,
+        /// Times a half was full before it was taken: sound is missing there.
+        lost: u32,
         /// Samples of this half already taken.
         taken: usize,
         total: u32,
         since: u32,
         rate: u32,
     }
-    static mut REC: Record = Record { on: false, half: 0, taken: 0, total: 0, since: 0, rate: 0 };
+    static mut REC: Record = Record { on: false, mic: false, half: 0, size: 0, lost: 0, taken: 0, total: 0, since: 0, rate: 0 };
 
     fn rec() -> &'static mut Record {
         // SAFETY: single-threaded.
         unsafe { &mut *core::ptr::addr_of_mut!(REC) }
     }
 
-    /// The second DMA buffer; the first is the Bluetooth queue.
+    /// The microphone gets both DMA buffers. The receiver gets the second one; the first is the Bluetooth queue.
     fn at(half: usize) -> usize {
-        base(1) + half * HALF * 2
+        if rec().mic { base(half) } else { base(1) + half * rec().size * 2 }
     }
 
     fn aim(half: usize) {
@@ -271,13 +274,13 @@ pub mod record {
         hw::wr(CH + SRC, VBC + 8);
         hw::wr(CH + DST, at(half) as u32);
         hw::wr(CH + FRAG, 0x5010_0000 | FRAME as u32 * 2);
-        hw::wr(CH + BLK, HALF as u32 * 2);
+        hw::wr(CH + BLK, rec().size as u32 * 2);
         hw::wr(CH + INT, 0x1f00_0002);
         hw::wr(CH + CFG, 0x0002_0001);
     }
 
     fn filled(half: usize) -> usize {
-        ((hw::rd(CH + DST) as usize).saturating_sub(at(half)) / 2).min(HALF) / FRAME * FRAME
+        ((hw::rd(CH + DST) as usize).saturating_sub(at(half)) / 2).min(rec().size) / FRAME * FRAME
     }
 
     pub fn on() -> bool {
@@ -289,7 +292,20 @@ pub mod record {
         rec().rate
     }
 
+    pub fn mic() -> bool {
+        rec().on && rec().mic
+    }
+
     pub fn start() {
+        begin(None);
+    }
+
+    /// Record the microphone instead, at `code` * 4000 Hz.
+    pub fn start_mic(code: u32) {
+        begin(Some(code));
+    }
+
+    fn begin(mic: Option<u32>) {
         if on() {
             return;
         }
@@ -305,15 +321,24 @@ pub mod record {
         connect();
         fld(false, B + 0x1c, DRIVERS);
         fld(false, B + 0x10, DAC_POWER);
+        if let Some(code) = mic {
+            hw::clr(INPUT, 3);
+            super::super::mic::adc(true, code);
+            super::super::mic::path(true);
+        }
         fill(0);
         hw::wr(ADC_GAIN, 0x1818);
         // Nothing writes to the buffer after this, so no cache line can go over what the DMA stores.
-        crate::cpu::flush_inval_dcache(base(1) as *const u8, BUF * 2);
+        for half in if mic.is_some() { 0..2 } else { 1..2 } {
+            crate::cpu::flush_inval_dcache(base(half) as *const u8, BUF * 2);
+        }
+        let size = if mic.is_some() { BUF } else { BUF / 2 } / FRAME * FRAME;
+        let rate = mic.map_or(0, |code| code * 4000);
+        *rec() = Record { on: true, mic: mic.is_some(), half: 0, size, lost: 0, taken: 0, total: 0, since: hw::millis(), rate };
         hw::wr(REQUEST, CHANNEL);
         aim(0);
         hw::wr(SWITCHES, RECORD_DMA);
         hw::wr(SWITCHES, RUN | RECORD_DMA);
-        *rec() = Record { on: true, half: 0, taken: 0, total: 0, since: hw::millis(), rate: 0 };
     }
 
     pub fn stop() {
@@ -325,27 +350,32 @@ pub mod record {
         hw::wr(SWITCHES, 0);
         hw::wr(CH + CFG, 0);
         hw::wr(CH + INT, 0x1f00_0000);
+        if r.mic {
+            super::super::mic::path(false);
+            super::super::mic::adc(false, 0);
+        }
         hw::clr(AUDIO_CTL, ADC_ON);
         hw::clr(INPUT, 3);
         apply_tune_dac();
     }
 
-    /// Hand over what was recorded since the last call.
-    pub fn take(mut sink: impl FnMut(&[i16])) {
+    /// Hand over what was recorded since the last call, at most `max` samples (more than two DMA fragments).
+    pub fn take(max: usize, mut sink: impl FnMut(&[i16])) {
         let r = rec();
         if !r.on {
             return;
         }
         let mut n = filled(r.half);
         let half = r.half;
-        if n >= HALF / 4 {
+        if n >= r.size / 4 && n.saturating_sub(r.taken) + FRAME <= max {
             // Not in the middle of a fragment; the next one is about 3 ms away.
             hw::wr(CH + CFG, 0);
             n = filled(half);
+            r.lost += (n == r.size) as u32;
             r.half ^= 1;
             aim(r.half);
         }
-        let new = n.saturating_sub(r.taken);
+        let new = n.saturating_sub(r.taken).min(max);
         let from = at(half) + r.taken * 2;
         crate::cpu::flush_inval_dcache(from as *const u8, new * 2);
         r.total = r.total.wrapping_add(new as u32);
@@ -353,23 +383,22 @@ pub mod record {
             // SAFETY: inside the buffer, and the DMA is past it.
             sink(unsafe { core::slice::from_raw_parts(from as *const i16, new) });
         }
-        r.taken = if r.half == half { n } else { 0 };
+        r.taken = if r.half == half { r.taken + new } else { 0 };
         let ms = hw::millis().wrapping_sub(r.since);
         if r.rate == 0 && ms >= PROBE_MS {
             r.rate = nearest_rate(r.total * 1000 / ms);
         }
     }
 
-    /// For the console: the DMA's position, samples so far, the rate.
+    /// For the console: the DMA's position (microphone: halves that ran full), samples so far, the rate.
     #[cfg(feature = "ram-trial")]
     pub fn seen() -> [u32; 3] {
         let r = rec();
-        [hw::rd(CH + DST), r.total, r.rate]
+        [if r.mic { r.lost } else { hw::rd(CH + DST) }, r.total, r.rate]
     }
 }
 
 /// The standard rate within 10 % of this one, or 0.
-#[cfg(any(test, feature = "bt-trial"))]
 fn nearest_rate(hz: u32) -> u32 {
     let r = [8_000, 16_000, 24_000, 32_000, 44_100, 48_000, 96_000].into_iter().min_by_key(|r: &u32| r.abs_diff(hz)).unwrap_or(0);
     if r.abs_diff(hz) <= r / 10 { r } else { 0 }
@@ -411,7 +440,6 @@ pub fn seen() -> [i32; 8] {
 }
 
 pub fn close() {
-    #[cfg(feature = "bt-trial")]
     record::stop();
     play(0);
     let s = sound();

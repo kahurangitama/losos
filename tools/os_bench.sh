@@ -10,7 +10,7 @@ TAG=${1:?usage: os_bench.sh <tag> [hot]}
 CARGO=${CARGO:-cargo}
 TARGET=thumbv5te-none-eabi
 EMU=${EMU:-$HOME/sc6531efm/target/release/sc6531efm}
-TD=build/target/osbench${FEATURES:+-$FEATURES}   # FEATURES=vector-font: extra cargo features
+TD=build/target/osbench${FEATURES:+-$FEATURES}   # extra cargo features
 HOT=12; [ -n "$2" ] && HOT=100000
 mkdir -p build/osbench
 OS_TAG=emu $CARGO build -q -p dev-e281 --bin e281 --features emu-end,autobench${SELFTEST:+,selftest}${FEATURES:+,$FEATURES} --release --target $TARGET -Z build-std=core -Z build-std-features=compiler-builtins-mem --target-dir $TD

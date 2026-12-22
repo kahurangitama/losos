@@ -73,7 +73,7 @@ Tests: `cargo test -p mkapp`.
 ### Build helpers
 - `next_build.sh` — bumps `.build_number` (untracked); `make` calls it. Do not run by hand needlessly.
 - `check_release.sh ELF BIN` — release hygiene gate (see safety).
-- `gen_fonts.py > os/nui/src/fontdata.rs` — LVGL Montserrat → Rust tables.
+- `gen_fonts.py > os/nui/src/fontdata.rs` — icons of LVGL Montserrat → Rust tables.
 - `icons_to_bin.py ICONPACK [outdir]` — launcher tile icons → `os/shell/assets/icons` (32/48/64 px).
 - `logo_to_splash.py logo.png [out.bin] [preview.ppm]` — boot splash → `os/gfx/assets/splash.bin` (RLE RGB565).
 Python helpers are stdlib-only; run with `python3`.

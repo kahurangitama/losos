@@ -108,6 +108,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-paint"
+version = "0.4.0"
+
+[[package]]
 name = "app-racer"
 version = "0.4.0"
 dependencies = [
@@ -119,6 +123,15 @@ dependencies = [
 name = "app-radio"
 version = "0.4.0"
 dependencies = [
+ "app-paint",
+ "sc-sdk",
+]
+
+[[package]]
+name = "app-recorder"
+version = "0.4.0"
+dependencies = [
+ "app-paint",
  "sc-sdk",
 ]
 
@@ -231,6 +244,7 @@ dependencies = [
  "app-counter",
  "app-files",
  "app-radio",
+ "app-recorder",
  "mkapp",
  "png",
  "sc-abi",
@@ -479,6 +493,7 @@ dependencies = [
 name = "sc-kernel"
 version = "0.4.0"
 dependencies = [
+ "mkapp",
  "sc-abi",
  "sc-gfx",
  "sc-hal",

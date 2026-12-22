@@ -2,19 +2,10 @@
 use crate::clock::{self, DateTime};
 use crate::draw::*;
 use crate::wallpaper::{BUILT_IN, MOUNTAINS};
-use crate::{dial_char, Action, Host, Screen, Shell, FONT_SIZES, MENU_LAYOUTS, PROFILES};
+use crate::{dial_char, Action, Host, Screen, Shell, FONT_SIZES, PROFILES};
 use core::fmt::Write;
 use sc_abi::key;
 use sc_nui::{sym, Align, Font, Obj, Ui};
-
-pub const PHONE_SETTINGS: [(Icon, &str); 6] = [
-    (Icon::Sym(sym::EDIT), "Date & time"),
-    (Icon::Grid, "Menu layout"),
-    (Icon::People, "Import contacts"),
-    (Icon::Sym(sym::TRASH), "Reset settings"),
-    (Icon::Sym(sym::VOLUME), "Speaker"),
-    (Icon::Info, "Language"),
-];
 
 impl Shell {
     /// Show `px` (a full-screen RGB565 frame) as the wallpaper candidate. The memory must stay valid and unchanged
@@ -65,7 +56,7 @@ impl Shell {
             Wallpapers => match k {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
-                _ if back => self.show(ui, host, Display, 0),
+                _ if back => self.show_group(ui, host),
                 _ if ok => {
                     self.wallpaper_sel = self.sel;
                     return Action::PreviewWallpaper(self.sel);
@@ -85,7 +76,7 @@ impl Shell {
             Theme => match k {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
-                _ if back => self.show(ui, host, Display, 1),
+                _ if back => self.show_group(ui, host),
                 _ if ok => {
                     set_theme(self.sel);
                     self.show(ui, host, Theme, self.sel)
@@ -95,7 +86,7 @@ impl Shell {
             FontSize => match k {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
-                _ if back => self.show(ui, host, Display, 4),
+                _ if back => self.show_group(ui, host),
                 _ if ok => {
                     self.font_size = self.sel;
                     sc_nui::set_large_text(self.sel == 1);
@@ -113,42 +104,18 @@ impl Shell {
                 }
                 _ => {}
             },
-            PhoneSettings => match k {
-                key::UP => self.step(host, -1),
-                key::DOWN => self.step(host, 1),
-                _ if back => self.show(ui, host, Settings, self.settings_sel),
-                _ if ok => match PHONE_SETTINGS[self.sel].1 {
-                    "Date & time" => {
-                        self.edit = clock::get(self.now).unwrap_or(clock::DEFAULT);
-                        self.field_fresh = true;
-                        self.show(ui, host, DateTime, 0)
-                    }
-                    "Menu layout" => {
-                        self.menu_layout = (self.menu_layout + 1) % MENU_LAYOUTS.len();
-                        self.show(ui, host, PhoneSettings, self.sel)
-                    }
-                    "Import contacts" => return Action::ImportContacts,
-                    "Speaker" => {
-                        self.speaker_off = !self.speaker_off;
-                        self.show(ui, host, PhoneSettings, self.sel)
-                    }
-                    "Language" => self.show(ui, host, Language, self.languages.index(self.language)),
-                    _ => self.show(ui, host, Reset, 0),
-                },
-                _ => {}
-            },
             Language => match k {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
-                _ if back => self.show(ui, host, PhoneSettings, 5),
+                _ if back => self.show_group(ui, host),
                 _ if ok => return Action::SetLanguage(self.sel),
                 _ => {}
             },
             Reset => match k {
-                _ if back => self.show(ui, host, PhoneSettings, 3),
+                _ if back => self.show_group(ui, host),
                 _ if ok => {
                     self.reset_settings();
-                    self.show(ui, host, PhoneSettings, 2);
+                    self.show_group(ui, host);
                     self.toast(ui, "Settings were reset")
                 }
                 _ => {}
@@ -162,7 +129,7 @@ impl Shell {
                 key::STAR if self.alarm_edit => {
                     self.alarm_edit = false;
                     self.alarm_on = false;
-                    self.show(ui, host, Settings, 1);
+                    self.show_group(ui, host);
                     self.toast(ui, "Alarm off")
                 }
                 _ if ok && self.alarm_edit => {
@@ -170,19 +137,19 @@ impl Shell {
                     (self.alarm_h, self.alarm_m) = (self.edit.hour.min(23), self.edit.minute.min(59));
                     self.alarm_on = true;
                     self.alarm_last = None;
-                    self.show(ui, host, Settings, 1);
+                    self.show_group(ui, host);
                     self.toast(ui, "Alarm on")
                 }
                 _ if back && self.alarm_edit => {
                     self.alarm_edit = false;
-                    self.show(ui, host, Settings, 1)
+                    self.show_group(ui, host)
                 }
                 key::UP | key::DOWN => {
                     adjust(&mut self.edit, self.sel, k == key::UP);
                     self.field_fresh = true;
                     self.show(ui, host, DateTime, self.sel)
                 }
-                _ if back => self.show(ui, host, PhoneSettings, 0),
+                _ if back => self.show_group(ui, host),
                 _ if ok => {
                     let mut t = self.edit;
                     t.month = t.month.clamp(1, 12);
@@ -190,7 +157,7 @@ impl Shell {
                     t.hour = t.hour.min(23);
                     t.minute = t.minute.min(59);
                     clock::set(t, self.now);
-                    self.show(ui, host, PhoneSettings, 0);
+                    self.show_group(ui, host);
                     self.toast(ui, "Clock set")
                 }
                 _ => {
@@ -293,28 +260,6 @@ impl Shell {
         self.choices(root, "Profiles", &names, self.profile);
         root.label(12, 186, 216, Font::S12, SUB, Align::Center, tr("Each profile has its own volume."));
         root.label(12, 202, 216, Font::S12, SUB, Align::Center, tr("Change it in Settings > Sound."));
-    }
-
-    pub(crate) fn phone_settings(&mut self, root: Obj) {
-        title(root, "Phone settings");
-        for (i, (ic, t)) in PHONE_SETTINGS.into_iter().enumerate() {
-            let y = 54 + i as i32 * 39;
-            let r = root.rect(8, y, 224, 36);
-            icon(r, ic, 10, 7, TEXT);
-            r.label(44, 10, 150, Font::S14, TEXT, Align::Left, tr(t));
-            if t == "Menu layout" {
-                r.label(120, 11, 93, Font::S12, SUB, Align::Right, tr(MENU_LAYOUTS[self.menu_layout]));
-            } else if t == "Speaker" {
-                r.label(120, 11, 93, Font::S12, SUB, Align::Right, tr(if self.speaker_off { "Off" } else { "On" }));
-            } else if t == "Language" {
-                r.label(120, 11, 93, Font::S12, SUB, Align::Right, self.languages.name(self.languages.index(self.language)));
-            } else {
-                r.label(192, 11, 18, Font::S12, TEXT, Align::Right, sym::RIGHT);
-            }
-            self.rows[i] = Some(r);
-        }
-        self.count = PHONE_SETTINGS.len();
-        softkeys(root, "Select", "Back");
     }
 
     pub(crate) fn reset_screen(&mut self, root: Obj) {

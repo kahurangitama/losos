@@ -10,6 +10,7 @@
 use crate::hw;
 
 pub mod fm;
+pub mod mic;
 
 const VBC: u32 = 0x8200_3000;
 const AUD: u32 = 0x8a00_2000;

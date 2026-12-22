@@ -1,7 +1,7 @@
 # Interface languages
 
 English is built into the shell; its texts in the source are the keys. Every other language is a separate file, `/lang/<code>.lng` on
-the memory card. The phone lists up to five of them in Settings > Phone settings > Language and keeps only the chosen one in memory
+the memory card. The phone lists up to five of them in Settings > Language & input and keeps only the chosen one in memory
 (at most 16 KiB). A text the pack lacks, or a missing pack, falls back to English.
 
 ## Adding a language
@@ -20,3 +20,19 @@ the memory card. The phone lists up to five of them in Settings > Phone settings
 `title`, `softkeys`, `toast` and `choices` translate by themselves. Other texts go through `tr("...")`, texts with values through
 `Text::say("{} of {}", ...)`. Stored settings and `match` keys stay English. Hardware diagnostics stay English; apps bring their own texts.
 The file format is described in `os/abi/src/lang.rs`.
+
+# Text entry
+
+English by several presses per letter is built in (`os/kernel/src/input.rs`). Every other layout is a module `/input/<code>.inp` on the
+card: ten keys and, for T9, a list of words by frequency. Only the 512-byte header of the chosen module stays in memory; the words are
+read at each key press. The phone lists up to five modules; the choice is the same in every text field and is saved.
+
+To add one, write `lang/input/<code>.txt` (`@code`, `@name`, ten `@key` lines) and put the words, commonest first, one a line, in
+`build/words/<code>.txt`; without that file the layout has no T9. `make input` writes `build/input/*.inp`. The file format is described in
+`os/abi/src/input.rs`.
+
+`tools/fetch_words.py` makes the English and Ukrainian lists. They are not in git; whoever distributes the modules must credit:
+
+- word frequencies: [FrequencyWords](https://github.com/hermitdave/FrequencyWords) by Hermit Dave, from OpenSubtitles, CC BY-SA 4.0;
+- spelling: the [LibreOffice dictionaries](https://github.com/LibreOffice/dictionaries), Ukrainian under MPL 1.1, English under the
+  licences in its `en` folder.

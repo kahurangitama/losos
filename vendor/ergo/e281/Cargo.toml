@@ -23,7 +23,6 @@ sc-gfx.workspace = true
 sc-shell = { path = "../../../os/shell" }
 
 [features]
-vector-font = ["sc-shell/vector-font"]
 ram-resident = ["usb-debug", "soc-sc6531e/ram-resident"]
 bt-trial = ["ram-trial", "soc-sc6531e/bt-trial"]
 ram-trial = ["usb-debug", "soc-sc6531e/ram-trial"]

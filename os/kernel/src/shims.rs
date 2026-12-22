@@ -1,6 +1,6 @@
 //! `extern "C"` System API entry points. Generic over the hardware so only the drivers
 //! the board actually uses are monomorphised into the firmware.
-use crate::System;
+use crate::{input, System};
 use core::ffi::c_void;
 use sc_abi::{Event, ScreenInfo, SysApi, ABI_VERSION, EV_NONE};
 use sc_hal::{Display, Keypad, Platform, Storage};
@@ -53,6 +53,19 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             bt_send: bt_send::<D, K, S, P>,
             bt_send_status: bt_send_status::<D, K, S, P>,
             bt_send_cancel: bt_send_cancel::<D, K, S, P>,
+            input_name: input_name::<D, K, S, P>,
+            input_select: input_select::<D, K, S, P>,
+            input_open: input_open::<D, K, S, P>,
+            input_key: input_key::<D, K, S, P>,
+            input_state: input_state::<D, K, S, P>,
+            mic_open: mic_open::<D, K, S, P>,
+            mic_read: mic_read::<D, K, S, P>,
+            mic_gain: mic_gain::<D, K, S, P>,
+            mic_close: mic_close::<D, K, S, P>,
+            file_append: file_append::<D, K, S, P>,
+            file_patch: file_patch::<D, K, S, P>,
+            file_rename: file_rename::<D, K, S, P>,
+            card_space: card_space::<D, K, S, P>,
         }
     }
 }
@@ -475,4 +488,107 @@ extern "C" fn bt_send_cancel<D: Display, K: Keypad, S: Storage, P: Platform>(ctx
     if s.bt_len != 0 {
         s.platform.bt_send_cancel();
     }
+}
+
+extern "C" fn input_name<D: Display, K: Keypad, S: Storage, P: Platform>(_ctx: *mut c_void, index: u32, buf: *mut u8, cap: usize) -> i32 {
+    let Some((name, t9)) = input::get().name(index as usize) else { return 0 };
+    if buf.is_null() {
+        return 0;
+    }
+    let buf = unsafe { core::slice::from_raw_parts_mut(buf, cap) };
+    let mut n = 0;
+    for part in [name, if t9 { " T9" } else { "" }] {
+        let Some(to) = buf.get_mut(n..n + part.len()) else { return 0 };
+        to.copy_from_slice(part.as_bytes());
+        n += part.len();
+    }
+    n as i32
+}
+
+extern "C" fn input_select<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, index: u32) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    input::get().select(&mut s.storage, index as usize) as i32
+}
+
+extern "C" fn input_open<D: Display, K: Keypad, S: Storage, P: Platform>(_ctx: *mut c_void, flags: u32) {
+    input::get().open(flags & sc_abi::text_entry::NAMES != 0);
+}
+
+extern "C" fn input_key<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, key: u32, text: *mut u8, cap: usize, len: *mut usize) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let Some(len) = (unsafe { len.as_mut() }).filter(|l| **l <= cap && !text.is_null()) else { return 0 };
+    let buf = unsafe { core::slice::from_raw_parts_mut(text, cap) };
+    if core::str::from_utf8(&buf[..*len]).is_err() {
+        return 0;
+    }
+    let now = s.platform.millis();
+    match input::get().key(&mut s.storage, key as u16, buf, len, now) {
+        input::Used::No => sc_abi::text_entry::UNUSED,
+        input::Used::Yes => sc_abi::text_entry::USED,
+        input::Used::NoWord => sc_abi::text_entry::NO_WORD,
+    }
+}
+
+extern "C" fn input_state<D: Display, K: Keypad, S: Storage, P: Platform>(_ctx: *mut c_void) -> u32 {
+    let i = input::get();
+    i.method() as u32 | (i.case as u32) << 8 | (i.composing() as u32) << 16
+}
+
+extern "C" fn mic_open<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, rate_hz: u32, gain: u32) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let allowed = s.app_perms & sc_abi::perm::MICROPHONE != 0 && sc_abi::MIC_RATES.contains(&rate_hz);
+    if allowed && s.platform.mic_open(rate_hz, gain.min(255) as u8) { 0 } else { -1 }
+}
+
+extern "C" fn mic_read<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, pcm: *mut i16, count: usize) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if s.app_perms & sc_abi::perm::MICROPHONE == 0 || pcm.is_null() || !pcm.is_aligned() || count < 512 || count > isize::MAX as usize / 2 {
+        return -1;
+    }
+    let b = unsafe { core::slice::from_raw_parts_mut(pcm, count) };
+    s.platform.mic_read(b).map_or(-1, |n| n as i32)
+}
+
+extern "C" fn mic_gain<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, gain: u32) {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if s.app_perms & sc_abi::perm::MICROPHONE != 0 {
+        s.platform.mic_gain(gain.min(255) as u8);
+    }
+}
+
+extern "C" fn mic_close<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) {
+    unsafe { sys::<D, K, S, P>(ctx) }.platform.mic_close();
+}
+
+fn bytes<'a>(data: *const u8, len: usize) -> &'a [u8] {
+    if len == 0 { &[] } else { unsafe { core::slice::from_raw_parts(data, len) } }
+}
+
+extern "C" fn file_append<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, path: *const u8, plen: usize, data: *const u8, len: usize) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let Some(p) = path_arg(path, plen) else { return -1 };
+    if s.storage.append(p, bytes(data, len)).is_ok() { 0 } else { -1 }
+}
+
+extern "C" fn file_patch<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, path: *const u8, plen: usize, offset: u32, data: *const u8, len: usize) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let Some(p) = path_arg(path, plen) else { return -1 };
+    if s.storage.patch(p, offset, bytes(data, len)).is_ok() { 0 } else { -1 }
+}
+
+extern "C" fn file_rename<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, path: *const u8, plen: usize, name: *const u8, nlen: usize) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let Some(p) = path_arg(path, plen) else { return -1 };
+    let Ok(name) = core::str::from_utf8(bytes(name, nlen)) else { return -1 };
+    if s.storage.rename(p, name).is_ok() { 0 } else { -1 }
+}
+
+extern "C" fn card_space<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, out: *mut u32) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let Some((total, free)) = s.storage.space("/") else { return -1 };
+    unsafe {
+        *out = total;
+        *out.add(1) = free.unwrap_or(u32::MAX);
+    }
+    0
 }

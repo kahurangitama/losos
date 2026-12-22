@@ -1,0 +1,7 @@
+{
+  "id": "com.sc6531e.recorder",
+  "name": "Диктофон",
+  "vendor": "sc6531e",
+  "icons": "icons",
+  "permissions": ["microphone", "bluetooth"]
+}

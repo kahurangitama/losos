@@ -6,7 +6,3 @@ description = "Native UI toolkit for the OS: widget tree and renderer written fo
 
 [dependencies]
 sc-hal.workspace = true
-
-[features]
-# Text from the outline font fonts/ui.svf, drawn at run time; bitmaps only for the icons
-vector-font = []

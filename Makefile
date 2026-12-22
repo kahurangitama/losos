@@ -28,9 +28,9 @@ KEYS        ?= 8:60000000:300000,15:62000000:300000,8:64000000:300000
 STOP_US     ?= 70000000
 BRINGUP_STOP_US ?= 120000000
 APPS         = books calculator calendar clock counter keys files radio
-FAST_APPS    = nes gb music gallery demo3d racer camera
+FAST_APPS    = nes gb music gallery demo3d racer camera recorder
 
-.PHONY: lang fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup flash-audiolab fw-audiohook flash-audiohook flash-audiohook-open flash-audiohook-wide flash-audiohook-selftest emu-bringup plan plan-bringup emu emu-shot
+.PHONY: lang input fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup flash-audiolab fw-audiohook flash-audiohook flash-audiohook-open flash-audiohook-wide flash-audiohook-selftest emu-bringup plan plan-bringup emu emu-shot
 test:
 	$(CARGO) test
 
@@ -64,8 +64,15 @@ lang:
 	mkdir -p build/lang
 	for l in $(LANGS); do $(CARGO) run -q -p mkapp -- lang lang/$$l.txt -o build/lang/$$l.lng || exit 1; done
 
-sdimg: apps lang
-	$(CARGO) run -q -p mkapp -- image -o build/sd.img $(foreach l,$(LANGS),--pic build/lang/$(l).lng=LANG/$(l).lng) $(foreach a,$(APPS) $(FAST_APPS),build/apps/$(a).sexy) $(foreach r,$(ROMS),--rom $(r))
+# Text entry: every lang/input/*.txt becomes a module for /input on the card. T9 needs the words from tools/fetch_words.py.
+INPUTS       = $(basename $(notdir $(wildcard lang/input/*.txt)))
+input:
+	mkdir -p build/input
+	for l in $(INPUTS); do w=build/words/$$l.txt; [ -f $$w ] || { echo "$$w is missing (tools/fetch_words.py): no T9"; w=/dev/null; }; \
+	  $(CARGO) run -q -p mkapp -- input lang/input/$$l.txt -w $$w -o build/input/$$l.inp || exit 1; done
+
+sdimg: apps lang input
+	$(CARGO) run -q -p mkapp -- image -o build/sd.img $(foreach l,$(LANGS),--pic build/lang/$(l).lng=LANG/$(l).lng) $(foreach l,$(INPUTS),--pic build/input/$(l).inp=INPUT/$(l).inp) $(foreach a,$(APPS) $(FAST_APPS),build/apps/$(a).sexy) $(foreach r,$(ROMS),--rom $(r))
 
 pinmap: vendor/ergo/e281/src/pinmap.rs
 vendor/ergo/e281/src/pinmap.rs:

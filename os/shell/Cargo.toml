@@ -20,4 +20,3 @@ mkapp = { path = "../../tools/mkapp" }
 [features]
 # Emulator measurements: run the UI benchmark by itself a few seconds after boot (see tools/os_bench.sh)
 autobench = []
-vector-font = ["sc-nui/vector-font"]

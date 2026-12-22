@@ -75,7 +75,7 @@ fn icon(i: u8) -> char {
 pub fn draw(a: &App, scr: &mut Screen) {
     let Screen { canvas, wood, ready } = scr;
     if !*ready {
-        Canvas(wood).wood();
+        wood_grain(&mut Canvas(wood));
         *ready = true;
     }
     canvas.copy_from_slice(wood);
@@ -109,7 +109,7 @@ fn bar(c: &mut Canvas, l: Obj, left: &str, ok: &str, right: &str) {
     l.label(8, 299, 80, font::S14, CREAM, align::LEFT, left);
     l.label(152, 299, 80, font::S14, CREAM, align::RIGHT, right);
     if !ok.is_empty() {
-        c.pill(120, 298, 76, 18);
+        pill(c, 120, 298, 76, 18);
         l.label(80, 300, 80, font::S12, INK, align::CENTER, ok);
     }
 }
@@ -132,7 +132,7 @@ fn scale(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, khz: u32, marks: &[Stat
     c.round(x, y, w, h, 6, 256, |_, yy| mix(0xd9aa5a, 0x5e3c14, yy * 256 / h));
     c.round(x + 2, y + 2, w - 4, h - 4, 4, 256, |xx, yy| {
         let (dx, dy) = ((xx * 2 - w).abs() * 256 / w, (yy * 2 - h + 4).abs() * 256 / h);
-        Canvas::amber((dx * dx / 256 * 110 + dy * dy / 256 * 170) >> 8)
+        amber((dx * dx / 256 * 110 + dy * dy / 256 * 170) >> 8)
     });
     let line = y + if h > 45 { 32 } else { h - 11 };
     c.rect(x + 13, line, w - 26, 1, INK, 230);
@@ -168,7 +168,7 @@ fn scale(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, khz: u32, marks: &[Stat
 
 /// Glowing digits on a dark panel; `lit` is false while there is nothing to show.
 fn display(c: &mut Canvas, l: Obj, x: i32, y: i32, w: i32, text: &str, lit: bool) {
-    c.panel(x, y, w, 52, 7);
+    panel(c, x, y, w, 52, 7);
     let wide = DIGITS.width(text);
     let at = x + (w - wide - 36) / 2;
     if lit {
@@ -190,7 +190,7 @@ fn halo(c: &mut Canvas, x: i32, base: i32, text: &str) {
 }
 
 fn station_disc(c: &mut Canvas, cx: i32, cy: i32, r: i32, i: u8) {
-    c.bezel(cx, cy, r);
+    bezel(c, cx, cy, r);
     let colour = DISCS[i as usize % DISCS.len()];
     c.disc(cx, cy, r - 1 - r / 14, |dx, dy| mix(mix(colour, 0xffffff, 40), mix(colour, 0, 150), (dy + r * 16) * 8 / r + dx / 8));
     c.icon(if r > 16 { &ICONS26 } else { &ICONS16 }, icon(i), cx, cy, CREAM);
@@ -198,7 +198,7 @@ fn station_disc(c: &mut Canvas, cx: i32, cy: i32, r: i32, i: u8) {
 
 fn small_cap(c: &mut Canvas, l: Obj, x: i32, y: i32, key: u8) {
     if key != 0 {
-        c.key_cap(x, y, 17, 20, false);
+        key_cap(c, x, y, 17, 20, false);
         l.label(x, y + 1, 17, font::S12, INK, align::CENTER, txt(format_args!("{key}")).s());
     }
 }
@@ -252,16 +252,16 @@ fn tuner(a: &App, c: &mut Canvas, l: Obj) {
     }
     scale(c, 8, 70, 224, 56, a.khz, a.saved.list(), None);
     display(c, l, 10, 132, 164, mhz(a.khz).s(), a.on);
-    c.eye(206, 152, 19, signal(a));
+    eye(c, 206, 152, 19, signal(a));
     l.label(178, 172, 56, font::S12, SUB, align::CENTER, "сигнал");
-    c.panel(10, 190, 220, 22, 5);
+    panel(c, 10, 190, 220, 22, 5);
     l.label(18, 193, 148, font::S12, if a.raw { SUB } else { AMBER }, align::LEFT, note(a).s());
     volume(c, 174, 207, a.heard());
     let seeking = |dir: bool| matches!(a.job, Job::Seeking { up, .. } if up == dir);
     let keys = [('<', "трим. 4", seeking(false)), ('(', "-0,1", false), (' ', "гучність", false), (')', "+0,1", false), ('>', "трим. 6", seeking(true))];
     for (i, (pic, name, pressed)) in keys.into_iter().enumerate() {
         let x = 10 + i as i32 * 45;
-        c.key_cap(x, 218, 40, 46, pressed);
+        key_cap(c, x, 218, 40, 46, pressed);
         if pic == ' ' {
             l.label(x, 231, 40, font::S16, INK, align::CENTER, txt(format_args!("{}", a.heard())).s());
         } else {
@@ -278,11 +278,11 @@ fn dial(a: &App, c: &mut Canvas, l: Obj) {
     const R: i32 = 92;
     let angle = |khz: u32| (khz as i32 - MIN_KHZ as i32) * 2600 / (MAX_KHZ - MIN_KHZ) as i32 - 1300;
     let at = |deg: i32, r: i32| (CX * 16 + sin(deg) * r / 4096, CY * 16 - cos(deg) * r / 4096);
-    c.bezel(CX, CY, R);
+    bezel(c, CX, CY, R);
     c.disc(CX, CY, R - 5, |_, _| 0x3a2410);
     c.disc(CX, CY, R - 6, |dx, dy| {
         let d2 = (dx * dx + dy * dy) / 256;
-        Canvas::amber(d2 * 200 / ((R - 6) * (R - 6)))
+        amber(d2 * 200 / ((R - 6) * (R - 6)))
     });
     for k in (MIN_KHZ..=MAX_KHZ).step_by(500) {
         let (n, w) = match (k % 4000, k % 1000) {
@@ -303,18 +303,18 @@ fn dial(a: &App, c: &mut Canvas, l: Obj) {
     }
     c.text_centered(&SCALE, CX, CY + 46, INK, "FM · МГц");
     c.line(at(angle(a.khz) + 1800, 14 * 16), at(angle(a.khz), (R - 14) * 16), 34, RED);
-    c.knob(CX, CY, 13, angle(a.khz));
+    knob(c, CX, CY, 13, angle(a.khz));
     let here = a.saved.get(a.khz);
     let name = here.map_or(txt(format_args!("{} МГц", mhz(a.khz).s())), title);
     c.text_centered(&TITLE, CX, 235, CREAM, name.s());
     let sub = if here.is_some() && !a.raw && a.job == Job::Idle && a.note.is_empty() { txt(format_args!("{} МГц", mhz(a.khz).s())) } else { note(a) };
     l.label(10, 241, 220, font::S12, SUB, align::CENTER, sub.s());
-    c.eye(120, 275, 13, signal(a));
-    c.knob(216, 274, 13, angle(a.khz) * 3);
+    eye(c, 120, 275, 13, signal(a));
+    knob(c, 216, 274, 13, angle(a.khz) * 3);
     l.label(134, 260, 64, font::S12, SUB, align::RIGHT, "частота");
     c.icon(&ICONS16, '(', 174, 283, DIM);
     c.icon(&ICONS16, ')', 190, 283, DIM);
-    c.knob(24, 274, 13, a.heard() as i32 * 260 - 1300);
+    knob(c, 24, 274, 13, a.heard() as i32 * 260 - 1300);
     l.label(42, 260, 60, font::S12, SUB, align::LEFT, "гучність");
     volume(c, 43, 290, a.heard());
     bar(c, l, "Опції", sound_key(a), "Назад");
@@ -334,7 +334,7 @@ fn list(a: &App, c: &mut Canvas, l: Obj) {
         let y = 52 + (i - top) as i32 * 40;
         let playing = s.khz == a.khz;
         if i == a.sel {
-            c.selection(4, y, 226, 39);
+            selection(c, 4, y, 226, 39);
         }
         small_cap(c, l, 10, y + 9, s.key);
         station_disc(c, 48, y + 20, 14, s.icon);
@@ -379,7 +379,7 @@ fn scan(a: &App, c: &mut Canvas, l: Obj) {
         l.label(40, y + 3, 96, font::S14, CREAM, align::LEFT, title(&s).s()).ellipsis(18);
         l.label(136, y + 4, 40, font::S14, SUB, align::RIGHT, mhz(khz).s());
         if new {
-            c.pill(207, y + 4, 44, 17);
+            pill(c, 207, y + 4, 44, 17);
             l.label(185, y + 5, 44, font::S12, INK, align::CENTER, "нова");
         } else {
             l.label(182, y + 5, 50, font::S12, DIM, align::CENTER, "була");
@@ -410,7 +410,7 @@ fn freq(a: &App, c: &mut Canvas, l: Obj) {
     for i in 0..10 {
         let (x, y) = if i == 9 { (1, 3) } else { (i % 3, i / 3) };
         let (x, y) = (46 + x * 50, 180 + y * 28);
-        c.key_cap(x, y, 46, 25, false);
+        key_cap(c, x, y, 46, 25, false);
         l.label(x, y + 2, 46, font::S14, INK, align::CENTER, txt(format_args!("{}", (i + 1) % 10)).s());
     }
     bar(c, l, "", "Слухати", if t.digits().is_empty() { "Назад" } else { "Стерти" });
@@ -453,7 +453,7 @@ fn save(a: &App, c: &mut Canvas, l: Obj) {
         }
         station_disc(c, x, 204, 13, i);
     }
-    c.panel(8, 230, 224, 50, 7);
+    panel(c, 8, 230, 224, 50, 7);
     let taken = a.saved.by_key(d.key).filter(|s| s.khz != d.khz);
     let (one, two) = match (d.key, taken) {
         (0, _) => (txt(format_args!("Без кнопки: станція буде")), txt(format_args!("лише у списку."))),
@@ -467,7 +467,7 @@ fn save(a: &App, c: &mut Canvas, l: Obj) {
 }
 
 fn field(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, selected: bool) {
-    if selected { c.selection(x, y, w, h) } else { c.panel(x, y, w, h, 6) }
+    if selected { selection(c, x, y, w, h) } else { panel(c, x, y, w, h, 6) }
 }
 
 fn menu(a: &App, c: &mut Canvas, l: Obj, m: Menu) {
@@ -481,7 +481,7 @@ fn menu(a: &App, c: &mut Canvas, l: Obj, m: Menu) {
     for (i, &it) in items.iter().enumerate() {
         let yy = y + 35 + i as i32 * 28;
         if i == a.pick {
-            c.selection(13, yy, 214, 27);
+            selection(c, 13, yy, 214, 27);
         }
         l.label(20, yy + 6, 14, font::S12, DIM, align::CENTER, txt(format_args!("{}", i + 1)).s());
         l.label(44, yy + 5, 176, font::S14, CREAM, align::LEFT, a.action_name(it));
@@ -490,7 +490,7 @@ fn menu(a: &App, c: &mut Canvas, l: Obj, m: Menu) {
 }
 
 fn headphones(c: &mut Canvas, l: Obj) {
-    c.cloth(0, 20, W, 160);
+    cloth(c, 0, 20, W, 160);
     for (part, top, bottom) in [('c', 0xe8d4a8, 0x8a6a3a), ('a', 0xffe2a0, 0x9a6a28), ('b', 0xb07038, 0x4a2a12)] {
         if let Some(g) = HEADPHONES.glyph(part) {
             c.glyph(&g, 65, 152, |y| mix(top, bottom, y * 256 / g.h));
@@ -505,7 +505,7 @@ fn headphones(c: &mut Canvas, l: Obj) {
 
 fn splash(c: &mut Canvas, khz: u32) {
     c.round(14, 14, 212, 158, 10, 256, |_, _| 0x080402);
-    c.cloth(22, 22, 196, 142);
+    cloth(c, 22, 22, 196, 142);
     for x in [50, 85, 120, 155, 190] {
         c.rect(x, 22, 1, 142, 0xc8a468, 200);
         c.rect(x + 1, 22, 1, 142, 0x000000, 120);
@@ -516,8 +516,8 @@ fn splash(c: &mut Canvas, khz: u32) {
     c.round(52, 72, 136, 44, 22, 90, |_, y| mix(0xc88a3a, 0x2a1608, y * 5));
     c.text_centered(&PLATE, 120, 106, 0xffd48a, "Радіо");
     scale(c, 14, 184, 212, 56, khz, &[], None);
-    c.knob(54, 270, 17, -500);
-    c.knob(186, 270, 17, 700);
+    knob(c, 54, 270, 17, -500);
+    knob(c, 186, 270, 17, 700);
     c.disc(120, 262, 3, |_, _| 0xffb347);
     c.text_centered(&SCALE, 120, 288, 0xd8b878, "LOSOS'");
 }

@@ -170,7 +170,7 @@ impl Shell {
         match (self.screen, k) {
             (Screen::Tests, key::UP) => self.step(host, -1),
             (Screen::Tests, key::DOWN) => self.step(host, 1),
-            (Screen::Tests, key::SOFT_R) => self.show(ui, host, Screen::Settings, self.settings_sel),
+            (Screen::Tests, key::SOFT_R) => self.show_group(ui, host),
             (Screen::Tests, _) if ok => {
                 self.tests_sel = self.sel;
                 let (_, kind) = TESTS[self.sel];

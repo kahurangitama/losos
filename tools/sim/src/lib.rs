@@ -9,7 +9,7 @@ pub const H: u16 = 320;
 const MIN_KHZ: u32 = 87_500;
 
 /// Table of host-native apps; `.sexy` entry_offset indexes into it.
-pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_counter::app_main, tone_app, app_radio::app_main, app_files::app_main];
+pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_counter::app_main, tone_app, app_radio::app_main, app_files::app_main, mic_app, app_recorder::app_main];
 
 /// Test app: plays one second of a 500 Hz square wave at 8 kHz through the System API and returns WITHOUT
 /// closing audio (the OS must do that).
@@ -33,9 +33,30 @@ extern "C" fn tone_app(api: *const SysApi) -> i32 {
     0
 }
 
+/// Test app: records 0.2 s into a file, corrects its first bytes and gives it a long name. Leaves the microphone on.
+extern "C" fn mic_app(api: *const SysApi) -> i32 {
+    let Some(sys) = (unsafe { sc_sdk::Sys::from_raw(api) }) else { return -1 };
+    if !sys.mic_open(16_000, 128) {
+        return 1;
+    }
+    let (mut pcm, mut n) = ([0i16; 1024], 0);
+    while n < 3200 {
+        let new = sys.mic_read(&mut pcm).unwrap();
+        let bytes: Vec<u8> = pcm[..new].iter().flat_map(|x| x.to_le_bytes()).collect();
+        assert!(new == 0 || sys.append_file("/REC.BIN", &bytes));
+        n += new;
+        sys.poll_event(20);
+    }
+    assert!(sys.patch_file("/REC.BIN", 0, b"head") && sys.rename_file("/REC.BIN", "Моя нотатка.bin"));
+    assert!(sys.card_space().is_some());
+    0
+}
+
 /// What the simulated speaker received.
 #[derive(Default)]
 pub struct AudioState {
+    /// The highest volume at which sound was given.
+    pub loudest: u8,
     pub open: bool,
     pub rate: u32,
     pub volume: u8,
@@ -91,6 +112,7 @@ pub fn parse_script(s: &str) -> Result<Vec<Step>, String> {
             "softl" => Step::Key(key::SOFT_L),
             "softr" => Step::Key(key::SOFT_R),
             "star" => Step::Key(key::STAR),
+            "pound" => Step::Key(key::POUND),
             d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => Step::Key(key::DIGIT0 + (d.as_bytes()[0] - b'0') as u16),
             _ => return Err(format!("unknown key '{t}'")),
         })
@@ -162,6 +184,35 @@ impl Storage for SimStorage {
         }
         Ok(n)
     }
+    fn append(&mut self, path: &str, data: &[u8]) -> Result<(), Error> {
+        use std::io::Write;
+        let f = std::fs::OpenOptions::new().append(true).create(true).open(self.resolve(path));
+        f.and_then(|mut f| f.write_all(data)).map_err(|_| Error::Io)
+    }
+    fn patch(&mut self, path: &str, offset: u32, data: &[u8]) -> Result<(), Error> {
+        let mut all = std::fs::read(self.resolve(path)).map_err(|_| Error::NotFound)?;
+        all.get_mut(offset as usize..offset as usize + data.len()).ok_or(Error::TooLarge)?.copy_from_slice(data);
+        std::fs::write(self.resolve(path), all).map_err(|_| Error::Io)
+    }
+    fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), Error> {
+        // the driver on the phone creates only short names
+        let name = path.rsplit('/').next().unwrap();
+        let (stem, ext) = name.split_once('.').unwrap_or((name, ""));
+        if !self.resolve(path).exists() && (!path.is_ascii() || stem.len() > 8 || ext.len() > 3) { return Err(Error::Unsupported); }
+        std::fs::write(self.resolve(path), data).map_err(|_| Error::Io)
+    }
+    fn write_file_parts(&mut self, path: &str, head: &[u8], data: &[u8]) -> Result<(), Error> { self.write_file(path, &[head, data].concat()) }
+    fn mkdir(&mut self, path: &str) -> Result<(), Error> { std::fs::create_dir(self.resolve(path)).map_err(|_| Error::Io) }
+    fn remove(&mut self, path: &str) -> Result<(), Error> {
+        let p = self.resolve(path);
+        if p.is_dir() { std::fs::remove_dir(p) } else { std::fs::remove_file(p) }.map_err(|_| Error::NotFound)
+    }
+    fn rename(&mut self, path: &str, name: &str) -> Result<(), Error> {
+        let (from, to) = (self.resolve(path), self.resolve(path).with_file_name(name));
+        if to.exists() { return Err(Error::Unsupported); }
+        std::fs::rename(from, to).map_err(|_| Error::NotFound)
+    }
+    fn space(&mut self, _: &str) -> Option<(u32, Option<u32>)> { Some((7_600_000, Some(2_516_582))) }
 }
 
 /// What the simulated receiver hears, in kHz.
@@ -169,7 +220,7 @@ pub const RADIO_STATIONS: [u32; 7] = [88_400, 91_200, 95_100, 98_000, 101_500, 1
 
 /// Virtual clock: `idle` advances time instantly. Exits the idle loop of the OS once the
 /// key script is exhausted (there is nothing left that could wake the system).
-pub struct SimPlatform { pub sh: Handle, pub now: u32, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>>, pub radio: Option<(u32, bool, u32)>, pub radio_volume: u8, pub bt: SimBt }
+pub struct SimPlatform { pub sh: Handle, pub now: u32, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>>, pub radio: Option<(u32, bool, u32)>, pub radio_volume: u8, pub bt: SimBt, pub mic: Option<(u32, u32, u32)> }
 
 /// A paired device that takes files: size and bytes so far of the one being sent.
 #[derive(Default)]
@@ -202,7 +253,29 @@ impl Platform for SimPlatform {
         }
     }
     fn log(&mut self, msg: &str) { self.log.borrow_mut().push(msg.to_string()); }
+    // `mic`: rate, when it began, samples taken. It hears a 250 Hz square wave that swells and fades.
+    fn mic_open(&mut self, rate: u32, _: u8) -> bool {
+        self.audio_close();
+        self.mic = Some((rate, self.now, 0));
+        self.log.borrow_mut().push(format!("mic {rate}"));
+        true
+    }
+    fn mic_read(&mut self, pcm: &mut [i16]) -> Option<usize> {
+        let (rate, since, taken) = self.mic.as_mut()?;
+        let new = ((self.now - *since) as u64 * *rate as u64 / 1000) as u32 - *taken;
+        let n = (new as usize).min(pcm.len());
+        for x in &mut pcm[..n] {
+            let swell = (*taken * 16 / *rate * 7 % 23 * 300) as i16;
+            *x = if *taken * 500 / *rate % 2 == 0 { swell } else { -swell };
+            *taken += 1;
+        }
+        Some(n)
+    }
+    fn mic_close(&mut self) {
+        if self.mic.take().is_some() { self.log.borrow_mut().push("mic off".into()); }
+    }
     fn audio_open(&mut self, rate_hz: u32) -> bool {
+        self.mic_close();
         let mut a = self.audio.borrow_mut();
         a.open = true;
         a.rate = rate_hz;
@@ -215,6 +288,7 @@ impl Platform for SimPlatform {
         let mut a = self.audio.borrow_mut();
         if !a.open { return 0; }
         let n = pcm.len().min(AUDIO_QUEUE - a.queue.len());
+        a.loudest = a.loudest.max(a.volume);
         a.queue.extend(pcm[..n].iter().copied());
         n
     }
@@ -310,7 +384,7 @@ pub fn run(sdcard: PathBuf, script: Vec<Step>) -> Sim {
     let arena: &'static mut [u32] = Box::leak(vec![0u32; 256 * 1024].into_boxed_slice());
     let mut sys: SimSystem = sc_kernel::System::new(
         SimDisplay::new(sh.clone()), SimKeypad::new(sh.clone()), SimStorage(sdcard),
-        SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone(), radio: None, radio_volume: 0, bt: SimBt::default() }, arena);
+        SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone(), radio: None, radio_volume: 0, bt: SimBt::default(), mic: None }, arena);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sc_shell::run(&mut sys, sc_shell::Hooks { backlight: |_| {}, ram_exec: |_| false, cpu_info: || [0; 3], version: env!("CARGO_PKG_VERSION") })));
     let Err(p) = r;
     if p.downcast_ref::<ScriptDone>().is_none() { std::panic::resume_unwind(p) }

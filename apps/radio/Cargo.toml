@@ -5,6 +5,7 @@ edition.workspace = true
 description = "FM radio: scale, station search, saved stations"
 
 [dependencies]
+app-paint.workspace = true
 sc-sdk.workspace = true
 
 [features]

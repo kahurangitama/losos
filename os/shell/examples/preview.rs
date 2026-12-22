@@ -89,6 +89,40 @@ impl Host for Fake {
     }
 }
 
+/// The modules on the computer's disk.
+struct Dir(String);
+
+impl sc_hal::Storage for Dir {
+    fn list(&mut self, _: &str, f: &mut dyn FnMut(&str, u32)) -> Result<(), sc_hal::Error> {
+        for e in fs::read_dir(&self.0).unwrap().flatten() {
+            f(e.file_name().to_str().unwrap(), 0);
+        }
+        Ok(())
+    }
+    fn read(&mut self, path: &str, at: u32, buf: &mut [u8]) -> Result<usize, sc_hal::Error> {
+        use std::os::unix::fs::FileExt;
+        let f = fs::File::open(format!("{}/{}", self.0, path.rsplit('/').next().unwrap())).unwrap();
+        Ok(f.read_at(buf, at as u64).unwrap())
+    }
+}
+
+struct Typing<'a>(&'a Fake, &'a Dir);
+
+impl Host for Typing<'_> {
+    fn app_count(&self) -> usize {
+        0
+    }
+    fn app_name(&self, _: usize) -> &str {
+        ""
+    }
+    fn contacts(&self) -> &Contacts {
+        self.0.contacts()
+    }
+    fn type_key(&self, k: u16, text: &mut [u8], len: &mut usize, now: u32) -> sc_kernel::input::Used {
+        sc_kernel::input::get().key(&mut Dir(self.1 .0.clone()), k, text, len, now)
+    }
+}
+
 fn main() {
     let dir = env::args().nth(1).expect("usage: preview <outdir>");
     let mut ui = unsafe { Ui::init() };
@@ -111,7 +145,6 @@ fn main() {
         ("lock", Screen::Lock, 0),
         ("volume", Screen::Volume, 0),
         ("settings", Screen::Settings, 0),
-        ("display", Screen::Display, 0),
         ("brightness", Screen::Brightness, 0),
         ("about", Screen::About, 0),
         ("control", Screen::Control, 0),
@@ -125,7 +158,6 @@ fn main() {
         ("profiles", Screen::Profiles, 0),
         ("theme", Screen::Theme, 0),
         ("font_size", Screen::FontSize, 0),
-        ("phone_settings", Screen::PhoneSettings, 5),
         ("reset", Screen::Reset, 0),
         ("language", Screen::Language, 0),
         ("tests", Screen::Tests, 0),
@@ -151,8 +183,31 @@ fn main() {
         fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
         let _ = sh;
     };
+    // typing a name with the modules in the directory of the third argument
+    if let Some(dir) = env::args().nth(3) {
+        let mut card = Dir(dir);
+        let input = sc_kernel::input::get();
+        input.scan(&mut card);
+        let n = input.count() - 1;
+        sh.show(&mut ui, &fake, Screen::EditContact, 0);
+        input.open(true);
+        snap(&mut sh, &mut ui, &mut fb, "type_0");
+        input.select(&mut card, n);
+        for (i, d) in [5u16, 6, 4, 2, 4, 6].into_iter().enumerate() {
+            sh.key(&mut ui, &mut Typing(&fake, &card), sc_abi::key::DIGIT0 + d);
+            snap(&mut sh, &mut ui, &mut fb, &format!("type_{}", i + 1));
+        }
+    }
     // the launcher: opened from Home (centre tile selected), next page, 4x4 grid, list, large icon
     use sc_abi::key;
+    for i in 0..9 {
+        sh.show(&mut ui, &fake, Screen::Settings, i);
+        sh.key(&mut ui, &mut fake, key::OK);
+        // once more without the slide-in
+        let page = sh.screen();
+        sh.show(&mut ui, &fake, page, 0);
+        snap(&mut sh, &mut ui, &mut fb, &format!("settings_{i}"));
+    }
     sh.show(&mut ui, &fake, Screen::Home, 0);
     sh.key(&mut ui, &mut fake, key::RIGHT);
     snap(&mut sh, &mut ui, &mut fb, "menu_open");

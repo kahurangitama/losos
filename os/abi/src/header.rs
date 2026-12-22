@@ -35,10 +35,16 @@ pub mod perm {
     pub const CAMERA: u32 = 1 << 1;
     /// Send files to the paired device (`SysApi::bt_send`).
     pub const BLUETOOTH: u32 = 1 << 2;
+    /// Record sound (`SysApi::mic_open`).
+    pub const MICROPHONE: u32 = 1 << 3;
 
     /// `(manifest name, what the user is told)`, indexed by bit number.
-    pub const TABLE: [(&str, &str); 3] =
-        [("display.direct", "Draw straight to the screen"), ("camera", "Use the camera"), ("bluetooth", "Send files by Bluetooth")];
+    pub const TABLE: [(&str, &str); 4] = [
+        ("display.direct", "Draw straight to the screen"),
+        ("camera", "Use the camera"),
+        ("bluetooth", "Send files by Bluetooth"),
+        ("microphone", "Use the microphone"),
+    ];
     /// Every bit this OS knows.
     pub const KNOWN: u32 = (1 << TABLE.len()) - 1;
 

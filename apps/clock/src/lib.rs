@@ -204,7 +204,7 @@ fn world(ui: Ui, w: &World) -> Obj {
     tabs(page, Tab::World);
     let Some(clock) = ui.wall_seconds() else {
         page.label(10, 130, 220, font::S14, SUB, align::CENTER, "Set the clock first");
-        page.label(10, 152, 220, font::S12, SUB, align::CENTER, "Settings > Phone settings");
+        page.label(10, 152, 220, font::S12, SUB, align::CENTER, "Settings > Date & time");
         return page;
     };
     let first = w.sel.saturating_sub(WORLD_ROWS - 1).min(CITIES.len() - WORLD_ROWS);

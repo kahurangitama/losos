@@ -306,7 +306,8 @@ impl Shell {
             key::DOWN => self.step(host, 1),
             _ if back => {
                 self.slide = -crate::SLIDE_PX;
-                self.show(ui, host, Screen::Settings, self.settings_sel)
+                self.enter_group(crate::menus::CONNECTIONS, 0);
+                self.show_group(ui, host)
             }
             key::OK | key::SOFT_L if self.hardware.bt_status.is_some() => {
                 let (rows, _) = self.bt_list();

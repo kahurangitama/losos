@@ -1,7 +1,8 @@
-//! Writing to FAT32: create or replace a file, delete a file or an empty folder, make a folder. New names must be
-//! 8.3 (upper-case, no long names are created); existing long names are matched, and deleted along with their file.
+//! Writing to FAT32: create or replace a file, delete a file or an empty folder, make a folder. New files get an 8.3 name
+//! (upper-case); `rename` adds a long one. Existing long names are matched, and deleted along with their file.
 //! Order of writes keeps the volume readable if power is lost midway: data first, then the directory entry, then the old
-//! chain is freed. Both FAT copies are updated. The FSInfo hints are left alone (readers treat them as hints).
+//! chain is freed. Both FAT copies are updated. The free count in FSInfo is
+//! kept by `space`; the other hint is left alone.
 use crate::{to_83, u16le, u32le, Fat};
 use sc_hal::{BlockDevice, Error};
 
@@ -43,6 +44,7 @@ impl<B: BlockDevice> Fat<B> {
     }
 
     fn set_fat(&mut self, c: u32, v: u32) -> Result<(), Error> {
+        self.free_changed(c, v)?;
         for copy in 0..self.nfats {
             let lba = self.fat_lba + copy * self.fat_sz + c / 128;
             let mut s = [0u8; 512];
@@ -51,6 +53,20 @@ impl<B: BlockDevice> Fat<B> {
             let old = u32le(&s, o);
             s[o..o + 4].copy_from_slice(&((old & 0xf000_0000) | (v & 0x0fff_ffff)).to_le_bytes());
             self.put_sector(lba, &s)?;
+        }
+        Ok(())
+    }
+
+    /// Keep the free count while entry `c` becomes `v`.
+    fn free_changed(&mut self, c: u32, v: u32) -> Result<(), Error> {
+        let was = self.next_cluster(c)?;
+        if let Some(n) = &mut self.free {
+            match (was == 0, v == 0) {
+                (true, false) => *n = n.saturating_sub(1),
+                (false, true) => *n += 1,
+                _ => return Ok(()),
+            }
+            self.free_dirty = true;
         }
         Ok(())
     }
@@ -185,12 +201,30 @@ impl<B: BlockDevice> Fat<B> {
     fn parent_of(&mut self, path: &str) -> Result<(u32, [u8; 11]), Error> {
         let path = path.trim_end_matches('/');
         let (dir, name) = path.rsplit_once('/').ok_or(Error::Unsupported)?;
-        let name = to_83(name).filter(|n| n[0] != b'.').ok_or(Error::Unsupported)?;
+        let short = to_83(name).filter(|n| n[0] != b'.' && n.is_ascii());
         let (cluster, _, is_dir) = self.lookup(dir)?;
         if !is_dir {
             return Err(Error::NotFound);
         }
+        let name = match short {
+            Some(n) => n,
+            None => self.named(cluster, name)?.ok_or(Error::Unsupported)?,
+        };
         Ok((cluster, name))
+    }
+
+    /// The 8.3 name of the entry with this name, long or short.
+    fn named(&mut self, dir: u32, name: &str) -> Result<Option<[u8; 11]>, Error> {
+        let short = to_83(name);
+        let mut found = None;
+        self.walk_dir(dir, &mut |n, long, _, _, _| {
+            let same = Some(*n) == short || long.is_some_and(|l| crate::same_name(l, name));
+            if same {
+                found = Some(*n);
+            }
+            same
+        })?;
+        Ok(found)
     }
 
     pub(crate) fn write_file_at(&mut self, path: &str, data: &[u8]) -> Result<(), Error> {
@@ -297,6 +331,125 @@ impl<B: BlockDevice> Fat<B> {
         self.put_sector(e.lba, &entry)
     }
 
+    /// Overwrite part of an existing file. It does not grow.
+    pub(crate) fn patch_at(&mut self, path: &str, offset: u32, data: &[u8]) -> Result<(), Error> {
+        self.writable()?;
+        let (first, size, is_dir) = self.lookup(path)?;
+        if is_dir {
+            return Err(Error::NotFound);
+        }
+        if offset.checked_add(data.len() as u32).is_none_or(|end| end > size) {
+            return Err(Error::TooLarge);
+        }
+        let cbytes = self.spc * 512;
+        let (mut c, mut index, mut done) = (first, 0, 0);
+        while done < data.len() {
+            let pos = offset + done as u32;
+            while index < pos / cbytes {
+                c = self.next_cluster(c)?;
+                index += 1;
+            }
+            if !self.valid(c) {
+                return Err(Error::Io);
+            }
+            let lba = self.cluster_lba(c) + pos % cbytes / 512;
+            let at = (pos % 512) as usize;
+            let n = (512 - at).min(data.len() - done);
+            let mut b = [0u8; 512];
+            self.dev.read_block(lba, &mut b)?;
+            b[at..at + n].copy_from_slice(&data[done..done + n]);
+            self.put_sector(lba, &b)?;
+            done += n;
+        }
+        Ok(())
+    }
+
+    /// `slots.len()` free entries in a row in `dir`, which grows if it has to.
+    fn free_run(&mut self, dir: u32, slots: &mut [(u32, usize)]) -> Result<(), Error> {
+        let (mut c, mut n, mut end, mut guard) = (dir, 0, false, 0);
+        loop {
+            for s in 0..self.spc {
+                let lba = self.cluster_lba(c) + s;
+                self.sector(lba)?;
+                for e in 0..16 {
+                    end |= self.cache[e * 32] == 0;
+                    if !end && self.cache[e * 32] != 0xe5 {
+                        n = 0;
+                        continue;
+                    }
+                    slots[n] = (lba, e * 32);
+                    n += 1;
+                    if n == slots.len() {
+                        return Ok(());
+                    }
+                }
+            }
+            let next = self.next_cluster(c)?;
+            c = if self.valid(next) {
+                next
+            } else {
+                let new = self.alloc()?;
+                self.zero_cluster(new)?;
+                self.set_fat(c, new)?;
+                new
+            };
+            guard += 1;
+            if guard > self.clusters {
+                return Err(Error::Io);
+            }
+        }
+    }
+
+    /// Give a file or folder a new long name. Its 8.3 name stays. The new entries are complete before the old ones go.
+    pub(crate) fn rename_at(&mut self, path: &str, new: &str) -> Result<(), Error> {
+        self.writable()?;
+        let bad = |c: char| c < ' ' || "\"*/:<>?\\|".contains(c);
+        let units = new.encode_utf16().count();
+        if units == 0 || new.len() > crate::NAME_CAP || new.contains(bad) || new.ends_with(['.', ' ']) || new.starts_with(' ') {
+            return Err(Error::Unsupported);
+        }
+        let (dir, short) = self.parent_of(path)?;
+        if self.named(dir, new)?.is_some_and(|n| n != short) {
+            return Err(Error::Unsupported);
+        }
+        let old = self.search(dir, &short)?.found.ok_or(Error::NotFound)?;
+        let parts = units.div_ceil(13);
+        let mut slots = [(0u32, 0usize); 21];
+        self.free_run(dir, &mut slots[..parts + 1])?;
+        let mut s = [0u8; 512];
+        self.dev.read_block(old.lba, &mut s)?;
+        let mut entry = [0u8; 32];
+        entry.copy_from_slice(&s[old.off..old.off + 32]);
+        let sum = short.iter().fold(0u8, |s, &b| s.rotate_right(1).wrapping_add(b));
+        for (i, slot) in slots[..=parts].iter().enumerate() {
+            let mut d = [0u8; 32];
+            if i == parts {
+                d = entry;
+            } else {
+                let part = parts - 1 - i;
+                (d[0], d[11], d[13]) = (part as u8 + 1 | if i == 0 { 0x40 } else { 0 }, 0x0f, sum);
+                let mut text = new.encode_utf16().skip(part * 13).chain([0]);
+                for o in crate::LFN_AT {
+                    d[o..o + 2].copy_from_slice(&text.next().unwrap_or(0xffff).to_le_bytes());
+                }
+            }
+            self.dev.read_block(slot.0, &mut s)?;
+            s[slot.1..slot.1 + 32].copy_from_slice(&d);
+            self.put_sector(slot.0, &s)?;
+        }
+        self.erase(&old)
+    }
+
+    fn erase(&mut self, e: &Entry) -> Result<(), Error> {
+        for slot in e.lfn[..e.lfn_len].iter().copied().chain([(e.lba, e.off)]) {
+            let mut s = [0u8; 512];
+            self.dev.read_block(slot.0, &mut s)?;
+            s[slot.1] = 0xe5;
+            self.put_sector(slot.0, &s)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn remove_at(&mut self, path: &str) -> Result<(), Error> {
         self.writable()?;
         let (dir, name) = self.parent_of(path)?;
@@ -311,12 +464,7 @@ impl<B: BlockDevice> Fat<B> {
                 return Err(Error::Unsupported);
             }
         }
-        for slot in e.lfn[..e.lfn_len].iter().copied().chain([(e.lba, e.off)]) {
-            let mut s = [0u8; 512];
-            self.dev.read_block(slot.0, &mut s)?;
-            s[slot.1] = 0xe5;
-            self.put_sector(slot.0, &s)?;
-        }
+        self.erase(&e)?;
         self.free_chain(e.cluster)
     }
 
@@ -435,6 +583,82 @@ mod tests {
             assert_eq!(read_all(&mut f, "/OTHER.TXT"), b"in between");
         }
         assert_eq!(f.append("/NONE.MP3", b"x"), Err(Error::NotFound));
+    }
+
+    #[test]
+    fn patch_inside_a_file() {
+        let mut f = empty(64);
+        let mut all: Vec<u8> = (0..3000).map(|i| i as u8).collect();
+        f.write_file("/A.WAV", &all).unwrap();
+        for (at, n) in [(0, 44), (500, 700), (2990, 10)] {
+            f.patch("/A.WAV", at, &vec![0xee; n]).unwrap();
+            all[at as usize..][..n].fill(0xee);
+            assert_eq!(read_all(&mut f, "/A.WAV"), all);
+        }
+        assert_eq!(f.patch("/A.WAV", 2990, &[0; 11]), Err(Error::TooLarge));
+        assert!(f.patch("/B.WAV", 0, &[0; 1]).is_err());
+    }
+
+    fn long_names(f: &mut Fat<Ram>, dir: &str) -> Vec<std::string::String> {
+        let mut v = vec![];
+        f.list_long(dir, &mut |n, _, _| v.push(n.into())).unwrap();
+        v
+    }
+
+    #[test]
+    fn rename_with_long_names() {
+        let mut f = empty(100);
+        f.mkdir("/REC").unwrap();
+        for i in 0..14 {
+            f.write_file(&std::format!("/REC/REC{i:05}.MP3"), &[i; 600]).unwrap();
+        }
+        let free = free_clusters(&mut f);
+        // crosses the end of the directory's first cluster
+        let name = "Нарада з командою щодо нового телефону.mp3";
+        f.rename("/REC/REC00003.MP3", name).unwrap();
+        assert_eq!(free_clusters(&mut f), free - 1);
+        for path in ["/REC/REC00003.MP3", &std::format!("/REC/{name}")] {
+            assert_eq!(read_all(&mut f, path), [3; 600]);
+        }
+        assert_eq!(long_names(&mut f, "/REC").iter().filter(|n| *n == name).count(), 1);
+        assert_eq!(long_names(&mut f, "/REC").len(), 14);
+        // taken by another file, or not allowed
+        for bad in ["REC00004.MP3", "a/b", "", "x?", "dot."] {
+            assert!(f.rename("/REC/REC00005.MP3", bad).is_err(), "{bad}");
+        }
+        assert!(f.rename("/REC/REC00005.MP3", name).is_err());
+        // exactly 13 and 26 letters: no terminator entry; the file found by its long name
+        f.rename(&std::format!("/REC/{name}"), "abcdefghi.mp3").unwrap();
+        assert!(long_names(&mut f, "/REC").contains(&"abcdefghi.mp3".into()));
+        f.append("/REC/abcdefghi.mp3", &[3; 10]).unwrap();
+        assert_eq!(read_all(&mut f, "/REC/REC00003.MP3"), [3; 610]);
+        f.rename("/REC/REC00003.MP3", "Запис.mp3").unwrap();
+        f.remove("/REC/Запис.mp3").unwrap();
+        assert_eq!(long_names(&mut f, "/REC").len(), 13);
+        assert!(fats_agree(&f));
+    }
+
+    #[test]
+    fn the_free_count_is_kept_on_the_card() {
+        let mut f = empty(64);
+        assert_eq!(f.space("/"), Some((30, None)));
+        let mut d = f.dev.0;
+        // room for an FSInfo sector: use the last sector, outside the volume's clusters
+        let info = d.len() / 512;
+        d.resize(d.len() + 512, 0);
+        d[48..50].copy_from_slice(&(info as u16).to_le_bytes());
+        let i = &mut d[info * 512..];
+        i[..4].copy_from_slice(b"RRaA");
+        i[484..488].copy_from_slice(b"rrAa");
+        i[488..492].copy_from_slice(&60u32.to_le_bytes());
+        let mut f = Fat::new(Ram(d)).unwrap();
+        assert_eq!(f.space("/"), Some((30, Some(30))));
+        f.write_file("/A.BIN", &[1; 512 * 10]).unwrap();
+        assert_eq!(f.space("/"), Some((30, Some(25))));
+        let mut f = Fat::new(Ram(f.dev.0)).unwrap();
+        assert_eq!(f.space("/"), Some((30, Some(25))));
+        f.remove("/A.BIN").unwrap();
+        assert_eq!(f.space("/"), Some((30, Some(30))));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use sc_hal::records as store;
 use sc_abi::{key, EV_KEY_DOWN, EV_KEY_UP, EV_QUIT};
 use sc_appmgr::AppManager;
 use sc_hal::{Display, Error, Keypad, Platform, Storage};
-use sc_kernel::System;
+use sc_kernel::{input, System};
 use sc_image::{Frame, Mode, Scratch, H, W};
 use sc_nui::Ui;
 
@@ -55,6 +55,12 @@ impl<S: Storage> Host for Board<'_, S> {
     }
     fn picture_name(&self, index: usize) -> &str {
         self.pictures.name(index)
+    }
+    fn type_key(&self, k: u16, text: &mut [u8], len: &mut usize, now: u32) -> input::Used {
+        match &self.storage {
+            Some(st) => input::get().key(&mut **st.borrow_mut(), k, text, len, now),
+            None => input::get().key(&mut input::NoCard, k, text, len, now),
+        }
     }
     fn app_icon(&self, index: usize, side: usize, out: &mut [u8]) -> bool {
         match &self.storage {
@@ -123,6 +129,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     }
     sc_nui::set_large_text(shell.font_is_large());
     shell.version = hooks.version;
+    input::get().want(shell.input_method);
     load_language(sys, &mut shell);
     restore_wallpaper(sys, &mut shell, pictures);
     shell.restore_clock(sys.platform.rtc_seconds(), sys.platform.millis());
@@ -838,6 +845,7 @@ impl Saver {
     }
 
     fn tick<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, shell: &mut Shell, now: u32) -> Option<&'static str> {
+        shell.input_method = input::get().code(); // an app may have changed it
         let current = Self::encode(shell);
         if current != self.seen {
             (self.seen, self.changed_at) = (current, now);
@@ -874,10 +882,11 @@ fn card_appeared<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Syste
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
 }
 
-/// Find the language packs on the card and load the chosen one.
+/// Find the language packs and text entry modules on the card and load the chosen ones.
 fn load_language<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell) {
     shell.languages.scan(&mut sys.storage);
     shell.languages.load(&mut sys.storage, shell.language);
+    input::get().scan(&mut sys.storage);
 }
 
 fn measure<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell) -> bool {
@@ -1222,7 +1231,7 @@ fn usb_session<D: Display, K: Keypad, S: Storage, P: Platform>(
     mgr.scan(&mut sys.storage);
     load_language(sys, shell);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
-    shell.show(ui, &Board::<S>::new(mgr, book_ref(), pictures, None), Screen::Settings, 0);
+    shell.show_group(ui, &Board::<S>::new(mgr, book_ref(), pictures, None));
 }
 
 /// Audio test page: play a looping test signal and let the user change the output settings while it plays.

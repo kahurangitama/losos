@@ -137,14 +137,8 @@ fn fit(f: &Font, s: &[u8], w: i32) -> usize {
     while i < s.len() {
         let start = i;
         let g = f.gid(font::next_char(s, &mut i));
-        let n = if i < s.len() {
-            let mut j = i;
-            f.gid(font::next_char(s, &mut j))
-        } else {
-            0
-        };
         if g != 0 {
-            x += f.advance(g, n);
+            x += f.advance(g);
         }
         if x > w && start > 0 {
             return start;

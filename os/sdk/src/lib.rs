@@ -4,7 +4,7 @@
 
 pub mod ui;
 
-pub use sc_abi::{bt_send, key, AUDIO_RATES, Event, RadioStatus, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_NONE, EV_QUIT, EV_TIMER};
+pub use sc_abi::{bt_send, text_entry, key, AUDIO_RATES, MIC_RATES, Event, RadioStatus, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_NONE, EV_QUIT, EV_TIMER};
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> u16 {
     ((r as u16 & 0xF8) << 8) | ((g as u16 & 0xFC) << 3) | (b as u16 >> 3)
@@ -230,6 +230,45 @@ impl<'a> Sys<'a> {
         }
     }
 
+    fn has_input(&self) -> bool {
+        self.has(core::mem::offset_of!(SysApi, input_state) + core::mem::size_of::<usize>())
+    }
+
+    /// Name of text entry layout `index`, copied into `buf`; `None` past the last one.
+    pub fn input_name<'b>(&self, index: usize, buf: &'b mut [u8]) -> Option<&'b str> {
+        if !self.has_input() {
+            return None;
+        }
+        let n = (self.0.input_name)(self.0.ctx, index as u32, buf.as_mut_ptr(), buf.len());
+        core::str::from_utf8(buf.get(..n.max(0) as usize)?).ok().filter(|s| !s.is_empty())
+    }
+
+    /// Use layout `index`. False if it cannot be loaded.
+    pub fn input_select(&self, index: usize) -> bool {
+        self.has_input() && (self.0.input_select)(self.0.ctx, index as u32) == 1
+    }
+
+    /// Start with a text field; also call it before the text is used or changed by the app. `names`: a capital at every word.
+    pub fn input_open(&self, names: bool) {
+        if self.has_input() {
+            (self.0.input_open)(self.0.ctx, if names { text_entry::NAMES } else { 0 })
+        }
+    }
+
+    /// Give a pressed key to the text field `text[..*len]`. Returns `text_entry::UNUSED`, `USED` or `NO_WORD`.
+    pub fn input_key(&self, key: u16, text: &mut [u8], len: &mut usize) -> i32 {
+        if !self.has_input() {
+            return text_entry::UNUSED;
+        }
+        (self.0.input_key)(self.0.ctx, key as u32, text.as_mut_ptr(), text.len(), len)
+    }
+
+    /// `(layout, text_entry::CASE_*, bytes of the unfinished word at the end of the text)`.
+    pub fn input_state(&self) -> (usize, u32, usize) {
+        let s = if self.has_input() { (self.0.input_state)(self.0.ctx) } else { 0 };
+        (s as usize & 0xff, s >> 8 & 0xff, s as usize >> 16)
+    }
+
     /// Name and size of the `index`-th regular file in `dir`. The name is copied into `name`.
     pub fn dir_entry(&self, dir: &str, index: u32, name: &mut [u8]) -> Option<(usize, u32)> {
         if !self.has_extended_api() {
@@ -298,6 +337,57 @@ impl<'a> Sys<'a> {
 
     pub fn make_dir(&self, path: &str) -> bool {
         self.has_write() && (self.0.dir_make)(self.0.ctx, path.as_ptr(), path.len()) == 0
+    }
+
+    fn has_recording(&self) -> bool {
+        self.has(core::mem::offset_of!(SysApi, card_space) + core::mem::size_of::<usize>())
+    }
+
+    /// Add to the end of a file, which is created if missing.
+    pub fn append_file(&self, path: &str, data: &[u8]) -> bool {
+        self.has_recording() && (self.0.file_append)(self.0.ctx, path.as_ptr(), path.len(), data.as_ptr(), data.len()) == 0
+    }
+
+    /// Overwrite part of an existing file; it does not grow.
+    pub fn patch_file(&self, path: &str, offset: u32, data: &[u8]) -> bool {
+        self.has_recording() && (self.0.file_patch)(self.0.ctx, path.as_ptr(), path.len(), offset, data.as_ptr(), data.len()) == 0
+    }
+
+    /// Give a file or folder a new name in its folder; any letters. False if the name is taken.
+    pub fn rename_file(&self, path: &str, name: &str) -> bool {
+        self.has_recording() && (self.0.file_rename)(self.0.ctx, path.as_ptr(), path.len(), name.as_ptr(), name.len()) == 0
+    }
+
+    /// Size of the card and, if known, free space on it, in KiB.
+    pub fn card_space(&self) -> Option<(u32, Option<u32>)> {
+        let mut out = [0; 2];
+        let ok = self.has_recording() && (self.0.card_space)(self.0.ctx, out.as_mut_ptr()) == 0;
+        ok.then_some((out[0], (out[1] != u32::MAX).then_some(out[1])))
+    }
+
+    /// Record the microphone at one of `MIC_RATES` (needs the `microphone` permission). Stops playback. `gain`: 0..=255.
+    pub fn mic_open(&self, rate_hz: u32, gain: u8) -> bool {
+        self.has_recording() && (self.0.mic_open)(self.0.ctx, rate_hz, gain as u32) == 0
+    }
+
+    /// Recorded samples so far, without waiting; `None` once nothing is being recorded. `pcm`: at least 512 samples.
+    pub fn mic_read(&self, pcm: &mut [i16]) -> Option<usize> {
+        if !self.has_recording() {
+            return None;
+        }
+        usize::try_from((self.0.mic_read)(self.0.ctx, pcm.as_mut_ptr(), pcm.len())).ok()
+    }
+
+    pub fn mic_gain(&self, gain: u8) {
+        if self.has_recording() {
+            (self.0.mic_gain)(self.0.ctx, gain as u32);
+        }
+    }
+
+    pub fn mic_close(&self) {
+        if self.has_recording() {
+            (self.0.mic_close)(self.0.ctx);
+        }
     }
 
     pub fn read_file(&self, path: &str, offset: u32, buf: &mut [u8]) -> Option<usize> {

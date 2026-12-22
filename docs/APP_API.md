@@ -232,11 +232,24 @@ sys.remove_file("/saves/old.sav");            // a file or an empty folder
 
 Each returns `bool`. They fail without a writable SD card, with no space, or on a bad name. Writing rules:
 
-- **Whole-file writes only.** There is no append or partial update; read-modify-write in your own buffer.
+- `write_file` replaces the whole file; see below for adding to one.
 - **8.3 names for new files** (`GAME1.SAV`: up to 8 + 3 characters, ASCII). An existing file with a long name is replaced by that name.
 - The parent folder must exist (`make_dir` creates one level).
 - Only the SD card is writable. The phone's internal volume is read-only to apps.
 - A card can be removed at any moment. Treat every call as fallible and never assume a write landed without checking the result.
+
+A file can also grow in place, which is how a long recording is made:
+
+```rust
+sys.append_file("/RECS/REC00001.MP3", &bytes);        // the file must exist
+sys.patch_file("/RECS/REC00001.MP3", 0, &head);       // overwrite a part, the size stays
+sys.rename_file("/RECS/REC00001.MP3", "Запис 001.mp3"); // the same folder; fails if the name is taken
+sys.card_space();                                      // Some((total KiB, free KiB if known))
+```
+
+New files and folders are created with a short (8.3) name; give the long one with `rename_file`. The file keeps answering to the
+short name too, so check that it is free before you use it again. The first new file after the card is mounted takes about 0.6 s:
+create it before `mic_open`.
 
 ### Sending over Bluetooth (needs the `bluetooth` permission)
 
@@ -244,6 +257,16 @@ Each returns `bool`. They fail without a writable SD card, with no space, or on 
 negative code, `bt_send_cancel()` stops it (and closes the link). The file moves only while the app waits in `poll_event`; leaving
 the app cancels it. The app cannot turn Bluetooth on or pair: show the user what `Err(bt_send::OFF)` and `NOT_PAIRED` mean.
 Example: `apps/files`.
+
+### Text entry
+
+A text field keeps its own UTF-8 buffer; the OS turns keys into text, with the layouts on the card and T9. Call `input_open(names)`
+when the field opens and again before the app uses or changes the text (it finishes the current word), then give every pressed key to
+`input_key(key, &mut buf, &mut len)`. `UNUSED` means the key is the app's (also right soft key on an empty field), `NO_WORD` that the
+dictionary has no such word. `input_name(i, ..)` lists the layouts, `input_select(i)` changes it for the whole phone, `input_state()`
+gives the layout, the case and the length of the unfinished word for drawing.
+
+Keys: digits type, `*` next word or punctuation, `#` case, left next layout, right accepts, right soft key deletes.
 
 ## 7. Audio
 
@@ -259,7 +282,17 @@ sys.audio_close();                    // also done for you when the app returns
 
 Rates: 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000 Hz. Re-opening drops queued samples.
 Feed the queue steadily: an empty queue plays silence, so a late write is audible as a gap. Pace by `audio_space()`, not by sleeping.
-Speaker output works on the Ergo E281; headphones, microphone and FM are not available.
+Speaker output works on the Ergo E281.
+
+### Microphone (needs the `microphone` permission)
+
+```rust
+sys.mic_open(16_000, 128);              // 8, 12, 16, 24, 32 or 48 kHz; gain 0..=255; closes the speaker
+let got = sys.mic_read(&mut pcm);       // Some(n): pcm[..n] is new, often 0; the buffer holds at least 512
+sys.mic_close();                        // also done when the app ends
+```
+
+Read at least every quarter of a second. `None` means that it is not recording (another app call closed it).
 
 ## 8. Time
 
@@ -311,7 +344,7 @@ Things that bite:
 These do not exist in the System API today; do not plan an app around them without asking:
 
 - Phone calls, SMS, contacts, mobile data, any network access.
-- Microphone, headphones, FM radio, camera, vibration, Bluetooth other than sending files.
+- Vibration, a choice between speaker and headphones, Bluetooth other than sending files.
 - Timer or alarm events, notifications, running in the background, more than one app at once.
 - Launching another app (`intent_open`) and resources inside the `.sexy` (`resource_read`). The `launch_uri` argument exists but the OS passes `""` for now (intents are specified in [SEXY.md](SEXY.md) section 7 but not implemented).
 - Internal storage for app data other than the SD card.

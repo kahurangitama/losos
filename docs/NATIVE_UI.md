@@ -13,10 +13,9 @@ written for this chip. The comparison numbers below were measured against that l
   It draws **straight into the display frame buffer** (`Display::direct`/`direct_end`); there is no second frame, no 40-line
   draw buffer and no heap. Displays without `direct` get a 16-row band buffer (host preview).
 * **Primitives** (`gfx.rs`): ARM `stm` fill (16 pixels per instruction), constant-alpha blend with a "same input as last pixel" memo,
-  anti-aliased rounded rectangles and borders from cached quarter-circle masks, vertical gradients per row, 4 bpp glyphs
-  with kerning, RGB565 images by row copy, RGB565A8 icons.
-* **Fonts**: Montserrat 12/14/16/18/28/48, generated from LVGL's own tables by `tools/gen_fonts.py` (same glyphs, same
-  advances and kerning, so text layout equals LVGL's), repacked to row-aligned 4 bpp.
+  anti-aliased rounded rectangles and borders from cached quarter-circle masks, vertical gradients per row, 4 bpp glyphs, RGB565 images by row copy, RGB565A8 icons.
+* **Fonts**: PT Sans Caption outlines (`os/nui/fonts/ui.svf`), drawn at 12/14/16/18/28/48 px when first needed and kept in a
+  22.5 KB cache (`svf.rs`). Only the icons are bitmaps, made by `tools/gen_fonts.py`. No kerning.
 * **Animation**: ease-out cubic bezier (0, 0, .58, 1) like LVGL, one animation per (object, property), started at the first
   frame after creation; scroll animations take `clamp(distance / 160 px/s, 200, 400)` ms.
 

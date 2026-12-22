@@ -5,10 +5,12 @@
 extern crate std;
 
 pub mod header;
+pub mod input;
 pub mod lang;
 pub mod sysapi;
 
 pub use header::*;
+pub use input::*;
 pub use lang::*;
 pub use sysapi::*;
 

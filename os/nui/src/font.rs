@@ -11,74 +11,37 @@ pub struct Glyph {
 }
 
 pub struct Font {
-    /// Pixels per em of the outline font the text comes from (`vector-font`); the tables then only hold what it lacks. 0 = tables only.
-    #[cfg_attr(not(feature = "vector-font"), allow(dead_code))]
+    /// Pixels per em of the letters, which come from the outline font (`svf`); the tables only hold what it lacks: icons.
     pub ppem: u8,
     /// Number of this size, for the cache of drawn glyphs.
-    #[cfg_attr(not(feature = "vector-font"), allow(dead_code))]
     pub slot: u8,
     pub line: u8,
     pub base: u8,
-    pub kern_scale: u8,
-    /// Number of right-hand kerning classes (row length of `pairs`).
-    pub rcnt: u8,
     pub glyphs: &'static [Glyph],
     pub bitmap: &'static [u8],
-    /// Code points above 0x7e, sorted: (code point, glyph id).
+    /// Sorted: (code point, glyph id).
     pub extra: &'static [(u16, u16)],
-    pub left: &'static [u8],
-    pub right: &'static [u8],
-    pub pairs: &'static [i8],
 }
 
 /// Marks a glyph id of the outline font.
-#[cfg(feature = "vector-font")]
 pub const OUTLINE: usize = 1 << 15;
 
 impl Font {
     /// Glyph id of a code point, 0 if the font has none.
     #[inline]
     pub fn gid(&self, cp: u32) -> usize {
-        #[cfg(feature = "vector-font")]
-        if self.ppem != 0 {
-            let g = crate::svf::gid(cp);
-            if g != 0 {
-                return g | OUTLINE;
-            }
-            return self.extra.binary_search_by_key(&(cp.min(0xffff) as u16), |e| e.0).map_or(0, |i| self.extra[i].1 as usize);
+        let g = crate::svf::gid(cp);
+        if g != 0 {
+            return g | OUTLINE;
         }
-        if (0x20..0x7f).contains(&cp) {
-            return (cp - 0x1f) as usize;
-        }
-        if cp > 0xffff {
-            return 0;
-        }
-        match self.extra.binary_search_by_key(&(cp as u16), |e| e.0) {
-            Ok(i) => self.extra[i].1 as usize,
-            Err(_) => 0,
-        }
+        self.extra.binary_search_by_key(&(cp.min(0xffff) as u16), |e| e.0).map_or(0, |i| self.extra[i].1 as usize)
     }
 
-    /// Kerning between two glyphs in 1/16 pixel.
+    /// Advance of glyph `g` in whole pixels.
     #[inline]
-    pub fn kern(&self, l: usize, r: usize) -> i32 {
-        let (lc, rc) = (self.left[l] as usize, self.right[r] as usize);
-        if lc == 0 || rc == 0 {
-            return 0;
-        }
-        (self.pairs[(lc - 1) * self.rcnt as usize + rc - 1] as i32 * self.kern_scale as i32) >> 4
-    }
-
-    /// Advance in whole pixels of glyph `g` followed by glyph `next` (0 = none), as LVGL rounds it.
-    #[inline]
-    pub fn advance(&self, g: usize, next: usize) -> i32 {
-        #[cfg(feature = "vector-font")]
-        if self.ppem != 0 {
-            let adv = if g & OUTLINE != 0 { crate::svf::advance(self.ppem, g ^ OUTLINE) } else { self.glyphs[g].adv as i32 };
-            return (adv + 8) >> 4;
-        }
-        let k = if next != 0 { self.kern(g, next) } else { 0 };
-        (self.glyphs[g].adv as i32 + k + 8) >> 4
+    pub fn advance(&self, g: usize) -> i32 {
+        let adv = if g & OUTLINE != 0 { crate::svf::advance(self.ppem, g ^ OUTLINE) } else { self.glyphs[g].adv as i32 };
+        (adv + 8) >> 4
     }
 }
 
@@ -107,21 +70,12 @@ pub fn next_char(s: &[u8], i: &mut usize) -> u32 {
 
 /// Width in pixels of `s` (one line).
 pub fn text_width(f: &Font, s: &[u8]) -> i32 {
-    if s.is_empty() {
-        return 0;
-    }
-    let mut i = 0;
-    let mut w = 0;
-    let mut g = f.gid(next_char(s, &mut i));
-    loop {
-        let more = i < s.len();
-        let n = if more { f.gid(next_char(s, &mut i)) } else { 0 };
+    let (mut i, mut w) = (0, 0);
+    while i < s.len() {
+        let g = f.gid(next_char(s, &mut i));
         if g != 0 {
-            w += f.advance(g, n);
+            w += f.advance(g);
         }
-        if !more {
-            return w;
-        }
-        g = n;
     }
+    w
 }

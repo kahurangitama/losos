@@ -106,6 +106,18 @@ impl<A: Storage, B: Storage> Storage for Mounted<A, B> {
             None => self.main.append(path, data),
         }
     }
+    fn patch(&mut self, path: &str, offset: u32, data: &[u8]) -> Result<(), Error> {
+        match self.inner(path) {
+            Some(_) => Err(Error::Unsupported),
+            None => self.main.patch(path, offset, data),
+        }
+    }
+    fn rename(&mut self, path: &str, name: &str) -> Result<(), Error> {
+        match self.inner(path) {
+            Some(_) => Err(Error::Unsupported),
+            None => self.main.rename(path, name),
+        }
+    }
     fn remove(&mut self, path: &str) -> Result<(), Error> {
         match self.inner(path) {
             Some(_) => Err(Error::Unsupported),

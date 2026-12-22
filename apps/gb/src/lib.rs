@@ -1267,8 +1267,42 @@ mod tests {
         sc_abi::bt_send::IDLE
     }
     extern "C" fn bt_send_cancel(_: *mut c_void) {}
+    extern "C" fn input_name(_: *mut c_void, _: u32, _: *mut u8, _: usize) -> i32 {
+        0
+    }
+    extern "C" fn input_select(_: *mut c_void, _: u32) -> i32 {
+        0
+    }
+    extern "C" fn input_open(_: *mut c_void, _: u32) {}
+    extern "C" fn input_key(_: *mut c_void, _: u32, _: *mut u8, _: usize, _: *mut usize) -> i32 {
+        0
+    }
+    extern "C" fn input_state(_: *mut c_void) -> u32 {
+        0
+    }
     extern "C" fn radio_volume(_: *mut c_void, _: u32) -> i32 {
         0
+    }
+
+    extern "C" fn mic_open(_: *mut c_void, _: u32, _: u32) -> i32 {
+        -1
+    }
+    extern "C" fn mic_read(_: *mut c_void, _: *mut i16, _: usize) -> i32 {
+        -1
+    }
+    extern "C" fn mic_gain(_: *mut c_void, _: u32) {}
+    extern "C" fn mic_close(_: *mut c_void) {}
+    extern "C" fn file_append(_: *mut c_void, _: *const u8, _: usize, _: *const u8, _: usize) -> i32 {
+        -1
+    }
+    extern "C" fn file_patch(_: *mut c_void, _: *const u8, _: usize, _: u32, _: *const u8, _: usize) -> i32 {
+        -1
+    }
+    extern "C" fn file_rename(_: *mut c_void, _: *const u8, _: usize, _: *const u8, _: usize) -> i32 {
+        -1
+    }
+    extern "C" fn card_space(_: *mut c_void, _: *mut u32) -> i32 {
+        -1
     }
 
     fn api() -> &'static SysApi {
@@ -1310,6 +1344,19 @@ mod tests {
             bt_send,
             bt_send_status,
             bt_send_cancel,
+            input_name,
+            input_select,
+            input_open,
+            input_key,
+            input_state,
+            mic_open,
+            mic_read,
+            mic_gain,
+            mic_close,
+            file_append,
+            file_patch,
+            file_rename,
+            card_space,
         }))
     }
 

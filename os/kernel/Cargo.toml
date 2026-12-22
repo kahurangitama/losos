@@ -8,3 +8,6 @@ description = "Core: system object, event pump, app memory arena, .app loader, S
 sc-abi.workspace = true
 sc-hal.workspace = true
 sc-gfx.workspace = true
+
+[dev-dependencies]
+mkapp = { path = "../../tools/mkapp" }
