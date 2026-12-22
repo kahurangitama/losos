@@ -42,6 +42,20 @@ const CHARGER_STATUS: u32 = 0x8200_155c;
 /// later, so bit 3 (not bit 2) comes first and the two descriptions in the datasheet are probably the other way round.
 const CHARGER_PRESENT: u32 = 0b1_1100;
 
+/// CHGR_STATUS bit 4: the charger has reached its constant output voltage.
+const CHARGER_CV: u32 = 1 << 4;
+/// Converter channel of the battery detection pin.
+const BATDET_CHANNEL: u32 = 0;
+/// The pin reads above this without a battery. Measured on USB power: 166-167 without, 148 with one at 3.8 V. The chip's own flag
+/// (MIXED_CTRL1 0x82001564 bit 9, BATDET_OK) is 1 in both cases on this board.
+const BATDET_ABSENT: u16 = 157;
+
+/// Whether a battery is in. Without one the charger holds its output voltage, which reads like a charge of 67 %; a nearly full
+/// battery brings the charger to the same state, so the pin has to agree.
+fn battery_present(status: u32, pin: u16) -> bool {
+    status & CHARGER_CV == 0 || pin <= BATDET_ABSENT
+}
+
 /// One conversion: the register sequence of the vendor firmware's routine at 0x1139c, called with (2, 0).
 fn convert() -> Option<u16> {
     convert_channel(VBAT_CHANNEL, false)
@@ -276,8 +290,10 @@ pub fn battery() -> Option<Battery> {
     let millivolts = calibration.millivolts(raw);
     let status = adi_read(CHARGER_STATUS);
     let charging = status & CHARGER_PRESENT != 0;
+    let detect = convert_channel(BATDET_CHANNEL, false).unwrap_or(0);
+    let present = battery_present(status, detect);
     let percent = percent(millivolts, if charging { &CHARGING } else { &DISCHARGING });
-    Some(Battery { percent, millivolts, raw, calibration: (calibration.at_4200, calibration.at_3600), charging, charger: status as u16 })
+    Some(Battery { percent, millivolts, raw, calibration: (calibration.at_4200, calibration.at_3600), charging, charger: status as u16, detect, present })
 }
 
 /// The reading stock uses at boot to decide which speaker amplifier this board has (vendor 0x486f6): channel 6,

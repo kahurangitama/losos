@@ -19,6 +19,8 @@ pub struct Hooks {
     pub ram_exec: fn(bool) -> bool,
     /// Clock select register, CP15 control, CP15 cache type: shown with the benchmark results.
     pub cpu_info: fn() -> [u32; 3],
+    /// Version of the operating system for the About page.
+    pub version: &'static str,
 }
 
 struct Board<'a, S: Storage> {
@@ -120,6 +122,8 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         Err(e) => saving = saving_after(Err(e)),
     }
     sc_nui::set_large_text(shell.font_is_large());
+    shell.version = hooks.version;
+    load_language(sys, &mut shell);
     restore_wallpaper(sys, &mut shell, pictures);
     shell.restore_clock(sys.platform.rtc_seconds(), sys.platform.millis());
     shell.hardware.saving = saving;
@@ -204,18 +208,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             }
         }
         if shell.bt.sending {
-            if let Some((at, buf)) = sys.platform.bt_send_want() {
-                let path = core::str::from_utf8(&bt_send_path[..bt_send_len]).unwrap_or("");
-                let mut n = 0;
-                while n < buf.len() {
-                    match sys.storage.read(path, at + n as u32, &mut buf[n..]) {
-                        Ok(0) | Err(_) => break,
-                        Ok(r) => n += r,
-                    }
-                }
-                let ok = n == buf.len();
-                sys.platform.bt_send_loaded(ok);
-            }
+            sys.bt_send_feed(core::str::from_utf8(&bt_send_path[..bt_send_len]).unwrap_or(""));
             let polled = sys.platform.bt_send_poll();
             match polled {
                 sc_hal::BtSend::Done => shell.bt.last = Some(0),
@@ -308,14 +301,22 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         }
         if now.wrapping_sub(jack_at) >= JACK_MS {
             jack_at = now;
+            let was = (shell.headset_plugged(), shell.hardware.bt_sign);
             shell.hardware.jack = sys.platform.jack_raw();
             shell.hardware.bt = sys.platform.bt_probe();
+            shell.hardware.bt_sign = sys.platform.bt_indicator();
             let plugged = shell.headset_plugged();
-            if draw::set_headset(plugged) {
-                shell.toast(&ui, if plugged { "Headset connected" } else { "Headset removed" });
-                if matches!(shell.screen(), Screen::Home | Screen::Lock) {
-                    shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), shell.screen(), 0);
+            if was != (plugged, shell.hardware.bt_sign) {
+                match shell.screen() {
+                    s @ (Screen::Home | Screen::Lock | Screen::Menu) => {
+                        shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), s, shell.redraw_sel())
+                    }
+                    s @ Screen::BtSettings => shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), s, shell.sel),
+                    _ => {}
                 }
+            }
+            if was.0 != plugged {
+                shell.toast(&ui, if plugged { "Headset connected" } else { "Headset removed" });
             }
         }
         if now.wrapping_sub(measured_at) >= if hardware_page { 1000 } else { BATTERY_MS } {
@@ -370,10 +371,9 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                         key::UP | key::DOWN => {
                             *used = true;
                             let v = shell.change_volume(if e.key == key::UP { 1 } else { -1 });
-                            let mut t = [0u8; 10];
-                            t[..7].copy_from_slice(b"Volume ");
-                            t[7] = b'0' + v as u8;
-                            shell.toast(&ui, core::str::from_utf8(&t[..8]).unwrap_or(""));
+                            let mut t = draw::Text::new();
+                            t.say("Volume {}", &[&v]);
+                            shell.toast(&ui, t.as_str());
                         }
                         key::OK => {
                             *used = true;
@@ -481,7 +481,9 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 saver.flush(sys, &mut shell);
                 let wanted = mgr.apps().get(i).map_or(0, |a| a.permissions());
                 if wanted != 0 {
-                    let granted = permission_check(sys, mgr.apps()[i].id(), mgr.apps()[i].name(), wanted);
+                    let granted = permission_check(sys, &mut ui, mgr.apps()[i].id(), mgr.apps()[i].name(), wanted);
+                    // the question took the place of the shell's page
+                    shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), shell.screen(), shell.redraw_sel());
                     sys.grant_next_app(granted);
                 }
                 if mgr.launch(sys, i).is_err() {
@@ -544,6 +546,16 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                     }
                 }
                 shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Home, 0);
+            }
+            Action::SetLanguage(n) => {
+                let code = shell.languages.code(n);
+                let ok = shell.languages.load(&mut sys.storage, code);
+                shell.language = if ok { code } else { crate::lang::ENGLISH };
+                shell.renew_notices();
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Language, n);
+                if !ok {
+                    shell.toast(&ui, "Damaged language file");
+                }
             }
             Action::SaveContact => {
                 held = None;
@@ -858,11 +870,19 @@ fn card_appeared<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Syste
     mgr.scan(&mut sys.storage);
     // SAFETY: single-threaded; nothing holds the list while the shell loop calls this.
     unsafe { (*core::ptr::addr_of_mut!(PICTURES)).scan(&mut sys.storage) };
+    load_language(sys, shell);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
+}
+
+/// Find the language packs on the card and load the chosen one.
+fn load_language<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell) {
+    shell.languages.scan(&mut sys.storage);
+    shell.languages.load(&mut sys.storage, shell.language);
 }
 
 fn measure<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell) -> bool {
     shell.hardware.battery = sys.platform.battery();
+    shell.hardware.charge.update(shell.hardware.battery);
     shell.hardware.battery_registers = if shell.hardware.battery.is_none() { sys.platform.battery_registers() } else { None };
     shell.hardware.rtc = sys.platform.rtc_seconds();
     if shell.hardware.pa_reading.is_none() {
@@ -871,7 +891,7 @@ fn measure<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     if shell.hardware.dma_full.is_none() {
         shell.hardware.dma_full = sys.platform.dma_full_channels();
     }
-    draw::set_battery(shell.hardware.battery.map(|b| (b.percent, b.charging)))
+    draw::set_battery(shell.hardware.battery.map(|b| (shell.hardware.charge.percent(), b.charging)))
 }
 
 /// The wallpaper to start with: the saved choice, or else a `/wallpaper.*` picture on the card.
@@ -1200,6 +1220,7 @@ fn usb_session<D: Display, K: Keypad, S: Storage, P: Platform>(
     // the host may have changed anything: start over with the card
     sys.storage.remount();
     mgr.scan(&mut sys.storage);
+    load_language(sys, shell);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
     shell.show(ui, &Board::<S>::new(mgr, book_ref(), pictures, None), Screen::Settings, 0);
 }
@@ -1373,7 +1394,7 @@ fn perms_load<S: Storage>(st: &mut S, buf: &mut [u8; PERMS_MAX * 8]) -> usize {
 
 /// What the app may use out of `wanted`: the answer remembered on the card, else the user is asked (Allow is remembered when
 /// the card can be written; Deny is not, so the next launch asks again).
-fn permission_check<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, id: &str, name: &str, wanted: u32) -> u32 {
+fn permission_check<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui, id: &str, name: &str, wanted: u32) -> u32 {
     let h = id_hash(id);
     let mut buf = [0u8; PERMS_MAX * 8];
     let n = perms_load(&mut sys.storage, &mut buf);
@@ -1387,7 +1408,7 @@ fn permission_check<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Sy
             }
         }
     }
-    if !permission_prompt(sys, name, wanted) {
+    if !permission_prompt(sys, ui, name, wanted) {
         return 0;
     }
     let (k, len) = match at {
@@ -1402,25 +1423,11 @@ fn permission_check<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Sy
 }
 
 /// Full-screen question; true = Allow (OK / left soft key), false = Deny (right soft key / end).
-fn permission_prompt<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, name: &str, wanted: u32) -> bool {
-    use sc_gfx::{draw_text, fill_rect, rgb};
-    let (bg, fg, dim) = (rgb(8, 16, 28), rgb(240, 240, 240), rgb(150, 160, 175));
-    let d = &mut sys.display;
-    fill_rect(d, 0, 0, sc_nui::W, sc_nui::H, bg);
-    draw_text(d, 8, 20, b"Permission request", rgb(60, 230, 120), bg);
-    draw_text(d, 8, 44, name.as_bytes(), fg, bg);
-    draw_text(d, 8, 58, b"wants to:", dim, bg);
-    let mut y = 82;
-    for bit in 0..32 {
-        if let Some(t) = sc_abi::perm::describe(wanted & (1 << bit)) {
-            draw_text(d, 16, y, t.as_bytes(), fg, bg);
-            y += 16;
-        }
-    }
-    draw_text(d, 8, 290, b"OK: allow", fg, bg);
-    draw_text(d, 8, 304, b"Back: deny", fg, bg);
-    d.flush();
-    d.wait_idle();
+fn permission_prompt<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui, name: &str, wanted: u32) -> bool {
+    draw::permission_page(ui, name, wanted);
+    ui.refresh_now(&mut sys.display, sys.platform.millis());
+    sys.display.flush();
+    sys.display.wait_idle();
     loop {
         let Some(e) = sys.next_event(u32::MAX) else { continue };
         match (e.kind, e.key) {

@@ -115,6 +115,11 @@ impl Client {
         self.stage = Stage::Failed(1);
     }
 
+    /// The peer is known to take no files.
+    pub fn begin_unsupported(&mut self) {
+        self.stage = Stage::Failed(2);
+    }
+
     /// Something was started since the last `reset`.
     pub fn started(&self) -> bool {
         self.stage != Stage::Idle

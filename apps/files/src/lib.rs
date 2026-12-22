@@ -228,7 +228,7 @@ fn view(sys: &Sys, path: &Path, name: &str, size: u32) -> bool {
 
 static mut ENTRIES: Entries = Entries::new();
 
-#[no_mangle]
+#[cfg_attr(target_os = "none", no_mangle)]
 pub extern "C" fn app_main(api: *const SysApi) -> i32 {
     let Some(sys) = (unsafe { Sys::from_raw(api) }) else { return -1 };
     if let Some(ui) = sys.ui() {

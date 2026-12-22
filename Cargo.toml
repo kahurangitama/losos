@@ -35,8 +35,10 @@ debug = false
 strip = false
 
 # Speed-critical apps (the NES core) are built for speed, not size.
-# The SBC encoder runs in real time.
+# The SBC encoder runs in real time, and the UI draws every frame.
 [profile.release.package.sc-bluetooth]
+opt-level = 3
+[profile.release.package.sc-nui]
 opt-level = 3
 
 [profile.fast]

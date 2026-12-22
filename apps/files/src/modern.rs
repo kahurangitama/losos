@@ -227,10 +227,10 @@ impl List {
 const COLS: usize = 6;
 const LINES: usize = 14;
 
-/// Hex/ASCII viewer. Returns false when the OS asked to quit.
+/// Hex/ASCII viewer, from which the file can be sent. Returns false when the OS asked to quit.
 fn view(sys: &Sys, ui: Ui, path: &str, name: &str, size: u32) -> bool {
     let title = Label::from_utf8(name.as_bytes());
-    let root = ui.page(title.as_str(), "", "Back");
+    let root = ui.page(title.as_str(), "Send", "Back");
     let card = root.rect(4, 51, 232, 237).fill_opa(CARD, 140, 10);
     // the font is proportional, so every column is its own multi-line label
     let offsets = card.label(7, 9, 54, font::S12, ACCENT, align::LEFT, "");
@@ -277,10 +277,76 @@ fn view(sys: &Sys, ui: Ui, path: &str, name: &str, size: u32) -> bool {
                 (EV_KEY_DOWN, key::DOWN) if top < last => top + 1,
                 (EV_KEY_DOWN, key::LEFT) if top > 0 => top.saturating_sub(LINES),
                 (EV_KEY_DOWN, key::RIGHT) if top < last => (top + LINES).min(last),
+                (EV_KEY_DOWN, key::SOFT_L) => return send(sys, ui, path, name, size),
                 (EV_KEY_DOWN, key::SOFT_R) => return true,
                 _ => continue,
             };
             break;
+        }
+    }
+}
+
+fn send_error(code: i32) -> &'static str {
+    match code {
+        bt_send::DENIED => "Files may not use Bluetooth.\nOpen Files again\nand allow it.",
+        bt_send::UNSUPPORTED => "This phone cannot send files",
+        bt_send::OFF => "Bluetooth is off.\nTurn it on in Settings.",
+        bt_send::NOT_PAIRED => "No paired device.\nPair one in Settings,\nBluetooth.",
+        bt_send::BUSY => "Bluetooth is busy",
+        bt_send::BAD_FILE => "This file is empty\nor cannot be read",
+        bt_send::NO_SERVICE => "The paired device\ncannot receive files",
+        bt_send::REFUSED => "Refused by the device",
+        _ => "Could not send",
+    }
+}
+
+/// Send the file to the paired Bluetooth device. Returns false when the OS asked to quit.
+fn send(sys: &Sys, ui: Ui, path: &str, name: &str, size: u32) -> bool {
+    const BAR: i32 = 200;
+    let title = Label::from_utf8(name.as_bytes());
+    let page = |right: &str| {
+        let root = ui.page("Send by Bluetooth", "", right);
+        root.label(10, 90, 220, font::S16, TEXT, align::CENTER, title.as_str()).ellipsis(40);
+        root
+    };
+    let mut code = 0;
+    match sys.bt_send(path, size) {
+        Err(e) => code = e,
+        Ok(()) => {
+            let root = page("Cancel");
+            root.rect(20, 150, BAR, 8).fill(CARD, 4);
+            let bar = root.rect(20, 150, 1, 8).fill(ACCENT, 4);
+            let state = root.label(10, 172, 220, font::S14, SUB, align::CENTER, "Connecting...");
+            let mut shown = 0;
+            while (0..=100).contains(&code) {
+                match sys.poll_event(200) {
+                    Some(e) if e.kind == EV_QUIT => return false,
+                    Some(e) if e.kind == EV_KEY_DOWN && e.key == key::SOFT_R => {
+                        sys.bt_send_cancel();
+                        return true;
+                    }
+                    _ => {}
+                }
+                code = sys.bt_send_status();
+                if code != shown && (1..=100).contains(&code) {
+                    shown = code;
+                    bar.resize((code * BAR / 100).max(1), 8);
+                    let mut b = [0u8; 10];
+                    let n = fmt_u32(code as u32, &mut b).len();
+                    let mut t = [b'%'; 4];
+                    t[..n].copy_from_slice(&b[10 - n..]);
+                    state.set_text(core::str::from_utf8(&t[..n + 1]).unwrap_or(""));
+                }
+            }
+        }
+    }
+    let root = page("Back");
+    root.label(10, 150, 220, font::S14, if code == bt_send::DONE { ACCENT } else { SUB }, align::CENTER, if code == bt_send::DONE { "Sent" } else { send_error(code) });
+    loop {
+        match sys.poll_event(u32::MAX) {
+            Some(e) if e.kind == EV_QUIT => return false,
+            Some(e) if e.kind == EV_KEY_DOWN && matches!(e.key, key::SOFT_R | key::OK | key::LEFT) => return true,
+            _ => {}
         }
     }
 }
@@ -372,6 +438,18 @@ pub fn run(sys: &Sys, ui: Ui) -> i32 {
                 } else {
                     path.len = parent;
                 }
+            }
+            key::STAR if dir.count > 0 && !dir.dirs[l.sel] => {
+                let i = l.sel;
+                let parent = path.len;
+                if !path.push(dir.name(i)) {
+                    continue;
+                }
+                if !send(sys, ui, path.as_str(), dir.name(i), dir.sizes[i]) {
+                    return 0;
+                }
+                path.len = parent;
+                l = List::open(ui, &path, dir, i);
             }
             key::POUND if dir.count > 0 => {
                 let i = l.sel;

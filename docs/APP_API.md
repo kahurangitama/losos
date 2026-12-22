@@ -238,6 +238,13 @@ Each returns `bool`. They fail without a writable SD card, with no space, or on 
 - Only the SD card is writable. The phone's internal volume is read-only to apps.
 - A card can be removed at any moment. Treat every call as fallible and never assume a write landed without checking the result.
 
+### Sending over Bluetooth (needs the `bluetooth` permission)
+
+`sys.bt_send(path, size)` starts sending a file to the paired device, `bt_send_status()` tells the percent, `bt_send::DONE` or a
+negative code, `bt_send_cancel()` stops it (and closes the link). The file moves only while the app waits in `poll_event`; leaving
+the app cancels it. The app cannot turn Bluetooth on or pair: show the user what `Err(bt_send::OFF)` and `NOT_PAIRED` mean.
+Example: `apps/files`.
+
 ## 7. Audio
 
 Mono, signed 16-bit PCM, one stream at a time, push model, nothing blocks. Full reference and driver notes: [AUDIO.md](AUDIO.md).
@@ -304,7 +311,7 @@ Things that bite:
 These do not exist in the System API today; do not plan an app around them without asking:
 
 - Phone calls, SMS, contacts, mobile data, any network access.
-- Microphone, headphones, FM radio, camera, vibration, Bluetooth.
+- Microphone, headphones, FM radio, camera, vibration, Bluetooth other than sending files.
 - Timer or alarm events, notifications, running in the background, more than one app at once.
 - Launching another app (`intent_open`) and resources inside the `.sexy` (`resource_read`). The `launch_uri` argument exists but the OS passes `""` for now (intents are specified in [SEXY.md](SEXY.md) section 7 but not implemented).
 - Internal storage for app data other than the SD card.

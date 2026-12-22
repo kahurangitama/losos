@@ -84,8 +84,8 @@ impl Shell {
     pub(crate) fn bt_settings_screen(&mut self, root: Obj) {
         title(root, "Bluetooth");
         let Some(_) = self.hardware.bt_status else {
-            root.label(12, 120, 216, Font::S14, TEXT, Align::Center, "Bluetooth is not available");
-            root.label(12, 142, 216, Font::S12, SUB, Align::Center, "in this firmware build.");
+            root.label(12, 120, 216, Font::S14, TEXT, Align::Center, tr("Bluetooth is not available"));
+            root.label(12, 142, 216, Font::S12, SUB, Align::Center, tr("in this firmware build."));
             return softkeys(root, "", "Back");
         };
         if let Some(BtPair::Confirm(code)) = self.hardware.bt_pair {
@@ -99,55 +99,55 @@ impl Shell {
             let mut right_color = SUB;
             let (ic, name): (&str, &str) = match *row {
                 Row::Power => {
-                    let _ = right.write_str(match self.bt.busy {
+                    let _ = right.write_str(tr(match self.bt.busy {
                         Some(_) if !self.bt_on() => "Turning on...",
                         _ if self.bt_on() => "On",
                         _ => "Off",
-                    });
+                    }));
                     if self.bt_on() {
                         right_color = accent();
                     }
-                    (sym::BLUETOOTH, "Bluetooth")
+                    (sym::BLUETOOTH, tr("Bluetooth"))
                 }
                 Row::Visible => {
                     match (self.bt_visible_left(), self.hardware.bt_pair) {
                         (Some(_), Some(BtPair::Connecting)) => {
-                            let _ = right.write_str("Connecting...");
+                            let _ = right.write_str(tr("Connecting..."));
                         }
                         (Some(s), _) => {
-                            let _ = write!(right, "On, {s} s");
+                            right.say("On, {} s", &[&s]);
                             right_color = accent();
                         }
                         _ => {
-                            let _ = right.write_str("Off");
+                            let _ = right.write_str(tr("Off"));
                         }
                     }
-                    (sym::EYE, "Visible")
+                    (sym::EYE, tr("Visible"))
                 }
                 Row::Paired => {
-                    let _ = right.write_str("Paired");
+                    let _ = right.write_str(tr("Paired"));
                     right_color = accent();
                     (sym::OK, self.bt_peer_name())
                 }
-                Row::Send => (sym::IMAGE, "Send picture"),
-                Row::Unpair => (sym::CLOSE, "Unpair"),
+                Row::Send => (sym::IMAGE, tr("Send picture")),
+                Row::Unpair => (sym::CLOSE, tr("Unpair")),
                 Row::Search => {
                     match self.bt.busy {
                         Some(b) => {
-                            let _ = right.write_str(b);
+                            let _ = right.write_str(tr(b));
                             right_color = accent();
                         }
                         None if self.hardware.bt_status.is_some_and(|s| s.scan.is_some()) && self.bt_devices().is_empty() => {
-                            let _ = right.write_str("None found");
+                            let _ = right.write_str(tr("None found"));
                         }
                         None => {}
                     }
-                    (sym::LOOP, "Search for devices")
+                    (sym::LOOP, tr("Search for devices"))
                 }
                 Row::Device(d) => {
                     let dev = self.bt_devices()[d];
                     let connecting = self.bt.peer == Some(dev.addr) && self.hardware.bt_pair == Some(BtPair::Connecting);
-                    let _ = right.write_str(if connecting { "Pairing..." } else { kind(dev.class) });
+                    let _ = right.write_str(tr(if connecting { "Pairing..." } else { kind(dev.class) }));
                     if connecting {
                         right_color = accent();
                     }
@@ -174,7 +174,7 @@ impl Shell {
         self.sel = self.sel.min(n - 1);
         let mut note = Text::new();
         if let Some(c) = self.bt.last {
-            let _ = if c == 0 { write!(note, "Last send: done") } else { write!(note, "Last send failed, code {c}") };
+            if c == 0 { note.say("Last send: done", &[]) } else { note.say("Last send failed, code {}", &[&c]) };
         }
         let hint = match rows[self.sel] {
             _ if self.bt.last.is_some() => note.as_str(),
@@ -190,7 +190,7 @@ impl Shell {
             _ => "Select a device to pair with it",
         };
         if n < 6 {
-            root.label(12, 64 + n as i32 * 40, 216, Font::S12, SUB, Align::Center, hint);
+            root.label(12, 64 + n as i32 * 40, 216, Font::S12, SUB, Align::Center, tr(hint));
         }
         let left = match rows[self.sel] {
             _ if self.bt.busy.is_some() => "",
@@ -208,15 +208,15 @@ impl Shell {
     fn bt_confirm(&mut self, root: Obj, code: u32) {
         let c = root.rect(12, 70, 216, 190).fill(card(), 14).border(accent(), 1);
         c.label(0, 14, 216, Font::S28, accent(), Align::Center, sym::BLUETOOTH);
-        c.label(0, 48, 216, Font::S16, TEXT, Align::Center, "Pairing request");
+        c.label(0, 48, 216, Font::S16, TEXT, Align::Center, tr("Pairing request"));
         let mut name = Text::new();
         let _ = write!(name, "{}", self.bt_peer_name());
         c.label(10, 74, 196, Font::S14, SUB, Align::Center, name.as_str()).ellipsis(24);
         let mut digits = Text::new();
         let _ = write!(digits, "{:03} {:03}", code / 1000 % 1000, code % 1000);
         c.label(0, 102, 216, Font::S28, TEXT, Align::Center, digits.as_str());
-        c.label(10, 142, 196, Font::S12, SUB, Align::Center, "Pair only if the same code");
-        c.label(10, 158, 196, Font::S12, SUB, Align::Center, "is shown on the other device.");
+        c.label(10, 142, 196, Font::S12, SUB, Align::Center, tr("Pair only if the same code"));
+        c.label(10, 158, 196, Font::S12, SUB, Align::Center, tr("is shown on the other device."));
         softkeys(root, "Pair", "Cancel");
     }
 
@@ -231,21 +231,21 @@ impl Shell {
     pub(crate) fn bt_offer_screen(&mut self, root: Obj) {
         let c = root.rect(12, 70, 216, 190).fill(card(), 14).border(accent(), 1);
         c.label(0, 14, 216, Font::S28, accent(), Align::Center, sym::BLUETOOTH);
-        c.label(0, 48, 216, Font::S16, TEXT, Align::Center, "Receive file?");
+        c.label(0, 48, 216, Font::S16, TEXT, Align::Center, tr("Receive file?"));
         let name = core::str::from_utf8(&self.bt.offer_name[..self.bt.offer_len as usize]).unwrap_or("file");
         c.label(10, 80, 196, Font::S14, TEXT, Align::Center, name).ellipsis(24);
         let mut size = Text::new();
         match self.bt.offer_size {
             Some(b) if b >= 1024 => {
-                let _ = write!(size, "{} KB", b.div_ceil(1024));
+                size.say("{} KB", &[&b.div_ceil(1024)]);
             }
             Some(b) => {
-                let _ = write!(size, "{b} bytes");
+                size.say("{} bytes", &[&b]);
             }
             None => {}
         }
         c.label(10, 108, 196, Font::S12, SUB, Align::Center, size.as_str());
-        c.label(10, 142, 196, Font::S12, SUB, Align::Center, "From the paired device");
+        c.label(10, 142, 196, Font::S12, SUB, Align::Center, tr("From the paired device"));
         softkeys(root, "Accept", "Decline");
     }
 
@@ -253,7 +253,7 @@ impl Shell {
         title(root, "Send picture");
         let n = host.picture_count().min(crate::MAX_ROWS);
         if n == 0 {
-            root.label(12, 120, 216, Font::S14, TEXT, Align::Center, "No pictures on the card");
+            root.label(12, 120, 216, Font::S14, TEXT, Align::Center, tr("No pictures on the card"));
             return softkeys(root, "", "Back");
         }
         softkeys(root, "Send", "Back");
@@ -269,8 +269,8 @@ impl Shell {
 
     fn bt_peer_name(&self) -> &str {
         match self.bt.peer_len {
-            0 => "Unknown device",
-            n => core::str::from_utf8(&self.bt.peer_name[..n as usize]).unwrap_or("Unknown device"),
+            0 => tr("Unknown device"),
+            n => core::str::from_utf8(&self.bt.peer_name[..n as usize]).unwrap_or(tr("Unknown device")),
         }
     }
 
@@ -336,7 +336,7 @@ fn device_name(d: &BtDevice, out: &mut Text) {
     let name = core::str::from_utf8(&d.name[..len]).ok().filter(|s| !s.trim().is_empty());
     let _ = match name {
         Some(s) => out.write_str(s),
-        None => write!(out, "{} {:02X}{:02X}", capital(kind(d.class)), d.addr[1], d.addr[0]),
+        None => write!(out, "{} {:02X}{:02X}", tr(capital(kind(d.class))), d.addr[1], d.addr[0]),
     };
 }
 

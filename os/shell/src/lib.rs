@@ -9,8 +9,10 @@ mod cpuinfo;
 mod draw;
 mod editor;
 mod home;
+pub mod lang;
 mod launcher;
 mod personal;
+mod charge;
 mod powerbank;
 pub use powerbank::{may_start as power_bank_may_start, must_stop as power_bank_must_stop};
 mod pictures;
@@ -79,6 +81,8 @@ pub enum Action {
     PreviewWallpaper(usize),
     /// Keep the previewed wallpaper, which is choice `n`.
     SetWallpaper(usize),
+    /// Switch the interface to language `n` of [`Shell::languages`].
+    SetLanguage(usize),
     /// Store what [`Shell::edited_contact`] returns.
     SaveContact,
     DeleteContact(usize),
@@ -140,6 +144,7 @@ pub enum Screen {
     PhoneSettings,
     DateTime,
     Reset,
+    Language,
     About,
     Results,
     /// Hold OK on a launcher entry: Move / Info.
@@ -176,6 +181,8 @@ pub enum Saving {
 #[derive(Clone, Copy, Default)]
 pub struct Hardware {
     pub battery: Option<sc_hal::Battery>,
+    /// The steady charge for the status bar; the rules that guard the battery use `battery` itself.
+    pub charge: charge::Charge,
     /// Shown in place of the ADC reading when there is none.
     pub battery_registers: Option<[u16; 4]>,
     pub rtc: Option<u32>,
@@ -185,6 +192,8 @@ pub struct Hardware {
     pub bt: Option<[u32; 4]>,
     /// Result of `Platform::bt_start`, once run.
     pub bt_run: Option<[u32; 4]>,
+    /// See `Platform::bt_indicator`.
+    pub bt_sign: Option<bool>,
     /// See `Platform::bt_status`, refreshed after each step.
     pub bt_status: Option<sc_hal::BtStatus>,
     /// A scan is about to run (the page is drawn once before the 10 s wait).
@@ -234,6 +243,8 @@ pub struct Shell {
     found: [u16; contacts::MAX + 1],
     editor: editor::Editor,
     pub hardware: Hardware,
+    /// Of the operating system, with the build number.
+    pub version: &'static str,
     /// Settings > Bluetooth state.
     pub bt: bluetooth::BtUi,
     /// Where the wallpaper came from: `#2` for a built-in one, a path for a picture, empty if none was chosen.
@@ -255,6 +266,9 @@ pub struct Shell {
     speaker_off: bool,
     /// Panel pixel format. Not saved: it starts as RGB565 at every boot, so a bad 666 path can never lock the user out.
     color_mode: sc_hal::ColorMode,
+    /// The languages on the card, and the chosen one. The choice is kept while its pack is missing.
+    pub languages: lang::Languages,
+    pub(crate) language: lang::Code,
     lock_time: usize,
     font_size: usize,
     /// Index into `MENU_LAYOUTS`: 0 = grid 3x3, 1 = list, 2 = large icon, 3 = grid 4x4
@@ -377,6 +391,7 @@ impl Shell {
             found: [0; contacts::MAX + 1],
             editor: editor::Editor::new(),
             hardware: Hardware::default(),
+            version: env!("CARGO_PKG_VERSION"),
             bt: bluetooth::BtUi::default(),
             wallpaper_source: settings::Source::NONE,
             clock_offset: None,
@@ -391,6 +406,8 @@ impl Shell {
             backlight_time: 1,
             speaker_off: false,
             color_mode: sc_hal::ColorMode::Rgb565,
+            languages: lang::Languages::new(),
+            language: lang::ENGLISH,
             lock_time: 2,
             font_size: 0,
             menu_layout: 0,
@@ -508,6 +525,10 @@ impl Shell {
         self.hardware.jack.is_some_and(|j| (j[1] | j[3]) & 0x20 != 0)
     }
 
+    fn signs(&self) -> draw::Signs {
+        draw::Signs { headset: self.headset_plugged(), bluetooth: self.hardware.bt_sign, alarm: self.alarm_on, silent: self.volume() == 0 }
+    }
+
     pub fn volume(&self) -> u8 {
         VOLUMES[self.volumes[self.profile]]
     }
@@ -557,6 +578,7 @@ impl Shell {
             Screen::PhoneSettings => self.phone_settings(root),
             Screen::DateTime => self.date_time(root),
             Screen::Reset => self.reset_screen(root),
+            Screen::Language => self.language_screen(root),
             Screen::Settings => self.settings(root),
             Screen::Display => self.display(root),
             Screen::Brightness => self.brightness_screen(root),
@@ -570,6 +592,7 @@ impl Shell {
             Screen::Table => self.table_screen(root),
         }
         let content = root.child_count();
+        draw::set_signs(self.signs());
         status_bar(root);
         for i in 0..self.count.min(MAX_ROWS) {
             self.style_row(i);
@@ -640,7 +663,7 @@ impl Shell {
             }
         }
         if let Some(t) = self.menu_title {
-            t.set_text(self.tile_name(host, self.tiles[i.min(self.tile_count.saturating_sub(1))]));
+            t.set_text(tr(self.tile_name(host, self.tiles[i.min(self.tile_count.saturating_sub(1))])));
         }
         self.reveal(self.animate);
     }
@@ -684,7 +707,7 @@ impl Shell {
                 l
             }
         };
-        t.set_text(text);
+        t.set_text(tr(text));
         self.toast_until = self.now.wrapping_add(1800);
     }
 
@@ -1046,7 +1069,7 @@ impl Shell {
                 _ if ok || back => self.show(ui, host, Display, 2),
                 _ => {}
             },
-            Wallpapers | WallpaperPreview | Theme | FontSize | Profiles | PhoneSettings | DateTime | Reset => {
+            Wallpapers | WallpaperPreview | Theme | FontSize | Profiles | PhoneSettings | DateTime | Reset | Language => {
                 return self.personal_key(ui, host, k);
             }
             About if k == key::SOFT_L || k == key::OK => self.show(ui, host, Hardware, 0),
@@ -1132,9 +1155,9 @@ impl Shell {
         root.image(240, 320, self.wallpaper);
         self.clock_face(root);
         let card = root.rect(14, 222, 212, 62).fill_opa(0x0c1626, 185, 10);
-        card.label(0, 13, 212, Font::S14, TEXT, Align::Center, "Keypad locked");
+        card.label(0, 13, 212, Font::S14, TEXT, Align::Center, tr("Keypad locked"));
         let hint = if self.unlocking { "Now press *" } else { "Press Unlock, then *" };
-        card.label(0, 35, 212, Font::S12, if self.unlocking { accent() } else { SUB }, Align::Center, hint);
+        card.label(0, 35, 212, Font::S12, if self.unlocking { accent() } else { SUB }, Align::Center, tr(hint));
         softkeys(root, "Unlock", "");
     }
 
@@ -1149,7 +1172,7 @@ impl Shell {
         };
         let card = root.rect(8, 66, 224, 64).fill_opa(card(), 140, 10);
         if text.is_empty() {
-            card.label(0, 24, 224, Font::S14, SUB, Align::Center, "Enter a number");
+            card.label(0, 24, 224, Font::S14, SUB, Align::Center, tr("Enter a number"));
         } else {
             card.label(4, if font == Font::S28 { 17 } else { 23 }, 216, font, TEXT, Align::Center, text);
         }
@@ -1196,14 +1219,14 @@ impl Shell {
         icon(s, Icon::Search, 8, 5, SUB);
         match core::str::from_utf8(query) {
             Ok(q) if !q.is_empty() => s.label(34, 7, 170, Font::S14, TEXT, Align::Left, q),
-            _ => s.label(34, 8, 170, Font::S12, SUB, Align::Left, "Type to search"),
+            _ => s.label(34, 8, 170, Font::S12, SUB, Align::Left, tr("Type to search")),
         };
         if all.is_empty() {
-            root.label(0, 180, 240, Font::S14, SUB, Align::Center, "No contacts");
-            root.label(0, 204, 240, Font::S12, SUB, Align::Center, "Add one, or put .vcf files in the");
-            root.label(0, 220, 240, Font::S12, SUB, Align::Center, "vCard folder on the memory card");
+            root.label(0, 180, 240, Font::S14, SUB, Align::Center, tr("No contacts"));
+            root.label(0, 204, 240, Font::S12, SUB, Align::Center, tr("Add one, or put .vcf files in the"));
+            root.label(0, 220, 240, Font::S12, SUB, Align::Center, tr("vCard folder on the memory card"));
         } else if self.count == 0 {
-            root.label(0, 150, 240, Font::S14, SUB, Align::Center, "No matches");
+            root.label(0, 150, 240, Font::S14, SUB, Align::Center, tr("No matches"));
         }
         softkeys(root, if self.count > 0 { "Open" } else { "" }, if query.is_empty() { "Back" } else { "Delete" });
         let l = self.make_list(root, 89, 200, 40);
@@ -1235,7 +1258,7 @@ impl Shell {
         }
         avatar(root, 90, 30, 60, 0x4f7be0);
         root.label(8, 98, 224, Font::S18, TEXT, Align::Center, all.name(i)).ellipsis(22);
-        let number = if all.number(i).is_empty() { "No number" } else { all.number(i) };
+        let number = if all.number(i).is_empty() { tr("No number") } else { all.number(i) };
         root.label(0, 124, 240, Font::S14, TEXT, Align::Center, number);
         let items = [
             (Icon::Sym(sym::CALL), "Call"),
@@ -1246,7 +1269,7 @@ impl Shell {
         for (i, (ic, t)) in items.into_iter().enumerate() {
             let r = root.rect(8, 155 + i as i32 * 34, 224, 33);
             icon(r, ic, 14, 7, TEXT);
-            r.label(50, 8, 170, Font::S14, TEXT, Align::Left, t);
+            r.label(50, 8, 170, Font::S14, TEXT, Align::Left, tr(t));
             self.rows[i] = Some(r);
         }
         self.count = 4;
@@ -1259,7 +1282,7 @@ impl Shell {
         for (i, (ic, t)) in SETTINGS.into_iter().enumerate() {
             let r = l.rect(2, i as i32 * 39 + 1, 219, 36);
             icon(r, ic, 10, 7, TEXT);
-            r.label(44, 10, 150, Font::S14, TEXT, Align::Left, t);
+            r.label(44, 10, 150, Font::S14, TEXT, Align::Left, tr(t));
             r.label(192, 11, 18, Font::S12, TEXT, Align::Right, sym::RIGHT);
             if i + 1 < SETTINGS.len() {
                 l.rect(14, i as i32 * 39 + 38, 196, 1).fill(line(), 0);
@@ -1273,19 +1296,19 @@ impl Shell {
     fn display(&mut self, root: Obj) {
         title(root, "Display");
         let items = [
-            ("Wallpaper", self.wallpaper_name.as_str()),
-            ("Theme", THEMES[theme_index()].name),
+            ("Wallpaper", if self.wallpaper_source.is_file() { self.wallpaper_name.as_str() } else { tr(self.wallpaper_name.as_str()) }),
+            ("Theme", tr(THEMES[theme_index()].name)),
             ("Brightness", ""),
-            ("Backlight time", BACKLIGHT_TIMES[self.backlight_time].1),
-            ("Font size", FONT_SIZES[self.font_size]),
-            ("Auto-lock", LOCK_TIMES[self.lock_time].1),
+            ("Backlight time", tr(BACKLIGHT_TIMES[self.backlight_time].1)),
+            ("Font size", tr(FONT_SIZES[self.font_size])),
+            ("Auto-lock", tr(LOCK_TIMES[self.lock_time].1)),
             ("Colour mode", self.color_mode.name()),
         ];
         for (i, (k, v)) in items.into_iter().enumerate() {
             // seven rows must end above the soft keys, hence the tighter pitch than the other lists
             let y = 52 + i as i32 * 34;
             let r = root.rect(8, y, 224, 32);
-            r.label(10, 8, 130, Font::S14, TEXT, Align::Left, k);
+            r.label(10, 8, 130, Font::S14, TEXT, Align::Left, tr(k));
             r.label(120, 9, 93, Font::S12, SUB, Align::Right, v).ellipsis(15);
             if i == 2 {
                 for b in 0..8 {
@@ -1317,7 +1340,7 @@ impl Shell {
     fn volume_screen(&mut self, root: Obj) {
         title(root, "Volume");
         let volume = self.volumes[self.profile];
-        root.label(0, 126, 240, Font::S12, SUB, Align::Center, PROFILES[self.profile].0);
+        root.label(0, 126, 240, Font::S12, SUB, Align::Center, tr(PROFILES[self.profile].0));
         icon(root, Icon::Sym(sym::VOLUME), 108, 86, TEXT);
         for b in 0..8 {
             root.rect(21 + b * 25, 160, 22, 22).fill(if (b as usize) < volume { accent() } else { off() }, 5);
@@ -1327,42 +1350,56 @@ impl Shell {
             b.label(0, 9, 60, Font::S16, TEXT, Align::Center, s);
         }
         if volume == 0 {
-            root.label(0, 260, 240, Font::S12, SUB, Align::Center, "Muted");
+            root.label(0, 260, 240, Font::S12, SUB, Align::Center, tr("Muted"));
         }
         softkeys(root, "OK", "Back");
     }
 
     fn about<H: Host>(&mut self, root: Obj, host: &H) {
-        title(root, "About phone");
+        // The logo stands in for a title.
+        match launcher::logo() {
+            Some((w, h, px)) => {
+                root.icon_image(w, h, px).set_pos(120 - w as i32 / 2, 25);
+            }
+            None => {
+                title(root, "About phone");
+            }
+        }
         let mut apps = Text::new();
         let _ = write!(apps, "{}", host.app_count());
         let space = |v: Option<(u32, Option<u32>)>| {
             let mut t = Text::new();
-            let _ = match v {
-                None => write!(t, "Not found"),
-                Some((total, Some(free))) => write!(t, "{free} of {total} KB free"),
-                Some((total, None)) if total < 1024 * 1024 => write!(t, "{} MB", total / 1024),
-                Some((total, None)) => write!(t, "{}.{} GB", total >> 20, (total & 0xfffff) * 10 >> 20),
-            };
+            match v {
+                None => t.say("Not found", &[]),
+                Some((total, Some(free))) => t.say("{} of {} KB free", &[&free, &total]),
+                Some((total, None)) if total < 1024 * 1024 => t.say("{} MB", &[&(total / 1024)]),
+                Some((total, None)) => t.say("{}.{} GB", &[&(total >> 20), &((total & 0xfffff) * 10 >> 20)]),
+            }
             t
         };
+        let mut ram = Text::new();
+        ram.say("{} MB", &[&4]);
         let (phone, card_size) = (space(self.info.phone), space(self.info.card));
+        let mut chip = Text::new();
+        let _ = write!(chip, "SC6531E, {}", ram.as_str());
         let items = [
             ("Model", "Ergo E281"),
-            ("Chip", "SC6531E"),
+            ("Chip, RAM", chip.as_str()),
             ("Display", "240 x 320"),
-            ("RAM", "4 MB"),
             ("Phone memory", phone.as_str()),
             ("Memory card", card_size.as_str()),
             ("Apps", apps.as_str()),
         ];
-        let card = root.rect(8, 54, 224, 7 * 33).fill_opa(card(), 140, 10);
+        let mut version = Text::new();
+        version.say("Version {}", &[&self.version]);
+        root.label(0, 128, 240, Font::S14, SUB, Align::Center, version.as_str());
+        let card = root.rect(8, 151, 224, 6 * 22 + 4).fill_opa(card(), 140, 10);
         for (i, (k, v)) in items.into_iter().enumerate() {
-            let y = i as i32 * 33;
-            card.label(10, y + 9, 100, Font::S12, TEXT, Align::Left, k);
-            card.label(84, y + 9, 130, Font::S12, TEXT, Align::Right, v);
+            let y = 2 + i as i32 * 22;
+            card.label(10, y + 3, 110, Font::S12, SUB, Align::Left, tr(k));
+            card.label(84, y + 3, 130, Font::S12, TEXT, Align::Right, v);
             if i + 1 < items.len() {
-                card.rect(10, y + 32, 204, 1).fill(line(), 0);
+                card.rect(10, y + 21, 204, 1).fill(line(), 0);
             }
         }
         softkeys(root, "Hardware", "Back");
@@ -1377,12 +1414,15 @@ impl Shell {
         }
         match h.battery {
             Some(b) => {
-                let _ = write!(rows[0].1, "{} mV, {}%", b.millivolts, b.percent);
+                let _ = match b.present {
+                    true => write!(rows[0].1, "{} mV, {}%", b.millivolts, b.percent),
+                    false => rows[0].1.write_str(tr("No battery")),
+                };
                 let _ = write!(rows[1].1, "{}  ({}/{})", b.raw, b.calibration.0, b.calibration.1);
-                let _ = write!(rows[2].1, "{} ({:02x})", if b.charging { "Connected" } else { "Not connected" }, b.charger);
+                let _ = write!(rows[2].1, "{} ({:02x} {})", tr(if b.charging { "Yes" } else { "No" }), b.charger, b.detect);
             }
             None => {
-                let _ = rows[0].1.write_str("No reading");
+                let _ = rows[0].1.write_str(tr("No reading"));
                 if let Some([a, b, c, d]) = h.battery_registers {
                     let _ = write!(rows[1].1, "{a:x} {b:x} {c:x} {d:x}");
                 }
@@ -1390,42 +1430,42 @@ impl Shell {
         }
         let _ = match h.rtc {
             Some(s) => write!(rows[3].1, "{}d {:02}:{:02}:{:02}", s / 86400, s / 3600 % 24, s / 60 % 60, s % 60),
-            None => rows[3].1.write_str("No reading"),
+            None => rows[3].1.write_str(tr("No reading")),
         };
-        let _ = rows[4].1.write_str(match (clock::get(self.now), self.clock_offset) {
+        let _ = rows[4].1.write_str(tr(match (clock::get(self.now), self.clock_offset) {
             (None, _) => "Not set",
             (Some(_), Some(_)) => "Kept by clock chip",
             (Some(_), None) => "Until reboot",
-        });
+        }));
         let _ = match h.flash {
             Some(f) => write!(rows[5].1, "{:06x} sr {:02x}", f.id, f.status),
             None => rows[5].1.write_str("..."),
         };
-        let _ = rows[6].1.write_str(match (h.flash.and_then(|f| f.problem), h.saving) {
+        let _ = rows[6].1.write_str(tr(match (h.flash.and_then(|f| f.problem), h.saving) {
             (Some(problem), _) => problem,
             (None, Saving::Ready) => "OK",
             (None, Saving::Unavailable) => "No storage",
             (None, Saving::Damaged) => "Saved data is damaged",
             (None, Saving::Failed) => "Last save failed",
-        });
+        }));
         let _ = match h.pa_reading {
             Some(v) => write!(rows[7].1, "{v}  (amp {})", if v > 0xbff { "B" } else { "A" }),
-            None => rows[7].1.write_str("No reading"),
+            None => rows[7].1.write_str(tr("No reading")),
         };
         let _ = match h.jack {
             Some(j) => write!(rows[8].1, "{:x} {:02x} {:x} {:02x}  hs {}", j[0], j[1], j[2], j[3], if self.headset_plugged() { "yes" } else { "no" }),
-            None => rows[8].1.write_str("No reading"),
+            None => rows[8].1.write_str(tr("No reading")),
         };
         let _ = match (h.bt_run, h.bt) {
             (Some(r), _) if matches!(r[0], 0xb | 0xc | 0xd | 0xe) => write!(rows[9].1, "{:x}.{:x} {:08x} {:08x}", r[0], r[1], r[2], r[3]),
             (Some(r), _) => write!(rows[9].1, "{:x}: {:x} {:04x} {:04x}", r[0], r[1], r[2] & 0xffff, r[3] & 0xffff),
             (None, Some(b)) => write!(rows[9].1, "{:x} {:x} {:x} {:x}", b[0] >> 15 & 1, b[1], b[2], b[3]),
-            (None, None) => rows[9].1.write_str("No reading"),
+            (None, None) => rows[9].1.write_str(tr("No reading")),
         };
         let card = root.rect(8, 54, 224, 10 * 23).fill_opa(card(), 140, 10);
         for (i, (k, v)) in rows.iter().enumerate() {
             let y = i as i32 * 23;
-            card.label(10, y + 5, 100, Font::S12, TEXT, Align::Left, k);
+            card.label(10, y + 5, 100, Font::S12, TEXT, Align::Left, tr(k));
             card.label(84, y + 5, 130, Font::S12, TEXT, Align::Right, v.as_str());
             if i + 1 < rows.len() {
                 card.rect(10, y + 22, 204, 1).fill(line(), 0);
@@ -1636,9 +1676,9 @@ impl Shell {
         for (r, (name, ms)) in b.rows.iter().enumerate() {
             let y = 52 + r as i32 * 26;
             let card = root.rect(6, y, 228, 23).fill_opa(card(), 140, 8);
-            card.label(8, 5, 130, Font::S12, TEXT, Align::Left, name);
+            card.label(8, 5, 130, Font::S12, TEXT, Align::Left, tr(name));
             let mut t = Text::new();
-            let _ = write!(t, "{ms} ms");
+            t.say("{} ms", &[&ms]);
             card.label(130, 5, 90, Font::S12, accent(), Align::Right, t.as_str());
         }
         // what the registers say, in words; the raw values stay on the last line
@@ -1657,7 +1697,7 @@ impl Default for Shell {
 
 fn contact_label<H: Host>(host: &H, entry: u16) -> &str {
     if entry == NEW_CONTACT {
-        "+  New contact"
+        tr("+  New contact")
     } else {
         host.contacts().name(entry as usize)
     }

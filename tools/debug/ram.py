@@ -70,10 +70,11 @@ def build(api, out, tag, resident):
         subprocess.run(args, check=True, env=env, cwd=api.ROOT)
 
     target = api.ROOT / "build/target" / feature
+    features = ",".join(filter(None, (feature, os.getenv("E281_FEATURES"))))  # e.g. vector-font
     run("make", "pinmap")
     run("./tools/next_build.sh")
     run("cargo", "build", "--locked", "--offline", "-p", "dev-e281", "--bin", "e281",
-        "--features", feature, "--release", "--target", "thumbv5te-none-eabi",
+        "--features", features, "--release", "--target", "thumbv5te-none-eabi",
         "-Z", "build-std=core", "-Z", "build-std-features=compiler-builtins-mem",
         "--target-dir", target)
     elf = out / "e281.elf"

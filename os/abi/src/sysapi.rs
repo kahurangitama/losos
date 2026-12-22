@@ -143,6 +143,35 @@ pub struct SysApi {
     /// Volume of the radio, 0 (silent, also after `radio_open`) to `RADIO_VOLUME_MAX`; headphones only. It fades, and is silent
     /// while the receiver is busy. Returns 1, or 0 if the receiver is closed.
     pub radio_volume: extern "C" fn(ctx: *mut c_void, level: u32) -> i32,
+
+    // ---- appended; check `size` first. Need the `bluetooth` permission ----
+    /// Start sending the file at `path`, `size` bytes long, to the paired device. The transfer runs while the app waits in
+    /// `poll_event` and is cancelled when the app returns. Returns 0 or one of `bt_send::*` (negative).
+    pub bt_send: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize, size: u32) -> i32,
+    /// 0..=100: percent sent; `bt_send::DONE`; negative: failed (`bt_send::NO_SERVICE`, `REFUSED` or another code), or
+    /// `bt_send::IDLE` if this app has sent nothing.
+    pub bt_send_status: extern "C" fn(ctx: *mut c_void) -> i32,
+    pub bt_send_cancel: extern "C" fn(ctx: *mut c_void),
+}
+
+/// Results of `SysApi::bt_send` and `SysApi::bt_send_status`.
+pub mod bt_send {
+    pub const DONE: i32 = 101;
+    // bt_send_status
+    /// The device cannot receive files.
+    pub const NO_SERVICE: i32 = -2;
+    pub const REFUSED: i32 = -5;
+    // bt_send
+    pub const DENIED: i32 = -101;
+    /// The phone or the OS has no Bluetooth.
+    pub const UNSUPPORTED: i32 = -102;
+    pub const OFF: i32 = -103;
+    pub const NOT_PAIRED: i32 = -104;
+    /// Another transfer is running.
+    pub const BUSY: i32 = -105;
+    /// Not there, empty, or not of the size given.
+    pub const BAD_FILE: i32 = -106;
+    pub const IDLE: i32 = -107;
 }
 
 pub const RADIO_VOLUME_MAX: u8 = 10;

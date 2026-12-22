@@ -3,9 +3,21 @@
 #![no_std]
 
 mod font;
+#[cfg(not(feature = "vector-font"))]
+mod fontdata;
+#[cfg(feature = "vector-font")]
+#[path = "fontsyms.rs"]
 mod fontdata;
 mod gfx;
+#[cfg(feature = "vector-font")]
+mod svf;
 pub mod sym;
+
+/// Whether every text size (12 to 18 px) has a glyph for `c`.
+pub fn font_has(c: char) -> bool {
+    use tree::FONTS;
+    FONTS[..4].iter().all(|f| f.gid(c as u32) != 0)
+}
 mod tree;
 
 use core::ffi::c_void;
@@ -274,7 +286,7 @@ mod tests {
     }
 
     /// The tree is global: tests that touch it run one after the other.
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn fresh() -> (std::sync::MutexGuard<'static, ()>, Ui, Fb) {
         let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());

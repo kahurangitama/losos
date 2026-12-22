@@ -140,3 +140,22 @@ fn audio_api_streams_pcm_and_the_os_closes_it_when_the_app_returns() {
     // The app never called audio_close: the loader did when it returned.
     assert!(!a.open && a.closes == 1);
 }
+
+/// The Files app on a card with one 50 KB file; `keys` are pressed with the permission question on the screen.
+fn files_send(tag: &str, keys: &str) -> Vec<String> {
+    let sd = sdcard(tag);
+    let s = mkapp::AppSpec { permissions: sc_abi::perm::BLUETOOTH, ..spec("com.test.files", "Files", None) };
+    fs::write(sd.join("apps/files.sexy"), mkapp::sim_app(&s, 3).unwrap()).unwrap();
+    fs::write(sd.join("a note.txt"), vec![1u8; 50_000]).unwrap();
+    let r = run(sd, parse_script(&format!("wait500,ok,wait500,ok,wait100,{keys}")).unwrap());
+    let log = r.log.borrow().iter().filter(|l| l.starts_with("bt ")).cloned().collect();
+    log
+}
+
+#[test]
+fn files_sends_a_file_by_bluetooth_when_allowed() {
+    // allow, open the file, Send
+    assert_eq!(files_send("bt-ok", "ok,wait50,down,ok,wait50,softl,wait800,end,wait100"), ["bt send a note.txt 50000", "bt sent 50000"]);
+    assert_eq!(files_send("bt-deny", "softr,wait50,down,star,wait50,end,wait100"), [""; 0]);
+    assert_eq!(files_send("bt-end", "ok,wait50,down,star,wait10,end,wait100"), ["bt send a note.txt 50000", "bt cancelled"]);
+}

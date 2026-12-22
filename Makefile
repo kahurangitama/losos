@@ -30,7 +30,7 @@ BRINGUP_STOP_US ?= 120000000
 APPS         = books calculator calendar clock counter keys files radio
 FAST_APPS    = nes gb music gallery demo3d racer camera
 
-.PHONY: fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup flash-audiolab fw-audiohook flash-audiohook flash-audiohook-open flash-audiohook-wide flash-audiohook-selftest emu-bringup plan plan-bringup emu emu-shot
+.PHONY: lang fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup flash-audiolab fw-audiohook flash-audiohook flash-audiohook-open flash-audiohook-wide flash-audiohook-selftest emu-bringup plan plan-bringup emu emu-shot
 test:
 	$(CARGO) test
 
@@ -58,8 +58,14 @@ apps:
 	  $(CARGO) run -q -p mkapp -- elf --meta apps/$$a/metadata.json build/apps/$$a.elf -o build/apps/$$a.sexy || exit 1; \
 	done
 
-sdimg: apps
-	$(CARGO) run -q -p mkapp -- image -o build/sd.img $(foreach a,$(APPS) $(FAST_APPS),build/apps/$(a).sexy) $(foreach r,$(ROMS),--rom $(r))
+# Interface languages: every lang/*.txt becomes a pack for /lang on the card (docs/LANGUAGES.md).
+LANGS        = $(basename $(notdir $(wildcard lang/*.txt)))
+lang:
+	mkdir -p build/lang
+	for l in $(LANGS); do $(CARGO) run -q -p mkapp -- lang lang/$$l.txt -o build/lang/$$l.lng || exit 1; done
+
+sdimg: apps lang
+	$(CARGO) run -q -p mkapp -- image -o build/sd.img $(foreach l,$(LANGS),--pic build/lang/$(l).lng=LANG/$(l).lng) $(foreach a,$(APPS) $(FAST_APPS),build/apps/$(a).sexy) $(foreach r,$(ROMS),--rom $(r))
 
 pinmap: vendor/ergo/e281/src/pinmap.rs
 vendor/ergo/e281/src/pinmap.rs:

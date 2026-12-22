@@ -1,4 +1,4 @@
-//! Render the shell's screens on the host: `cargo run -p sc-shell --example preview -- <outdir>` writes PPM files.
+//! Render the shell's screens on the host: `cargo run -p sc-shell --example preview -- <outdir> [pack.lng]` writes PPM files.
 use sc_hal::Display;
 use sc_nui::Ui;
 use sc_shell::{Contacts, Host, Screen, Shell};
@@ -97,6 +97,9 @@ fn main() {
     for (name, number) in [("Alex Chen", "5550101"), ("Anna Li", "5550102"), ("Daniel Wu", "5550103"), ("Maria Gomez", "5550104"), ("Support", "5550105")] {
         fake.0.add(name, number);
     }
+    if let Some(pack) = env::args().nth(2) {
+        assert!(sc_shell::lang::set(fs::read(pack).unwrap().leak()));
+    }
     let mut sh = Shell::new();
     let mut now = 0u32;
     let shots = [
@@ -111,6 +114,23 @@ fn main() {
         ("display", Screen::Display, 0),
         ("brightness", Screen::Brightness, 0),
         ("about", Screen::About, 0),
+        ("control", Screen::Control, 0),
+        ("recents", Screen::Recents, 0),
+        ("wallpapers", Screen::Wallpapers, 0),
+        ("date_time", Screen::DateTime, 0),
+        ("edit_contact", Screen::EditContact, 0),
+        ("menu_options", Screen::MenuOptions, 0),
+        ("app_info", Screen::AppInfo, 0),
+        ("widgets", Screen::Widgets, 0),
+        ("profiles", Screen::Profiles, 0),
+        ("theme", Screen::Theme, 0),
+        ("font_size", Screen::FontSize, 0),
+        ("phone_settings", Screen::PhoneSettings, 5),
+        ("reset", Screen::Reset, 0),
+        ("language", Screen::Language, 0),
+        ("tests", Screen::Tests, 0),
+        ("bluetooth", Screen::BtSettings, 0),
+        ("usb", Screen::Usb, 0),
     ];
     let mut snap = |sh: &mut Shell, ui: &mut Ui, fb: &mut Fb, name: &str| {
         // let animations (the selection box glide) finish, except in the shot that wants to catch one
@@ -159,6 +179,10 @@ fn main() {
     sh.set_menu_layout(2);
     sh.show(&mut ui, &fake, Screen::Menu, 9);
     snap(&mut sh, &mut ui, &mut fb, "menu_big");
+    sh.hardware.bt_sign = Some(true);
+    sh.hardware.jack = Some([0, 0x20, 0, 0]);
+    sh.show(&mut ui, &fake, Screen::Settings, 0);
+    snap(&mut sh, &mut ui, &mut fb, "signs");
     sh.hardware.pa_reading = Some(3412);
     sh.hardware.dma_full = Some(0xf000_0000);
     sh.show(&mut ui, &fake, Screen::Hardware, 0);

@@ -93,10 +93,10 @@ impl Shell {
         let l = self.make_list(root, 54, 234, 39);
         for (i, (name, kind)) in TESTS.into_iter().enumerate() {
             let r = l.rect(2, i as i32 * 39 + 1, 219, 36);
-            r.label(10, 10, 120, Font::S14, TEXT, Align::Left, name);
+            r.label(10, 10, 120, Font::S14, TEXT, Align::Left, tr(name));
             match kind {
                 Kind::Switch => {
-                    r.label(110, 11, 100, Font::S12, accent(), Align::Right, self.test_values[i].as_str());
+                    r.label(110, 11, 100, Font::S12, accent(), Align::Right, tr(self.test_values[i].as_str()));
                 }
                 _ => {
                     r.label(192, 11, 18, Font::S12, TEXT, Align::Right, sc_nui::sym::RIGHT);
@@ -122,23 +122,23 @@ impl Shell {
         let columns = if single { 1 } else { COLS };
         let col = |i: usize| if single { 230 } else { 84 + (i as i32 + 1) * 50 };
         for (i, h) in t.heads.iter().take(columns).enumerate() {
-            root.label(col(i) - width, 52, width, Font::S12, SUB, Align::Right, h);
+            root.label(col(i) - width, 52, width, Font::S12, SUB, Align::Right, tr(h));
         }
         let (rh, off) = if t.len > 6 { (21, 4) } else { (26, 7) };
         let card = root.rect(4, 70, 232, rh * t.len.max(1) as i32).fill_opa(card(), 140, 8);
         for i in 0..t.len {
             let (label, vals) = &t.rows[i];
             let y = i as i32 * rh;
-            card.label(6, y + off, 84, Font::S12, TEXT, Align::Left, label.as_str());
+            card.label(6, y + off, 84, Font::S12, TEXT, Align::Left, tr(label.as_str()));
             for (c, v) in vals.iter().take(columns).enumerate() {
-                card.label(col(c) - width - 4, y + off, width, Font::S12, if c == COLS - 1 { accent() } else { TEXT }, Align::Right, v.as_str());
+                card.label(col(c) - width - 4, y + off, width, Font::S12, if c == COLS - 1 { accent() } else { TEXT }, Align::Right, tr(v.as_str()));
             }
             if i + 1 < t.len {
                 card.rect(6, y + rh - 1, 220, 1).fill(line(), 0);
             }
         }
         for (i, n) in t.note.iter().enumerate() {
-            root.label(8, 74 + rh * t.len as i32 + i as i32 * 15, 224, Font::S12, SUB, Align::Left, n.as_str());
+            root.label(8, 74 + rh * t.len as i32 + i as i32 * 15, 224, Font::S12, SUB, Align::Left, tr(n.as_str()));
         }
         softkeys(root, "Again", "Back");
     }

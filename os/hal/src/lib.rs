@@ -307,6 +307,10 @@ pub struct Battery {
     pub charging: bool,
     /// the charger status register as read (CHGR_STATUS), shown on the Hardware page
     pub charger: u16,
+    /// the converter reading of the battery detection pin, for the Hardware page
+    pub detect: u16,
+    /// false = the phone runs from the cable without a battery; `percent` and `millivolts` are the charger's output then
+    pub present: bool,
 }
 
 /// Misc CPU / board services.
@@ -499,6 +503,10 @@ pub trait Platform {
     fn bt_status(&mut self) -> Option<BtStatus> {
         None
     }
+    /// For the status bar: `None` = Bluetooth is off, otherwise whether a headset is connected. Cheap, polled all the time.
+    fn bt_indicator(&mut self) -> Option<bool> {
+        None
+    }
     /// Toggle the temporary Bluetooth Classic discovery test.
     fn bt_visible(&mut self, _on: bool) -> Option<Result<(), u16>> {
         None
@@ -548,6 +556,8 @@ pub trait Platform {
     fn bt_send_poll(&mut self) -> BtSend {
         BtSend::Idle
     }
+    /// Stop the transfer in progress, if any. This closes the link, so that the peer drops the unfinished file.
+    fn bt_send_cancel(&mut self) {}
     /// Extended inquiry (names included) once the controller is up. `None` if it is not up or the board has no Bluetooth.
     fn bt_search(&mut self) -> Option<[u32; 4]> {
         None

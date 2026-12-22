@@ -1,5 +1,6 @@
 //! The part of the shell's state that is saved in flash.
 use crate::draw::{set_theme, theme_index, THEMES};
+use crate::lang::ENGLISH;
 use crate::launcher::tile_hash;
 use crate::{clock, Shell, BACKLIGHT_TIMES, FONT_SIZES, LOCK_TIMES, MAX_TILES, MENU_LAYOUTS, PROFILES};
 
@@ -9,7 +10,7 @@ const VERSION: u8 = 2;
 const V1_MENU: [&str; 9] = ["Phone", "Contacts", "Messages", "Music", "Camera", "Gallery", "Files", "Settings", "Tools"];
 const PATH: usize = 160;
 /// Enough for [`Shell::encode_settings`].
-pub const ENCODED_MAX: usize = 24 + PATH + 4 + 2 * MAX_TILES;
+pub const ENCODED_MAX: usize = 24 + PATH + 4 + 2 * MAX_TILES + 4;
 
 /// Where the wallpaper came from: `#2` for a built-in one, a path for a picture, empty if none was chosen.
 #[derive(Clone, Copy)]
@@ -28,6 +29,11 @@ impl Source {
             out.len = s.len() as u8;
         }
         out
+    }
+
+    /// A picture on the card, not a built-in wallpaper.
+    pub fn is_file(&self) -> bool {
+        self.len > 0 && self.buf[0] != b'#'
     }
 
     pub fn as_str(&self) -> &str {
@@ -67,7 +73,9 @@ impl Shell {
         for (i, h) in self.saved_order[..n].iter().enumerate() {
             out[end + 4 + 2 * i..end + 6 + 2 * i].copy_from_slice(&h.to_le_bytes());
         }
-        end + 4 + 2 * n
+        let end = end + 4 + 2 * n;
+        out[end..end + 4].copy_from_slice(&self.language);
+        end + 4
     }
 
     /// Apply saved settings. Values this version does not know are clamped; anything unreadable is ignored.
@@ -78,7 +86,9 @@ impl Shell {
         }
         let rest = data.len() - path_end;
         let v1 = data[0] == 1;
-        let ok = rest == 0 || if v1 { matches!(rest, 9 | 12) } else { rest >= 4 && data[path_end + 3] as usize <= MAX_TILES && rest == 4 + 2 * data[path_end + 3] as usize };
+        // the language (4 bytes) follows the order; older saves end before it
+        let order_len = data.get(path_end + 3).map_or(0, |&n| 2 * n as usize);
+        let ok = rest == 0 || if v1 { matches!(rest, 9 | 12) } else { rest >= 4 && data[path_end + 3] as usize <= MAX_TILES && matches!(rest - 4, r if r == order_len || r == order_len + 4) };
         if !ok {
             return;
         }
@@ -100,6 +110,7 @@ impl Shell {
         self.wallpaper_source = core::str::from_utf8(&data[24..path_end]).map_or(Source::NONE, Source::new);
         self.saved_len = 0;
         self.alarm_on = false;
+        self.language = if !v1 && rest == order_len + 8 { data[data.len() - 4..].try_into().unwrap() } else { ENGLISH };
         if v1 {
             if rest >= 9 {
                 // only a permutation of the nine old entries is an order; "Tools" no longer exists
@@ -164,6 +175,7 @@ mod tests {
         a.saved_len = 3;
         a.clock_offset = Some((-12345, 999));
         a.wallpaper_source = Source::new("/Photos/beach.jpg");
+        a.language = *b"uk\0\0";
         let mut buf = [0; ENCODED_MAX];
         let n = a.encode_settings(&mut buf);
         let mut b = Shell::new();
@@ -176,6 +188,10 @@ mod tests {
         assert_eq!(b.saved_order[..3], a.saved_order[..3]);
         assert_eq!(b.clock_offset, Some((-12345, 999)));
         assert_eq!(b.wallpaper_source.as_str(), "/Photos/beach.jpg");
+        assert_eq!(b.language, *b"uk\0\0");
+        // a save from before there were languages
+        b.decode_settings(&buf[..n - 4]);
+        assert_eq!((b.language, b.saved_len), (ENGLISH, 3));
         // a cut-off order is not an order
         let mut c = Shell::new();
         c.decode_settings(&buf[..n - 1]);

@@ -158,6 +158,10 @@ impl Platform for Sc6531ePlatform {
         Some(crate::bt::status())
     }
     #[cfg(feature = "bt-trial")]
+    fn bt_indicator(&mut self) -> Option<bool> {
+        crate::bt::indicator()
+    }
+    #[cfg(feature = "bt-trial")]
     fn bt_visible(&mut self, on: bool) -> Option<Result<(), u16>> {
         Some(crate::bt::visible(on))
     }
@@ -206,6 +210,10 @@ impl Platform for Sc6531ePlatform {
             Some(Progress::Done) => sc_hal::BtSend::Done,
             Some(Progress::Failed(c)) => sc_hal::BtSend::Failed(c),
         }
+    }
+    #[cfg(feature = "bt-trial")]
+    fn bt_send_cancel(&mut self) {
+        crate::bt::send_cancel()
     }
     #[cfg(feature = "bt-trial")]
     fn bt_file_offer(&mut self) -> Option<(&[u8], Option<u32>)> {

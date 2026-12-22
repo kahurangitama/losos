@@ -45,6 +45,11 @@ fn decode(data: &[u8], mut out: impl FnMut(&[u16])) -> bool {
     true
 }
 
+/// The picture alone, as `w * h` RGB565 pixels in chunks (see [`size`]).
+pub fn pixels(out: impl FnMut(&[u16])) -> bool {
+    decode(SPLASH, out)
+}
+
 /// Black screen with the logo in the middle and `version` (for example "0.1.0.0042") centred near the bottom. Call `flush`
 /// afterwards on a display that has a frame buffer.
 pub fn show<D: Display>(d: &mut D, version: &str) {

@@ -1,4 +1,5 @@
 //! Palette and the shared pieces of the reference design: status bar, title, soft keys, icons.
+pub use crate::lang::tr;
 use core::fmt::Write;
 use sc_nui::{Align, Font, Obj};
 
@@ -74,18 +75,15 @@ pub fn themed(rgb: u32) -> u32 {
 }
 
 // UI runs on one thread; the target has no atomics.
-static mut BATTERY: Option<(u8, bool)> = None;
-static mut HEADSET: bool = false;
+static mut BATTERY: Option<(Option<u8>, bool)> = None;
+static mut SIGNS: Signs = Signs { headset: false, bluetooth: None, alarm: false, silent: false };
 /// The battery's fill bar while charging, so that `charge_animation` can grow it without rebuilding the screen.
 static mut FILL: Option<Obj> = None;
 static mut FILL_STEP: u32 = u32::MAX;
 
 /// Forget the fill bar: its screen is being replaced.
 pub fn forget_battery_fill() {
-    unsafe {
-        FILL = None;
-        FILL_STEP = u32::MAX;
-    }
+    unsafe { FILL = None };
 }
 
 /// Charging animation: the fill climbs from the current level to full in four steps, then starts again.
@@ -98,18 +96,64 @@ pub fn charge_animation(now_ms: u32) {
             return;
         }
         FILL_STEP = step;
-        let level = percent as u32 + (100 - percent as u32) * step / 4;
-        fill.resize(((level * 15 + 50) / 100).max(1) as i32, 7);
+        fill.resize(charging_width(percent.unwrap_or(0), step), 7);
     }
 }
 
-/// Whether a headset is plugged in (the status bar shows a speaker glyph). Returns whether it changed.
-pub fn set_headset(on: bool) -> bool {
-    unsafe { core::mem::replace(&mut *core::ptr::addr_of_mut!(HEADSET), on) != on }
+fn charging_width(percent: u8, step: u32) -> i32 {
+    let percent = percent as u32;
+    let level = percent + (100 - percent) * step / 4;
+    ((level * 15 + 50) / 100).max(1) as i32
 }
 
-/// What the status bar shows: charge in percent and whether power is connected. Returns whether it changed.
-pub fn set_battery(value: Option<(u8, bool)>) -> bool {
+/// The small signs next to the charge in the status bar.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Signs {
+    /// A headset is plugged into the jack.
+    pub headset: bool,
+    /// `None` = off, otherwise whether a Bluetooth headset is connected.
+    pub bluetooth: Option<bool>,
+    pub alarm: bool,
+    pub silent: bool,
+}
+
+pub fn set_signs(signs: Signs) {
+    // SAFETY: UI runs on one thread.
+    unsafe { SIGNS = signs };
+}
+
+fn headphones(p: Obj, x: i32, c: u32) {
+    let b = p.rect(x, 5, 13, 13);
+    b.rect(1, 0, 11, 14).fill_opa(c, 0, 5).border(c, 1);
+    // Only the upper half of the ring is the band.
+    b.rect(0, 6, 4, 6).fill(c, 1);
+    b.rect(9, 6, 4, 6).fill(c, 1);
+}
+
+fn bell(p: Obj, x: i32, c: u32) {
+    let b = p.rect(x, 5, 13, 13);
+    b.rect(5, 0, 3, 3).fill(c, 1);
+    b.rect(3, 1, 7, 9).fill(c, 3);
+    b.rect(3, 6, 7, 4).fill(c, 0);
+    b.rect(1, 9, 11, 2).fill(c, 1);
+    b.rect(5, 11, 3, 2).fill(c, 1);
+}
+
+/// A crossed-out bell would need a slanted line: a speaker with a small cross.
+fn silent(p: Obj, x: i32, c: u32) {
+    let b = p.rect(x, 5, 13, 13);
+    b.rect(0, 4, 3, 5).fill(c, 0);
+    for i in 0..4 {
+        b.rect(3 + i, 3 - i, 1, 7 + 2 * i).fill(c, 0);
+    }
+    for i in 0..5 {
+        b.rect(8 + i, 4 + i, 1, 1).fill(c, 0);
+        b.rect(12 - i, 4 + i, 1, 1).fill(c, 0);
+    }
+}
+
+/// What the status bar shows: charge in percent (`None` = no battery in the phone) and whether power is connected. Returns whether it changed.
+pub fn set_battery(value: Option<(Option<u8>, bool)>) -> bool {
     unsafe { core::mem::replace(&mut *core::ptr::addr_of_mut!(BATTERY), value) != value }
 }
 
@@ -119,20 +163,45 @@ pub fn status_bar(root: Obj) {
     if let Some(t) = crate::clock::get(sc_nui::now_ms()) {
         root.label(12, 4, 52, Font::S12, TEXT, Align::Left, t.time(&mut time));
     }
-    if unsafe { HEADSET } {
-        root.label(128, 3, 16, Font::S12, TEXT, Align::Center, sc_nui::sym::VOLUME);
+    let signs = unsafe { SIGNS };
+    let mut x = 153;
+    let mut place = || {
+        x -= 17;
+        x
+    };
+    // From the charge to the left. What belongs to a connected Bluetooth headset is in the accent colour.
+    if let Some(connected) = signs.bluetooth {
+        let c = if connected { accent() } else { TEXT };
+        root.label(place(), 4, 13, Font::S12, c, Align::Center, sc_nui::sym::BLUETOOTH);
+        if connected {
+            headphones(root, place(), c);
+        }
+    }
+    if signs.headset {
+        headphones(root, place(), TEXT);
+    }
+    if signs.alarm {
+        bell(root, place(), TEXT);
+    }
+    if signs.silent {
+        silent(root, place(), TEXT);
     }
     let Some((percent, charging)) = (unsafe { BATTERY }) else { return };
-    let mut t = Text::new();
-    let _ = write!(t, "{percent}%");
-    root.label(150, 4, 54, Font::S12, TEXT, Align::Right, t.as_str());
+    if let Some(percent) = percent {
+        let mut t = Text::new();
+        let _ = write!(t, "{percent}%");
+        root.label(150, 4, 54, Font::S12, TEXT, Align::Right, t.as_str());
+    }
+    let percent = percent.unwrap_or(0);
     let b = root.rect(209, 6, 19, 11).fill_opa(TEXT, 0, 3).border(TEXT, 1);
     let color = match (charging, percent) {
         (true, _) => 0x35d07f,
         (false, 0..=15) => 0xff5a5a,
         _ => TEXT,
     };
-    let w = (percent as i32 * 15 + 50) / 100;
+    // A redraw goes on with the animation where it was.
+    let step = unsafe { FILL_STEP };
+    let w = if charging && step < 5 { charging_width(percent, step) } else { (percent as i32 * 15 + 50) / 100 };
     if w > 0 || charging {
         let fill = b.rect(1, 1, w.max(1), 7).fill(color, 1);
         // SAFETY: UI runs on one thread.
@@ -142,10 +211,20 @@ pub fn status_bar(root: Obj) {
 }
 
 pub fn title(root: Obj, text: &str) -> Obj {
+    title_text(root, tr(text))
+}
+
+/// As [`title`], for a text that is not the shell's own.
+pub fn title_text(root: Obj, text: &str) -> Obj {
     root.label(0, 27, 240, Font::S16, TEXT, Align::Center, text)
 }
 
 pub fn softkeys(root: Obj, left: &str, right: &str) {
+    softkeys_text(root, tr(left), tr(right))
+}
+
+/// As [`softkeys`], for texts that are not the shell's own.
+pub fn softkeys_text(root: Obj, left: &str, right: &str) {
     root.rect(0, 292, 240, 28).fill_opa(bg_bottom(), 210, 0);
     root.rect(0, 292, 240, 1).fill(line(), 0);
     root.label(14, 298, 110, Font::S14, TEXT, Align::Left, left);
@@ -224,24 +303,71 @@ pub fn avatar(p: Obj, x: i32, y: i32, size: i32, bg: u32) {
     a.rect((size - bw) / 2, size * 11 / 20, bw, size / 4).fill(TEXT, size / 8);
 }
 
+/// The question whether app `name` may do what the bits of `wanted` stand for.
+pub fn permission_page(ui: &mut sc_nui::Ui, name: &str, wanted: u32) {
+    let root = ui.clear();
+    root.fill(bg(), 0).gradient(bg_bottom());
+    title(root, "Permission request");
+    let c = root.rect(8, 66, 224, 190).fill_opa(card(), 140, 10);
+    c.label(10, 14, 204, Font::S18, TEXT, Align::Center, tr(name)).ellipsis(24);
+    c.label(10, 46, 204, Font::S12, SUB, Align::Center, tr("wants to:"));
+    let mut y = 76;
+    for bit in 0..32 {
+        if let Some(t) = sc_abi::perm::describe(wanted & (1 << bit)) {
+            c.label(10, y, 204, Font::S14, TEXT, Align::Center, tr(t));
+            y += 24;
+        }
+    }
+    status_bar(root);
+    softkeys(root, "Allow", "Deny");
+}
+
+/// The length of the start of `s` that fits into `max` bytes, in whole characters.
+pub fn cut(s: &str, max: usize) -> usize {
+    let mut n = s.len().min(max);
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    n
+}
+
+/// The font for a name set in S28: that size has no letters beyond ASCII.
+pub fn big_font(s: &str) -> Font {
+    if s.is_ascii() { Font::S28 } else { Font::S18 }
+}
+
 /// Small stack string for formatted labels.
 pub struct Text {
-    buf: [u8; 48],
+    buf: [u8; 80],
     len: usize,
 }
 
 impl Text {
     pub fn new() -> Self {
-        Text { buf: [0; 48], len: 0 }
+        Text { buf: [0; 80], len: 0 }
     }
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+
+    /// Add `pattern` in the interface language, with each `{}` in it replaced by the next of `args`.
+    pub fn say(&mut self, pattern: &str, args: &[&dyn core::fmt::Display]) {
+        use core::fmt::Write;
+        let mut args = args.iter();
+        for (i, part) in tr(pattern).split("{}").enumerate() {
+            if i > 0 {
+                if let Some(a) = args.next() {
+                    let _ = write!(self, "{a}");
+                }
+            }
+            let _ = self.write_str(part);
+        }
     }
 }
 
 impl core::fmt::Write for Text {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let n = s.len().min(self.buf.len() - self.len);
+        let n = cut(s, self.buf.len() - self.len);
         self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
         self.len += n;
         Ok(())

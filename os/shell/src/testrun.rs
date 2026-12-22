@@ -308,7 +308,7 @@ fn idle_sleep<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D
     let row = t.add("Wake src");
     let _ = write!(row[0], "alm{}", g[6]);
     let _ = row[2].write_str(["none", "GP tmr", "sys alm"][(g[7] as usize).min(2)]);
-    let _ = t.note[0].write_str(if probe_ok { "Got = ms per idle call" } else { "No wake-up source works" });
+    let _ = t.note[0].write_str(if probe_ok { "Got: ms per idle call" } else { "No wake-up source works" });
     let _ = t.note[1].write_str("GP: load, VALUE 1st/2nd, INT, CTL");
 }
 

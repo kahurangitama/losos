@@ -4,7 +4,7 @@
 
 pub mod ui;
 
-pub use sc_abi::{key, AUDIO_RATES, Event, RadioStatus, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_NONE, EV_QUIT, EV_TIMER};
+pub use sc_abi::{bt_send, key, AUDIO_RATES, Event, RadioStatus, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_NONE, EV_QUIT, EV_TIMER};
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> u16 {
     ((r as u16 & 0xF8) << 8) | ((g as u16 & 0xFC) << 3) | (b as u16 >> 3)
@@ -201,6 +201,33 @@ impl<'a> Sys<'a> {
     /// Volume of the radio in the headphones, 0 to `RADIO_VOLUME_MAX`. False if the OS cannot play it.
     pub fn radio_volume(&self, level: u8) -> bool {
         self.has(core::mem::offset_of!(SysApi, radio_volume) + core::mem::size_of::<usize>()) && (self.0.radio_volume)(self.0.ctx, level as u32) == 1
+    }
+
+    fn has_bt_send(&self) -> bool {
+        self.has(core::mem::offset_of!(SysApi, bt_send_cancel) + core::mem::size_of::<usize>())
+    }
+
+    /// Start sending a file of `size` bytes to the paired Bluetooth device (needs the `bluetooth` permission). It moves while
+    /// the app waits in `poll_event`; leaving the app cancels it. `Err` is one of `bt_send::*`.
+    pub fn bt_send(&self, path: &str, size: u32) -> Result<(), i32> {
+        if !self.has_bt_send() {
+            return Err(bt_send::UNSUPPORTED);
+        }
+        match (self.0.bt_send)(self.0.ctx, path.as_ptr(), path.len(), size) {
+            0 => Ok(()),
+            e => Err(e),
+        }
+    }
+
+    /// Percent sent, `bt_send::DONE`, or negative when it failed.
+    pub fn bt_send_status(&self) -> i32 {
+        if self.has_bt_send() { (self.0.bt_send_status)(self.0.ctx) } else { bt_send::IDLE }
+    }
+
+    pub fn bt_send_cancel(&self) {
+        if self.has_bt_send() {
+            (self.0.bt_send_cancel)(self.0.ctx)
+        }
     }
 
     /// Name and size of the `index`-th regular file in `dir`. The name is copied into `name`.

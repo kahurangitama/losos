@@ -4,6 +4,7 @@ const USAGE: &str = "usage:
   mkapp sim   --meta apps/X/metadata.json --index I -o out.sexy
   mkapp elf   --meta apps/X/metadata.json app.elf -o out.sexy
   mkapp image -o sd.img  a.sexy b.sexy ... [--rom f.nes[=NAME.NES]]  (FAT32 image with /apps/* and /roms/*)
+  mkapp lang  lang/uk.txt -o uk.lng   (interface language, docs/LANGUAGES.md)
   mkapp pinmap --orig flash.bin -o pinmap.rs
   mkapp plan --orig stock.bin --new patched.bin -o outdir   (range files + checklist; flashes nothing)
   mkapp flash --orig flash.bin --fw fw.bin [--at 0x100000] [--adi-hook-stub 0xADDR] -o out.bin";
@@ -35,6 +36,10 @@ fn main() {
                 );
                 b
             })
+        }
+        "lang" => {
+            let text = args.iter().find(|a| a.ends_with(".txt")).unwrap_or_else(|| die(USAGE));
+            mkapp::lang::build(&String::from_utf8(read(text)).unwrap_or_else(|_| die("not UTF-8")))
         }
         "image" => {
             // mkapp image -o sd.img a.app b.app --rom game.nes=GAME.NES ...

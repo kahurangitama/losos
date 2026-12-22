@@ -2,5 +2,6 @@
   "id": "com.sc6531e.files",
   "name": "Files",
   "vendor": "sc6531e",
+  "permissions": ["bluetooth"],
   "icons": "icons"
 }

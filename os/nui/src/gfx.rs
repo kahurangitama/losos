@@ -463,16 +463,13 @@ pub unsafe fn border(cv: &Canvas, clip: &Rect, r: &Rect, radius: i32, bw: i32, c
 /// Alpha weights (0..=32) of the 16 levels of a 4 bpp glyph.
 const GLYPH_W: [u8; 16] = [0, 2, 4, 6, 9, 11, 13, 15, 17, 19, 21, 23, 26, 28, 30, 32];
 
-/// Draw one glyph with its box starting at (`gx`, `gy`).
-unsafe fn glyph(cv: &Canvas, clip: &Rect, f: &Font, g: usize, gx: i32, gy: i32, c: u16, fg: u32) {
-    let gl = &f.glyphs[g];
-    let (w, h) = (gl.w as i32, gl.h as i32);
+/// Draw one glyph (4 bpp, `w * h` pixels at `bm`) with its box starting at (`gx`, `gy`).
+unsafe fn glyph(cv: &Canvas, clip: &Rect, bm: *const u8, w: i32, h: i32, gx: i32, gy: i32, c: u16, fg: u32) {
     let box_ = Rect::xywh(gx, gy, w, h).intersect(clip);
     if box_.is_empty() {
         return;
     }
     let stride = ((w + 1) / 2) as usize;
-    let bm = f.bitmap.as_ptr().add(gl.off as usize);
     for y in box_.y0..box_.y1 {
         let row = bm.add((y - gy) as usize * stride);
         let dst = cv.at(0, y);
@@ -508,8 +505,20 @@ pub unsafe fn text_line(cv: &Canvas, clip: &Rect, f: &Font, x: i32, y: i32, c: u
         let more = i < s.len();
         let n = if more { f.gid(font::next_char(s, &mut i)) } else { 0 };
         if g != 0 {
-            let gl = &f.glyphs[g];
-            glyph(cv, clip, f, g, px_ + gl.xo as i32, top - gl.h as i32 - gl.yo as i32, c, fg);
+            #[cfg(feature = "vector-font")]
+            let outline = g & font::OUTLINE != 0;
+            #[cfg(not(feature = "vector-font"))]
+            let outline = false;
+            if outline {
+                #[cfg(feature = "vector-font")]
+                {
+                    let b = crate::svf::bitmap(f.slot as usize, f.ppem, g ^ font::OUTLINE);
+                    glyph(cv, clip, b.bits, b.w as i32, b.h as i32, px_ + b.x as i32, top - b.top as i32, c, fg);
+                }
+            } else {
+                let gl = &f.glyphs[g];
+                glyph(cv, clip, f.bitmap.as_ptr().add(gl.off as usize), gl.w as i32, gl.h as i32, px_ + gl.xo as i32, top - gl.h as i32 - gl.yo as i32, c, fg);
+            }
             px_ += f.advance(g, n);
             if px_ >= clip.x1 {
                 return;

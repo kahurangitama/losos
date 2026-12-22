@@ -99,7 +99,7 @@ extern "C" fn ellipsis(p: UiObj, h: i32) {
 extern "C" fn page(root: UiObj, t: *const u8, tl: usize, l: *const u8, ll: usize, r: *const u8, rl: usize) {
     let root = o(root);
     root.fill(draw::bg(), 0).gradient(draw::bg_bottom());
-    draw::title(root, text(t, tl)).ellipsis(20);
-    draw::softkeys(root, text(l, ll), text(r, rl));
+    draw::title_text(root, text(t, tl)).ellipsis(20);
+    draw::softkeys_text(root, text(l, ll), text(r, rl));
     draw::status_bar(root);
 }

@@ -9,7 +9,7 @@ pub const H: u16 = 320;
 const MIN_KHZ: u32 = 87_500;
 
 /// Table of host-native apps; `.sexy` entry_offset indexes into it.
-pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_counter::app_main, tone_app, app_radio::app_main];
+pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_counter::app_main, tone_app, app_radio::app_main, app_files::app_main];
 
 /// Test app: plays one second of a 500 Hz square wave at 8 kHz through the System API and returns WITHOUT
 /// closing audio (the OS must do that).
@@ -169,7 +169,11 @@ pub const RADIO_STATIONS: [u32; 7] = [88_400, 91_200, 95_100, 98_000, 101_500, 1
 
 /// Virtual clock: `idle` advances time instantly. Exits the idle loop of the OS once the
 /// key script is exhausted (there is nothing left that could wake the system).
-pub struct SimPlatform { pub sh: Handle, pub now: u32, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>>, pub radio: Option<(u32, bool, u32)>, pub radio_volume: u8 }
+pub struct SimPlatform { pub sh: Handle, pub now: u32, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>>, pub radio: Option<(u32, bool, u32)>, pub radio_volume: u8, pub bt: SimBt }
+
+/// A paired device that takes files: size and bytes so far of the one being sent.
+#[derive(Default)]
+pub struct SimBt { size: usize, data: Vec<u8>, part: Vec<u8> }
 #[derive(Debug)]
 pub struct ScriptDone;
 
@@ -250,6 +254,40 @@ impl Platform for SimPlatform {
         self.log.borrow_mut().push(format!("radio volume {level}"));
         self.radio.is_some()
     }
+    fn bt_status(&mut self) -> Option<sc_hal::BtStatus> { Some(sc_hal::BtStatus { stage: 12, ..Default::default() }) }
+    fn bt_pair_poll(&mut self) -> Option<sc_hal::BtPair> { Some(sc_hal::BtPair::Paired) }
+    fn bt_send_start(&mut self, name: &[u8], size: usize) -> bool {
+        self.bt = SimBt { size, ..Default::default() };
+        self.log.borrow_mut().push(format!("bt send {} {size}", String::from_utf8_lossy(name)));
+        true
+    }
+    fn bt_send_want(&mut self) -> Option<(u32, &mut [u8])> {
+        let (at, left) = (self.bt.data.len(), self.bt.size - self.bt.data.len());
+        self.bt.part = vec![0; left.min(1000)];
+        (left > 0).then_some((at as u32, &mut self.bt.part[..]))
+    }
+    fn bt_send_loaded(&mut self, ok: bool) {
+        assert!(ok, "the file can be read");
+        let part = std::mem::take(&mut self.bt.part);
+        self.bt.data.extend(part);
+        if self.bt.data.len() == self.bt.size {
+            let sum: u32 = self.bt.data.iter().map(|&b| b as u32).sum();
+            self.log.borrow_mut().push(format!("bt sent {sum}"));
+        }
+    }
+    fn bt_send_poll(&mut self) -> sc_hal::BtSend {
+        match (self.bt.data.len() * 100).checked_div(self.bt.size) {
+            None => sc_hal::BtSend::Idle,
+            Some(100) => sc_hal::BtSend::Done,
+            Some(p) => sc_hal::BtSend::Busy(p as u8),
+        }
+    }
+    fn bt_send_cancel(&mut self) {
+        if self.bt.data.len() < self.bt.size {
+            self.bt = SimBt::default();
+            self.log.borrow_mut().push("bt cancelled".into());
+        }
+    }
     unsafe fn call_app(_base: *mut u8, hdr: &Header, api: *const SysApi, _uri: *const u8) -> i32 {
         assert!(hdr.is_sim(), "simulator cannot execute ARM images");
         NATIVE_APPS[hdr.entry_offset as usize](api)
@@ -272,8 +310,8 @@ pub fn run(sdcard: PathBuf, script: Vec<Step>) -> Sim {
     let arena: &'static mut [u32] = Box::leak(vec![0u32; 256 * 1024].into_boxed_slice());
     let mut sys: SimSystem = sc_kernel::System::new(
         SimDisplay::new(sh.clone()), SimKeypad::new(sh.clone()), SimStorage(sdcard),
-        SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone(), radio: None, radio_volume: 0 }, arena);
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sc_shell::run(&mut sys, sc_shell::Hooks { backlight: |_| {}, ram_exec: |_| false, cpu_info: || [0; 3] })));
+        SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone(), radio: None, radio_volume: 0, bt: SimBt::default() }, arena);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sc_shell::run(&mut sys, sc_shell::Hooks { backlight: |_| {}, ram_exec: |_| false, cpu_info: || [0; 3], version: env!("CARGO_PKG_VERSION") })));
     let Err(p) = r;
     if p.downcast_ref::<ScriptDone>().is_none() { std::panic::resume_unwind(p) }
     Sim { sh, log, audio }

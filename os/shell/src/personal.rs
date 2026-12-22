@@ -7,12 +7,13 @@ use core::fmt::Write;
 use sc_abi::key;
 use sc_nui::{sym, Align, Font, Obj, Ui};
 
-pub const PHONE_SETTINGS: [(Icon, &str); 5] = [
+pub const PHONE_SETTINGS: [(Icon, &str); 6] = [
     (Icon::Sym(sym::EDIT), "Date & time"),
     (Icon::Grid, "Menu layout"),
     (Icon::People, "Import contacts"),
     (Icon::Sym(sym::TRASH), "Reset settings"),
     (Icon::Sym(sym::VOLUME), "Speaker"),
+    (Icon::Info, "Language"),
 ];
 
 impl Shell {
@@ -131,8 +132,16 @@ impl Shell {
                         self.speaker_off = !self.speaker_off;
                         self.show(ui, host, PhoneSettings, self.sel)
                     }
+                    "Language" => self.show(ui, host, Language, self.languages.index(self.language)),
                     _ => self.show(ui, host, Reset, 0),
                 },
+                _ => {}
+            },
+            Language => match k {
+                key::UP => self.step(host, -1),
+                key::DOWN => self.step(host, 1),
+                _ if back => self.show(ui, host, PhoneSettings, 5),
+                _ if ok => return Action::SetLanguage(self.sel),
                 _ => {}
             },
             Reset => match k {
@@ -216,7 +225,7 @@ impl Shell {
         let card = root.rect(14, 236, 212, 46).fill_opa(0x0c1626, 185, 10);
         card.label(8, 7, 196, Font::S14, TEXT, Align::Center, wallpaper_name(host, self.wallpaper_sel)).ellipsis(17);
         let mut t = Text::new();
-        let _ = write!(t, "{}  {} of {}  {}", sym::LEFT, self.wallpaper_sel + 1, BUILT_IN.len() + host.picture_count(), sym::RIGHT);
+        t.say("{}  {} of {}  {}", &[&sym::LEFT, &(self.wallpaper_sel + 1), &(BUILT_IN.len() + host.picture_count()), &sym::RIGHT]);
         card.label(0, 27, 212, Font::S12, SUB, Align::Center, t.as_str());
         self.clock_face(root);
         softkeys(root, "Set", "Back");
@@ -227,11 +236,11 @@ impl Shell {
         match clock::get(self.now) {
             Some(t) => {
                 root.label(0, 46, 240, Font::S48, TEXT, Align::Center, t.time(&mut [0; 5]));
-                root.label(0, 104, 240, Font::S16, TEXT, Align::Center, t.date(&mut [0; 11]));
+                root.label(0, 104, 240, Font::S16, TEXT, Align::Center, t.date().as_str());
             }
             None => {
                 root.label(0, 46, 240, Font::S48, TEXT, Align::Center, "--:--");
-                root.label(0, 104, 240, Font::S12, TEXT, Align::Center, "Clock is not set");
+                root.label(0, 104, 240, Font::S12, TEXT, Align::Center, tr("Clock is not set"));
             }
         }
     }
@@ -241,7 +250,7 @@ impl Shell {
         for (i, t) in items.iter().enumerate() {
             let y = 54 + i as i32 * 39;
             let r = root.rect(8, y, 224, 36);
-            r.label(14, 10, 160, Font::S14, TEXT, Align::Left, t);
+            r.label(14, 10, 160, Font::S14, TEXT, Align::Left, tr(t));
             if i == current {
                 r.label(186, 10, 24, Font::S14, accent(), Align::Right, sym::OK);
             }
@@ -268,11 +277,22 @@ impl Shell {
         self.choices(root, "Font size", &FONT_SIZES, self.font_size);
     }
 
+    pub(crate) fn language_screen(&mut self, root: Obj) {
+        let all = core::mem::take(&mut self.languages);
+        let names: [&str; crate::lang::MAX + 1] = core::array::from_fn(|i| all.name(i));
+        self.choices(root, "Language", &names[..all.count()], all.index(self.language));
+        if all.count() == 1 {
+            root.label(12, 110, 216, Font::S12, SUB, Align::Center, tr("Put language files (.lng) in the"));
+            root.label(12, 126, 216, Font::S12, SUB, Align::Center, tr("lang folder on the memory card"));
+        }
+        self.languages = all;
+    }
+
     pub(crate) fn profiles_screen(&mut self, root: Obj) {
         let names = PROFILES.map(|p| p.0);
         self.choices(root, "Profiles", &names, self.profile);
-        root.label(12, 186, 216, Font::S12, SUB, Align::Center, "Each profile has its own volume.");
-        root.label(12, 202, 216, Font::S12, SUB, Align::Center, "Change it in Settings > Sound.");
+        root.label(12, 186, 216, Font::S12, SUB, Align::Center, tr("Each profile has its own volume."));
+        root.label(12, 202, 216, Font::S12, SUB, Align::Center, tr("Change it in Settings > Sound."));
     }
 
     pub(crate) fn phone_settings(&mut self, root: Obj) {
@@ -281,11 +301,13 @@ impl Shell {
             let y = 54 + i as i32 * 39;
             let r = root.rect(8, y, 224, 36);
             icon(r, ic, 10, 7, TEXT);
-            r.label(44, 10, 150, Font::S14, TEXT, Align::Left, t);
+            r.label(44, 10, 150, Font::S14, TEXT, Align::Left, tr(t));
             if t == "Menu layout" {
-                r.label(120, 11, 93, Font::S12, SUB, Align::Right, MENU_LAYOUTS[self.menu_layout]);
+                r.label(120, 11, 93, Font::S12, SUB, Align::Right, tr(MENU_LAYOUTS[self.menu_layout]));
             } else if t == "Speaker" {
-                r.label(120, 11, 93, Font::S12, SUB, Align::Right, if self.speaker_off { "Off" } else { "On" });
+                r.label(120, 11, 93, Font::S12, SUB, Align::Right, tr(if self.speaker_off { "Off" } else { "On" }));
+            } else if t == "Language" {
+                r.label(120, 11, 93, Font::S12, SUB, Align::Right, self.languages.name(self.languages.index(self.language)));
             } else {
                 r.label(192, 11, 18, Font::S12, TEXT, Align::Right, sym::RIGHT);
             }
@@ -298,7 +320,7 @@ impl Shell {
     pub(crate) fn reset_screen(&mut self, root: Obj) {
         title(root, "Reset settings");
         for (i, t) in ["Put display, sound, profiles,", "theme and wallpaper back", "to their defaults?"].into_iter().enumerate() {
-            root.label(10, 110 + i as i32 * 20, 220, Font::S14, TEXT, Align::Center, t);
+            root.label(10, 110 + i as i32 * 20, 220, Font::S14, TEXT, Align::Center, tr(t));
         }
         softkeys(root, "Reset", "Back");
     }
@@ -314,9 +336,9 @@ impl Shell {
             (80, 168, 52, t.month as u16, 2),
             (140, 168, 80, t.year, 4),
         ];
-        root.label(0, 58, 240, Font::S12, SUB, Align::Center, "Time");
+        root.label(0, 58, 240, Font::S12, SUB, Align::Center, tr("Time"));
         if !self.alarm_edit {
-            root.label(0, 148, 240, Font::S12, SUB, Align::Center, "Day   /   Month   /   Year");
+            root.label(0, 148, 240, Font::S12, SUB, Align::Center, tr("Day   /   Month   /   Year"));
         }
         root.label(114, 88, 12, Font::S28, TEXT, Align::Center, ":");
         for (i, (x, y, w, v, digits)) in fields.into_iter().enumerate().take(if self.alarm_edit { 2 } else { 5 }) {
@@ -327,18 +349,18 @@ impl Shell {
             b.label(0, 10, w, Font::S28, TEXT, Align::Center, s.as_str());
         }
         if self.alarm_edit {
-            root.label(0, 160, 240, Font::S12, SUB, Align::Center, if self.alarm_on { "The alarm is on" } else { "The alarm is off" });
-            root.label(0, 200, 240, Font::S12, SUB, Align::Center, "* turns the alarm off");
+            root.label(0, 160, 240, Font::S12, SUB, Align::Center, tr(if self.alarm_on { "The alarm is on" } else { "The alarm is off" }));
+            root.label(0, 200, 240, Font::S12, SUB, Align::Center, tr("* turns the alarm off"));
         }
-        root.label(0, 244, 240, Font::S12, SUB, Align::Center, "Type, or use Up and Down");
-        root.label(0, 260, 240, Font::S12, SUB, Align::Center, "Left and Right change field");
+        root.label(0, 244, 240, Font::S12, SUB, Align::Center, tr("Type, or use Up and Down"));
+        root.label(0, 260, 240, Font::S12, SUB, Align::Center, tr("Left and Right change field"));
         softkeys(root, "Save", "Back");
     }
 }
 
 fn wallpaper_name<H: Host>(host: &H, i: usize) -> &str {
     match BUILT_IN.get(i) {
-        Some(n) => n,
+        Some(n) => tr(n),
         None => host.picture_name(i - BUILT_IN.len()),
     }
 }

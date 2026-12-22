@@ -74,6 +74,8 @@ impl Backlight {
     }
 }
 
+pub(crate) const BT_PATH_MAX: usize = 512;
+
 pub struct System<D, K, S, P> {
     pub ui: Option<UiProvider>,
     backlight: Backlight,
@@ -84,6 +86,9 @@ pub struct System<D, K, S, P> {
     grants: u32,
     /// What the running app may use: what it asked for in its metadata and was granted.
     pub(crate) app_perms: u32,
+    /// The file the running app sends over Bluetooth; length 0 = none.
+    pub(crate) bt_path: [u8; BT_PATH_MAX],
+    pub(crate) bt_len: usize,
     pub display: D,
     pub keypad: K,
     pub storage: S,
@@ -95,7 +100,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
     /// `arena` is the RAM region app images are loaded into (word aligned by type).
     pub fn new(display: D, keypad: K, storage: S, platform: P, arena: &'static mut [u32]) -> Self {
         let backlight = Backlight { set: None, percent: 100, timeout_ms: 0, last_key_ms: 0, off: false, held: [0; 4], swallowed: 0 };
-        Self { ui: None, backlight, volume: 255, app_volume: 255, grants: 0, app_perms: 0, display, keypad, storage, platform, arena }
+        Self { ui: None, backlight, volume: 255, app_volume: 255, grants: 0, app_perms: 0, bt_path: [0; BT_PATH_MAX], bt_len: 0, display, keypad, storage, platform, arena }
     }
 
     /// Allow the next app launched to use these `perm::*` bits, if it asks for them. Only for one launch.
@@ -154,6 +159,30 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         (&mut self.storage, &mut *self.arena)
     }
 
+    /// Read the next part of the file being sent over Bluetooth, if there is room for one.
+    pub fn bt_send_feed(&mut self, path: &str) {
+        let Some((at, buf)) = self.platform.bt_send_want() else { return };
+        let mut n = 0;
+        while n < buf.len() {
+            match self.storage.read(path, at + n as u32, &mut buf[n..]) {
+                Ok(0) | Err(_) => break,
+                Ok(r) => n += r,
+            }
+        }
+        let ok = n == buf.len();
+        self.platform.bt_send_loaded(ok);
+    }
+
+    /// Keep the app's transfer going: the shell does not run while an app does.
+    fn bt_app_step(&mut self) {
+        if self.bt_len == 0 {
+            return;
+        }
+        self.platform.bt_pair_poll();
+        let path = self.bt_path;
+        self.bt_send_feed(core::str::from_utf8(&path[..self.bt_len]).unwrap_or(""));
+    }
+
     pub fn log(&mut self, msg: &str) {
         self.platform.log(msg);
     }
@@ -165,6 +194,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         let start = self.platform.millis();
         loop {
             self.platform.watchdog_feed();
+            self.bt_app_step();
             if let Some(ui) = self.ui.filter(|u| (u.active)()) {
                 (ui.pump)(&mut self.display, self.platform.millis());
                 self.display.flush();

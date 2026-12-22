@@ -1260,6 +1260,13 @@ mod tests {
         0
     }
     extern "C" fn radio_close(_: *mut c_void) {}
+    extern "C" fn bt_send(_: *mut c_void, _: *const u8, _: usize, _: u32) -> i32 {
+        sc_abi::bt_send::UNSUPPORTED
+    }
+    extern "C" fn bt_send_status(_: *mut c_void) -> i32 {
+        sc_abi::bt_send::IDLE
+    }
+    extern "C" fn bt_send_cancel(_: *mut c_void) {}
     extern "C" fn radio_volume(_: *mut c_void, _: u32) -> i32 {
         0
     }
@@ -1300,6 +1307,9 @@ mod tests {
             radio_status,
             radio_close,
             radio_volume,
+            bt_send,
+            bt_send_status,
+            bt_send_cancel,
         }))
     }
 

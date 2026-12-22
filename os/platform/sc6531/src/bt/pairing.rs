@@ -816,11 +816,27 @@ pub(super) fn send_loaded(ok: bool) {
     }
 }
 
+pub(super) fn send_cancel() {
+    let Some(s) = session() else { return };
+    if s.outgoing.take().is_some() {
+        s.client.begin_failed();
+    } else if s.client.active() {
+        hang_up();
+        s.client.abort();
+    }
+}
+
 pub(super) fn send_start(name: &[u8], size: usize) -> bool {
     let Some(s) = session() else { return false };
     let i = inbox();
     if s.state != BtPair::Paired || s.peer.is_none() || s.sending() || i.open || i.ready || i.asked.is_some() {
         return false;
+    }
+    if s.audio {
+        // A headset takes no files, and its signalling belongs to the audio channels.
+        (s.outgoing_size, s.loaded) = (0, 0);
+        s.client.begin_unsupported();
+        return true;
     }
     let mut n = [0u8; NAME_MAX];
     // Of a name too long keep the end, with the extension, from a whole character on.
@@ -848,6 +864,10 @@ pub(super) fn send_progress() -> Option<Progress> {
 /// Bluetooth is on and the paired device is a headset.
 pub(super) fn headset() -> bool {
     session().is_some_and(|s| s.audio && s.state == BtPair::Paired)
+}
+
+pub(super) fn headset_connected() -> bool {
+    headset() && session().is_some_and(|s| matches!(s.a2dp_seen, Link::Media | Link::Streaming | Link::Suspended))
 }
 
 /// Keep the sound going while an application runs: the shell does not poll then.

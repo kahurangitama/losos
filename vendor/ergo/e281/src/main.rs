@@ -124,7 +124,7 @@ pub extern "C" fn __main() -> ! {
     if !soc::mem::self_test() {
         loop {} // the memory routines are wrong: the benchmark screen never comes up
     }
-    sc_shell::run(&mut sys, sc_shell::Hooks { backlight: set_backlight_percent, ram_exec, cpu_info })
+    sc_shell::run(&mut sys, sc_shell::Hooks { backlight: set_backlight_percent, ram_exec, cpu_info, version: env!("OS_VERSION") })
 }
 
 /// Run the firmware from a copy in PSRAM (`on`) or in place from SPI flash, which is an order of magnitude slower.

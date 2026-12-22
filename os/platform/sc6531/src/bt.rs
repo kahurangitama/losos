@@ -279,6 +279,11 @@ pub fn send_loaded(ok: bool) {
 }
 
 #[cfg(feature = "bt-trial")]
+pub fn send_cancel() {
+    pairing::send_cancel()
+}
+
+#[cfg(feature = "bt-trial")]
 pub fn send_start(name: &[u8], size: usize) -> bool {
     pairing::send_start(name, size)
 }
@@ -326,6 +331,14 @@ pub fn link_test(addr: [u8; 6]) -> Result<(), u8> {
 static mut LAST_RUN: [u32; 4] = [0; 4];
 
 /// Decode what the test has seen so far. Only saved results, no controller access.
+/// `None` = off, otherwise whether the headset's sound channel is up.
+#[cfg(feature = "bt-trial")]
+pub fn indicator() -> Option<bool> {
+    // SAFETY: single-threaded, only called from the UI loop.
+    let (step, last) = unsafe { (STEP, LAST_RUN) };
+    (step >= 12 && !matches!(last[0], 0xe0..=0xe5 | 0xec)).then(pairing::headset_connected)
+}
+
 #[cfg(feature = "bt-trial")]
 pub fn status() -> sc_hal::BtStatus {
     use sc_hal::{BtController, BtDevice, BtScan, BtStatus};

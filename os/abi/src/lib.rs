@@ -5,9 +5,11 @@
 extern crate std;
 
 pub mod header;
+pub mod lang;
 pub mod sysapi;
 
 pub use header::*;
+pub use lang::*;
 pub use sysapi::*;
 
 /// Current ABI version. Apps built for a different version are rejected.

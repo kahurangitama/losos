@@ -56,6 +56,8 @@ needs a permission it does not hold fails (for example returns null), so an app 
 | bit | name | what it allows |
 |---|---|---|
 | 0 | `display.direct` | `display_direct`: write pixels straight into the next frame (saves a copy; no clipping by the OS beyond the screen bounds) |
+| 1 | `camera` | `camera_open`, `camera_frame`: use the camera |
+| 2 | `bluetooth` | `bt_send`: send files to the paired device |
 
 In `metadata.json`: `"permissions": ["display.direct"]`.
 

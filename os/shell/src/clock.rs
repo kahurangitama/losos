@@ -1,5 +1,6 @@
 //! Wall clock: a date and time set by the user, advanced by the millisecond counter. To survive a reboot it is saved as
 //! an offset from the board's RTC (see `settings`).
+use crate::draw::{tr, Text};
 use core::ptr::addr_of_mut;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -77,23 +78,12 @@ impl DateTime {
     }
 
     /// "Thu, 17 Dec"
-    pub fn date<'b>(&self, buf: &'b mut [u8; 11]) -> &'b str {
-        const DAYS: [&[u8; 3]; 7] = [b"Mon", b"Tue", b"Wed", b"Thu", b"Fri", b"Sat", b"Sun"];
-        const MONTHS: [&[u8; 3]; 12] =
-            [b"Jan", b"Feb", b"Mar", b"Apr", b"May", b"Jun", b"Jul", b"Aug", b"Sep", b"Oct", b"Nov", b"Dec"];
-        let mut n = 0;
-        let mut put = |s: &[u8]| {
-            buf[n..n + s.len()].copy_from_slice(s);
-            n += s.len();
-        };
-        put(DAYS[self.weekday()]);
-        put(b", ");
-        if self.day >= 10 {
-            put(&[b'0' + self.day / 10]);
-        }
-        put(&[b'0' + self.day % 10, b' ']);
-        put(MONTHS[self.month as usize - 1]);
-        core::str::from_utf8(&buf[..n]).unwrap_or("")
+    pub fn date(&self) -> Text {
+        const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        let mut t = Text::new();
+        t.say("{}, {} {}", &[&tr(DAYS[self.weekday()]), &self.day, &tr(MONTHS[self.month as usize - 1])]);
+        t
     }
 }
 
@@ -201,9 +191,9 @@ mod tests {
 
     #[test]
     fn formats() {
-        let (mut t, mut d) = ([0; 5], [0; 11]);
+        let mut t = [0; 5];
         assert_eq!(at(2026, 12, 17, 9, 5).time(&mut t), "09:05");
-        assert_eq!(at(2026, 12, 17, 9, 5).date(&mut d), "Thu, 17 Dec");
-        assert_eq!(at(2027, 1, 3, 0, 0).date(&mut d), "Sun, 3 Jan");
+        assert_eq!(at(2026, 12, 17, 9, 5).date().as_str(), "Thu, 17 Dec");
+        assert_eq!(at(2027, 1, 3, 0, 0).date().as_str(), "Sun, 3 Jan");
     }
 }

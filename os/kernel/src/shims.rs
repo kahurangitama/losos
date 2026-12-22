@@ -50,6 +50,9 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             radio_status: radio_status::<D, K, S, P>,
             radio_close: radio_close::<D, K, S, P>,
             radio_volume: radio_volume::<D, K, S, P>,
+            bt_send: bt_send::<D, K, S, P>,
+            bt_send_status: bt_send_status::<D, K, S, P>,
+            bt_send_cancel: bt_send_cancel::<D, K, S, P>,
         }
     }
 }
@@ -425,4 +428,51 @@ extern "C" fn radio_close<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *
 
 extern "C" fn radio_volume<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, level: u32) -> i32 {
     unsafe { sys::<D, K, S, P>(ctx) }.platform.radio_volume(level.min(sc_abi::RADIO_VOLUME_MAX as u32) as u8) as i32
+}
+
+extern "C" fn bt_send<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, path: *const u8, plen: usize, size: u32) -> i32 {
+    use sc_abi::bt_send as r;
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if s.app_perms & sc_abi::perm::BLUETOOTH == 0 {
+        return r::DENIED;
+    }
+    let Some(path) = path_arg(path, plen).filter(|p| p.len() <= crate::BT_PATH_MAX) else { return r::BAD_FILE };
+    match s.platform.bt_status() {
+        None => return r::UNSUPPORTED,
+        Some(st) if st.stage < 12 || st.error != 0 => return r::OFF,
+        _ => {}
+    }
+    if s.platform.bt_pair_poll() != Some(sc_hal::BtPair::Paired) {
+        return r::NOT_PAIRED;
+    }
+    let mut b = [0u8; 1];
+    if size == 0 || s.storage.read(path, size - 1, &mut b) != Ok(1) || s.storage.read(path, size, &mut b) != Ok(0) {
+        return r::BAD_FILE;
+    }
+    if !s.platform.bt_send_start(path.rsplit('/').next().unwrap_or(path).as_bytes(), size as usize) {
+        return r::BUSY;
+    }
+    s.bt_path[..path.len()].copy_from_slice(path.as_bytes());
+    s.bt_len = path.len();
+    0
+}
+
+extern "C" fn bt_send_status<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if s.bt_len == 0 {
+        return sc_abi::bt_send::IDLE;
+    }
+    match s.platform.bt_send_poll() {
+        sc_hal::BtSend::Idle => sc_abi::bt_send::IDLE,
+        sc_hal::BtSend::Busy(p) => p.min(100) as i32,
+        sc_hal::BtSend::Done => sc_abi::bt_send::DONE,
+        sc_hal::BtSend::Failed(c) => -(c.max(1) as i32),
+    }
+}
+
+extern "C" fn bt_send_cancel<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if s.bt_len != 0 {
+        s.platform.bt_send_cancel();
+    }
 }

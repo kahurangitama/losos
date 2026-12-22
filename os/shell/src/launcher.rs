@@ -103,6 +103,34 @@ fn app_icon<H: Host>(host: &H, id: u8, slot: usize, side: usize) -> Option<&'sta
     }
 }
 
+/// The logo of the boot splash without its black background, as an icon image with its size. It uses the icon pool, so
+/// not on a screen with app icons.
+pub(crate) fn logo() -> Option<(u16, u16, &'static [u8])> {
+    let (w, h) = sc_gfx::splash::size();
+    let n = w as usize * h as usize;
+    if n == 0 || n * 3 > ICON_POOL_BYTES {
+        return None;
+    }
+    // SAFETY: as in `app_icon`.
+    let buf = unsafe { core::slice::from_raw_parts_mut(core::ptr::addr_of_mut!(ICON_POOL) as *mut u8, n * 3) };
+    let (rgb, alpha) = buf.split_at_mut(n * 2);
+    let mut i = 0;
+    let whole = sc_gfx::splash::pixels(|px| {
+        for &c in px {
+            let c = c as u32;
+            let (r, g, b) = (c >> 11, c >> 5 & 63, c & 31);
+            // Black shows through: the brightest channel is the coverage, and the colour is what black dimmed.
+            let a = (r * 2).max(g).max(b * 2).min(62);
+            let full = |v: u32, max: u32| if a == 0 { 0 } else { (v * 62 / a).min(max) };
+            let c = (full(r, 31) << 11 | full(g, 63) << 5 | full(b, 31)) as u16;
+            rgb[i * 2..i * 2 + 2].copy_from_slice(&c.to_le_bytes());
+            alpha[i] = (a * 255 / 62) as u8;
+            i += 1;
+        }
+    });
+    whole.then_some((w, h, buf))
+}
+
 /// Backgrounds of app tiles that have no icon of their own: picked by the app's name.
 const APP_COLORS: [(u32, u32); 8] = [
     (0x2f8cf0, 0x1558b8),
@@ -222,8 +250,9 @@ impl Shell {
             Some(i) => icon(t, i, (size - 24) / 2, (size - 24) / 2, TEXT),
             None => {
                 let mut b = [0u8; 4];
-                let c = self.tile_name(host, id).chars().next().unwrap_or('?').to_ascii_uppercase();
-                t.label(0, (size - font_px) / 2 - 3, size, font, TEXT, Align::Center, c.encode_utf8(&mut b));
+                let letter = first_letter(tr(self.tile_name(host, id)), &mut b);
+                let (font, font_px) = if letter.is_ascii() { (font, font_px) } else { (Font::S18, 18) };
+                t.label(0, (size - font_px) / 2 - 3, size, font, TEXT, Align::Center, letter);
             }
         }
     }
@@ -341,7 +370,7 @@ impl Shell {
                     self.tile_art(host, t, id, pic, 32, Font::S18, 18);
                 }
             }
-            r.label(46, 12, 144, Font::S14, TEXT, Align::Left, self.tile_name(host, id)).ellipsis(18);
+            r.label(46, 12, 144, Font::S14, TEXT, Align::Left, tr(self.tile_name(host, id))).ellipsis(18);
             r.label(195, 13, 18, Font::S12, TEXT, Align::Right, sym::RIGHT);
             self.rows[i] = Some(r);
         }
@@ -367,13 +396,15 @@ impl Shell {
                     Some(other) => icon(tile, other, 52, 52, TEXT),
                     None => {
                         let mut b = [0u8; 4];
-                        let c = self.tile_name(host, id).chars().next().unwrap_or('?').to_ascii_uppercase();
-                        tile.label(0, 36, 128, Font::S48, TEXT, Align::Center, c.encode_utf8(&mut b));
+                        let letter = first_letter(tr(self.tile_name(host, id)), &mut b);
+                        let (font, y) = if letter.is_ascii() { (Font::S48, 36) } else { (Font::S18, 52) };
+                        tile.label(0, y, 128, font, TEXT, Align::Center, letter);
                     }
                 }
             }
         }
-        root.label(0, 218, 240, Font::S28, TEXT, Align::Center, self.tile_name(host, id)).ellipsis(34);
+        let name = tr(self.tile_name(host, id));
+        root.label(0, 218, 240, big_font(name), TEXT, Align::Center, name).ellipsis(34);
         if self.tile_count <= 12 {
             let x0 = (240 - (self.tile_count as i32 * 12 - 4)) / 2;
             for i in 0..self.tile_count {
@@ -412,10 +443,10 @@ impl Shell {
     pub(crate) fn usb_screen(&mut self, root: Obj) {
         title(root, "USB storage");
         let card = root.rect(8, 60, 224, 150).fill_opa(card(), 140, 10);
-        card.label(10, 16, 204, Font::S16, TEXT, Align::Center, "SD card");
-        card.label(10, 52, 204, Font::S14, accent(), Align::Center, self.usb_line).ellipsis(40);
-        card.label(10, 100, 204, Font::S12, SUB, Align::Center, "Plug in the USB cable.");
-        card.label(10, 118, 204, Font::S12, SUB, Align::Center, "The phone leaves the card alone.");
+        card.label(10, 16, 204, Font::S16, TEXT, Align::Center, tr("SD card"));
+        card.label(10, 52, 204, Font::S14, accent(), Align::Center, tr(self.usb_line)).ellipsis(40);
+        card.label(10, 100, 204, Font::S12, SUB, Align::Center, tr("Plug in the USB cable."));
+        card.label(10, 118, 204, Font::S12, SUB, Align::Center, tr("The phone leaves the card alone."));
         softkeys(root, "", "Stop");
     }
 
@@ -432,7 +463,7 @@ impl Shell {
             let y = 48 + i as i32 * 20;
             let on = i == self.sel;
             let r = root.rect(6, y, 228, 19).fill_opa(sel(), if on { 255 } else { 0 }, 7);
-            r.label(8, 2, 110, Font::S12, TEXT, Align::Left, name);
+            r.label(8, 2, 110, Font::S12, TEXT, Align::Left, tr(name));
             let mut t = crate::draw::Text::new();
             let _ = core::fmt::Write::write_fmt(&mut t, format_args!("< {v} / {max} >"));
             r.label(110, 2, 110, Font::S12, if on { TEXT } else { SUB }, Align::Right, t.as_str());
@@ -448,7 +479,7 @@ impl Shell {
         title(root, "Options");
         for (i, t) in ["Move", "Info"].into_iter().enumerate() {
             let r = root.rect(8, 54 + i as i32 * 39, 224, 36);
-            r.label(14, 10, 190, Font::S14, TEXT, Align::Left, t);
+            r.label(14, 10, 190, Font::S14, TEXT, Align::Left, tr(t));
             self.rows[i] = Some(r);
         }
         self.count = 2;
@@ -463,14 +494,20 @@ impl Shell {
         };
         title(root, "Info");
         let card = root.rect(8, 60, 224, 130).fill_opa(card(), 140, 10);
-        card.label(10, 14, 204, Font::S18, TEXT, Align::Center, name).ellipsis(24);
-        card.label(10, 48, 204, Font::S12, SUB, Align::Center, kind);
+        card.label(10, 14, 204, Font::S18, TEXT, Align::Center, tr(name)).ellipsis(24);
+        card.label(10, 48, 204, Font::S12, SUB, Align::Center, tr(kind));
         if !detail.is_empty() {
             card.label(10, 72, 204, Font::S12, accent(), Align::Center, detail).ellipsis(30);
         }
-        card.label(10, 104, 204, Font::S12, SUB, Align::Center, "Hold OK in the menu for options");
+        card.label(10, 104, 204, Font::S12, SUB, Align::Center, tr("Hold OK in the menu for options"));
         softkeys(root, "", "Back");
     }
+}
+
+/// The capital first letter of `name`.
+fn first_letter<'b>(name: &str, buf: &'b mut [u8; 4]) -> &'b str {
+    let c = name.chars().next().unwrap_or('?');
+    c.to_uppercase().next().unwrap_or(c).encode_utf8(buf)
 }
 
 #[cfg(test)]

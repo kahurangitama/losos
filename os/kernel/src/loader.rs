@@ -67,6 +67,9 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         let code = unsafe { P::call_app(base, &hdr, &api as *const SysApi, ub.as_ptr()) };
         // The app may have left audio running: never let a finished app keep the speaker busy.
         self.app_perms = 0;
+        if core::mem::take(&mut self.bt_len) != 0 {
+            self.platform.bt_send_cancel();
+        }
         self.platform.camera_close();
         self.platform.radio_close();
         self.platform.audio_close();

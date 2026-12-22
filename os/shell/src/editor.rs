@@ -160,7 +160,7 @@ impl Shell {
         for (i, (label, value)) in [("Name", e.name()), ("Number", e.number())].into_iter().enumerate() {
             let y = 62 + i as i32 * 78;
             let on = e.on_number == (i == 1);
-            root.label(16, y, 200, Font::S12, if on { accent() } else { SUB }, Align::Left, label);
+            root.label(16, y, 200, Font::S12, if on { accent() } else { SUB }, Align::Left, tr(label));
             let b = root.rect(10, y + 19, 220, 40).fill(card(), 10).border(accent(), on as i32);
             let mut t = [0u8; NAME + 1];
             // show the end of a value that does not fit
@@ -184,8 +184,8 @@ impl Shell {
             (_, Case::Upper) => "ABC   # changes case",
             (_, Case::Digits) => "123   # changes case",
         };
-        root.label(0, 236, 240, Font::S12, SUB, Align::Center, hint);
-        root.label(0, 254, 240, Font::S12, SUB, Align::Center, "Up and Down change field");
+        root.label(0, 236, 240, Font::S12, SUB, Align::Center, tr(hint));
+        root.label(0, 254, 240, Font::S12, SUB, Align::Center, tr("Up and Down change field"));
         let empty = if e.on_number { e.number_len == 0 } else { e.name_len == 0 };
         softkeys(root, "Save", if empty { "Cancel" } else { "Delete" });
     }
@@ -193,7 +193,7 @@ impl Shell {
     pub(crate) fn delete_contact_screen<H: Host>(&mut self, root: Obj, host: &H) {
         title(root, "Delete contact");
         let name = host.contacts().name(self.found[self.contact] as usize);
-        root.label(10, 120, 220, Font::S14, TEXT, Align::Center, "Delete this contact?");
+        root.label(10, 120, 220, Font::S14, TEXT, Align::Center, tr("Delete this contact?"));
         root.label(10, 150, 220, Font::S16, accent(), Align::Center, name).ellipsis(20);
         softkeys(root, "Delete", "Back");
     }

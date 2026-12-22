@@ -10,11 +10,12 @@ TAG=${1:?usage: os_bench.sh <tag> [hot]}
 CARGO=${CARGO:-cargo}
 TARGET=thumbv5te-none-eabi
 EMU=${EMU:-$HOME/sc6531efm/target/release/sc6531efm}
+TD=build/target/osbench${FEATURES:+-$FEATURES}   # FEATURES=vector-font: extra cargo features
 HOT=12; [ -n "$2" ] && HOT=100000
 mkdir -p build/osbench
-OS_TAG=emu $CARGO build -q -p dev-e281 --bin e281 --features emu-end,autobench${SELFTEST:+,selftest} --release --target $TARGET -Z build-std=core -Z build-std-features=compiler-builtins-mem --target-dir build/target/osbench
-arm-none-eabi-objcopy -O binary build/target/osbench/$TARGET/release/e281 build/osbench/$TAG.fw
-cp build/target/osbench/$TARGET/release/e281 build/osbench/$TAG.elf
+OS_TAG=emu $CARGO build -q -p dev-e281 --bin e281 --features emu-end,autobench${SELFTEST:+,selftest}${FEATURES:+,$FEATURES} --release --target $TARGET -Z build-std=core -Z build-std-features=compiler-builtins-mem --target-dir $TD
+arm-none-eabi-objcopy -O binary $TD/$TARGET/release/e281 build/osbench/$TAG.fw
+cp $TD/$TARGET/release/e281 build/osbench/$TAG.elf
 $CARGO run -q -p mkapp -- flash --orig ${STOCK_FLASH:-$HOME/gigos/flash.bin} --fw build/osbench/$TAG.fw --at 0x100000 -o build/osbench/$TAG.bin
 SHOT=build/osbench/$TAG.ppm QUIET=1 STOP_US=${STOP_US:-60000000} HOTN=$HOT $EMU build/osbench/$TAG.bin 100000000000 >/dev/null 2>build/osbench/$TAG.hot || true
 sips -s format png build/osbench/$TAG.ppm --out build/osbench/$TAG.png >/dev/null
