@@ -316,5 +316,14 @@ the source and the fix is the frame-rate command in the init sequence.
   the ARM9 sees (`0x88002000..0x88002fff`) fits: `+0x150..0x15c`, `+0x178..0x3fc` and `+0x480..0xffc` ignore writes, the RDS bits 3:1 of `INT_EN`
   too, and `+0x160` is `DB_COMP`. Stock never touches RDS.
 - The datasheet's FM chapter gives other base addresses, `0x400b0000`, `0x400b1000`, `0x400b2000`; `0x400b0000` is also the FM base of the SC2342
-  in Spreadtrum's Linux driver, so the chapter may describe another chip. Not checked: whether the M4 sees those pages here.
-- RDS in software is not possible from the VBC data: 32 kHz sound in all 16 `dump_mod` settings, the 57 kHz subcarrier is not in it.
+  in Spreadtrum's Linux driver, so the chapter probably came from another chip. This chip's own feature list (1.2.5) and FM block diagrams
+  (8-1, 8-2) have no RDS. From the ARM9 the three pages read 0 (first 80 bytes at `+0` and `+0x800` of each, receiver running).
+- On the SC2342 the chip's firmware does RDS, behind HCI vendor command `0xfc8c`. Our M4 answers that command (GET_RSSI, `0x13`) with Command
+  Status 01, "unknown command", the same as for the unassigned `0x0fff`. The M4 blobs hold no FM code either.
+- RDS in software, the taps tried (station 103.1 MHz, weak reception):
+  - VBC data: 32 kHz sound in all 16 `dump_mod` settings, the 57 kHz subcarrier is not in it.
+  - `FREQ_OFF_STS` (`+0xbc`) with `FOC_MOD` 0: the demodulator's output, new about every 5.5 us (~180 kHz), but behind a low-pass filter. Above
+    ~25 kHz only rounding noise is left. Modes 1 and 2 update at 5 and 12 kHz.
+  - `CALI_STS` (`+0xe0`): I/Q averages, restarted through `CALI_CTRL` bit 8, 200-500 thousand a second with shift 6..8. Taken before the channel
+    filter: stations show as peaks, but demodulating in software gave no 19 kHz pilot. Reading them takes the whole ARM9. Not tried with a strong
+    station.
