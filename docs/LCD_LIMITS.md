@@ -53,7 +53,7 @@ wired out on a given package is board-specific.
 ### 2.3 What the SoC does not have
 
 - The LCM, which is the display output path, supports only DBI type B (i80); the datasheet lists no MIPI DSI and no RGB (DPI) output for it.
-- The LCDC feature list (1.2.3.2) names no scaling or rotation. The camera "review" path scales, but is limited to 480 pixels output width and
+- The LCDC feature list (1.2.3.2) names no scaling or rotation. (Rotation does exist: docs/LCD_LAYERS.md.) The camera "review" path scales, but is limited to 480 pixels output width and
   is not a display feature. (Absence from the list is not proof: nobody has read the LCDC register chapter for hidden features.)
 - No GPU. Blending beyond the two LCDC layers is done by the CPU.
 

@@ -99,6 +99,11 @@ fn speaker_cut() {
     fld(false, B, 0x580);
 }
 
+/// Whether an enable of either amplifier variant is on (reads only).
+pub fn speaker_enabled() -> bool {
+    hw::adi_read(B + 0x20) & 3 != 0 || hw::adi_read(B) & 0x580 != 0
+}
+
 fn speaker(on: bool) {
     // SAFETY: single-threaded.
     if on && unsafe { !SPEAKER_OK } {
@@ -577,6 +582,11 @@ pub fn open(rate_hz: u32) -> bool {
     // SAFETY: single-threaded.
     unsafe { DRY = 0 };
     true
+}
+
+/// A player has the DAC open, or the microphone is recording.
+pub fn active() -> bool {
+    unsafe { S.rate != 0 || fm::record::mic() }
 }
 
 pub fn close() {

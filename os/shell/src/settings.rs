@@ -156,6 +156,14 @@ impl Shell {
         }
     }
 
+    /// The RTC value at which the alarm rings next.
+    pub(crate) fn alarm_rtc(&self, rtc: Option<u32>) -> Option<u32> {
+        const DAY: i64 = 86_400;
+        let ((offset, _), rtc) = (self.clock_offset.filter(|_| self.alarm_on)?, rtc? as i64);
+        let ahead = (self.alarm_h as i64 * 3600 + self.alarm_m as i64 * 60 - (rtc + offset)).rem_euclid(DAY);
+        u32::try_from(rtc + if ahead == 0 { DAY } else { ahead }).ok()
+    }
+
     pub(crate) fn font_is_large(&self) -> bool {
         self.font_size == 1
     }
@@ -164,6 +172,23 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alarm_in_rtc_time() {
+        let mut s = Shell::new();
+        // the RTC reads 1000 at 07:00:00 of some day
+        s.clock_offset = Some((5 * 86_400 + 7 * 3600 - 1000, 1000));
+        (s.alarm_h, s.alarm_m) = (7, 30);
+        assert_eq!(s.alarm_rtc(Some(1000)), None);
+        s.alarm_on = true;
+        assert_eq!(s.alarm_rtc(Some(1000)), Some(2800));
+        assert_eq!(s.alarm_rtc(Some(2799)), Some(2800));
+        assert_eq!(s.alarm_rtc(Some(2800)), Some(2800 + 86_400)); // ringing now: the next one is tomorrow
+        assert_eq!(s.alarm_rtc(Some(2801)), Some(2800 + 86_400));
+        assert_eq!(s.alarm_rtc(None), None);
+        s.clock_offset = None;
+        assert_eq!(s.alarm_rtc(Some(1000)), None);
+    }
 
     #[test]
     fn round_trip() {

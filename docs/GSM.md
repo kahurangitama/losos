@@ -6,7 +6,7 @@ State 2026-12-22, branch `feature/gsm`. The SIM driver has run on the phone with
 |---|---|---|
 | 1 | SIM card: controller driver, T=0, files, PIN | code done, protocol host-tested, driver runs on the phone, reading a card is untested |
 | 2 | SMS formats: GSM 7-bit and UCS-2 text, long messages, DELIVER/SUBMIT, CP/RP envelopes | code done, host-tested |
-| 3 | Layer 1: DSP and RF (find cells, receive, then transmit) | not started: the ARM-DSP command format is unknown |
+| 3 | Layer 1: DSP and RF (find cells, receive, then transmit) | started: the DSP runs its patch on the phone and has taken its whole set-up with the calibration tables; RF, frame timing and reception are not done |
 | 4 | LAPDm, RR, MM (register with the network) | not started, needs 3 to be useful |
 | 5 | SMS over the air, then call control and voice path | not started |
 
@@ -34,6 +34,24 @@ Source "stock" = code in the stock firmware (`ps.bin` at 0x0, `user.bin` at 0x08
 Differences from stock: polled instead of interrupts and DMA (interrupt enable stays 0), always 372 clocks per bit (no speed negotiation).
 
 The datasheet text lists 0x8900_0000-0x8900_003c, but under the RTC timer: a misprint there, not this block's registers.
+
+## DSP (shared memory 0x3000_0000-0x3000_0fff, 16-bit access only)
+The DSP runs from its own ROM plus a patch the ARM loads. `tools/dsp_extract.py` cuts the patch out of the unpacked stock firmware into `build/dsp/patch.bin` (local only, never commit; without it the build still works and the test says there is no image).
+
+| ID | Claim | State | Source |
+|---|---|---|---|
+| E-010 | The patch is packed at ps.bin 0x9bda4, 0x560c bytes, 26202 words unpacked. Behind the marker 5a5a a5a5 at word 24578 is a table of 49 ROM fixes: length, then address and data | observed | stock descriptor 0xa13b0, 0x376e0 |
+| E-011 | Boot: reset bit 16 of 0x8b00_1068 (on) / 0x8b00_2068 (off); 0x8b00_01c0 bits 7:3 = 4 selects loading; the patch starts at DSP address 0xa800. Signals from the DSP: 0x8b00_0140, to the DSP and clearing: 0x8b00_0160 | observed | stock, and the phone run below |
+| E-012 | Two queues of 8 records of 5 words. Commands: +0x33c, last written +0x38c, last read +0x38e. Events: +0x390, +0x3e0, +0x3e2. Command = 0, id, 3 values; its data goes to +0x6f6 | observed | stock 0x36776, 0x54bde, 0x369a2 |
+| E-013 | Event 15 confirms the set-up command whose id is its word 1. Set-up order: 0 (the ROM fixes, one part each), 16, 1, 3-15, 16 | observed | stock 0x9baf4, 0x37c92, 0x57cfe |
+| E-014 | Command 16 is not confirmed: stock marks it done itself | observed | stock 0x37884, 0x3780e; no event on the phone |
+| E-015 | Commands 1 and 3-15 carry NV: command 1 = record 1 (0x3f4 bytes), the others are parts of record 2 (0x16de bytes from byte 2; 3-7 and 12-15 cover it without gaps, 8-11 repeat small parts). 4-7 are sent only if bytes 0x2a, 0x2c, 0x2d, 0x2e of record 3 are not 0. Meaning of the tables: unknown | observed | stock 0x3776c-0x37886 |
+| E-016 | The fixed NV is a chain of (id, length, data, padded to 4) from 0x3b0004 | format observed | stock 0x18c90 |
+| E-017 | The copy at 0x3b0000 is the live one, the one at 0x3a8000 a default: records 1 and 2 differ between them, the stock layout table names only 0x3b0000-0x3b7c00, and no stock code holds 0x3a8000. How the table reaches 0x042cc7d4 was not followed | inferred | ps.bin 0x3e0, stock 0x04003614 |
+
+Phone, 2026-12-22, builds run from RAM, Tests → "Modem DSP": 26 blocks loaded in 9 ms, 49 of 49 ROM fixes confirmed (four runs), 14 of 14 NV tables confirmed (one run), command 16 taken from the queue, no other event in 1 s, no error message. So the patch runs and has its set-up. NV is only read, and nothing from it is shown. Nothing is shown about the radio: it stays unpowered, the DSP gets no radio or sound command, and the test leaves it in reset.
+
+Next: the frame command queue (26 records of 11 words at +0x000, last written +0x23c, last read +0x23e, stock 0x3645c) and what starts the frame timing, then the clock and power of the RF part, then a power measurement.
 
 ## Emulator
 It has no SIM model. Both test pages end with "no answer" and registers `0 26c3 a00 0`: the menu, the bounded waits and the register writes work, nothing more is shown by it.

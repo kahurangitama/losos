@@ -17,6 +17,7 @@ sc-appmgr.workspace = true
 app-counter = { path = "../../apps/counter" }
 app-radio = { path = "../../apps/radio" }
 app-recorder = { path = "../../apps/recorder" }
+app-video = { path = "../../apps/video" }
 app-files = { path = "../../apps/files" }
 png = "0.17"
 

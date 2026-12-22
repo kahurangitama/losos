@@ -82,6 +82,7 @@ pub enum Action {
     None,
     Launch(usize),
     Benchmark,
+    PowerOff,
     DisplayTest,
     /// Load wallpaper choice `n` and show it with [`Shell::preview_wallpaper`].
     PreviewWallpaper(usize),
@@ -257,6 +258,8 @@ pub struct Shell {
     wallpaper_source: settings::Source,
     /// Wall-clock seconds minus RTC seconds, and the RTC reading when that was established.
     clock_offset: Option<(i64, u32)>,
+    /// OK was pressed once on Power off.
+    power_off_armed: bool,
     number: [u8; 32],
     number_len: usize,
     dial_from_home: bool,
@@ -393,6 +396,7 @@ impl Shell {
             bt: bluetooth::BtUi::default(),
             wallpaper_source: settings::Source::NONE,
             clock_offset: None,
+            power_off_armed: false,
             number: [0; 32],
             number_len: 0,
             dial_from_home: false,
@@ -759,6 +763,7 @@ impl Shell {
     fn key_inner<H: Host>(&mut self, ui: &mut Ui, host: &mut H, k: u16) -> Action {
         use Screen::*;
         let ok = k == key::OK || k == key::SOFT_L || k == key::CALL;
+        let power_off_armed = core::mem::take(&mut self.power_off_armed);
         let back = k == key::SOFT_R;
         // Any screen this key opens slides in: from the right going deeper, from the left going back.
         self.slide = if matches!(k, key::UP | key::DOWN | key::LEFT | key::RIGHT) {
@@ -828,6 +833,13 @@ impl Shell {
                 key::LEFT | key::RIGHT => {
                     self.control_adjust(if k == key::LEFT { -1 } else { 1 });
                     self.show(ui, host, Control, self.sel)
+                }
+                _ if ok && self.sel == home::POWER_OFF_ROW => {
+                    if power_off_armed {
+                        return Action::PowerOff;
+                    }
+                    self.power_off_armed = true;
+                    self.toast(ui, "Press OK again")
                 }
                 _ if back => {
                     self.slide = 0;

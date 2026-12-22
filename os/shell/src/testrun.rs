@@ -24,6 +24,7 @@ fn index_of(name: &str) -> usize {
 pub fn refresh_switches<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell) {
     shell.set_test_value(index_of("Light sleep"), if sys.platform.sleep_on() { "On" } else { "Off" });
     shell.set_test_value(index_of("Torch"), if sys.platform.torch_on() { "On" } else { "Off" });
+    shell.set_test_value(index_of("Keypad light"), if sys.platform.keypad_light_on() { "On" } else { "Off" });
     shell.set_test_value(index_of("Watchdog"), if sys.platform.watchdog_on() { "On, 20 s" } else { "Off" });
     let mode = sys.storage.raw_device().map(|d| d.bus_mode()).unwrap_or_default();
     shell.set_test_value(index_of("SD bus mode"), SD_MODES.iter().find(|m| m.1 == mode).map(|m| m.0).unwrap_or("Custom"));
@@ -66,6 +67,22 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             sim_card(sys, &mut t, 1);
             true
         }
+        "Modem DSP" => {
+            modem_dsp(sys, &mut t);
+            true
+        }
+        "Interrupts" => {
+            interrupts(sys, &mut t);
+            true
+        }
+        "JPEG decoder" => {
+            jpeg_decoder(sys, &mut t);
+            true
+        }
+        "Screen layers" => {
+            screen_layers(sys, &mut t);
+            true
+        }
         "Light sleep" => {
             let want = !sys.platform.sleep_on();
             sys.platform.set_sleep(want);
@@ -74,6 +91,11 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         "Torch" => {
             let want = !sys.platform.torch_on();
             sys.platform.set_torch(want);
+            false
+        }
+        "Keypad light" => {
+            let want = !sys.platform.keypad_light_on();
+            sys.platform.set_keypad_light(want);
             false
         }
         "Vibrator" => {
@@ -365,6 +387,225 @@ fn watchdog_reset<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Syst
     sys.platform.idle(3000);
 }
 
+/// Take a few interrupts of each kind (os/platform irq.rs).
+fn interrupts<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table) {
+    t.reset("Interrupts", ["Result", "", ""]);
+    let Some([soft, timer, ms, a, b, alarm]) = sys.platform.irq_test() else {
+        let _ = t.note[0].write_str("This board has no interrupt driver");
+        return;
+    };
+    let _ = write!(t.add("Software")[0], "{soft} of 3");
+    let _ = write!(t.add("Timer")[0], "{timer} of 5");
+    let _ = write!(t.add("5 x 10 ms")[0], "{ms} ms");
+    let _ = if alarm == 0 { t.add("RTC alarm")[0].write_str("FAILED") } else { write!(t.add("RTC alarm")[0], "{alarm} ms") };
+    let _ = write!(t.add("Stray lines")[0], "{a:x} {b:x}");
+}
+
+/// Decode one made-up picture in software and in hardware, and compare. The rows name how the hardware lays the result out.
+fn jpeg_decoder<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table) {
+    use sc_image::{Frame, Mode, Scratch, H, W};
+    const N: usize = W * H;
+    const FILE: usize = 160 * 1024;
+    t.reset("JPEG decoder", ["Time", "Green", "R, B"]);
+    let base = {
+        let (_, arena) = sys.storage_and_scratch();
+        let start = (arena.as_mut_ptr() as usize + 255) & !255;
+        let room = arena.as_ptr() as usize + arena.len() * 4 - start;
+        if room < N * 2 * 3 + FILE + core::mem::size_of::<Scratch>() {
+            let _ = t.note[0].write_str("Not enough memory");
+            return;
+        }
+        start as *mut u8
+    };
+    // SAFETY: the parts do not overlap and lie inside the idle app arena (checked above); any contents are valid for them.
+    let (out, file, reference, work) = unsafe {
+        (
+            core::slice::from_raw_parts_mut(base as *mut u16, N),
+            core::slice::from_raw_parts_mut(base.add(N * 2), FILE),
+            &mut *(base.add(N * 2 + FILE) as *mut Frame),
+            base.add(N * 4 + FILE),
+        )
+    };
+    let (picture, scratch) = unsafe { (&mut *(work as *mut Frame), &mut *(work.add(N * 2) as *mut Scratch)) };
+    for (i, p) in picture.iter_mut().enumerate() {
+        let (x, y) = (i % W, i / W);
+        let ring = if (x as i32 - 120).pow(2) + (y as i32 - 100).pow(2) < 3600 { 31 } else { 0 };
+        *p = ((x * 31 / W) << 11 | (y * 63 / H) << 5 | ring) as u16;
+    }
+    let Some(len) = sc_image::encode::encode_rgb565(picture, W, H, 90, file) else { return };
+    let t0 = sys.platform.millis();
+    let soft = sc_image::decode(&mut &file[..len], Mode::Contain, reference, scratch);
+    let _ = write!(t.add("Software")[0], "{} ms{}", sys.platform.millis().wrapping_sub(t0), if soft { "" } else { ", failed" });
+    let Some(job) = sc_hal::jpeg::parse(&file[..len]) else {
+        let _ = t.note[0].write_str("Header not understood");
+        return;
+    };
+    // the last one gets so little memory that the bitstream buffers have to be filled again and again
+    for (name, shrink, memory) in [("Full size", 0, 65536), ("Half", 1, 65536), ("Quarter", 2, 65536), ("Small buffers", 0, 20 * 1024)] {
+        let (w, h) = (W >> shrink, H >> shrink);
+        let Some(mut planar) = sc_image::Planar::new(W, H, Mode::Contain, w, h, out) else { return };
+        let mut rest = &file[job.scan..len];
+        let mut source = |buf: &mut [u8]| {
+            let n = rest.len().min(buf.len());
+            buf[..n].copy_from_slice(&rest[..n]);
+            rest = &rest[n..];
+            n
+        };
+        let t0 = sys.platform.millis();
+        let r = sys.platform.jpeg_decode(&job, planar.shrink, &mut scratch.bytes()[..memory], &mut source, &mut |s| planar.rows(s.y, s.stride, s.luma, s.chroma, s.chroma_halved));
+        let ms = sys.platform.millis().wrapping_sub(t0);
+        let row = t.add(name);
+        if let Err(step) = r {
+            let _ = write!(row[0], "FAILED {step:x}");
+            continue;
+        }
+        let _ = write!(row[0], "{ms} ms");
+        // mean difference from the software's picture, of 255
+        let mut e = [0u32; 3];
+        for (i, p) in out[..w * h].iter().enumerate() {
+            let half = (1 << shrink) >> 1;
+            let q = reference[((i / w << shrink) + half) * W + (i % w << shrink) + half];
+            for (e, (at, max)) in e.iter_mut().zip([(5, 63), (11, 31), (0, 31)]) {
+                *e += ((p >> at & max).abs_diff(q >> at & max) as u32) * 255 / max as u32;
+            }
+        }
+        let e = e.map(|e| e / (w * h) as u32);
+        let _ = write!(row[1], "{}", e[0]);
+        let _ = write!(row[2], "{} {}", e[1], e[2]);
+    }
+    let _ = write!(t.note[0], "{} x {}, {} bytes", W, H, len);
+}
+
+/// Let the display controller put pictures together into memory (nothing of it is seen, except the last row's), and compare.
+fn screen_layers<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table) {
+    use sc_hal::layer::{Blend, Layer, Pixels};
+    const W: usize = 240;
+    const H: usize = 320;
+    const N: usize = W * H;
+    t.reset("Screen layers", ["", "", ""]);
+    let (_, arena) = sys.storage_and_scratch();
+    // SAFETY: the app arena is idle while a test runs, and neither the display nor the platform touches it.
+    let arena = unsafe { core::slice::from_raw_parts_mut(arena.as_mut_ptr(), arena.len()) };
+    let start = arena.as_ptr().align_offset(32);
+    if arena.len() < start + N * 2 {
+        let _ = t.note[0].write_str("Not enough memory");
+        return;
+    }
+    let (out, rest) = arena[start..].split_at_mut(N / 2);
+    let (over, rest) = rest.split_at_mut(N / 2);
+    let (rgb, rest) = rest.split_at_mut(N / 2);
+    let (luma, chroma) = rest.split_at_mut(N / 4);
+    // SAFETY: plain integers of a smaller size and alignment over the same memory.
+    let (out, over, rgb) = unsafe { (out.align_to_mut::<u16>().1, over.align_to_mut::<u16>().1, rgb.align_to_mut::<u16>().1) };
+    let (luma, chroma) = unsafe { (luma.align_to_mut::<u8>().1, &mut chroma.align_to_mut::<u8>().1[..N]) };
+    let rgb565 = |r: i32, g: i32, b: i32| ((r.clamp(0, 255) >> 3) << 11 | (g.clamp(0, 255) >> 2) << 5 | b.clamp(0, 255) >> 3) as u16;
+    let (display, platform) = (&mut sys.display, &mut sys.platform);
+
+    // every pixel different, as far as 16 bits go
+    for (i, p) in rgb.iter_mut().enumerate() {
+        *p = i as u16;
+    }
+    fn whole(pixels: Pixels) -> Layer {
+        Layer { pixels, stride: W as u16, w: W as u16, h: H as u16, x: 0, y: 0, turn: 0 }
+    }
+    let all = (0, H as u16);
+    out.fill(0xdead);
+    let t0 = platform.millis();
+    let r = display.compose(&whole(Pixels::Rgb565(rgb)), None, all, Some(out));
+    let ms = platform.millis().wrapping_sub(t0);
+    let row = t.add("RGB565");
+    if let Err(e) = r {
+        let _ = write!(row[0], "ERR {e:x}");
+        return;
+    }
+    let _ = write!(row[0], "{}", out.iter().zip(rgb.iter()).filter(|(a, b)| a != b).count());
+    let _ = write!(row[1], "{:x}", out[1]);
+    let _ = write!(row[2], "{ms} ms");
+
+    for (name, halved) in [("YUV 4:2:0", true), ("YUV 4:2:2", false)] {
+        // brighter to the right, bluer to the right, redder to the bottom
+        for y in 0..H {
+            for x in 0..W {
+                luma[y * W + x] = (40 + x * 170 / W) as u8;
+                let c = if x % 2 == 0 { 90 + x * 70 / W } else { 90 + y * 70 / H };
+                chroma[y * W + x] = c as u8;
+            }
+        }
+        if halved {
+            for y in 0..H / 2 {
+                chroma.copy_within(y * 2 * W..(y * 2 + 1) * W, y * W);
+            }
+        }
+        let t0 = platform.millis();
+        let r = display.compose(&whole(Pixels::Yuv { luma, chroma, halved }), None, all, Some(out));
+        let ms = platform.millis().wrapping_sub(t0);
+        // mean difference from the software's conversion, of 255
+        let (mut sum, mut n) = (0, 0);
+        for i in (0..N).step_by(37) {
+            let (x, y) = (i % W, i / W);
+            let (l, cb, cr) = ((40 + x * 170 / W) as i32, (90 + (x & !1) * 70 / W) as i32 - 128, (90 + y * 70 / H) as i32 - 128);
+            let q = rgb565(l + cr * 359 / 256, l - (cb * 88 + cr * 183) / 256, l + cb * 454 / 256);
+            for (at, max) in [(11, 31), (5, 63), (0, 31)] {
+                sum += ((out[i] >> at & max) as u32).abs_diff((q >> at & max) as u32) * 255 / max as u32;
+                n += 1;
+            }
+        }
+        let row = t.add(name);
+        if let Err(e) = r {
+            let _ = write!(row[0], "ERR {e:x}");
+            continue;
+        }
+        tenths(&mut row[0], sum * 10 / n);
+        let _ = write!(row[2], "{ms} ms");
+    }
+
+    // a frame of the key colour with one square of another over a plain picture
+    rgb.fill(0x07e0);
+    const KEY: u16 = 0xf81f;
+    for (i, p) in over.iter_mut().enumerate() {
+        *p = if (60..120).contains(&(i % W)) && (100..200).contains(&(i / W)) { 0xffff } else { KEY };
+    }
+    let base = whole(Pixels::Rgb565(rgb));
+    let r = display.compose(&base, Some((&whole(Pixels::Rgb565(over)), Blend { alpha: 255, key: Some(KEY) })), all, Some(out));
+    let wrong = out.iter().zip(over.iter()).filter(|(o, k)| **o != if **k == KEY { 0x07e0 } else { **k }).count();
+    let row = t.add("Colour key");
+    let _ = write!(row[0], "{}", if r.is_ok() { wrong as i32 } else { -1 });
+    let _ = write!(row[1], "{:x}", out[0]);
+    let _ = write!(row[2], "{:x}", out[150 * W + 90]);
+    // white over green: how much red comes through, of 31
+    let row = t.add("Alpha");
+    for (i, alpha) in [0, 64, 128].into_iter().enumerate() {
+        let r = display.compose(&base, Some((&whole(Pixels::Rgb565(over)), Blend { alpha, key: Some(KEY) })), all, Some(out));
+        let _ = write!(row[i], "{}", if r.is_ok() { (out[150 * W + 90] >> 11) as i32 } else { -1 });
+    }
+
+    // where a small picture's pixels go when it is turned: the one in the corner, and the step to the right of it
+    const SW: usize = 64;
+    for (i, p) in rgb[..SW * 40].iter_mut().enumerate() {
+        *p = i as u16 + 1;
+    }
+    for turn in 1..4 {
+        let small = Layer { pixels: Pixels::Rgb565(&rgb[..SW * 40]), stride: SW as u16, w: SW as u16, h: 40, x: 10, y: 20, turn };
+        let r = display.compose(&small, None, all, Some(out));
+        let row = t.add(["", "Turn 1", "Turn 2", "Turn 3"][turn as usize]);
+        let at = 20 * W + 10;
+        let (a, b, c) = (out[at] as i32 - 1, out[at + 1] as i32 - 1, out[at + W] as i32 - 1);
+        let _ = if r.is_ok() { write!(row[0], "{},{}", a % SW as i32, a / SW as i32) } else { write!(row[0], "ERR") };
+        let _ = write!(row[1], "{}", b - a);
+        let _ = write!(row[2], "{}", c - a);
+    }
+
+    // a 240 x 180 film picture straight to the panel
+    let film = Layer { h: 180, y: 60, ..whole(Pixels::Yuv { luma: &luma[..W * 180], chroma: &chroma[..W * 180], halved: false }) };
+    let t0 = platform.millis();
+    let r = display.compose(&film, None, (60, 180), None);
+    let ms = platform.millis().wrapping_sub(t0);
+    let _ = match r {
+        Ok(()) => write!(t.note[0], "240 x 180 to the panel: {ms} ms"),
+        Err(e) => write!(t.note[0], "To the panel: ERR {e:x}"),
+    };
+}
+
 /// Read the SIM card in a slot and show what it is (docs/GSM.md). Identities are cut short, so a photo of the screen gives nothing away.
 fn sim_card<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table, slot: u8) {
     use sc_hal::sim::SimState;
@@ -397,6 +638,33 @@ fn sim_card<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, 
     }
     let [a, b, c, d] = s.regs;
     let _ = write!(t.note[1], "{a:x} {b:x} {c:x} {d:x}");
+}
+
+/// Load the modem's DSP and see whether it lives (docs/GSM.md). The radio stays off.
+fn modem_dsp<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table) {
+    use sc_hal::dsp::DspState;
+    t.reset("Modem DSP", ["Result", "", ""]);
+    let s = sys.platform.dsp_probe();
+    let _ = t.add("DSP")[0].write_str(match s.state {
+        DspState::Unsupported => "no driver",
+        DspState::NoImage => "no image",
+        DspState::SpeakerOn => "speaker is on",
+        DspState::NoMemory => "no memory",
+        DspState::NoBoot => "no boot",
+        DspState::Stopped => "stopped",
+        DspState::Started => "started",
+    });
+    let _ = write!(t.add("Patch")[0], "{} blocks, {} ms", s.block, s.load_ms);
+    let _ = write!(t.add("ROM fixes")[0], "{} of {}", s.fixes.1, s.fixes.0);
+    let _ = write!(t.add("Tables")[0], "{} of {}", s.tables.1, s.tables.0);
+    let _ = t.add("Set-up")[0].write_str(if s.ready { "taken" } else { "no" });
+    let _ = write!(t.add("Events in 1 s")[0], "{}", s.events);
+    let [a, b, c, d] = s.first;
+    let _ = write!(t.add("First")[0], "{:x}:{:x} {:x}:{:x}", a.0, a.1, b.0, b.1);
+    let _ = write!(t.add("")[0], "{:x}:{:x} {:x}:{:x}", c.0, c.1, d.0, d.1);
+    let _ = write!(t.note[0], "message {:x}:{:x}", s.message.0, s.message.1);
+    let [a, b, c] = s.regs;
+    let _ = write!(t.note[1], "{a:x} {b:x} {c:x}, {:x} {:x}", s.words[0], s.words[1]);
 }
 
 /// Power the camera sensor, scan its I2C bus, show what answered (docs/CAMERA.md).

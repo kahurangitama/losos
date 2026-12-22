@@ -33,6 +33,8 @@ impl Src for &[u8] {
 pub enum Mode {
     /// The whole picture, scaled down if needed and centred on black.
     Contain,
+    /// The whole picture as big as fits, enlarged if needed.
+    Whole,
     /// Fill the screen, cropping whatever sticks out.
     Cover,
 }
@@ -55,12 +57,20 @@ impl Fit {
         let wider = w * th >= h * tw;
         let (cw, ch, dw, dh) = match mode {
             Mode::Contain if w <= tw && h <= th => (w, h, w, h),
-            Mode::Contain if wider => (w, h, tw, (h * tw / w).max(1)),
-            Mode::Contain => (w, h, (w * th / h).max(1), th),
+            Mode::Contain | Mode::Whole if wider => (w, h, tw, (h * tw / w).max(1)),
+            Mode::Contain | Mode::Whole => (w, h, (w * th / h).max(1), th),
             Mode::Cover if wider => ((h * tw / th).max(1), h, tw, th),
             Mode::Cover => (w, (w * th / tw).max(1), tw, th),
         };
         Fit { tw, th, x0: (w - cw) / 2, y0: (h - ch) / 2, cw, ch, dw, dh }
+    }
+    /// Let the decoder halve the picture up to `max` times, as long as it stays at least as big as what will be drawn.
+    fn halved(self, max: i32) -> (Fit, i32) {
+        let mut scale = 0;
+        while scale < max && self.cw >> (scale + 1) >= self.dw && self.ch >> (scale + 1) >= self.dh {
+            scale += 1;
+        }
+        (Fit { x0: self.x0 >> scale, y0: self.y0 >> scale, cw: (self.cw >> scale).max(1), ch: (self.ch >> scale).max(1), ..self }, scale)
     }
     fn sx(&self, t: usize) -> usize {
         self.x0 + t * self.cw / self.dw
@@ -95,6 +105,14 @@ pub struct Scratch {
 impl Scratch {
     pub const fn new() -> Self {
         Scratch { rows: [[0; MAX_W * 4 + 1]; 2], dict: [0; 32768] }
+    }
+}
+
+impl Scratch {
+    /// The same memory as plain bytes, for a decoder that needs a buffer instead.
+    pub fn bytes(&mut self) -> &mut [u8] {
+        // SAFETY: the struct is only byte arrays, so it has no padding and any contents are valid.
+        unsafe { core::slice::from_raw_parts_mut(self as *mut _ as *mut u8, core::mem::size_of::<Self>()) }
     }
 }
 
@@ -157,13 +175,8 @@ extern "C" fn jpeg_read<S: Src>(ctx: *mut c_void, buf: *mut u8, n: usize) -> usi
 extern "C" fn jpeg_size<S: Src>(ctx: *mut c_void, w: i32, h: i32) -> i32 {
     let j = unsafe { &mut *(ctx as *mut Jpeg<S>) };
     let (w, h) = (w as usize, h as usize);
-    let full = Fit::new(w, h, j.mode, j.tw, j.th);
-    // let the decoder halve the picture as long as it stays at least as big as what will be drawn
-    let mut scale = 0;
-    while scale < 3 && full.cw >> (scale + 1) >= full.dw && full.ch >> (scale + 1) >= full.dh {
-        scale += 1;
-    }
-    j.fit = Fit { x0: full.x0 >> scale, y0: full.y0 >> scale, cw: (full.cw >> scale).max(1), ch: (full.ch >> scale).max(1), ..full };
+    let (fit, scale) = Fit::new(w, h, j.mode, j.tw, j.th).halved(3);
+    j.fit = fit;
     scale
 }
 
@@ -184,6 +197,148 @@ extern "C" fn jpeg_rect<S: Src>(ctx: *mut c_void, px: *const u8, left: i32, top:
 fn jpeg<S: Src>(s: &mut S, mode: Mode, out: &mut [u16], tw: usize, th: usize) -> bool {
     let mut j = Jpeg { s, at: 0, out, mode, fit: Fit::new(1, 1, mode, tw, th), tw, th };
     unsafe { music_jpeg(&mut j as *mut _ as *mut c_void, jpeg_read::<S>, jpeg_size::<S>, jpeg_rect::<S>) == 0 }
+}
+
+const TILE_W: usize = 32;
+const TILE_H: usize = 8;
+
+/// `v.clamp(0, 255)` for v = -256..512.
+static CLAMP: [u8; 768] = {
+    let mut t = [0; 768];
+    let mut i = 256;
+    while i < 768 {
+        t[i] = if i < 512 { (i - 256) as u8 } else { 255 };
+        i += 1;
+    }
+    t
+};
+
+// The two loops over all pixels are ARM code, with nothing but plain arithmetic inside: the crate is Thumb, and Thumb helpers do not
+// get inlined into ARM code.
+
+/// `n` pixels from a row of luma and one of chroma pairs (null = grey). `at` = source column and its fraction, which grow by
+/// `step` and `part` / `whole` from pixel to pixel; returns them for the pixel after the last.
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+unsafe fn convert(luma: *const u8, chroma: *const u8, out: *mut u16, n: usize, at: (usize, usize), (step, part, whole): (usize, usize, usize)) -> (usize, usize) {
+    let (luma, chroma, out, clamp) = (luma as usize, chroma as usize, out as usize, &raw const CLAMP as usize + 256);
+    let (mut sx, mut over) = at;
+    let (mut pair, mut r, mut g, mut b) = (usize::MAX, 0i32, 0i32, 0i32);
+    let mut i = 0;
+    while i < n {
+        if chroma != 0 && sx >> 1 != pair {
+            pair = sx >> 1;
+            let cb = unsafe { *((chroma + (sx & !1)) as *const u8) } as i32 - 128;
+            let cr = unsafe { *((chroma + (sx | 1)) as *const u8) } as i32 - 128;
+            r = 359 * cr >> 8;
+            g = 88 * cb + 183 * cr >> 8;
+            b = 454 * cb >> 8;
+        }
+        unsafe {
+            let v = clamp as isize + *((luma + sx) as *const u8) as isize;
+            let red = *((v + r as isize) as *const u8) as u32;
+            let green = *((v - g as isize) as *const u8) as u32;
+            let blue = *((v + b as isize) as *const u8) as u32;
+            *((out + 2 * i) as *mut u16) = ((red & 0xf8) << 8 | (green & 0xfc) << 3 | blue >> 3) as u16;
+        }
+        sx += step;
+        over += part;
+        if over >= whole {
+            over -= whole;
+            sx += 1;
+        }
+        i += 1;
+    }
+    (sx, over)
+}
+
+/// The tile's `h` rows of `w` pixels, turned clockwise, into `w` rows of `h` pixels that are `stride` apart.
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+unsafe fn turn(tile: &[[u16; TILE_W]; TILE_H], out: *mut u16, w: usize, h: usize, stride: usize) {
+    let (tile, out) = (tile as *const _ as usize, out as usize);
+    let mut x = 0;
+    while x < w {
+        let to = out + 2 * x * stride;
+        // the ARM926 does not allocate on write: without this read each pixel goes to the PSRAM by itself
+        #[cfg(target_arch = "arm")]
+        unsafe {
+            core::arch::asm!("ldrh {t}, [{a}]", "ldrh {t}, [{b}]", a = in(reg) to, b = in(reg) to + 2 * (h - 1), t = out(reg) _,
+                options(nostack, readonly, preserves_flags));
+        }
+        let mut i = 0;
+        while i < h {
+            unsafe { *((to + 2 * i) as *mut u16) = *((tile + 2 * ((h - 1 - i) * TILE_W + x)) as *const u16) };
+            i += 1;
+        }
+        x += 1;
+    }
+}
+
+/// Puts a picture that a hardware decoder delivers as luma and chroma rows into a `tw` x `th` RGB565 one, like [`decode_to`].
+pub struct Planar<'a> {
+    out: &'a mut [u16],
+    fit: Fit,
+    /// How many times the decoder is to halve the picture (0..=2).
+    pub shrink: u8,
+    turned: bool,
+}
+
+impl<'a> Planar<'a> {
+    /// `w` x `h` = the size of the picture in the file.
+    pub fn new(w: usize, h: usize, mode: Mode, tw: usize, th: usize, out: &'a mut [u16]) -> Option<Self> {
+        if w == 0 || h == 0 || tw == 0 || th == 0 {
+            return None;
+        }
+        let out = out.get_mut(..tw * th)?;
+        let (fit, shrink) = Fit::new(w, h, mode, tw, th).halved(2);
+        if (fit.dw, fit.dh) != (tw, th) {
+            out.fill(0);
+        }
+        Some(Planar { out, fit, shrink: shrink as u8, turned: false })
+    }
+    /// For a screen held on its side: `out` is `th` pixels wide and gets the `tw` x `th` picture turned clockwise.
+    pub fn turned(self) -> Self {
+        Planar { turned: true, ..self }
+    }
+    /// Rows from `y` on, `stride` bytes each. `chroma` = Cb, Cr pairs for two pixels, a row for each luma row or (`halved`) for
+    /// two of them; empty = grey.
+    pub fn rows(&mut self, y: usize, stride: usize, luma: &[u8], chroma: &[u8], halved: bool) {
+        let f = self.fit;
+        let rows = f.rows(y, y + luma.len() / stride);
+        // `f.sx` without its division, which the phone does in software
+        let (step, part) = (f.cw / f.dw, f.cw % f.dw);
+        // By tiles: these stay in the data cache, and `out`, which is not in it, gets its pixels in bursts.
+        let mut tile = [[0u16; TILE_W]; TILE_H];
+        for top in rows.clone().step_by(TILE_H) {
+            let th = TILE_H.min(rows.end - top);
+            let mut start = (f.x0, 0);
+            for left in (0..f.dw).step_by(TILE_W) {
+                let tw = TILE_W.min(f.dw - left);
+                let mut end = start;
+                for (i, line) in tile[..th].iter_mut().enumerate() {
+                    let sy = f.sy(top + i) - y;
+                    let l = &luma[sy * stride..][..stride];
+                    let c = if chroma.is_empty() { core::ptr::null() } else { chroma[(sy >> halved as u32) * stride..][..stride].as_ptr() };
+                    assert!(left + tw <= f.dw && f.x0 + f.cw <= stride && stride % 2 == 0);
+                    // SAFETY: the `dw` columns of the picture have their source below `x0 + cw`, so all reads are inside the two rows;
+                    // `tw` pixels fit a line of the tile.
+                    end = unsafe { convert(l.as_ptr(), c, line.as_mut_ptr(), tw, start, (step, part, f.dw)) };
+                }
+                start = end;
+                if self.turned {
+                    // the lowest row comes first
+                    let to = f.at(left, top + th - 1);
+                    let (row, col) = (to % f.tw, f.th - 1 - to / f.tw);
+                    let out = &mut self.out[row * f.th + col..][..(tw - 1) * f.th + th];
+                    // SAFETY: `tw` runs of `th` pixels, `f.th` apart, are inside `out`.
+                    unsafe { turn(&tile, out.as_mut_ptr(), tw, th, f.th) };
+                } else {
+                    for (i, line) in tile[..th].iter().enumerate() {
+                        self.out[f.at(left, top + i)..][..tw].copy_from_slice(&line[..tw]);
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ------------------------------------------------------------------ BMP
@@ -473,6 +628,44 @@ mod tests {
                 let _ = run_as(&bad, Mode::Contain);
             }
         }
+    }
+
+    #[test]
+    fn planes_become_the_same_picture_as_a_file() {
+        // red over blue, 640x480 padded to 640x480, delivered halved in strips of 8 rows
+        let mut out = vec![0xffffu16; 72 * 54];
+        let mut p = Planar::new(640, 480, Mode::Cover, 72, 54, &mut out).unwrap();
+        assert_eq!(p.shrink, 2);
+        for y in (0..120).step_by(4) {
+            let (l, cb, cr) = if y < 60 { (76, 85, 255) } else { (29, 255, 107) };
+            let chroma: Vec<u8> = (0..160 * 2).map(|i| if i % 2 == 0 { cb } else { cr }).collect();
+            p.rows(y, 160, &[l; 160 * 4], &chroma, true);
+        }
+        assert_eq!((out[10 * 72 + 5], out[50 * 72 + 70]), (RED, BLUE));
+        assert!(out.iter().all(|&p| p == RED || p == BLUE));
+        // columns are picked exactly as in the software path: a ramp, enlarged and reduced
+        for (w, tw) in [(100usize, 240usize), (250, 240), (333, 100)] {
+            let mut out = vec![0; tw * 8];
+            let mut p = Planar::new(w, 8, Mode::Contain, tw, 8, &mut out).unwrap();
+            let (f, n) = (p.fit, w >> p.shrink);
+            let ramp: Vec<u8> = (0..n * 8).map(|i| (i % n) as u8).collect();
+            p.rows(0, n, &ramp, &[], false);
+            for t in 0..f.dw {
+                let v = f.sx(t) as u8;
+                assert_eq!(out[f.at(t, 0)], rgb(v, v, v), "{w} {tw} {t}");
+            }
+        }
+        // turned clockwise: the left end of the top row lands at the top of the right column
+        let (mut flat, mut side) = (vec![0; 40 * 30], vec![0; 40 * 30]);
+        let grey: Vec<u8> = (0..20 * 10).map(|i| i as u8).collect();
+        Planar::new(20, 10, Mode::Whole, 40, 30, &mut flat).unwrap().rows(0, 20, &grey, &[], false);
+        Planar::new(20, 10, Mode::Whole, 40, 30, &mut side).unwrap().turned().rows(0, 20, &grey, &[], false);
+        assert_eq!((flat[4 * 40], flat[5 * 40 + 39], flat[24 * 40 + 39]), (0, rgb(19, 19, 19), rgb(199, 199, 199)));
+        assert!((0..30).all(|y| (0..40).all(|x| flat[y * 40 + x] == side[x * 30 + 29 - y])));
+        // grey, letterboxed
+        let mut p = Planar::new(200, 50, Mode::Contain, 100, 100, &mut vec![0; 10000][..]).map(|_| ()).is_some();
+        p &= Planar::new(200, 50, Mode::Contain, 100, 100, &mut [0; 10]).is_none();
+        assert!(p);
     }
 
     #[test]

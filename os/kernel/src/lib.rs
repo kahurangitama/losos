@@ -8,7 +8,8 @@ mod shims;
 pub use loader::LoadError;
 
 use sc_abi::{key, Event, EV_KEY_DOWN, EV_KEY_UP, EV_QUIT};
-use sc_hal::{Display, Keypad, Platform, Storage};
+use sc_hal::{Display, Keypad, Platform, Rows, Storage};
+use sc_image::Planar;
 
 /// Longest intent URI (bytes, excluding the NUL).
 pub const MAX_URI: usize = 256;
@@ -28,14 +29,20 @@ pub struct UiProvider {
     pub end: fn(),
 }
 
-/// Turns the backlight off when no key has been touched for a while, in the OS and in apps alike. The key that
-/// wakes the screen up is not passed on. Inactive until `set_backlight` is provided.
+/// How long the screen takes to fade out, and the level in percent it fades to before the light goes off.
+const FADE_MS: u32 = 3000;
+const FADE_END: u32 = 7;
+
+/// Fades the backlight out and turns it off when no key has been touched for a while, in the OS and in apps alike. A key
+/// during the fade brings the light back and is passed on; the key that wakes a dark screen up is not. Inactive until `set_backlight` is provided.
 struct Backlight {
     set: Option<fn(u32)>,
     percent: u32,
     /// 0 = never
     timeout_ms: u32,
     last_key_ms: u32,
+    /// the level last set, in percent
+    level: u32,
     off: bool,
     held: [u16; 4],
     /// the key that woke the screen, until it is released
@@ -53,7 +60,7 @@ impl Backlight {
         if pressed {
             if let Some(set) = self.set.filter(|_| self.off) {
                 set(self.percent);
-                self.off = false;
+                (self.off, self.level) = (false, self.percent);
                 self.swallowed = key;
                 return false;
             }
@@ -68,11 +75,50 @@ impl Backlight {
         let Some(set) = self.set else { return };
         if self.held != [0; 4] {
             self.last_key_ms = now; // a key held down is activity
-        } else if !self.off && self.timeout_ms != 0 && now.wrapping_sub(self.last_key_ms) >= self.timeout_ms {
-            set(0);
-            self.off = true;
+        }
+        if self.off {
+            return;
+        }
+        let idle = now.wrapping_sub(self.last_key_ms);
+        let level = if self.timeout_ms == 0 || idle < self.timeout_ms {
+            self.percent
+        } else {
+            // squared: the eye sees the steps between low levels best, so they get more of the time
+            match FADE_MS.saturating_sub(idle - self.timeout_ms) {
+                0 => 0,
+                left => (self.percent * (left * left / FADE_MS) / FADE_MS).max(FADE_END.min(self.percent)),
+            }
+        };
+        if level != self.level {
+            set(level);
+            (self.off, self.level) = (level == 0, level);
         }
     }
+}
+
+/// A film frame of `jw` x `jh` as big as fits in `out`, `w` x `h` pixels of the screen.
+fn film_target(jw: usize, jh: usize, w: usize, h: usize, sideways: bool, out: &mut [u16]) -> Option<Planar<'_>> {
+    match sideways {
+        true => Planar::new(jw, jh, sc_image::Mode::Whole, h, w, out).map(Planar::turned),
+        false => Planar::new(jw, jh, sc_image::Mode::Whole, w, h, out),
+    }
+}
+
+/// Decode the JPEG at `part` (offset, size) of a file in hardware into what `target` makes for its size.
+fn decode_part<'a, S: Storage, P: Platform>(platform: &mut P, storage: &mut S, path: &str, (from, size): (u32, u32), work: &mut [u8], target: impl FnOnce(usize, usize) -> Option<Planar<'a>>) -> bool {
+    let mut read = |at: u32, buf: &mut [u8]| {
+        let n = buf.len().min(size.saturating_sub(at) as usize);
+        storage.read(path, from.saturating_add(at), &mut buf[..n]).unwrap_or(0)
+    };
+    let Some(job) = sc_hal::jpeg::parse_file(&mut read, work) else { return false };
+    let Some(mut picture) = target(job.width as usize, job.height as usize) else { return false };
+    let mut at = job.scan as u32;
+    let mut source = |buf: &mut [u8]| {
+        let n = read(at, buf);
+        at += n as u32;
+        n
+    };
+    platform.jpeg_decode(&job, picture.shrink, work, &mut source, &mut |s| picture.rows(s.y, s.stride, s.luma, s.chroma, s.chroma_halved)).is_ok()
 }
 
 pub(crate) const BT_PATH_MAX: usize = 512;
@@ -95,13 +141,18 @@ pub struct System<D, K, S, P> {
     pub storage: S,
     pub platform: P,
     arena: &'static mut [u32],
+    /// Where the running app's memory ends in `arena`, in words; the whole length when none runs.
+    pub(crate) app_end: usize,
+    /// The screen shows the second frame at the end of `arena`, not the display's own.
+    second: bool,
 }
 
 impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
     /// `arena` is the RAM region app images are loaded into (word aligned by type).
     pub fn new(display: D, keypad: K, storage: S, platform: P, arena: &'static mut [u32]) -> Self {
-        let backlight = Backlight { set: None, percent: 100, timeout_ms: 0, last_key_ms: 0, off: false, held: [0; 4], swallowed: 0 };
-        Self { ui: None, backlight, volume: 255, app_volume: 255, grants: 0, app_perms: 0, bt_path: [0; BT_PATH_MAX], bt_len: 0, display, keypad, storage, platform, arena }
+        let backlight = Backlight { set: None, percent: 100, timeout_ms: 0, last_key_ms: 0, level: 100, off: false, held: [0; 4], swallowed: 0 };
+        let app_end = arena.len();
+        Self { app_end, second: false, ui: None, backlight, volume: 255, app_volume: 255, grants: 0, app_perms: 0, bt_path: [0; BT_PATH_MAX], bt_len: 0, display, keypad, storage, platform, arena }
     }
 
     /// Allow the next app launched to use these `perm::*` bits, if it asks for them. Only for one launch.
@@ -117,6 +168,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         }
         if !b.off && b.percent != percent {
             set(percent);
+            b.level = percent;
         }
         (b.set, b.percent, b.timeout_ms) = (Some(set), percent, timeout_ms);
     }
@@ -132,7 +184,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         b.last_key_ms = self.platform.millis();
         if let Some(set) = b.set.filter(|_| b.off) {
             set(b.percent);
-            b.off = false;
+            (b.off, b.level) = (false, b.percent);
         }
     }
 
@@ -153,6 +205,68 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
 
     pub fn arena_bytes(&self) -> usize {
         self.arena.len() * 4
+    }
+
+    /// Decode the JPEG at `path` in hardware, like `sc_image::decode_to`. `work`: 64 KiB. False if that is not possible: the
+    /// software decoder may still manage.
+    pub fn picture_load(&mut self, path: &str, mode: sc_image::Mode, w: usize, h: usize, out: &mut [u16], work: &mut [u8]) -> bool {
+        decode_part(&mut self.platform, &mut self.storage, path, (0, u32::MAX), work, |jw, jh| Planar::new(jw, jh, mode, w, h, out))
+    }
+
+    /// Show the JPEG that is `size` bytes at `offset` of a file in rows `y..y + h`: `SysApi::film_frame`.
+    pub fn film_frame(&mut self, path: &str, part: (u32, u32), (y, h): (u16, u16), sideways: bool, work: &mut [u8]) -> bool {
+        let (w, rows) = (self.display.width(), h as usize);
+        let whole = y == 0 && h == self.display.height();
+        if let Some(to) = self.other_frame().filter(|_| whole) {
+            // drawn while the frame before is still on its way to the panel
+            // SAFETY: `other_frame` gives `w * h` pixels that are not on the screen.
+            let out = unsafe { core::slice::from_raw_parts_mut(to, w as usize * rows) };
+            let ok = decode_part(&mut self.platform, &mut self.storage, path, part, work, |jw, jh| film_target(jw, jh, w as usize, rows, sideways, out));
+            if ok {
+                // SAFETY: a whole frame, valid until `own_frame` at the end of the app.
+                unsafe { self.display.present(to, &Rows::ALL) };
+                self.second = !self.second;
+            }
+            self.backlight.last_key_ms = self.platform.millis();
+            return ok;
+        }
+        let display = &mut self.display;
+        // asked for only when the headers are read: it waits until the frame before is on the panel
+        let ok = decode_part(&mut self.platform, &mut self.storage, path, part, work, |jw, jh| {
+            let (to, stride) = display.direct(0, y, w, h).filter(|d| d.1 == w as usize)?;
+            // SAFETY: `direct` hands out `h` whole rows, and nothing else draws before `direct_end`.
+            let out = unsafe { core::slice::from_raw_parts_mut(to, stride * rows) };
+            film_target(jw, jh, stride, rows, sideways, out)
+        });
+        self.display.direct_end(0, y, w, h);
+        self.backlight.last_key_ms = self.platform.millis();
+        ok
+    }
+
+    /// The frame that is not on the screen: the display's own, or one behind the app's memory. None = no room or no such display.
+    fn other_frame(&mut self) -> Option<*mut u16> {
+        let own = self.display.framebuffer()?;
+        if self.second {
+            return Some(own);
+        }
+        let words = (self.display.width() as usize * self.display.height() as usize).div_ceil(2);
+        // 8 words = a cache line
+        let at = self.arena.len().checked_sub(words)? & !7;
+        (at >= self.app_end).then(|| self.arena[at..].as_mut_ptr() as *mut u16)
+    }
+
+    /// Back to the display's own frame, with what is on the screen now: the memory of the second one is about to be used again.
+    pub(crate) fn own_frame(&mut self) {
+        if !core::mem::take(&mut self.second) {
+            return;
+        }
+        let (w, h) = (self.display.width(), self.display.height());
+        let (Some(own), Some((now, _))) = (self.display.framebuffer(), self.display.direct(0, 0, w, h)) else { return };
+        // SAFETY: two different frames of `w * h` pixels; `direct` waited until none is being sent.
+        unsafe {
+            core::ptr::copy_nonoverlapping(now, own, w as usize * h as usize);
+            self.display.present(own, &Rows::ALL);
+        }
     }
 
     /// Storage, plus the app arena as scratch memory for the OS. No app may be running; launching one overwrites it.
@@ -212,14 +326,15 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             if timeout_ms == 0 {
                 return None;
             }
+            let poll = if self.backlight.off { self.platform.nap_ms() } else { POLL_MS };
             let wait = if timeout_ms == u32::MAX {
-                POLL_MS
+                poll
             } else {
                 let elapsed = self.platform.millis().wrapping_sub(start);
                 if elapsed >= timeout_ms {
                     return None;
                 }
-                (timeout_ms - elapsed).min(POLL_MS)
+                (timeout_ms - elapsed).min(poll)
             };
             self.platform.idle(wait);
         }
@@ -228,12 +343,12 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
 
 #[cfg(test)]
 mod tests {
-    use super::Backlight;
+    use super::{Backlight, FADE_END, FADE_MS};
 
     fn lit(_: u32) {}
 
     fn backlight() -> Backlight {
-        Backlight { set: Some(lit), percent: 100, timeout_ms: 1000, last_key_ms: 0, off: false, held: [0; 4], swallowed: 0 }
+        Backlight { set: Some(lit), percent: 100, timeout_ms: 1000, last_key_ms: 0, level: 100, off: false, held: [0; 4], swallowed: 0 }
     }
 
     #[test]
@@ -241,13 +356,16 @@ mod tests {
         let mut b = backlight();
         b.tick(999);
         assert!(!b.off);
-        b.tick(1000);
-        assert!(b.off);
-        assert!(!b.key(5, true, 1500));
+        assert_eq!(b.level, 100);
+        b.tick(1000 + FADE_MS - 1);
         assert!(!b.off);
-        assert!(!b.key(5, false, 1600));
-        assert!(b.key(5, true, 1700));
-        assert!(b.key(5, false, 1800));
+        b.tick(1000 + FADE_MS);
+        assert!(b.off);
+        assert!(!b.key(5, true, 4500));
+        assert!(!b.off);
+        assert!(!b.key(5, false, 4600));
+        assert!(b.key(5, true, 4700));
+        assert!(b.key(5, false, 4800));
     }
 
     #[test]
@@ -259,8 +377,24 @@ mod tests {
         assert!(b.key(1, false, 5100));
         b.tick(6099);
         assert!(!b.off);
-        b.tick(6100);
+        b.tick(6100 + FADE_MS);
         assert!(b.off);
+    }
+
+    #[test]
+    fn fades_down_and_a_key_during_the_fade_is_delivered() {
+        let mut b = backlight();
+        let mut last = 100;
+        for t in (1000..1000 + FADE_MS).step_by(4) {
+            b.tick(t);
+            assert!(b.level <= last && b.level >= FADE_END);
+            last = b.level;
+        }
+        assert_eq!(last, FADE_END);
+        assert!(b.key(5, true, 3990));
+        assert!(b.key(5, false, 3995));
+        b.tick(3999);
+        assert_eq!((b.level, b.off), (100, false));
     }
 
     #[test]

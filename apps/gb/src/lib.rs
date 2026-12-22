@@ -1304,6 +1304,13 @@ mod tests {
     extern "C" fn card_space(_: *mut c_void, _: *mut u32) -> i32 {
         -1
     }
+    extern "C" fn picture_load(_: *mut c_void, _: *const u8, _: usize, _: u32, _: usize, _: usize, _: *mut u16, _: *mut u8, _: usize) -> i32 {
+        -1
+    }
+
+    extern "C" fn film_frame(_: *mut c_void, _: *const u8, _: usize, _: u32, _: u32, _: u32, _: u32, _: u32, _: *mut u8, _: usize) -> i32 {
+        -1
+    }
 
     fn api() -> &'static SysApi {
         Box::leak(Box::new(SysApi {
@@ -1357,6 +1364,8 @@ mod tests {
             file_patch,
             file_rename,
             card_space,
+            picture_load,
+            film_frame,
         }))
     }
 

@@ -54,6 +54,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             self.relocate(path, &hdr, &lay, base)?;
         }
         self.platform.sync_code(base, mem);
+        self.app_end = mem.div_ceil(4);
 
         // 3. Launch URI, NUL-terminated, on the stack: it only needs to outlive the call.
         let mut ub = [0u8; crate::MAX_URI + 1];
@@ -65,6 +66,8 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         // SAFETY: image is loaded, zeroed, relocated and synced. `call_app` takes no `&mut` of
         // `self`; the app re-enters through `api.ctx` only.
         let code = unsafe { P::call_app(base, &hdr, &api as *const SysApi, ub.as_ptr()) };
+        self.own_frame();
+        self.app_end = self.arena_bytes() / 4;
         // The app may have left audio running: never let a finished app keep the speaker busy.
         self.app_perms = 0;
         if core::mem::take(&mut self.bt_len) != 0 {

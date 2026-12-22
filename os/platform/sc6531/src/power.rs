@@ -28,6 +28,113 @@ pub fn rtc_seconds() -> Option<u32> {
     None
 }
 
+// RTC alarm (datasheet 5.12), driven like the stock firmware (set 0xe0c4, disable 0xe1e2, clear 0xe2a0).
+const ALM_UPD: u32 = RTC + 0x20; // seconds, minutes, hours, days
+const RTC_INT_EN: u32 = RTC + 0x30;
+const RTC_INT_RAW: u32 = RTC + 0x34;
+const RTC_INT_CLR: u32 = RTC + 0x38;
+const ALM: u32 = 1 << 4;
+/// Spare battery-backed register. Low byte 0xa5: the alarm may power the phone on, 0xa4: it may not. High byte 0xbb: clean power-off.
+const RTC_SPARE: u32 = RTC + 0x50;
+const RTC_SPARE_UPD: u32 = RTC + 0x54;
+/// An update takes about 125 ms to reach the RTC domain; a second one before that would be lost.
+const RTC_UPDATE_MS: u32 = 200;
+
+/// The alarm last programmed (`None` inside: no alarm), and when.
+static mut ALARM: Option<Option<u32>> = None;
+static mut RTC_WRITTEN_MS: u32 = 0;
+
+fn rtc_settle() {
+    while millis().wrapping_sub(unsafe { RTC_WRITTEN_MS }) < RTC_UPDATE_MS {}
+}
+
+/// Power the phone on when [`rtc_seconds`] reaches `at`, or never. Does nothing if that is already set.
+pub fn rtc_alarm(at: Option<u32>) {
+    if unsafe { ALARM } == Some(at) {
+        return;
+    }
+    rtc_settle();
+    adi_write_clr(RTC_INT_EN, ALM);
+    let (fields, spare) = match at {
+        Some(t) => ([t % 60, t / 60 % 60, t / 3600 % 24, t / 86400], 0xa5),
+        None => ([1, 1, 1, 31], 0xa4),
+    };
+    for (i, v) in fields.into_iter().enumerate() {
+        adi_write(ALM_UPD + 4 * i as u32, v);
+    }
+    adi_write(RTC_INT_CLR, ALM);
+    if at.is_some() {
+        adi_write_or(RTC_INT_EN, ALM);
+    }
+    adi_write(RTC_SPARE_UPD, adi_read(RTC_SPARE) & 0xff00 | spare);
+    unsafe {
+        ALARM = Some(at);
+        RTC_WRITTEN_MS = millis();
+    }
+}
+
+/// Set the alarm three seconds ahead and wait for its raw status. Milliseconds it took, 0 = it never came. The alarm that was set is put back.
+pub fn alarm_test() -> u32 {
+    let before = unsafe { ALARM }.flatten();
+    let Some(now) = rtc_seconds() else { return 0 };
+    rtc_alarm(Some(now + 3));
+    let t0 = millis();
+    let mut took = 0;
+    while took == 0 && millis().wrapping_sub(t0) < 5000 {
+        // not before the new time has arrived: the old one may match meanwhile
+        if millis().wrapping_sub(t0) > RTC_UPDATE_MS && adi_read(RTC_INT_RAW) & ALM != 0 {
+            took = millis().wrapping_sub(t0);
+        }
+    }
+    rtc_alarm(before);
+    took
+}
+
+/// Switch the phone off, in the order of the stock firmware (0xa14, 0x99e). The power key, a charger or the RTC alarm start it again.
+/// Returns only if the power stays on.
+pub fn power_off() {
+    const LDO: u32 = 0x8200_1404;
+    const WR_PROT: u32 = 0x8200_1588;
+    const POWER_PD_SW: u32 = 0x8200_1418;
+    rtc_settle();
+    adi_write(RTC_SPARE_UPD, adi_read(RTC_SPARE) & 0xff | 0xbb00);
+    delay_ms(RTC_UPDATE_MS);
+    crate::irq::masked(|| {
+        // power-down bits of CAMD, RF, USB, SIM1, SIM0, SD, CAMA, BTPA
+        let ldo = [0x80, 0x98, 0x78, 0x50, 0x44, 0x5c, 0x34, 0x68].map(|reg| (LDO + reg, adi_read(LDO + reg)));
+        for (reg, _) in ldo {
+            adi_write_or(reg, 1);
+        }
+        adi_write(WR_PROT, 0x6e7f);
+        let t0 = millis();
+        while adi_read(WR_PROT) != 0x8000 {
+            if millis().wrapping_sub(t0) > 100 {
+                for (reg, was) in ldo {
+                    adi_write(reg, was);
+                }
+                return;
+            }
+        }
+        // band gap, VDD28, VDD18, flash, core
+        adi_write_or(POWER_PD_SW, 0x1f);
+        delay_ms(1000);
+    });
+}
+
+/// Keypad light: current sink with 16 steps in bits 15:12 and power-down in bit 11 (datasheet 13.1.1, stock 0x117c8).
+const KPLED_CTRL: u32 = 0x8200_1540;
+const KPLED_PD: u32 = 1 << 11;
+const KPLED_STEP: u32 = 2;
+
+pub fn keypad_light(on: bool) {
+    let rest = adi_read(KPLED_CTRL) & !(0xf << 12 | KPLED_PD);
+    adi_write(KPLED_CTRL, rest | if on { KPLED_STEP << 12 } else { KPLED_PD });
+}
+
+pub fn keypad_light_on() -> bool {
+    adi_read(KPLED_CTRL) & KPLED_PD == 0
+}
+
 const ADC: u32 = 0x8200_1300;
 const ADC_CHANNEL: u32 = ADC + 0x04;
 const ADC_DATA: u32 = ADC + 0x4c;

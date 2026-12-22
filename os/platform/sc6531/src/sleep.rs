@@ -5,15 +5,11 @@
 //! Nothing here uses the CPSR I bit or a vector: the ARM926 leaves `WFI` when an interrupt line is asserted even though it
 //! is masked in the CPSR (ARM926EJ-S TRM, "wait for interrupt"), and the line is cleared before we return. So no handler is needed.
 //!
-//! What is verified: register layout against the datasheet, and the sequence in the sc6531efm emulator (whose interrupt
-//! controller and timers were written from the vendor firmware). NOT verified on a phone: that the vendor boot left the
-//! timer-0 clock and the interrupt controller usable. Hence the guards:
-//! * off at boot, switched on from the Tests page (`Platform::set_sleep`);
+//! On the E281 (2026-12-22) timer 0 has no clock and reads 0; the fallback, the system-timer alarm on channel 24, wakes the
+//! core on time (10 and 50 ms). The emulator has a running timer 0. The guards:
+//! * the board switches it on at boot, the Tests page switches it (`Platform::set_sleep`);
 //! * [`probe`] runs once before the first sleep: the timer must count down and raise its raw status within a bounded time
 //!   polled on the 1 ms counter. Otherwise sleeping is switched off for good and `idle` keeps spinning.
-//!
-//! The one thing the probe cannot show is the interrupt-controller routing; if that were wrong the first `WFI` would not
-//! return. That is the single risk to check when this feature is first flashed.
 use crate::hw::{clr, millis, rd, wr};
 
 const TMR: usize = 0x8100_0000;
@@ -89,6 +85,11 @@ fn stop() {
 /// Start the one-shot timer for `ms`; false if the timer did not accept the load.
 fn start(ms: u32) -> bool {
     stop();
+    arm(ms)
+}
+
+fn arm(ms: u32) -> bool {
+    clr(CTL, CTL_RUN);
     if !wait_load() {
         return false;
     }
@@ -96,6 +97,27 @@ fn start(ms: u32) -> bool {
     wr(CTL, CTL_RUN); // one-shot
     wr(INT, INT_EN | INT_CLR);
     true
+}
+
+/// Interrupt line of the timer that passed the probe, for [`crate::irq::attach`]. On the E281 that is the system-timer alarm:
+/// general-purpose timer 0 has no clock there.
+pub(crate) fn timer_line() -> Option<u8> {
+    unsafe {
+        if STATE == State::Unknown {
+            STATE = if crate::irq::masked(probe) { State::Works } else { State::Broken };
+        }
+        (STATE == State::Works).then_some(if SRC == Src::Sys { 24 } else { 4 })
+    }
+}
+/// One shot in `ms`; the handler of [`timer_line`] calls [`timer_quiet`].
+pub(crate) fn timer_start(ms: u32) -> bool {
+    if unsafe { SRC } == Src::Sys { sys_start(ms) } else { arm(ms) }
+}
+pub(crate) fn timer_quiet() {
+    wr(if unsafe { SRC } == Src::Sys { SYS_INT } else { INT }, INT_CLR);
+}
+pub(crate) fn timer_stop() {
+    if unsafe { SRC } == Src::Sys { sys_stop() } else { stop() }
 }
 
 /// Can the timer be trusted to expire? Counts a 3 ms one-shot and watches the raw status on the 1 ms counter.
@@ -179,6 +201,10 @@ fn probe() -> bool {
 
 /// Sleep until an interrupt or about `ms` milliseconds. Returns false if sleeping is not available (caller spins).
 pub fn light_sleep(ms: u32) -> bool {
+    crate::irq::masked(|| sleep_masked(ms))
+}
+
+fn sleep_masked(ms: u32) -> bool {
     unsafe {
         if STATE == State::Unknown {
             STATE = if probe() { State::Works } else { State::Broken };
@@ -190,6 +216,8 @@ pub fn light_sleep(ms: u32) -> bool {
     if ms < 2 {
         return false;
     }
+    // a key press ends the sleep too: the controller holds its line until the event is read
+    let _keys = KeyWake::arm();
     if unsafe { SRC } == Src::Sys {
         if !sys_start(ms) {
             sys_stop();
@@ -209,6 +237,19 @@ pub fn light_sleep(ms: u32) -> bool {
     true
 }
 
+struct KeyWake;
+impl KeyWake {
+    fn arm() -> Self {
+        wr(INTC_ENABLE, 1 << crate::irq::KEYPAD);
+        KeyWake
+    }
+}
+impl Drop for KeyWake {
+    fn drop(&mut self) {
+        wr(INTC_DISABLE, 1 << crate::irq::KEYPAD);
+    }
+}
+
 static mut ENABLED: bool = false;
 
 pub fn enabled() -> bool {
@@ -219,7 +260,7 @@ pub fn enabled() -> bool {
 pub fn set_enabled(on: bool) -> bool {
     unsafe {
         if on && STATE == State::Unknown {
-            STATE = if probe() { State::Works } else { State::Broken };
+            STATE = if crate::irq::masked(probe) { State::Works } else { State::Broken };
         }
         ENABLED = on && STATE == State::Works;
         ENABLED == on

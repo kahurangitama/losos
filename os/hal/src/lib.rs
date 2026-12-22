@@ -17,6 +17,7 @@ pub struct Rows([u32; 10]);
 
 impl Rows {
     pub const NONE: Rows = Rows([0; 10]);
+    pub const ALL: Rows = Rows([u32::MAX; 10]);
 
     /// Add rows `y0..=y1`.
     pub fn add(&mut self, y0: u16, y1: u16) {
@@ -120,6 +121,12 @@ pub trait Display {
     /// # Safety
     /// `frame` must point to `width * height` pixels, 4-byte aligned, that stay valid while it is the current frame.
     unsafe fn present(&mut self, _frame: *mut u16, _changed: &Rows) {}
+    /// Let the controller put `image` and the picture over it together, and send rows `rows.0..rows.0 + rows.1` of the screen
+    /// (black where there is no picture) to the panel, or with `out` into memory as RGB565, `width` pixels a row. Returns when
+    /// it is done; the next `flush` or `present` paints over it. `Err(0)` = this display cannot; else a status for the tests.
+    fn compose(&mut self, _image: &layer::Layer, _over: Option<(&layer::Layer, layer::Blend)>, _rows: (u16, u16), _out: Option<&mut [u16]>) -> Result<(), u32> {
+        Err(0)
+    }
     /// Allow transferring only the changed rows of a frame (on by default; off is for benchmarks).
     fn set_partial_updates(&mut self, _on: bool) {}
     /// Enable workarounds for transfer glitches, if the display has any (on by default; off is for diagnostics).
@@ -402,9 +409,22 @@ pub trait Platform {
     fn vibrate(&mut self, _ms: u32) -> bool {
         false
     }
+    /// Take a few interrupts and report `[software interrupts (of 3), timer interrupts (of 5), ms the five 10 ms timer periods took, stray lines 0..31, 32..63, ms until an RTC alarm set 3 s ahead came]`. Default: unsupported.
+    fn irq_test(&mut self) -> Option<[u32; 6]> {
+        None
+    }
+    /// Decode a baseline JPEG in hardware, each side divided by `1 << shrink` (0..=2). `work` = any memory (64 KiB is plenty), `source`
+    /// gives the file from `job.scan` on, `sink` gets the picture. Err = the step that failed (0: unsupported).
+    fn jpeg_decode(&mut self, _job: &jpeg::Job, _shrink: u8, _work: &mut [u8], _source: &mut jpeg::Source, _sink: &mut jpeg::Sink) -> Result<(), u32> {
+        Err(0)
+    }
     /// Power the SIM card in `slot` (0 or 1), read its network and message store, power it down (read-only; Tests page). Default: unsupported.
     fn sim_probe(&mut self, _slot: u8) -> sim::SimProbe {
         sim::SimProbe::default()
+    }
+    /// Load the modem's DSP, watch it for a second and stop it again; it gets no command and the radio stays off (Tests page). Default: unsupported.
+    fn dsp_probe(&mut self) -> dsp::DspProbe {
+        dsp::DspProbe::default()
     }
     /// Power up the camera sensor and probe the bus for what answers (read-only; for the Tests page). Default: unsupported.
     fn camera_probe(&mut self) -> camera::CameraProbe {
@@ -471,6 +491,19 @@ pub trait Platform {
     fn watchdog_feed(&mut self) {}
     /// Sleep the core until an interrupt or `max_ms` elapses.
     fn idle(&mut self, max_ms: u32);
+    /// The longest `idle` that loses nothing while the screen is dark (a key press ends it early).
+    fn nap_ms(&self) -> u32 {
+        4
+    }
+    /// Start the device when `rtc_seconds` reaches `at`, even if it is off then; `None` = never. Cheap to call again with the same time.
+    fn rtc_alarm(&mut self, _at: Option<u32>) {}
+    /// Switch the device off. Returns only if the board cannot.
+    fn power_off(&mut self) {}
+    /// Light behind the keys.
+    fn set_keypad_light(&mut self, _on: bool) {}
+    fn keypad_light_on(&self) -> bool {
+        false
+    }
     fn log(&mut self, msg: &str);
     /// Seconds counted by a clock that keeps running while the device is off. Its origin is arbitrary.
     fn rtc_seconds(&self) -> Option<u32> {
@@ -629,6 +662,9 @@ pub trait Platform {
 }
 
 pub mod camera;
+pub mod dsp;
+pub mod jpeg;
+pub mod layer;
 pub mod sim;
 pub mod vibra;
 pub mod records;

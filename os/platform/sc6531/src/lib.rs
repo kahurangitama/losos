@@ -13,6 +13,8 @@ pub mod camrec;
 pub mod cpu;
 pub mod fm;
 pub mod hw;
+pub mod irq;
+pub mod jpeg;
 pub mod lcd;
 #[cfg(target_os = "none")]
 pub mod mem;
@@ -22,6 +24,7 @@ mod nor;
 pub mod nor;
 pub mod periph;
 pub mod power;
+pub mod dsp;
 pub mod sim;
 pub mod sleep;
 pub mod watchdog;
@@ -42,7 +45,7 @@ _start:
     b .          @ prefetch abort
     b .          @ data abort
     b .          @ reserved
-    b .          @ irq   (no interrupts used yet: the kernel polls)
+    b .          @ irq   (never used: the stock image is at 0, see irq.rs)
     b .          @ fiq
 reset:
     msr cpsr_c, #0xD3          @ SVC mode, IRQ+FIQ masked
@@ -82,6 +85,7 @@ pub unsafe fn arena() -> &'static mut [u32] {
 
 #[cfg(all(not(test), target_os = "none"))]
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! {
-    loop {}
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    let at = info.location().map_or(("?", 0), |l| (l.file(), l.line()));
+    irq::stop(&irq::Crash { regs: [0; 17], kind: 0, fault: [0; 3], panic: Some(at) })
 }

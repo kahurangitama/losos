@@ -11,7 +11,7 @@ Driver: `os/platform/sc6531/src/vibra.rs` (register logic and its tests in `os/h
 | E-002 | `VIBR_CTRL` is at offset 0x144 of the analog block based at 0x8200_1400, so **0x8200_1544**; bit 8 `LDO_VIBR_PD` (1 = off), bit 9 `SLP_LDOVIBR_PD_EN`, bits 7:0 `LDO_VIBR_V` = 1.2 V + 10 mV x n; reset 0x3b4 (off, 3.0 V) | Observed (documentation) | datasheet kb p889, p942-943 |
 | E-003 | The stock firmware's LDO power table contains register 0x8200_1544 twice: id 0x28 with mask 0x100 (bit 8) and id 0x2c with mask 0x200 (bit 9) | Observed | `~/gigos/ergo_e281/src/init_042ca4e8.S` @042ce4d8, `ps.S` @0009ab74 |
 | E-004 | The LDO register offsets agree with other known registers of that block (CHGR_STATUS 0x15c = 0x8200_155c, MODULE_EN0 0x08 = 0x8200_1408, both already used by the drivers) | Corroborated | repo code vs. datasheet |
-| E-005 | The E281 has a vibration motor wired to this LDO | **Unknown** (the stock firmware has a vibrator service, strings `SetVibrator_Timer`, `VIBRATE SRV`, but a phone test has not been done) | |
+| E-005 | The E281 has a vibration motor wired to this LDO | Observed | phone, 2026-12-22: Tests > Vibrator gives one short buzz (owner) |
 
 ## Driver
 
@@ -23,7 +23,5 @@ Driver: `os/platform/sc6531/src/vibra.rs` (register logic and its tests in `os/h
 
 ## Pending (needs the phone)
 
-1. Settings > Tests > Vibrator: the motor should buzz once for about 0.3 s. If nothing happens the board may route the motor
-   elsewhere (E-005): then look at the stock board table for a vibrator GPIO.
-2. Strength at 3.0 V vs lower voltages (`set_voltage`), once (1) works.
-3. Validated so far: host unit tests (register values, wrap-safe deadline) and the firmware builds. No hardware, no emulator model.
+1. Strength at 3.0 V vs lower voltages (`set_voltage`).
+2. Validated so far: host unit tests (register values, wrap-safe deadline) and one 300 ms pulse on the phone. No emulator model.

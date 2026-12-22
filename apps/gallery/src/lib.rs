@@ -216,6 +216,11 @@ impl Src for File<'_> {
     }
 }
 
+/// Decode a picture file: in hardware if it can be done, else in software.
+fn load(sys: Sys, path: &str, mode: Mode, w: usize, h: usize, out: &mut [u16], scratch: &mut Scratch) -> bool {
+    sys.picture_load(path, matches!(mode, Mode::Cover), w, h, out, scratch.bytes()) || decode_to(&mut File { sys, path }, mode, w, h, out, scratch)
+}
+
 // ---------------------------------------------------------------------------------------------------- memory
 
 const TW: usize = 72;
@@ -743,7 +748,7 @@ impl<'a> App<'a> {
                 let pic = self.pic(pos);
                 let mut pb = [0u8; 160];
                 let path = self.m.lib.path(pic, &mut pb);
-                let ok = decode_to(&mut File { sys: self.sys, path }, Mode::Cover, TW, TH, &mut self.m.thumbs[slot], &mut self.m.scratch);
+                let ok = load(self.sys, path, Mode::Cover, TW, TH, &mut self.m.thumbs[slot], &mut self.m.scratch);
                 self.slot_failed[slot] = !ok;
                 self.slot_key[slot] = (self.generation as u32) << 16 | (pos as u32 + 1);
                 if let Some(cell) = self.cells[pos - self.wfirst] {
@@ -866,7 +871,7 @@ impl<'a> App<'a> {
                 let slot = a % COVER_SLOTS;
                 let mut pb = [0u8; 160];
                 let path = self.m.lib.path(pic, &mut pb);
-                let ok = decode_to(&mut File { sys: self.sys, path }, Mode::Cover, CW, CHT, &mut self.m.covers[slot], &mut self.m.scratch);
+                let ok = load(self.sys, path, Mode::Cover, CW, CHT, &mut self.m.covers[slot], &mut self.m.scratch);
                 self.cover_key[slot] = a as u32 + 1;
                 if let (true, Some(cell)) = (ok, self.cover_cells[slot]) {
                     cell.clear();
@@ -938,7 +943,7 @@ impl<'a> App<'a> {
         };
         let mut pb = [0u8; 160];
         let path = self.m.lib.path(pic, &mut pb);
-        let ok = decode_to(&mut File { sys: self.sys, path }, mode, w, h, &mut self.m.frame, &mut self.m.scratch);
+        let ok = load(self.sys, path, mode, w, h, &mut self.m.frame, &mut self.m.scratch);
         if !ok {
             msg.set_text("Can't open this picture");
             return;

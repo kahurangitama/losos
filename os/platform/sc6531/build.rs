@@ -21,4 +21,8 @@ fn main() {
         fs::write(out.join(n), fs::read(&p).unwrap_or_default()).unwrap();
     }
     println!("cargo:rerun-if-env-changed=BT_BLOB_DIR");
+    // DSP patch (local, see tools/dsp_extract.py): empty when not extracted.
+    let p = PathBuf::from("../../../build/dsp/patch.bin");
+    println!("cargo:rerun-if-changed={}", p.display());
+    fs::write(out.join("dsp_patch.bin"), fs::read(&p).unwrap_or_default()).unwrap();
 }

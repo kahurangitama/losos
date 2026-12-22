@@ -63,6 +63,8 @@ fn sample(addr: u32) -> Option<u32> {
         | 0x8c00_019c | 0x8c00_01a0 | 0x8c00_01b4 | 0x8c00_01b8 | 0x8c00_01bc => {
             Some(rd(addr as usize))
         }
+        // Screen backlight (WHTLED_CTRL) and keypad light (KPLED_CTRL).
+        0x8200_153c | 0x8200_1540 => Some(adi_read(addr)),
         // Analog-die reset status (base 0x82001400 + 0x168..=0x17c): read-only ADI reads.
         0x8200_1568..=0x8200_157c if addr & 3 == 0 => Some(adi_read(addr)),
         0x2020_0000 | 0x2020_0004 | 0x2020_000c | 0x2020_0020 | 0x2020_0064

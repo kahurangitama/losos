@@ -50,7 +50,8 @@ impl Shell {
 }
 
 /// Rows of the control panel.
-const CONTROL: [&str; 4] = ["Volume", "Brightness", "Profile", "Power bank"];
+const CONTROL: [&str; 5] = ["Volume", "Brightness", "Profile", "Power bank", "Power off"];
+pub(crate) const POWER_OFF_ROW: usize = 4;
 
 impl Shell {
     /// Add a notice (newest first), replacing one of the same kind. The oldest is dropped when the list is full.
@@ -254,6 +255,7 @@ impl Shell {
                 2 => {
                     r.label(100, 11, 112, Font::S14, SUB, Align::Right, tr(PROFILES[self.profile].0));
                 }
+                POWER_OFF_ROW => {}
                 _ if !self.power_bank_supported => {
                     r.label(100, 11, 112, Font::S12, SUB, Align::Right, tr("Not available yet"));
                 }

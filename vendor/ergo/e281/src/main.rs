@@ -58,6 +58,71 @@ fn blink_forever(n: u32) -> ! {
     }
 }
 
+/// White on dark red: what stopped the firmware and where. The power key restarts through the watchdog.
+fn crash_screen(c: &soc::irq::Crash) {
+    use core::fmt::Write;
+    use sc_gfx::{draw_text, fill_rect, rgb, WHITE};
+    let red = rgb(96, 0, 0);
+    let mut lcm = Lcm::new(0);
+    let Some(kind) = panel::identify(panel::read_id(&mut lcm)) else { return };
+    panel::init(&mut lcm, kind);
+    // SAFETY: whoever owned the frame never runs again.
+    let fb: &'static mut [u16] = unsafe { &mut *core::ptr::addr_of_mut!(FRAMEBUF) };
+    let mut lcd = LcdcDisplay::new(&lcm, fb, FB_W as u16, FB_H as u16);
+    fill_rect(&mut lcd, 0, 0, FB_W as u16, FB_H as u16, red);
+
+    struct Line([u8; 29], usize);
+    impl Write for Line {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            for &b in s.as_bytes() {
+                if self.1 < self.0.len() {
+                    self.0[self.1] = b;
+                    self.1 += 1;
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut y = 8;
+    let mut say = |args: core::fmt::Arguments| {
+        let mut l = Line([0; 29], 0);
+        let _ = l.write_fmt(args);
+        draw_text(&mut lcd, 4, y, &l.0[..l.1], WHITE, red);
+        y += 14;
+    };
+    say(format_args!("STOPPED: {}", c.name()));
+    say(format_args!("version {}", env!("OS_VERSION")));
+    if let Some((file, line)) = c.panic {
+        let tail = file.len().saturating_sub(29);
+        say(format_args!("{}", file.get(tail..).unwrap_or("?")));
+        say(format_args!("line {line}"));
+    } else {
+        say(format_args!("pc {:08x}  lr {:08x}", c.pc(), c.regs[14]));
+        say(format_args!("sp {:08x} psr {:08x}", c.regs[13], c.regs[16]));
+        say(format_args!("at {:08x} fs {:x} {:x}", c.fault[2], c.fault[0], c.fault[1]));
+        for i in 0..6 {
+            say(format_args!("r{} {:08x}  r{} {:08x}", i, c.regs[i], i + 6, c.regs[i + 6]));
+        }
+        say(format_args!("r12 {:08x}", c.regs[12]));
+    }
+    say(format_args!(""));
+    say(format_args!("Red key: restart (20 s)"));
+    lcd.flush();
+    lcd.wait_idle();
+    set_backlight_percent(100);
+    while !SprdKeypad::power_key() {
+        soc::watchdog::feed();
+    }
+    set_backlight_percent(0);
+    soc::watchdog::set_enabled(true);
+}
+
+/// The keypad light goes on and off with the screen.
+fn set_lights(percent: u32) {
+    set_backlight_percent(percent);
+    soc::power::keypad_light(percent != 0);
+}
+
 #[no_mangle]
 pub extern "C" fn __main() -> ! {
     // Early NOR-only receive window, before enabling the MMU or using SHADOW.
@@ -85,6 +150,11 @@ pub extern "C" fn __main() -> ! {
         soc::cpu::enable_caches()
     };
     ram_exec(true);
+    // SAFETY: called once, right after the MMU came up; everything is still masked.
+    #[cfg(not(feature = "no-dcache"))]
+    unsafe {
+        soc::irq::init(crash_screen)
+    };
     hw::apply_pinmap(&pinmap::PINMAP);
 
     let mut lcm = Lcm::new(0);
@@ -103,7 +173,7 @@ pub extern "C" fn __main() -> ! {
     lcd.flush();
     lcd.wait_idle();
     let splash_at = hw::millis();
-    set_backlight_percent(100);
+    set_lights(100);
 
     let keys = SprdKeypad::new(&KEYMAP, ROW_MASK, COL_MASK, END);
 
@@ -124,7 +194,9 @@ pub extern "C" fn __main() -> ! {
     if !soc::mem::self_test() {
         loop {} // the memory routines are wrong: the benchmark screen never comes up
     }
-    sc_shell::run(&mut sys, sc_shell::Hooks { backlight: set_backlight_percent, ram_exec, cpu_info, version: env!("OS_VERSION") })
+    // Stays off if no wake-up timer passes the probe.
+    soc::sleep::set_enabled(true);
+    sc_shell::run(&mut sys, sc_shell::Hooks { backlight: set_lights, ram_exec, cpu_info, version: env!("OS_VERSION") })
 }
 
 /// Run the firmware from a copy in PSRAM (`on`) or in place from SPI flash, which is an order of magnitude slower.

@@ -1,6 +1,6 @@
 # Torch (flashlight) on the Ergo E281
 
-**Result (inferred from the stock firmware, not yet confirmed on the phone): the torch LED is GPIO 1 (bank 0, bit 1 of the GPIO block
+**Result (found in the stock firmware, confirmed on the phone 2026-12-22): the torch LED is GPIO 1 (bank 0, bit 1 of the GPIO block
 at `0x8A00_0000`), active high.** Our OS drives it with `Platform::set_torch` (`os/platform/sc6531/src/board.rs::gpio_out`).
 Test it from Settings > Tests > **Torch** (a switch; off at boot).
 

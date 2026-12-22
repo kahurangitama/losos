@@ -86,6 +86,9 @@ Python helpers are stdlib-only; run with `python3`.
 - `bt_extract.py [user.bin]` — cut M4 blobs A/B out of unpacked stock `user.bin` → `build/bt/` (local only).
 - `bt_params.py` — offline reproduction of E281 BT parameter packing (Unicorn env; no hardware, no identity output).
 
+### Modem DSP (see `docs/GSM.md`)
+- `dsp_extract.py` — unpack the DSP patch from unpacked stock `ps.bin` → `build/dsp/patch.bin` (local only).
+
 ### Research / offline (no phone)
 - `bootrom/` — BootROM capture/replay/disassembly/pads/watchdog experiments (`capture.py` and `watch.py` touch hardware: manual USB boot only; UniFlash venv `python -B`). Others offline. Tests: `test_capture.py`, `test_pads.py`. See `docs/BOOTROM.md`.
 - `update/` — OS update feasibility: `ram_study.py`, `emulate_ram.py` (Unicorn), `test_slots.py` (state model). See `docs/OS_UPDATE.md`.

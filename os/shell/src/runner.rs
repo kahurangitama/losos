@@ -171,7 +171,11 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         }
         let now = sys.platform.millis();
         shell.tick(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), now);
-        shell.note_clock(sys.platform.rtc_seconds());
+        let rtc = sys.platform.rtc_seconds();
+        shell.note_clock(rtc);
+        if rtc.is_some() {
+            sys.platform.rtc_alarm(shell.alarm_rtc(rtc));
+        }
         if shell.take_alarm_ring() {
             sys.wake_screen();
         }
@@ -465,6 +469,11 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             card_appeared(sys, &mut mgr, &mut shell);
             shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Menu, shell.redraw_sel());
         }
+        if shell.screen() == Screen::Tests && before != Screen::Tests {
+            crate::testrun::refresh_switches(sys, &mut shell);
+            let sel = shell.sel;
+            shell.show(&mut ui, &Board::<S>::new(&mgr, book_ref(), pictures, None), Screen::Tests, sel);
+        }
         let action = if let Action::RunTest(i) = action {
             held = None;
             let (next, table) = crate::testrun::run(sys, &mut shell, i);
@@ -643,6 +652,15 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 if to == Screen::BtSettings && matches!(shell.hardware.bt_visible, Some(Err(_))) {
                     shell.toast(&ui, "Could not become visible");
                 }
+            }
+            Action::PowerOff => {
+                saver.flush(sys, &mut shell);
+                sys.display.flush();
+                (hooks.backlight)(0);
+                sys.platform.power_off();
+                // still here: this board cannot
+                (hooks.backlight)(shell.backlight_percent());
+                shell.toast(&ui, "Power off failed");
             }
             Action::BtConfirm(accept) => sys.platform.bt_pair_confirm(accept),
             Action::BtUnpair => {
@@ -955,7 +973,7 @@ impl<S: Storage> sc_image::Src for File<'_, S> {
 /// Decode a picture file as a wallpaper, into the scratch frame.
 fn load_picture<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, path: &str) -> Option<&'static mut Frame> {
     let (frame, work) = scratch(sys);
-    if !sc_image::decode(&mut File { storage: &mut sys.storage, path }, Mode::Cover, frame, work) {
+    if !sys.picture_load(path, Mode::Cover, W, H, frame, work.bytes()) && !sc_image::decode(&mut File { storage: &mut sys.storage, path }, Mode::Cover, frame, work) {
         return None;
     }
     wallpaper::darken(frame);

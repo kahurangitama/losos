@@ -2,7 +2,7 @@
 //!
 //! The serial-flash controller sequences are those of the hardware-proven fpdoom project (`sfc.c`, Unlicense). While a
 //! command is running the flash is not memory-mapped, so this only works when the firmware executes from its copy in
-//! RAM (`cpu::set_ram_exec`); it refuses otherwise. Interrupts are never enabled, so nothing else can run meanwhile.
+//! RAM (`cpu::set_ram_exec`); it refuses otherwise. Interrupts are masked for the whole session, so nothing else can run meanwhile.
 //!
 //! Everything else on the chip (bootloader, this firmware, calibration, the stock user disk) must never change, so:
 //! * erase and program take offsets into [`REGION`] and reject anything outside it;
@@ -134,6 +134,11 @@ const SAMPLES: [usize; 4] = [0x0, 0x4, 0x9_0bd0, 0x9_0bd4];
 /// Run `f` with the controller in command mode, after the safety checks, and put the controller back the way it was.
 /// Returns the JEDEC id and status register as first read, and the outcome.
 fn session(f: impl FnOnce() -> Result<()>) -> (u32, u8, Result<()>) {
+    // flash cannot be read meanwhile, and a handler may need it
+    crate::irq::masked(|| session_masked(f))
+}
+
+fn session_masked(f: impl FnOnce() -> Result<()>) -> (u32, u8, Result<()>) {
     if !cpu::runs_from(ROM, SHADOW) {
         return (0, 0, Err("not running from RAM"));
     }

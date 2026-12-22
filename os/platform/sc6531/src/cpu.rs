@@ -109,6 +109,17 @@ sc_mmu_resync:
     nop
     bx lr
 
+    @ void sc_high_vectors(void): exceptions go to 0xffff0000
+    .global sc_high_vectors
+    .type sc_high_vectors, %function
+sc_high_vectors:
+    mrc p15, 0, r0, c1, c0, 0
+    orr r0, r0, #0x2000            @ V
+    mcr p15, 0, r0, c1, c0, 0
+    nop
+    nop
+    bx lr
+
     @ uint32_t sc_cp15_control(void)
     .global sc_cp15_control
     .type sc_cp15_control, %function
@@ -127,6 +138,7 @@ sc_cp15_cache_type:
 
 extern "C" {
     fn sc_mmu_resync();
+    fn sc_high_vectors();
     fn sc_cp15_control() -> u32;
     fn sc_cp15_cache_type() -> u32;
     fn sc_copy32(dst: *mut u8, src: *const u8, blocks: usize);
@@ -189,6 +201,27 @@ pub unsafe fn enable_caches() {
         *e = d;
     }
     sc_mmu_on(ttb.0.as_ptr());
+}
+
+#[repr(C, align(1024))]
+struct Coarse([u32; 256]);
+/// Second-level table of the last megabyte: 4 KiB pages, identity mapped except the vector page.
+static mut LAST_MIB: Coarse = Coarse([0; 256]);
+
+/// Show the 4 KiB page at `phys` at 0xffff_0000 and take exceptions there.
+///
+/// # Safety
+/// [`enable_caches`] must have been called, and `phys` must hold vectors.
+pub unsafe fn map_high_vectors(phys: u32) {
+    let t = &mut *core::ptr::addr_of_mut!(LAST_MIB);
+    for (i, e) in t.0.iter_mut().enumerate() {
+        *e = 0xfff0_0000 | (i as u32) << 12 | 0xff2; // small page, full access, uncached
+    }
+    t.0[0xf0] = phys | 0xffa; // cacheable, write-through
+    let table = t.0.as_ptr() as u32;
+    core::ptr::write_volatile(&mut (*core::ptr::addr_of_mut!(TTB)).0[0xfff], table | 0x11); // coarse table, domain 0
+    sc_mmu_resync();
+    sc_high_vectors();
 }
 
 /// Copy `src` into `dst` (same length). Uses burst loads/stores for the 4-byte aligned bulk, which

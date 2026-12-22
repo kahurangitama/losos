@@ -365,6 +365,21 @@ impl<'a> Sys<'a> {
         ok.then_some((out[0], (out[1] != u32::MAX).then_some(out[1])))
     }
 
+    /// Decode a JPEG in hardware into `w` x `h` pixels, filling them (`cover`) or fitting inside. `work`: any 64 KiB. False: decode
+    /// it in software (no such hardware, or not a picture for it).
+    pub fn picture_load(&self, path: &str, cover: bool, w: usize, h: usize, out: &mut [u16], work: &mut [u8]) -> bool {
+        self.has(core::mem::offset_of!(SysApi, picture_load) + core::mem::size_of::<usize>())
+            && out.len() >= w * h
+            && (self.0.picture_load)(self.0.ctx, path.as_ptr(), path.len(), cover as u32, w, h, out.as_mut_ptr(), work.as_mut_ptr(), work.len()) == 0
+    }
+
+    /// Show a frame of a film, the JPEG at `offset` of a file, in rows `y..y + h` of the screen; `sideways`: turned clockwise. `work`: any
+    /// 64 KiB. False: decode it in software.
+    pub fn film_frame(&self, path: &str, (offset, size): (u32, u32), (y, h): (u16, u16), sideways: bool, work: &mut [u8]) -> bool {
+        self.has(core::mem::offset_of!(SysApi, film_frame) + core::mem::size_of::<usize>())
+            && (self.0.film_frame)(self.0.ctx, path.as_ptr(), path.len(), offset, size, y as u32, h as u32, sideways as u32, work.as_mut_ptr(), work.len()) == 0
+    }
+
     /// Record the microphone at one of `MIC_RATES` (needs the `microphone` permission). Stops playback. `gain`: 0..=255.
     pub fn mic_open(&self, rate_hz: u32, gain: u8) -> bool {
         self.has_recording() && (self.0.mic_open)(self.0.ctx, rate_hz, gain as u32) == 0

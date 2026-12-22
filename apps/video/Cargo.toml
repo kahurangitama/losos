@@ -1,0 +1,17 @@
+[package]
+name = "app-video"
+version.workspace = true
+edition.workspace = true
+description = "Film player: Motion-JPEG AVI from the SD card, picture only"
+
+[dependencies]
+sc-sdk.workspace = true
+sc-image.workspace = true
+
+[features]
+device = []
+
+[[bin]]
+name = "video"
+path = "src/bin/video.rs"
+required-features = ["device"]

@@ -188,6 +188,17 @@ pub struct SysApi {
     pub file_rename: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize, name: *const u8, name_len: usize) -> i32,
     /// Size of the card and free space on it, in KiB, in `out[0]` and `out[1]` (`u32::MAX`: not known). Returns 0 or <0.
     pub card_space: extern "C" fn(ctx: *mut c_void, out: *mut u32) -> i32,
+
+    // ---- appended; check `size` first ----
+    /// Decode the JPEG at `path` in hardware into `w` x `h` RGB565 pixels at `out`, filling them (`cover` != 0) or fitting inside
+    /// them. `work`: any 64 KiB. Returns 0, or <0 if the app has to decode the file itself.
+    pub picture_load: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize, cover: u32, w: usize, h: usize, out: *mut u16, work: *mut u8, work_len: usize) -> i32,
+
+    // ---- appended; check `size` first ----
+    /// Show a frame of a film: the JPEG that is `size` bytes at `offset` of the file at `path`, as big as fits in rows `y..y + h` of the
+    /// screen, or with `sideways` != 0 turned clockwise for a phone held on its side. The rows around it turn black, the backlight stays
+    /// on. `work`: any 64 KiB. Returns 0, or <0 if the app has to decode the frame itself.
+    pub film_frame: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize, offset: u32, size: u32, y: u32, h: u32, sideways: u32, work: *mut u8, work_len: usize) -> i32,
 }
 
 /// Text entry: `SysApi::input_*`.

@@ -52,7 +52,7 @@ confirmed with you; all of it is easy to change.
 - Question: should the alarm also play a tone as soon as the buzzing is fixed, or vibrate? The board has no vibration motor that I know of.
 
 ## 13. Not done, and why (2026-12-18)
-- Video player: design is Motion-JPEG AVI, video only at first (the baseline JPEG decoder of Music's album art can be reused; expect a few frames per second at 240x180), audio after the buzzing is fixed. Not started: it needs the phone to judge speed.
+- Video player: design is Motion-JPEG AVI, video only at first (the baseline JPEG decoder of Music's album art can be reused; expect a few frames per second at 240x180), audio after the buzzing is fixed. Built 2026-12-22 on the hardware decoder, without sound (apps/video; speeds in docs/JPEG_HW.md).
 - Real browser: needs a network stack (Wi-Fi/cellular) - not possible. Books reads local `.html` instead.
 - USB mass storage, power bank, FM, Bluetooth, camera, cellular, IrDA: all need the physical phone for register traces or a try-and-see cycle, so I only did the research notes (`docs/HARDWARE_RESEARCH.md`). Cellular must never touch NV/IMEI data.
 - Shortcuts inside apps and an app switcher: the OS only starts and stops apps, there is no suspended state. Needs kernel work (keep an app's RAM) that I did not want to land unattended.

@@ -66,6 +66,8 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             file_patch: file_patch::<D, K, S, P>,
             file_rename: file_rename::<D, K, S, P>,
             card_space: card_space::<D, K, S, P>,
+            picture_load: picture_load::<D, K, S, P>,
+            film_frame: film_frame::<D, K, S, P>,
         }
     }
 }
@@ -581,6 +583,27 @@ extern "C" fn file_rename<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *
     let Some(p) = path_arg(path, plen) else { return -1 };
     let Ok(name) = core::str::from_utf8(bytes(name, nlen)) else { return -1 };
     if s.storage.rename(p, name).is_ok() { 0 } else { -1 }
+}
+
+extern "C" fn picture_load<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, path: *const u8, plen: usize, cover: u32, w: usize, h: usize, out: *mut u16, work: *mut u8, work_len: usize) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let Ok(path) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(path, plen) }) else { return -1 };
+    if !safe_path(path) || out.is_null() || !out.is_aligned() || work.is_null() || w > 1024 || h > 1024 {
+        return -1;
+    }
+    let (out, work) = unsafe { (core::slice::from_raw_parts_mut(out, w * h), core::slice::from_raw_parts_mut(work, work_len)) };
+    let mode = if cover != 0 { sc_image::Mode::Cover } else { sc_image::Mode::Contain };
+    if s.picture_load(path, mode, w, h, out, work) { 0 } else { -1 }
+}
+
+extern "C" fn film_frame<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, path: *const u8, plen: usize, offset: u32, size: u32, y: u32, h: u32, sideways: u32, work: *mut u8, work_len: usize) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let Some(path) = path_arg(path, plen) else { return -1 };
+    if work.is_null() || y > 1024 || h > 1024 {
+        return -1;
+    }
+    let work = unsafe { core::slice::from_raw_parts_mut(work, work_len) };
+    if s.film_frame(path, (offset, size), (y as u16, h as u16), sideways != 0, work) { 0 } else { -1 }
 }
 
 extern "C" fn card_space<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, out: *mut u32) -> i32 {

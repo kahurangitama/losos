@@ -336,7 +336,7 @@ Things that bite:
 - **Arithmetic overflow.** Release builds wrap silently; use `checked_`/`saturating_` where input comes from files.
 - **Soft float.** The CPU has no FPU; `f32`/`f64` work but are slow. Use integers for per-pixel and per-sample code.
 - **Cooperative means you must yield.** Long computations should check `poll_event(0)` for `EV_QUIT` regularly, or End will feel dead.
-- **Thumb vs ARM.** Normal apps are built Thumb (small). CPU-heavy ones (`nes`, `gb`, `music`, `gallery`) are in `FAST_APPS`, built as ARM code with the `fast` profile.
+- **Thumb vs ARM.** Normal apps are built Thumb (small). CPU-heavy ones (`nes`, `gb`, `music`, `gallery`, `video`) are in `FAST_APPS`, built as ARM code with the `fast` profile.
 - **Text is ASCII with `Sys::text`.** Other characters show as blanks. Use the toolkit for UTF-8.
 
 ## 11. Not available yet

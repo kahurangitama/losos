@@ -3,6 +3,7 @@
 //! Sequences follow the hardware-proven fpdoom project: LCM block at 0x2080_0000 with the panel
 //! windows at 0x6000_0000 (index 0 = command, index 1 = data at +0x2_0000), LCDC at 0x20d0_0000.
 use crate::hw::*;
+use sc_hal::layer::{Blend, Layer, Pixels};
 use sc_hal::{ramp_rgb565, ramp_rgb666, ColorMode, Display, LcdBus, McuTiming, Rows};
 
 const LCM_REG: usize = 0x2080_0000;
@@ -173,6 +174,8 @@ pub struct LcdcDisplay {
     own: *mut u16,
     /// Rows written since the last transfer.
     changed: Rows,
+    /// Rows on the panel that `compose` has painted over.
+    stale: Rows,
     partial: bool,
     /// Protect the last pixels of every transfer, see `send_band` and `wait_done`.
     guard: bool,
@@ -224,7 +227,7 @@ impl LcdcDisplay {
         let mut d = LcdcDisplay {
             #[cfg(feature = "usb-debug")]
             console: crate::usb::debug::Console::default(),
-            front: own, own, changed, partial: true, guard: true, w, h, cx: 0, cy: 0, win: (0, 0, w - 1, h - 1), dirty: true, busy: false, cs: lcm.cs, mode: ColorMode::Rgb565, flip: 0 };
+            front: own, own, changed, stale: Rows::NONE, partial: true, guard: true, w, h, cx: 0, cy: 0, win: (0, 0, w - 1, h - 1), dirty: true, busy: false, cs: lcm.cs, mode: ColorMode::Rgb565, flip: 0 };
         d.flush();
         d
     }
@@ -310,7 +313,11 @@ impl LcdcDisplay {
     }
 
     /// Send `rows` of the front buffer as a few bands. Returns with the last band still in flight.
-    fn transfer(&mut self, rows: Rows) {
+    fn transfer(&mut self, mut rows: Rows) {
+        let stale = core::mem::take(&mut self.stale);
+        for y in (0..self.h).filter(|&y| stale.contains(y)) {
+            rows.add(y, y);
+        }
         if !self.partial {
             return self.send_band(0, self.h - 1);
         }
@@ -521,6 +528,9 @@ impl Display for LcdcDisplay {
         self.changed = Rows::NONE;
         self.transfer(*changed);
     }
+    fn compose(&mut self, image: &Layer, over: Option<(&Layer, Blend)>, rows: (u16, u16), out: Option<&mut [u16]>) -> Result<(), u32> {
+        self.compose_layers(image, over, rows, out)
+    }
     fn set_partial_updates(&mut self, on: bool) {
         self.partial = on;
     }
@@ -530,7 +540,104 @@ impl Display for LcdcDisplay {
     }
 }
 
+/// Registers of the two layers (docs/LCD_LAYERS.md): the image, and the one over it.
+const IMAGE: usize = LCDC + 0x20;
+const OVER: usize = LCDC + 0x50;
+
+/// Set up the layer at `at` for a screen that starts at row `top`, and switch it on.
+fn set_layer(at: usize, l: &Layer, top: u16) {
+    let ctrl = match l.pixels {
+        Pixels::Rgb565(p) => {
+            crate::cpu::clean_dcache(p.as_ptr() as *const u8, p.len() * 2);
+            wr(at + 4, p.as_ptr() as u32 >> 2);
+            5 << 4 | 2 << 8
+        }
+        Pixels::Yuv { luma, chroma, halved } => {
+            crate::cpu::clean_dcache(luma.as_ptr(), luma.len());
+            crate::cpu::clean_dcache(chroma.as_ptr(), chroma.len());
+            wr(at + 4, luma.as_ptr() as u32 >> 2);
+            wr(at + 8, chroma.as_ptr() as u32 >> 2);
+            (halved as u32) << 4 | 1 << 8 | 1 << 13 // bytes in memory order: Y0 Y1.., Cb Cr..
+        }
+    };
+    wr(at + 0xc, l.w as u32 | (l.h as u32) << 16);
+    wr(at + 0x10, l.stride as u32);
+    wr(at + 0x14, l.x as u32 | ((l.y - top) as u32) << 16);
+    wr(at, ctrl | (l.turn as u32 & 3) << 10 | 1);
+}
+
 impl LcdcDisplay {
+    fn compose_layers(&mut self, image: &Layer, over: Option<(&Layer, Blend)>, rows: (u16, u16), out: Option<&mut [u16]>) -> Result<(), u32> {
+        let (top, n) = rows;
+        let fits = |l: &Layer| {
+            let (w, h) = l.size();
+            l.valid() && l.x as u32 + w as u32 <= self.w as u32 && l.y >= top && l.y as u32 + h as u32 <= top as u32 + n as u32
+        };
+        if n == 0 || top as u32 + n as u32 > self.h as u32 || !fits(image) || over.is_some_and(|(l, _)| !fits(l) || !matches!(l.pixels, Pixels::Rgb565(_))) {
+            return Err(1);
+        }
+        let len = self.w as usize * n as usize;
+        match &out {
+            // the DMA writes past the cache: whole lines only
+            Some(o) if o.len() < len || o.as_ptr() as usize % 32 != 0 || len % 16 != 0 => return Err(2),
+            // the controller sends 16-bit pixels only, see `send_band_666`
+            None if self.mode == ColorMode::Rgb666 => return Err(3),
+            _ => {}
+        }
+        self.wait_done();
+        let saved = [IMAGE, IMAGE + 0x10, IMAGE + 0x14, LCDC + 0xe0, LCDC + 0xe4].map(|r| (r, rd(r)));
+        let size = self.w as u32 | (n as u32) << 16;
+        if let Some(o) = &out {
+            crate::cpu::flush_inval_dcache(o.as_ptr() as *const u8, len * 2);
+            wr(LCDC + 0xe4, o.as_ptr() as u32 >> 2);
+            wr(LCDC + 0xe8, 0);
+            wr(LCDC + 0xf0, self.w as u32);
+            wr(LCDC + 0xe0, 1 | 2 << 1 | 2 << 3 | 1 << 6); // into memory, RGB565, little endian
+        } else {
+            let lcm = Lcm { cs: self.cs };
+            lcm.set_mode(1);
+            lcm.panel_window(top, top + n - 1, self.w);
+            lcm.set_mode(0x28);
+            self.stale.add(top, top + n - 1);
+            self.dirty = true;
+        }
+        for reg in [4, 0xc, 0xec] {
+            wr(LCDC + reg, size);
+        }
+        // YUV to RGB as the vendor firmware sets it: contrast, saturation, brightness
+        for (reg, v) in [(0x100, 1), (0x104, 0x40), (0x108, 0x40), (0x10c, 0)] {
+            wr(LCDC + reg, v);
+        }
+        set_layer(IMAGE, image, top);
+        if let Some((l, blend)) = over {
+            set_layer(OVER, l, top);
+            wr(OVER + 0x18, blend.alpha as u32);
+            if let Some(k) = blend.key {
+                let k = k as u32;
+                let (r, g, b) = (k >> 11, k >> 5 & 63, k & 31);
+                wr(OVER + 0x20, (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | b << 3 | b >> 2);
+            }
+            set(OVER, 1 << 2 | (blend.key.is_some() as u32) << 1); // one alpha for the whole layer
+        }
+        wr(LCDC + 0x114, 1);
+        set(LCDC + 0x110, 1);
+        set(LCDC, 8);
+        let t0 = millis();
+        while rd(LCDC + 0x118) & 1 == 0 && millis().wrapping_sub(t0) < 200 {}
+        let status = rd(LCDC + 0x11c);
+        let done = rd(LCDC + 0x118) & 1 != 0;
+        self.busy = true;
+        self.wait_done();
+        wr(OVER, 0);
+        for (r, v) in saved {
+            wr(r, v);
+        }
+        if let Some(o) = &out {
+            crate::cpu::flush_inval_dcache(o.as_ptr() as *const u8, len * 2);
+        }
+        if done { Ok(()) } else { Err(status | 0x100) }
+    }
+
     /// Record that pixels were written from row `top` to the cursor.
     fn touched(&mut self, top: u16) {
         let last = if self.cx == self.win.0 && self.cy > top { self.cy - 1 } else { self.cy };

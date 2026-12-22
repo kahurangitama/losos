@@ -32,6 +32,7 @@ pub struct Sc6531ePlatform {
 static mut TORCH: bool = false;
 static mut USB: crate::usb::UsbMsc = crate::usb::UsbMsc::new();
 /// Debug builds: when the current USB storage session started; 0 once a computer connected.
+static mut USB_OPEN: bool = false;
 #[cfg(feature = "usb-debug")]
 static mut USB_SESSION_AT: u32 = 0;
 impl Platform for Sc6531ePlatform {
@@ -54,6 +55,9 @@ impl Platform for Sc6531ePlatform {
         crate::vibra::service();
     }
     fn set_vibrator(&mut self, on: bool) -> bool {
+        if !SOUND {
+            return false;
+        }
         crate::vibra::set(on);
         true
     }
@@ -61,6 +65,9 @@ impl Platform for Sc6531ePlatform {
         crate::vibra::is_on()
     }
     fn vibrate(&mut self, ms: u32) -> bool {
+        if !SOUND {
+            return false;
+        }
         crate::vibra::pulse(ms);
         true
     }
@@ -68,6 +75,26 @@ impl Platform for Sc6531ePlatform {
         if crate::watchdog::enabled() {
             crate::watchdog::feed();
         }
+    }
+    fn nap_ms(&self) -> u32 {
+        // sound and radio links are fed from the event loop
+        let usb = unsafe { USB_OPEN };
+        let busy = usb || crate::audio::active() || crate::fm::status().is_some() || crate::vibra::is_on() || self.preview.is_some();
+        #[cfg(feature = "bt-trial")]
+        let busy = busy || crate::bt::indicator().is_some();
+        if busy || !crate::sleep::enabled() { 4 } else { 30 }
+    }
+    fn rtc_alarm(&mut self, at: Option<u32>) {
+        crate::power::rtc_alarm(at)
+    }
+    fn power_off(&mut self) {
+        crate::power::power_off()
+    }
+    fn set_keypad_light(&mut self, on: bool) {
+        crate::power::keypad_light(on)
+    }
+    fn keypad_light_on(&self) -> bool {
+        crate::power::keypad_light_on()
     }
     fn set_sleep(&mut self, on: bool) -> bool {
         crate::sleep::set_enabled(on)
@@ -101,8 +128,19 @@ impl Platform for Sc6531ePlatform {
     fn camera_close(&mut self) {
         self.preview = None;
     }
+    fn irq_test(&mut self) -> Option<[u32; 6]> {
+        crate::irq::self_test()
+    }
+    fn jpeg_decode(&mut self, job: &sc_hal::jpeg::Job, shrink: u8, work: &mut [u8], source: &mut sc_hal::jpeg::Source, sink: &mut sc_hal::jpeg::Sink) -> Result<(), u32> {
+        // the decoder writes through the camera's memory interface
+        self.camera_close();
+        crate::jpeg::decode(job, shrink, work, source, sink)
+    }
     fn sim_probe(&mut self, slot: u8) -> sc_hal::sim::SimProbe {
         crate::sim::probe(slot as usize)
+    }
+    fn dsp_probe(&mut self) -> sc_hal::dsp::DspProbe {
+        crate::dsp::probe()
     }
     fn camera_probe(&mut self) -> sc_hal::camera::CameraProbe {
         self.camera_close();
@@ -290,7 +328,10 @@ impl Platform for Sc6531ePlatform {
             crate::usb::detach();
         }
         // SAFETY: single-threaded; only the platform touches it.
-        unsafe { (*core::ptr::addr_of_mut!(USB)).open() };
+        unsafe {
+            USB_OPEN = true;
+            (*core::ptr::addr_of_mut!(USB)).open()
+        };
         true
     }
     fn usb_poll(&mut self, disk: &mut dyn BlockDevice) -> sc_hal::UsbState {
@@ -311,7 +352,10 @@ impl Platform for Sc6531ePlatform {
     }
     fn usb_close(&mut self) {
         // SAFETY: as above.
-        unsafe { (*core::ptr::addr_of_mut!(USB)).close() }
+        unsafe {
+            USB_OPEN = false;
+            (*core::ptr::addr_of_mut!(USB)).close()
+        }
         #[cfg(feature = "usb-debug")]
         {
             crate::usb::detach();
@@ -327,6 +371,9 @@ impl Platform for Sc6531ePlatform {
         crate::cpu::sync_code(start, len)
     }
     fn radio_open(&mut self) -> bool {
+        if !SOUND {
+            return false;
+        }
         crate::fm::open()
     }
     fn radio_start(&mut self, khz: u32, seek: i32) -> bool {
@@ -355,6 +402,9 @@ impl Platform for Sc6531ePlatform {
         crate::audio::mic::close()
     }
     fn audio_open(&mut self, rate_hz: u32) -> bool {
+        if !SOUND {
+            return false;
+        }
         crate::audio::mic::close();
         #[cfg(feature = "bt-trial")]
         if crate::bt::sound::open(rate_hz) {
@@ -400,6 +450,9 @@ impl Platform for Sc6531ePlatform {
         crate::audio::set_speaker_allowed(on)
     }
 }
+
+/// Trial builds run unattended with injected keys: they stay silent (no audio, radio or vibration) unless built with E281_SOUND set.
+const SOUND: bool = !cfg!(feature = "ram-trial") || option_env!("E281_SOUND").is_some();
 
 // ---------------------------------------------------------------- keypad
 
@@ -454,7 +507,7 @@ impl SprdKeypad {
         Self { map, slot_key: [0; 4], pending: 0, status: 0, pwr_prev, end_key }
     }
 
-    fn power_key() -> bool {
+    pub fn power_key() -> bool {
         adi_read(EIC_DBNC_DATA) >> 1 & 1 != 0
     }
 

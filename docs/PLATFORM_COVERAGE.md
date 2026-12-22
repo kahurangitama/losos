@@ -1,12 +1,27 @@
 # Platform coverage: what the OS uses of the SC6531E, and what is next
 
+## Interrupts, sleep, RTC alarm, power off (2026-12-22)
+Phone results are from RAM trials 20261222-091216-ae41c013 and 20261222-091516-2df132c0.
+| Item | State |
+|---|---|
+| Interrupts (`os/platform/sc6531/src/irq.rs`): high vectors, handlers per INTC line, IRQs open only while a handler is attached | **phone**: Tests > Interrupts gives Software 3 of 3, Timer 5 of 5, 50 ms for 5 x 10 ms, no stray lines. The timer is the system-timer alarm (INTC0 line 24): general-purpose timer 0 has no clock on the E281 and reads 0. |
+| Crash screen: registers, or file and line of a panic | emu: undefined instruction and panic shown correctly. The data abort path is untested (all 4 GiB is mapped, so stray accesses do not fault). |
+| Light sleep: up to 30 ms with the screen off, a key wakes it; not while USB, audio, FM, vibration, camera or Bluetooth run | **phone**: `WFI` returns on time (10.0 ms for 10, 50.0 ms for 50); about 40 s dark with light sleep and the watchdog on passed without a reset, and a key injected over USB lit the screen. A real key lights it at once (owner). emu: with the screen dark a key wakes the phone and the next keys work; time asleep not measured. On at boot. |
+| RTC alarm (`power.rs` `rtc_alarm`): the next Clock alarm is written to the RTC, also meant to switch the phone on | **phone**: the status comes 2.9-3.0 s after an alarm set 3 s ahead. Power-on from off not tested. The emulator has no RTC alarm, so the test shows FAILED there. |
+| Power off (Control panel, OK twice) | **phone**: switches off and stays off (owner, 2026-12-22). From stock code, without the charger part of the stock sequence. emu: the confirmation, and "Power off failed" when the power stays on. |
+| Keypad light, on and off with the screen; Tests switch | **phone**: the keys light up (owner). |
+| Vibration, torch (Tests) | **phone**: both work (owner). |
+| SD card, Tests > SD card speed | **phone**, KB/s read: 1-bit 374, 4-bit 429, 1-bit DMA 1347, 4-bit DMA 4266, 4-bit high-speed DMA 6736; writes 60 to 153; data equal in every mode. The fastest one is the default at mount, with fallback. |
+
+Deep sleep is not started (`SLP_CTRL` 0x820014dc and neighbours).
+
 Spec: `docs/sc6531/SC6531E-platform-capabilities.md`. Status 2026-12-19. "emu" = checked in the sc6531efm emulator only;
 "phone" = checked on the E281.
 
 ## Done in this pass
 | Item | State |
 |---|---|
-| Light sleep (`soc-sc6531e/src/sleep.rs`, switch in Settings > Tests) | emu: same screen after 15 s, 25.4 M instructions instead of 45.0 M. Not on the phone. Off by default. |
+| Light sleep (`os/platform/sc6531/src/sleep.rs`, switch in Settings > Tests) | emu: same screen after 15 s, 25.4 M instructions instead of 45.0 M. Superseded by the section above. |
 
 | Hardware watchdog (`watchdog.rs`, switch in Settings > Tests, `Platform::watchdog_feed`, fed by the kernel event loop) | Builds, emulator boots with it and shows the same screen (the emulator has no watchdog, so the reset itself is untested). `make test` passes. Not on the phone. Off by default. |
 
@@ -16,21 +31,21 @@ Spec: `docs/sc6531/SC6531E-platform-capabilities.md`. Status 2026-12-19. "emu" =
 
 First flash with `wfi-idle`: the only unproven part is the interrupt-controller routing (channel 4 -> core). The timer itself is
 probed first and sleeping is disabled if it fails the probe, but a wrong routing would make the first `WFI` not return (phone looks frozen
-on the first idle). Test: Settings > Tests > Light sleep. It is off at boot, so a freeze only happens when you switch it on (battery out to recover).
+on the first idle). Test: Settings > Tests > Light sleep. The phone passed this on 2026-12-22; it is on at boot since.
 
 ## Order of the remaining work (what each one needs)
 | # | Item | Blocked on | Can be built and checked without the phone |
 |---|---|---|---|
-| 1 | Interrupt vector + handler, then IRQ-driven audio ring buffer (fixes the DMA-restart buzz) | needs a full DMA channel; `dma_full_channels` probe result from the phone | handler and tests in the emulator |
+| 1 | ~~Interrupt vector + handler~~ written, see above; then IRQ-driven audio ring buffer (fixes the DMA-restart buzz) | needs a full DMA channel; `dma_full_channels` probe result from the phone | handler and tests in the emulator |
 | 2 | ~~Watchdog~~ written, see above; needs the phone to prove the 20 s period is safe | phone | no |
 | 3 | SD 4-bit bus and high-speed, then SD DMA | none for 4-bit (SDHCI standard bits) | emulator SD model |
-| 4 | ~~Vibration motor~~ driver written (docs/VIBRATOR.md), phone test pending; keypad LED (analog die 0x8200_1540, `KPLED_CTRL`) | phone | no |
+| 4 | ~~Vibration motor~~ and keypad light: done, both work on the phone | - | no |
 | 5 | FM radio | trace of stock `<Fm Sts>` path | no |
 | 6 | Microphone / headset audio | audio-in path trace | no |
-| 7 | Camera + JPEG engine, rotation, LCDC layers | sensor model, trace | no |
+| 7 | ~~JPEG decoder~~ works on the phone (docs/JPEG_HW.md); ~~LCDC layers, rotation~~ work (docs/LCD_LAYERS.md); ~~Motion-JPEG films~~ play without sound (apps/video); JPEG encoder | - | no |
 | 8 | USB mass storage | first run on the phone (USB LDO and clock registers unknown) | draft exists |
-| 9 | Deep sleep, RTC wake from off | needs 1 first | no |
-| 10 | GSM/GPRS, SIM, DSP | very large; DSP command format + RF calibration | SIM driver runs on the phone, no card read yet; SMS formats host-tested (docs/GSM.md) |
+| 9 | Deep sleep; RTC wake from off written, see above | phone | no |
+| 10 | GSM/GPRS, SIM, DSP | very large; RF calibration, reception | DSP runs its patch and takes its set-up and calibration on the phone; SIM driver runs on the phone, no card read yet; SMS formats host-tested (docs/GSM.md) |
 | 11 | Bluetooth (Cortex-M4) | no M4 image found in stock flash | no |
 
 Watchdog first flash: boot loop means a blocking step (SD scan, flash save, picture decode) is longer than 20 s, or the vendor left a shorter period running; switch it off in Tests. Test the reset itself with Tests > Watchdog reset test.
@@ -51,4 +66,4 @@ The features are runtime switches now (all off at boot), so one flash exercises 
 
 Checked in the emulator: all four tables fill with real measurements, switches change state. The emulator cannot do CMD24 writes or
 CMD6, so write shows `fail` and high-speed `n/a` there; those two are only testable on the phone. SD DMA needs a 4 KiB bounce buffer in RAM.
-SD bus mode, Light sleep and Watchdog are not saved: they are off again after a reboot.
+SD bus mode, Light sleep and Watchdog are not saved: after a reboot light sleep is on, the watchdog off, the SD card in its fastest mode.
