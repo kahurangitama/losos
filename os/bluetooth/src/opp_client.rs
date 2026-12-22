@@ -4,9 +4,9 @@
 use crate::opp::{fcs, CLIENT_CID, PSM_RFCOMM, PSM_SDP};
 
 const SLOTS: usize = 8;
-/// L2CAP payload that fills one DH5 radio packet (339 bytes) with its 4-byte header.
-const FRAME_LEN: usize = 335;
-const MTU: u16 = 256;
+/// Two 480-byte controller buffers with the 4-byte L2CAP header; the peer may agree on less.
+const FRAME_LEN: usize = 956;
+const MTU: u16 = FRAME_LEN as u16;
 const OBEX_MAX: usize = 16 * 1024;
 const CHUNK: usize = FRAME_LEN - 5;
 /// Name and size must fit the first packet of a peer with the smallest OBEX packet, 255 bytes.

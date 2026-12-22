@@ -261,8 +261,8 @@ pub(super) fn pairing_setup(scan: u8) -> Result<(), u16> {
 
 pub(super) fn create_connection(addr: [u8; 6]) -> [u8; 17] {
     // Create Connection: all 1, 3 and 5 slot packets without EDR, repetition mode
-    // R2, unknown clock offset, and no role switch.
-    let mut connect = [1, 5, 4, 13, 0, 0, 0, 0, 0, 0, 0x1e, 0xff, 2, 0, 0, 0, 0];
+    // R2, unknown clock offset; the peer may take the master role.
+    let mut connect = [1, 5, 4, 13, 0, 0, 0, 0, 0, 0, 0x1e, 0xff, 2, 0, 0, 0, 1];
     connect[4..10].copy_from_slice(&addr);
     connect
 }

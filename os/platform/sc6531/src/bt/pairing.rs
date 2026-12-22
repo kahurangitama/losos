@@ -1,12 +1,13 @@
 //! One Bluetooth Classic bond in the RAM trial. The controller runs SSP.
 use super::{mailbox, millis};
 use sc_bluetooth::a2dp::{self, A2dp, Link};
+use sc_bluetooth::hci;
 use sc_bluetooth::opp::{Offer, Opp, Sink, CLIENT_CID};
 use sc_bluetooth::opp_client::{Client, Progress, NAME_MAX};
 use sc_hal::BtPair;
 
 const FILE_MAX: usize = 64 * 1024;
-const SDU_MAX: usize = 340;
+const SDU_MAX: usize = 956;
 
 /// Hand a part to the shell when this much has come. The rest of the buffer takes the OBEX packet in progress.
 const PART: usize = 32 * 1024;
@@ -165,7 +166,7 @@ struct Session {
     frame: [u8; 258],
     used: usize,
     opp: Opp,
-    acl: [u8; 512],
+    acl: [u8; 1024],
     acl_flags: u16,
     acl_want: usize,
     acl_have: usize,
@@ -173,7 +174,7 @@ struct Session {
     sdu_cid: u16,
     sdu_len: usize,
     sdu_have: usize,
-    tx: Option<([u8; 340], usize)>,
+    tx: Option<([u8; SDU_MAX + 4], usize)>,
     credits: u16,
     capacity: u16,
     acl_max: usize,
@@ -216,7 +217,7 @@ impl Session {
             frame: [0; 258],
             used: 0,
             opp: Opp::new(),
-            acl: [0; 512],
+            acl: [0; 1024],
             acl_flags: 0,
             acl_want: 0,
             acl_have: 0,
@@ -293,9 +294,16 @@ impl Session {
                 u32::from_le_bytes([*lo, *hi, *status, code])
             }
             (0x03 | 0x05 | 0x06 | 0x36, [status, ..]) => u32::from_le_bytes([0, 0, *status, code]),
+            (0x1b, [_, _, slots, ..]) => u32::from_le_bytes([*slots, 0, 0, code]),
+            (0x1d, [status, _, _, lo, hi]) => u32::from_le_bytes([*lo, *hi, *status, code]),
+            (0x0d, [status, _, _, _, kind, ..]) => u32::from_le_bytes([*kind, 0, *status, code]),
+            (0x12, [status, .., role]) => u32::from_le_bytes([*role, 0, *status, code]),
             _ => u32::from(code) << 24,
         };
-        trace(status);
+        // Data credits and name answers would fill the trace.
+        if !matches!(code, 0x02 | 0x13) {
+            trace(status);
+        }
         match (code, data) {
             (0x0e, [credits, lo, hi, status, ..]) |
             (0x0f, [status, credits, lo, hi]) => {
@@ -367,11 +375,13 @@ impl Session {
                     self.secure = 3;
                 }
                 // No sniff, hold or park: they cut the link to a few packets every 62 ms.
-                self.todo = Some((0x080d, [*lo, *hi, 0, 0], 4));
+                // The peer may take the master role.
+                self.todo = Some((0x080d, [*lo, *hi, 1, 0], 4));
             }
-            (0x0b, [0, lo, hi, ..]) if self.handle == Some([*lo, *hi]) => {
-                // Change Connection Packet Type: 1, 3 and 5 slot packets, no EDR.
-                self.todo = Some((0x040f, [*lo, *hi, 0x1e, 0xff], 4));
+            (0x0b, [0, lo, hi, features @ ..]) if self.handle == Some([*lo, *hi]) && features.len() >= 8 => {
+                // The fastest packets both sides have; without this answer or on refusal the link keeps its defaults.
+                let types = hci::packet_types(features[..8].try_into().unwrap()).to_le_bytes();
+                self.todo = Some((0x040f, [*lo, *hi, types[0], types[1]], 4));
             }
             (0x14, [0, lo, hi, 2, ..]) if self.handle == Some([*lo, *hi]) => {
                 self.todo = Some((0x0804, [*lo, *hi, 0, 0], 2));
@@ -523,7 +533,6 @@ impl Session {
             self.frame[self.used] = byte;
             self.used += 1;
             if self.frame[0] == 2 && self.used == 5 {
-                trace(0x0200_0000);
                 self.acl_flags = u16::from_le_bytes([self.frame[1], self.frame[2]]);
                 self.acl_want = u16::from_le_bytes([self.frame[3], self.frame[4]]) as usize;
                 self.acl_have = 0;
@@ -542,13 +551,11 @@ impl Session {
     fn pump(&mut self) -> bool {
         let Some(handle) = self.handle.map(u16::from_le_bytes) else { return false };
         if self.tx.is_none() {
-            let mut sdu = [0u8; 336];
+            let mut p = [0u8; SDU_MAX + 4];
             self.client.fill(&inbox().data, self.loaded);
-            if let Some((cid, n)) = self.opp.pop(&mut sdu).or_else(|| self.client.pop(&mut sdu)).or_else(|| self.a2dp.pop(&mut sdu)) {
-                let mut p = [0u8; 340];
+            if let Some((cid, n)) = self.opp.pop(&mut p[4..]).or_else(|| self.client.pop(&mut p[4..])).or_else(|| self.a2dp.pop(&mut p[4..])) {
                 p[..2].copy_from_slice(&(n as u16).to_le_bytes());
                 p[2..4].copy_from_slice(&cid.to_le_bytes());
-                p[4..4 + n].copy_from_slice(&sdu[..n]);
                 self.tx = Some((p, 4 + n));
                 self.sent = 0;
             }
@@ -558,7 +565,7 @@ impl Session {
         }
         if let Some((frame, total)) = &self.tx {
             let n = (total - self.sent).min(self.acl_max);
-            let flag = if self.sent == 0 { 0x2000 } else { 0x1000 };
+            let flag = if self.sent > 0 { 0x1000 } else { 0x2000 };
             let mut p = [0u8; 520];
             p[0] = 2;
             p[1..3].copy_from_slice(&(handle | flag).to_le_bytes());

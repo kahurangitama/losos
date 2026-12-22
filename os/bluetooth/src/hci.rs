@@ -145,3 +145,31 @@ impl Link {
         Ok(())
     }
 }
+
+/// The packet types to allow on a link, from the LMP features the peer reported (Core spec, Change
+/// Connection Packet Type). Single-slot packets always work; longer and EDR ones only when the peer has them.
+pub fn packet_types(peer: &[u8; 8]) -> u16 {
+    let has = |bit: usize| peer[bit / 8] >> (bit % 8) & 1 != 0;
+    // DM1 and DH1; an EDR bit that is set forbids the type.
+    let mut mask = 0x3306 | 0x0018;
+    if has(0) {
+        mask |= 0x0c00;
+    }
+    if has(1) {
+        mask |= 0xc000;
+    }
+    for (rate, one, three, five) in [(25, 0x0002, 0x0100, 0x1000), (26, 0x0004, 0x0200, 0x2000)] {
+        // The 3 Mb rate is only valid on top of the 2 Mb one.
+        if !has(25) || !has(rate) {
+            continue;
+        }
+        mask &= !one;
+        if has(39) {
+            mask &= !three;
+        }
+        if has(40) {
+            mask &= !five;
+        }
+    }
+    mask
+}
