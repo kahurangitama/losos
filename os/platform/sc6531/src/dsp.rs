@@ -1,9 +1,15 @@
 //! The modem's DSP: reset, patch upload through the memory it shares with us, first signs of life. Polled, every wait bounded.
 //!
-//! The order is the stock firmware's (docs/GSM.md, E-011). Nothing here powers the radio, gives
-//! the DSP a radio or sound command or lets it write to the audio codec, and [`probe`] leaves it in reset.
+//! The order is the stock firmware's (docs/GSM.md, E-011). Nothing here gives the DSP a sound command or lets it write
+//! to the audio codec, and [`session`] leaves it in reset. Only [`Requests`] and [`attach`] transmit.
 use crate::hw::{delay_ms, millis, rd, set, wr};
+use sc_gsm::register::{Access, Why};
+use sc_gsm::rr::{self, Answer, Hop};
+use sc_gsm::system::Common;
+use sc_gsm::{register, uplink};
 use sc_hal::dsp::{DspProbe, DspState};
+
+pub mod attach;
 
 static PATCH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dsp_patch.bin"));
 
@@ -60,6 +66,8 @@ const SKIP: u16 = 1;
 /// Look for the synchronisation bursts of one channel for `SEARCH_FRAMES` frames and decode them. Stock 0x593b8.
 const SEARCH: u16 = 9;
 const SEARCH_FRAMES: u16 = 26;
+/// Decode the synchronisation burst of a cell whose timing is known, one frame. Stock 0x591e6.
+const CHECK: u16 = 10;
 /// Decoded bursts, 6 of 36 words, last written and last read. Stock 0x36862.
 const BURSTS: usize = 0x40c / 2;
 const BURST_IN: usize = 0x5bc / 2;
@@ -70,6 +78,12 @@ const SYNC: u16 = 1;
 /// A block on a normal channel, one record for each of its four bursts; type and answer kind of the broadcast channel.
 const NORMAL: u16 = 2;
 const BROADCAST: u16 = 7;
+/// Broadcast blocks can be asked for as these: the coding is the same. The last names
+/// timeslot 1, where the broadcast is not; what is there is not looked at.
+const KINDS: [u16; 4] = [BROADCAST, 5, 3, 5];
+/// Frames in which every block is read, then frames in which only the broadcast and one phone's paging blocks are.
+const ALL_FRAMES: u32 = 440;
+const STAY_FRAMES: u32 = 2600;
 const HYPERFRAME: u32 = 0x29_7000;
 /// Highest gain setting the stock uses.
 const GAIN_MAX: u16 = 45;
@@ -224,7 +238,16 @@ fn start(p: &mut DspProbe) -> DspState {
 }
 
 /// Start the DSP, set it up, let it count frames for a moment, put it back into reset.
-pub fn probe() -> DspProbe {
+pub fn probe(ask: bool) -> DspProbe {
+    session(|p| {
+        let mut strongest = p.strongest;
+        levels(p, &mut strongest);
+        search(p, ask);
+    })
+}
+
+/// Start the DSP, set it up, start the frames; when all that worked run `body`; put the DSP back into reset.
+fn session(body: impl FnOnce(&mut DspProbe)) -> DspProbe {
     let mut p = DspProbe::default();
     if crate::audio::speaker_enabled() {
         p.state = DspState::SpeakerOn;
@@ -234,7 +257,7 @@ pub fn probe() -> DspProbe {
     p.words = [get(OURS), get(THEIRS)];
     p.regs = [rd(BOOT), rd(MODE), rd(SIGNALS)];
     if p.state == DspState::Started {
-        listen(&mut p);
+        listen(&mut p, body);
     }
     if p.state != DspState::NoImage {
         hold();
@@ -350,8 +373,8 @@ fn end_setup() -> bool {
     command(SETUP_END, 0) && until(100, || get(COMMAND_OUT) == get(COMMAND_IN))
 }
 
-/// How strong each channel is. Receives only. Stock 0x58146 (request), 0x3626a and 0x6657c (answers).
-fn levels(p: &mut DspProbe) {
+/// How strong each channel is; the strongest go to `strongest`, in order. Receives only. Stock 0x58146 (request), 0x3626a and 0x6657c (answers).
+fn levels(p: &mut DspProbe, strongest: &mut [(u16, u16)]) {
     const NONE: u16 = 0xffff;
     p.radio_power = crate::hw::adi_read(LDO_RF);
     let Some(first) = nv(1).and_then(|r| r.get(0x58)).map(|g| g / 2) else { return };
@@ -414,18 +437,19 @@ fn levels(p: &mut DspProbe) {
         }
         p.measured += 1;
         let mut new = (c as u16, level[c]);
-        for s in &mut p.strongest {
+        for s in strongest.iter_mut() {
             if s.0 == 0 || new.1 > s.1 {
                 core::mem::swap(s, &mut new);
             }
         }
         p.weakest = if p.measured == 1 { level[c] } else { p.weakest.min(level[c]) };
     }
+    p.strongest.iter_mut().zip(strongest.iter()).for_each(|(to, from)| *to = *from);
     p.frame_next = number;
 }
 
 /// Look for a cell on each of the strongest channels. Receives only. Stock 0x50ab4 (request), 0x50ef2 and 0x52210 (answer).
-fn search(p: &mut DspProbe) {
+fn search(p: &mut DspProbe, ask: bool) {
     let mut number = p.frame_next;
     p.events = 0;
     p.first = Default::default();
@@ -433,65 +457,87 @@ fn search(p: &mut DspProbe) {
         if channel == 0 {
             break;
         }
-        let gain = ((level + 8) >> 4).saturating_sub(GAIN_BELOW).min(GAIN_MAX);
-        for _ in 0..2 {
-            // the number is the frame the record ends in
-            let end = number + SEARCH_FRAMES as u32 - 1;
-            let mut r = record(SEARCH, end, SEARCH_FRAMES);
-            r[1] |= 0x10;
-            r[4] = 0xff;
-            r[6] = gain << 10 | channel;
-            r[10] = 0x3ff;
-            let t = millis();
-            while !push(&r, &[0xffff; 3]) {
-                if millis().wrapping_sub(t) > 200 {
-                    return;
-                }
-            }
-            number = end + 1;
-            p.searches += 1;
-            let mut idle = 0;
-            let mut found = None;
-            while idle < 12 && millis().wrapping_sub(t) < 400 {
-                if let Some(e) = event() {
-                    note(p, e);
-                }
-                if get(BURST_IN) != get(BURST_OUT) {
-                    let next = (get(BURST_OUT) + 1) % BURST_SLOTS;
-                    let w: [u16; 11] = core::array::from_fn(|i| get(BURSTS + next as usize * 36 + i));
-                    if !put_sure(BURST_OUT, next) {
-                        return;
-                    }
-                    p.bursts += 1;
-                    if p.bursts == 1 {
-                        p.burst = w;
-                    }
-                    if w[0] == SYNC && w[1] == 0 {
-                        found = Some(w);
-                        if p.found == 0 {
-                            p.burst = w;
-                        }
-                        if let Some(c) = p.cells.get_mut(p.found as usize) {
-                            *c = (channel, [w[9], w[10]]);
-                        }
-                        p.found += 1;
-                    }
-                }
-                if (get(FRAME_IN) + FRAME_SLOTS - get(FRAME_OUT)) % FRAME_SLOTS < 4 {
-                    queue(IDLE, number, 0);
-                    number += 1;
-                    idle += 1;
-                }
-            }
-            if let Some(w) = found {
-                if p.system[2][2] == 0 {
-                    number = broadcast(p, number, gain << 10 | channel, &w);
-                }
-                break;
+        let radio = tune(channel, level);
+        if let Some(w) = look(p, &mut number, radio, 2) {
+            if p.system[2][2] == 0 {
+                number = broadcast(p, number, radio, &w, ask);
             }
         }
     }
     p.frame_next = number;
+}
+
+/// A channel and the gain that fits its level, as frame records want them.
+fn tune(channel: u16, level: u16) -> u16 {
+    ((level + 8) >> 4).saturating_sub(GAIN_BELOW).min(GAIN_MAX) << 10 | channel
+}
+
+/// Look for the synchronisation bursts of one channel, `tries` times at most. Returns the decoded one.
+fn look(p: &mut DspProbe, number: &mut u32, radio: u16, tries: u8) -> Option<[u16; 11]> {
+    for _ in 0..tries {
+        // the number is the frame the record ends in
+        let end = *number + SEARCH_FRAMES as u32 - 1;
+        let mut r = record(SEARCH, end, SEARCH_FRAMES);
+        r[1] |= 0x10;
+        r[4] = 0xff;
+        r[6] = radio;
+        r[10] = 0x3ff;
+        let t = millis();
+        while !push(&r, &[0xffff; 3]) {
+            if millis().wrapping_sub(t) > 200 {
+                return None;
+            }
+        }
+        *number = end + 1;
+        p.searches += 1;
+        let mut idle = 0;
+        let mut found = None;
+        while idle < 12 && millis().wrapping_sub(t) < 400 {
+            if let Some(e) = event() {
+                note(p, e);
+            }
+            if let Some(w) = burst::<11>() {
+                p.bursts += 1;
+                if p.bursts == 1 {
+                    p.burst = w;
+                }
+                if w[0] == SYNC && w[1] == 0 {
+                    found = Some(w);
+                    if p.found == 0 {
+                        p.burst = w;
+                    }
+                    if let Some(c) = p.cells.get_mut(p.found as usize) {
+                        *c = (radio & 0x3ff, [w[9], w[10]]);
+                    }
+                    p.found += 1;
+                }
+            }
+            if queued() < 4 {
+                queue(IDLE, *number, 0);
+                *number += 1;
+                idle += 1;
+            }
+        }
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// Records the DSP has not taken yet.
+fn queued() -> u16 {
+    (get(FRAME_IN) + FRAME_SLOTS - get(FRAME_OUT)) % FRAME_SLOTS
+}
+
+/// The first words of the next decoded burst or block, if there is one.
+fn burst<const N: usize>() -> Option<[u16; N]> {
+    if get(BURST_IN) == get(BURST_OUT) {
+        return None;
+    }
+    let next = (get(BURST_OUT) + 1) % BURST_SLOTS;
+    let w = core::array::from_fn(|i| get(BURSTS + next as usize * 36 + i));
+    put_sure(BURST_OUT, next).then_some(w)
 }
 
 /// Frames to add to our count to get the network's, from a decoded sync burst. Stock 0x67f96 and 0x560c4.
@@ -519,24 +565,39 @@ fn common(good: bool, block: &[u8; 23]) -> usize {
     }
 }
 
-/// Read the broadcast and the common channels of the cell just found for two seconds. Receives only. Stock 0x594de. Returns the next frame number.
-fn broadcast(p: &mut DspProbe, mut number: u32, radio: u16, sync: &[u16; 11]) -> u32 {
+/// Read the broadcast and the common channels of the cell just found for two seconds, then stay on it as a phone
+/// at rest does for twelve; or, with `ask`, keep reading everything and send channel requests. Stock 0x594de. Returns
+/// the next frame number.
+fn broadcast(p: &mut DspProbe, mut number: u32, radio: u16, sync: &[u16; 11], ask: bool) -> u32 {
     let offset = network_offset(sync);
     let mut r = record(NORMAL, 0, 0);
     // the training sequence is the low half of the cell's colour code
     r[4] = (sync[9] >> 10 & 7) << 8;
     r[6] = radio;
     r[10] = 0x1ff;
-    let end = number + 440;
+    let start = number;
+    let end = number + ALL_FRAMES + if ask { ASK_FRAMES } else { STAY_FRAMES };
+    let mut requests = None;
     p.events = 0;
     p.first = Default::default();
     p.blocks_asked = 0;
     p.blocks = (0, 0);
     p.system = Default::default();
     p.common = [0; 6];
+    p.stay = Default::default();
+    p.drift = 0;
+    p.kinds = Default::default();
+    p.paging = (0, 0, 0);
+    p.checks = (0, 0);
     let t = millis();
     let mut part = 4;
-    while number < end && millis().wrapping_sub(t) < 3000 {
+    let mut kind = 0;
+    let mut check = 0;
+    let mut paging = None;
+    while number < end && millis().wrapping_sub(t) < 16_000 {
+        if crate::watchdog::enabled() {
+            crate::watchdog::feed();
+        }
         if let Some(e) = event() {
             note(p, e);
         }
@@ -546,11 +607,34 @@ fn broadcast(p: &mut DspProbe, mut number: u32, radio: u16, sync: &[u16; 11]) ->
             if !put_sure(BURST_OUT, next) {
                 break;
             }
-            let good = w[0] == BROADCAST && w[1] == 0;
+            if w[0] == SYNC {
+                p.checks.0 += 1;
+                if w[1] == 0 {
+                    p.checks.1 += 1;
+                    p.drift = w[7].wrapping_sub(sync[7]) as i16;
+                }
+                continue;
+            }
+            let good = KINDS.contains(&w[0]) && w[1] == 0;
             let block: [u8; 23] = core::array::from_fn(|i| w[9 + i / 2].to_be_bytes()[i % 2]);
             // the answer carries the number of the block's last frame
-            let last = (w[2] as u32 | (w[3] as u32 & 0xff) << 16) + offset;
-            if last % HYPERFRAME % 51 != 5 {
+            let last_ours = w[2] as u32 | (w[3] as u32 & 0xff) << 16;
+            let last = (last_ours + offset) % HYPERFRAME;
+            if let Some(q) = requests.as_ref().filter(|_| good) {
+                Requests::answer(q, p, &block);
+            }
+            if last_ours >= start + ALL_FRAMES {
+                if last % 51 == 5 && !ask {
+                    let i = (last / 51 % 4) as usize;
+                    p.kinds[i].1 += (good && w[0] == KINDS[i]) as u16;
+                    if i == 3 {
+                        continue;
+                    }
+                }
+                let count = if good { &mut p.stay.0 } else { &mut p.stay.1 };
+                *count += 1;
+            }
+            if last % 51 != 5 {
                 p.common[common(good, &block)] += 1;
             } else if good {
                 p.blocks.0 += 1;
@@ -566,20 +650,46 @@ fn broadcast(p: &mut DspProbe, mut number: u32, radio: u16, sync: &[u16; 11]) ->
             continue;
         }
         // blocks start at 2 (broadcast), 6, 12, 16, 22 ... 46 (common); between them are the synchronisation bursts
-        let place = (number + offset) % HYPERFRAME % 51;
-        if part == 4 && matches!(place % 10, 2 | 6) {
+        let frame = (number + offset) % HYPERFRAME;
+        let place = frame % 51;
+        if number == start + ALL_FRAMES {
+            // no card yet: the block of a subscriber number that ends in 000
+            paging = Common::from_type3(&p.system[2]).map(|c| c.paging(0));
+            p.paging = paging.map_or((0, 0, 0), |g| (g.frame, g.multiframe, g.period));
+            requests = Access::from_type3(&p.system[2]).filter(|a| ask && a.allows(0x3ff) && a.closed & 0x3ff == 0).map(|a| Requests::new(a, ASK_LEVELS, Why::Register, ASK_LIMIT));
+        }
+        let wanted = ask || number < start + ALL_FRAMES || place == 2 || paging.is_some_and(|g| g.starts(frame));
+        if part == 4 && matches!(place % 10, 2 | 6) && wanted {
             part = 0;
+            kind = 0;
+            if place == 2 && number >= start + ALL_FRAMES && !ask {
+                kind = (frame / 51 % 4) as usize;
+                p.kinds[kind].0 += 1;
+            }
             if place == 2 {
                 p.blocks_asked += 1;
             } else {
                 p.common[0] += 1;
             }
         }
-        if part < 4 {
-            r[1] = ((number >> 16) as u16) << 9 | BROADCAST << 4 | part;
+        if part == 4 && place == 11 && number >= start + ALL_FRAMES && number >= check {
+            check = number + 204;
+            let mut c = record(CHECK, number, 0);
+            c[1] |= SYNC << 4;
+            c[4] = 0xff;
+            c[6] = radio;
+            c[10] = 0x1ff;
+            push(&c, &[0xffff; 3]);
+        } else if part < 4 {
+            r[1] = ((number >> 16) as u16) << 9 | KINDS[kind] << 4 | part;
+            r[3] = if kind == 3 { 0x100 } else { 0 };
             r[2] = number as u16;
             push(&r, &[0xffff; 3]);
             part += 1;
+        } else if let Some(q) = requests.as_mut().filter(|q| place == 20 && number >= q.next && p.asked.answered == 0) {
+            if !q.send(p, number, frame, radio & 0x3ff, sync) {
+                queue(IDLE, number, 0);
+            }
         } else {
             queue(IDLE, number, 0);
         }
@@ -588,7 +698,113 @@ fn broadcast(p: &mut DspProbe, mut number: u32, radio: u16, sync: &[u16; 11]) ->
     number
 }
 
-fn listen(p: &mut DspProbe) {
+/// Requests in one start of the phone, however often the test is run, and the frames between two.
+const ASK_LIMIT: u8 = 5;
+const ASK_EVERY: u32 = 220;
+const ASK_FRAMES: u32 = ASK_LIMIT as u32 * 255 + 450;
+static mut ASKED: u8 = 0;
+/// Power levels from the weakest up; each is held to what the cell and a hand phone allow. At 900 they are 5 higher.
+const ASK_LEVELS: [u8; ASK_LIMIT as usize] = [15, 10, 6, 3, 0];
+/// Data to send, 4 entries, last written and last read. Stock 0x36630.
+const SENDS: usize = 0x240 / 2;
+const SEND_IN: usize = 0x338 / 2;
+const SEND_OUT: usize = 0x33a / 2;
+/// Two places for a new power level. Stock 0x36a90.
+const POWER: usize = 0x3ec / 2;
+/// Command: the strongest level allowed at 900, 1800, 1900 and 850.
+const POWER_LIMIT: u16 = 0x1d;
+
+/// Channel requests with rising power until the network answers one. **This transmits.** Stock 0x58822.
+struct Requests {
+    access: Access,
+    /// Power level of each at 1800 MHz; at 900 MHz five more.
+    levels: [u8; ASK_LIMIT as usize],
+    why: Why,
+    /// Requests of all kinds after which there are no more until the phone restarts.
+    cap: u8,
+    next: u32,
+    /// Byte and network frame of each.
+    sent: [(u8, u32); ASK_LIMIT as usize],
+}
+
+impl Requests {
+    fn new(access: Access, levels: [u8; ASK_LIMIT as usize], why: Why, cap: u8) -> Self {
+        Requests { access, levels, why, cap, next: 0, sent: [(0, 0); ASK_LIMIT as usize] }
+    }
+    /// Send one in the frame that is `ours` to the DSP; false = nothing was queued.
+    fn send(&mut self, p: &mut DspProbe, ours: u32, frame: u32, radio: u16, sync: &[u16; 11]) -> bool {
+        let i = p.asked.sent as usize;
+        let Some(&step) = self.levels.get(i) else { return false };
+        // counted before anything else, so that no failure leads to more
+        // SAFETY: one thread, never touched by an interrupt
+        let before = unsafe { ASKED };
+        if before >= self.cap || crate::audio::speaker_enabled() {
+            return false;
+        }
+        unsafe { ASKED = before + 1 };
+        self.next = ours + ASK_EVERY;
+        let (arfcn, step) = match radio {
+            125..=498 => (radio + 387, step),
+            _ => (radio, step + 5),
+        };
+        let level = uplink::level(arfcn, self.access.power, step);
+        if i == 0 && !send([POWER_LIMIT, 5, 0, 0, 5]) {
+            return false;
+        }
+        let place = (i as u8 + 1) & 1;
+        if (get(SEND_IN) + 1) & 3 == get(SEND_OUT) || !put_sure(POWER + place as usize, level as u16) {
+            return false;
+        }
+        let byte = register::request_byte(self.why, self.access.fine, millis() as u8);
+        if !push(&uplink::request_record(ours, radio, 0, 0, Some(place)), &[0xffff; 3]) {
+            return false;
+        }
+        self.sent[i] = (byte, frame);
+        p.asked.levels[i] = level;
+        p.asked.sent += 1;
+        hand_over(&uplink::request((sync[9] >> 10) as u8 & 63, byte));
+        true
+    }
+    /// Look for the answer in a block; the channel, if it gives one.
+    fn answer(&self, p: &mut DspProbe, block: &[u8; 23]) -> Option<rr::Channel> {
+        if p.asked.answered != 0 {
+            return None;
+        }
+        for (i, &(byte, frame)) in self.sent[..p.asked.sent as usize].iter().enumerate() {
+            // the DSP may count the frame differently than we think
+            for off in [0, 1, -1, 2, -2, 3, -3] {
+                let ours = rr::reference(byte, (frame + HYPERFRAME).wrapping_add_signed(off) % HYPERFRAME);
+                let given = match rr::answer(block, ours) {
+                    Some(Answer::Channel(c)) => {
+                        let arfcn = if let Hop::Fixed(a) = c.hop { a } else { 0 };
+                        p.asked.channel = (c.kind, c.slot, arfcn, c.advance);
+                        Some(c)
+                    }
+                    Some(Answer::Wait(s)) => {
+                        p.asked.wait = Some(s);
+                        None
+                    }
+                    None => continue,
+                };
+                (p.asked.answered, p.asked.off) = (i as u8 + 1, off as i8);
+                return given;
+            }
+        }
+        None
+    }
+}
+
+/// Give the DSP data to send; false when its ring is full. Stock 0x36630.
+fn hand_over(e: &uplink::Entry) -> bool {
+    let entry = (get(SEND_IN) + 1) & 3;
+    if entry == get(SEND_OUT) {
+        return false;
+    }
+    e.words.iter().enumerate().for_each(|(k, &w)| put(SENDS + entry as usize * uplink::ENTRY + k, w));
+    put_sure(SEND_IN, entry) && send(e.command)
+}
+
+fn listen(p: &mut DspProbe, body: impl FnOnce(&mut DspProbe)) {
     delay_ms(1);
     (0..HELLO).filter(|i| !(0x7e0..CONTROL).contains(i)).for_each(|i| put(i, 0));
     put(TAKEN, 1);
@@ -610,9 +826,9 @@ fn listen(p: &mut DspProbe) {
     p.ready = ok && rest.is_empty() && end_setup() && calibrate(p) && end_setup();
     if p.ready {
         frames(p);
-        levels(p);
-        search(p);
+        body(p);
     }
+    p.asked.taken = p.asked.sent.saturating_sub((get(SEND_IN).wrapping_sub(get(SEND_OUT)) & 3) as u8);
     p.message = (get(MESSAGE), get(MESSAGE + 1));
 }
 

@@ -418,13 +418,20 @@ pub trait Platform {
     fn jpeg_decode(&mut self, _job: &jpeg::Job, _shrink: u8, _work: &mut [u8], _source: &mut jpeg::Source, _sink: &mut jpeg::Sink) -> Result<(), u32> {
         Err(0)
     }
-    /// Power the SIM card in `slot` (0 or 1), read its network and message store, power it down (read-only; Tests page). Default: unsupported.
-    fn sim_probe(&mut self, _slot: u8) -> sim::SimProbe {
+    /// Power the SIM card in `slot` (0 or 1), read its network and message store, power it down (Tests page). It writes nothing. `pin` is what the
+    /// user typed or empty; it is given to the card once, and only while two tries are left. Default: unsupported.
+    fn sim_probe(&mut self, _slot: u8, _pin: &str) -> sim::SimProbe {
         sim::SimProbe::default()
     }
-    /// Load the modem's DSP, watch it for a second and stop it again; it gets no command and the radio stays off (Tests page). Default: unsupported.
-    fn dsp_probe(&mut self) -> dsp::DspProbe {
+    /// Load the modem's DSP, watch it for a second and stop it again; it only receives. With `ask` it also
+    /// **transmits**: a few channel requests to the cell it found, the driver limits how many (Tests page). Default: unsupported.
+    fn dsp_probe(&mut self, _ask: bool) -> dsp::DspProbe {
         dsp::DspProbe::default()
+    }
+    /// Find a cell of the network of the card in `slot` (`pin` as for `sim_probe`). Then do the `job`, once; all but `Job::Listen`
+    /// **transmit**, each a few times at most until the phone starts again. Default: unsupported.
+    fn gsm_attach(&mut self, _slot: u8, _pin: &str, _job: dsp::Job) -> dsp::Attach {
+        dsp::Attach::default()
     }
     /// Power up the camera sensor and probe the bus for what answers (read-only; for the Tests page). Default: unsupported.
     fn camera_probe(&mut self) -> camera::CameraProbe {

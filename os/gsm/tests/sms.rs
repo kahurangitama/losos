@@ -157,3 +157,11 @@ fn garbage_never_panics() {
         }
     }
 }
+
+#[test]
+fn a_word_to_a_service_number() {
+    let text = "INTERNET";
+    let m = submit(&Address::new("123").unwrap(), text, &plan(text).unwrap(), 1, 1, 0, false).unwrap();
+    // number of unknown type, 3 digits; valid for a day; 8 letters in 7 octets
+    assert_eq!(m.bytes()[1..], [1, 3, 0x81, 0x21, 0xf3, 0, 0, 0xa7, 8, 0x49, 0x27, 0xb5, 0x28, 0x75, 0x16, 0xa9]);
+}

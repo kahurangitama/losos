@@ -357,6 +357,10 @@ pub struct Shell {
     pub animate: bool,
     pub bench: Bench,
     pub(crate) table: tests::Table,
+    /// PIN typed on a SIM test's table, kept until the phone is switched off or the card refuses it.
+    pub(crate) pin: ([u8; 8], usize),
+    /// Digits of a phone number typed for a test, without the +; forgotten when used.
+    pub(crate) sms_to: ([u8; 15], usize),
     tests_sel: usize,
     last_test: usize,
     test_values: [Text; tests::TESTS.len()],
@@ -472,6 +476,8 @@ impl Shell {
             animate: true,
             bench: Bench::default(),
             table: tests::Table::new(),
+            pin: ([0; 8], 0),
+            sms_to: ([0; 15], 0),
             tests_sel: 0,
             last_test: 0,
             test_values: core::array::from_fn(|i| {

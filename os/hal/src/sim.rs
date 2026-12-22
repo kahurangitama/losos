@@ -14,6 +14,8 @@ pub enum SimState {
     Failed,
     /// Works, but wants its PIN before it shows more than the serial number.
     PinNeeded,
+    /// The typed PIN was wrong.
+    PinWrong,
     /// The PIN is blocked.
     Blocked,
     Ready,

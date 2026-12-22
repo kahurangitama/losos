@@ -9,7 +9,7 @@ use sc_abi::key;
 use sc_nui::{Align, Font, Obj, Ui};
 
 /// What a row of the list does. The order is the order on screen.
-pub const TESTS: [(&str, Kind); 25] = [
+pub const TESTS: [(&str, Kind); 30] = [
     ("SD card speed", Kind::Table),
     ("Colour depth", Kind::Table),
     ("Display speed", Kind::Table),
@@ -34,6 +34,11 @@ pub const TESTS: [(&str, Kind); 25] = [
     ("Keypad light", Kind::Switch),
     ("JPEG decoder", Kind::Table),
     ("Screen layers", Kind::Table),
+    ("Own network", Kind::Table),
+    ("Register", Kind::Table),
+    ("Receive SMS", Kind::Table),
+    ("Send SMS", Kind::Table),
+    ("Channel request", Kind::Table),
     ("Modem DSP", Kind::Table),
 ];
 
@@ -50,7 +55,7 @@ pub enum Kind {
 }
 
 pub const COLS: usize = 3;
-pub const ROWS: usize = 8;
+pub const ROWS: usize = 9;
 
 /// One finished measurement: a label per row and `COLS` values.
 pub struct Table {
@@ -58,13 +63,17 @@ pub struct Table {
     pub heads: [&'static str; COLS],
     pub rows: [(Text, [Text; COLS]); ROWS],
     pub len: usize,
+    /// The test takes a PIN from the digit keys.
+    pub pin: bool,
+    /// The test takes a phone number from the digit keys.
+    pub number: bool,
     /// two lines under the table: what was measured and how
     pub note: [Text; 2],
 }
 
 impl Table {
     pub fn new() -> Self {
-        Table { title: "", heads: [""; COLS], rows: core::array::from_fn(|_| (Text::new(), core::array::from_fn(|_| Text::new()))), len: 0, note: [Text::new(), Text::new()] }
+        Table { title: "", heads: [""; COLS], rows: core::array::from_fn(|_| (Text::new(), core::array::from_fn(|_| Text::new()))), len: 0, pin: false, number: false, note: [Text::new(), Text::new()] }
     }
     pub fn reset(&mut self, title: &'static str, heads: [&'static str; COLS]) {
         *self = Table::new();
@@ -187,6 +196,33 @@ impl Shell {
                     self.last_test = self.sel;
                     return Action::RunTest(self.sel);
                 }
+            }
+            (Screen::Table, _) if self.table.pin && (key::DIGIT0..key::DIGIT0 + 10).contains(&k) => {
+                let (pin, len) = &mut self.pin;
+                if let Some(to) = pin.get_mut(*len) {
+                    *to = b'0' + (k - key::DIGIT0) as u8;
+                    *len += 1;
+                }
+                let n = self.pin.1;
+                let note = &mut self.table.note[1];
+                *note = Text::new();
+                let _ = write!(note, "PIN {}", &"********"[..n]);
+                self.show_table(ui, host);
+            }
+            (Screen::Table, _) if self.table.number && (key::DIGIT0..key::DIGIT0 + 10).contains(&k) => {
+                let (number, len) = &mut self.sms_to;
+                if let Some(to) = number.get_mut(*len) {
+                    *to = b'0' + (k - key::DIGIT0) as u8;
+                    *len += 1;
+                }
+                // enough to notice a wrong key, but a picture of the screen does not give the number away
+                let typed = &self.sms_to.0[..self.sms_to.1];
+                let rest = typed.iter().fold(0, |r, d| (r * 10 + (d - b'0') as u32) % 97);
+                let n = typed.len();
+                let note = &mut self.table.note[1];
+                *note = Text::new();
+                let _ = write!(note, "+ {n}, check {rest}");
+                self.show_table(ui, host);
             }
             (Screen::Table, _) if ok => return Action::RunTest(self.last_test),
             (Screen::Table, key::SOFT_R) => self.show(ui, host, Screen::Tests, self.tests_sel),

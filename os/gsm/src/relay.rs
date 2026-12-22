@@ -80,6 +80,13 @@ impl Message {
     }
 }
 
+/// A copy of a received CP message, None if it is longer than any this module knows.
+pub fn keep(m: &[u8]) -> Option<Message> {
+    let mut k = Message { buf: [0; MAX], len: m.len() };
+    k.buf.get_mut(..m.len())?.copy_from_slice(m);
+    Some(k)
+}
+
 /// CP-DATA carrying an SMS from the phone to the service centre.
 pub fn send(ti: u8, reference: u8, centre: &Address, tpdu: &[u8]) -> Option<Message> {
     let mut sc = [0; 12];

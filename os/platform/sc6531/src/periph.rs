@@ -136,11 +136,14 @@ impl Platform for Sc6531ePlatform {
         self.camera_close();
         crate::jpeg::decode(job, shrink, work, source, sink)
     }
-    fn sim_probe(&mut self, slot: u8) -> sc_hal::sim::SimProbe {
-        crate::sim::probe(slot as usize)
+    fn sim_probe(&mut self, slot: u8, pin: &str) -> sc_hal::sim::SimProbe {
+        crate::sim::probe(slot as usize, pin)
     }
-    fn dsp_probe(&mut self) -> sc_hal::dsp::DspProbe {
-        crate::dsp::probe()
+    fn dsp_probe(&mut self, ask: bool) -> sc_hal::dsp::DspProbe {
+        crate::dsp::probe(ask)
+    }
+    fn gsm_attach(&mut self, slot: u8, pin: &str, job: sc_hal::dsp::Job) -> sc_hal::dsp::Attach {
+        crate::dsp::attach::attach(slot as usize, pin, job)
     }
     fn camera_probe(&mut self) -> sc_hal::camera::CameraProbe {
         self.camera_close();

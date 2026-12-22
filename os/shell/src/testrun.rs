@@ -3,6 +3,7 @@
 use crate::tests::{tenths, Table, TESTS};
 use crate::{Action, Shell};
 use core::fmt::Write;
+use sc_hal::dsp::Job;
 use sc_hal::{BusMode, ColorMode, Display, Keypad, Platform, Storage};
 use sc_kernel::System;
 
@@ -60,11 +61,46 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             true
         }
         "SIM card 1" => {
-            sim_card(sys, &mut t, 0);
+            sim_card(sys, &mut t, 0, &mut shell.pin);
             true
         }
         "SIM card 2" => {
-            sim_card(sys, &mut t, 1);
+            sim_card(sys, &mut t, 1, &mut shell.pin);
+            true
+        }
+        "Own network" => {
+            network(sys, &mut t, "Own network", Job::Listen, &mut shell.pin);
+            true
+        }
+        "Register" => {
+            network(sys, &mut t, "Register", Job::Register, &mut shell.pin);
+            true
+        }
+        "Receive SMS" => {
+            network(sys, &mut t, "Receive SMS", Job::Receive, &mut shell.pin);
+            true
+        }
+        "Send SMS" => {
+            // forgotten at once: "Again" asks for the number anew instead of sending twice
+            let (digits, n) = core::mem::replace(&mut shell.sms_to, ([0; 15], 0));
+            // a service number of the network goes without the +
+            let short = (3..=5).contains(&n);
+            if n < 11 && !short {
+                t.reset("Send SMS", ["", "", ""]);
+                t.number = true;
+                let _ = t.note[0].write_str("Number with country code, then OK");
+            } else {
+                let mut to = [b'+'; 16];
+                to[1..=n].copy_from_slice(&digits[..n]);
+                let to = core::str::from_utf8(&to[short as usize..=n]).unwrap_or("");
+                // lifecell 123 answers this word with its settings, free of charge
+                let text = if short { "INTERNET" } else { "E281: test message" };
+                network(sys, &mut t, "Send SMS", Job::Send { to, text }, &mut shell.pin);
+            }
+            true
+        }
+        "Channel request" => {
+            channel_request(sys, &mut t);
             true
         }
         "Modem DSP" => {
@@ -607,23 +643,19 @@ fn screen_layers<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Syste
 }
 
 /// Read the SIM card in a slot and show what it is (docs/GSM.md). Identities are cut short, so a photo of the screen gives nothing away.
-fn sim_card<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table, slot: u8) {
+fn sim_card<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table, slot: u8, pin: &mut ([u8; 8], usize)) {
     use sc_hal::sim::SimState;
     t.reset(if slot == 0 { "SIM card 1" } else { "SIM card 2" }, ["Result", "", ""]);
-    let s = sys.platform.sim_probe(slot);
-    let state = match s.state {
-        SimState::Unsupported => {
-            let _ = t.note[0].write_str("This board has no SIM driver");
-            return;
-        }
-        SimState::NoAnswer => "no answer",
-        SimState::BadAnswer => "bad answer",
-        SimState::Failed => "FAILED",
-        SimState::PinNeeded => "PIN needed",
-        SimState::Blocked => "PIN blocked",
-        SimState::Ready => "ready",
-    };
-    let _ = t.add("Card")[0].write_str(state);
+    let s = sys.platform.sim_probe(slot, core::str::from_utf8(&pin.0[..pin.1]).unwrap_or(""));
+    if s.state != SimState::Ready {
+        *pin = ([0; 8], 0);
+    }
+    t.pin = s.state == SimState::PinNeeded || s.state == SimState::PinWrong;
+    if s.state == SimState::Unsupported {
+        let _ = t.note[0].write_str("This board has no SIM driver");
+        return;
+    }
+    let _ = t.add("Card")[0].write_str(card_state(s.state));
     if s.atr_len > 0 {
         let _ = write!(t.add("Supply, line")[0], "{} mV  {}", s.mv, s.line);
         let _ = write!(t.add("Serial")[0], "...{}", core::str::from_utf8(&s.iccid_tail).unwrap_or(""));
@@ -640,11 +672,107 @@ fn sim_card<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, 
     let _ = write!(t.note[1], "{a:x} {b:x} {c:x} {d:x}");
 }
 
+fn card_state(s: sc_hal::sim::SimState) -> &'static str {
+    use sc_hal::sim::SimState;
+    match s {
+        SimState::Unsupported => "no driver",
+        SimState::NoAnswer => "no answer",
+        SimState::BadAnswer => "bad answer",
+        SimState::Failed => "FAILED",
+        SimState::PinNeeded => "PIN needed",
+        SimState::PinWrong => "wrong PIN",
+        SimState::Blocked => "PIN blocked",
+        SimState::Ready => "ready",
+    }
+}
+
+/// Find the network of the card in slot 1 and do the `job` there, once (docs/GSM.md). Shows nothing that identifies the card.
+fn network<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table, title: &'static str, job: Job, pin: &mut ([u8; 8], usize)) {
+    use sc_hal::dsp::AttachResult;
+    use sc_hal::sim::SimState;
+    t.reset(title, ["Result", "", ""]);
+    let a = sys.platform.gsm_attach(0, core::str::from_utf8(&pin.0[..pin.1]).unwrap_or(""), job);
+    if a.card.state != SimState::Ready {
+        *pin = ([0; 8], 0);
+    }
+    t.pin = a.card.state == SimState::PinNeeded || a.card.state == SimState::PinWrong;
+    if a.card.state != SimState::Ready || job == Job::Listen {
+        let _ = write!(t.add("Card")[0], "{} {}", card_state(a.card.state), core::str::from_utf8(&a.card.network).unwrap_or(""));
+    }
+    if a.card.state != SimState::Ready {
+        return;
+    }
+    let s = &a.dsp;
+    let home = a.home.and_then(|i| a.cells.get(i as usize));
+    let _ = match home {
+        Some(c) => write!(t.add("Cell")[0], "{}={} of {}{}", c.0, c.1, a.looked, if a.closed { " closed" } else { "" }),
+        None => write!(t.add("Cell")[0], "none of {} to {}{}", a.looked, a.weakest, if s.ready { "" } else { ", DSP no" }),
+    };
+    if job != Job::Listen {
+        let _ = write!(t.add("Air")[0], "{}+{}bad in {}", a.air.0, a.air.1, a.air.2);
+        let q = &s.asked;
+        let (kind, slot, _, advance) = q.channel;
+        let _ = write!(t.add("Requests")[0], "{} answer {} p{} {}+{}bad", q.sent, q.answered, q.levels[(q.answered.max(1).min(5) - 1) as usize], s.stay.0, s.stay.1);
+        let _ = write!(t.add("Channel")[0], "{kind}.{slot}/{} ta{advance}>{} p{}", a.hops, a.advance, a.power);
+        let _ = write!(t.add("Main, slow")[0], "{}+{}bad {}+{}bad", a.main.0, a.main.1, a.slow.0, a.slow.1);
+        let _ = write!(t.add("Sent, gaps")[0], "{} {} {} f{} {}A5/{}", a.sent.0, a.sent.1, a.gaps, a.frames, if a.proved { "k" } else { "" }, a.cipher);
+        let row = t.add("Result");
+        let _ = match a.result {
+            AttachResult::None => row[0].write_str("-"),
+            AttachResult::Registered => row[0].write_str("REGISTERED"),
+            AttachResult::Refused(c) => write!(row[0], "refused {c}"),
+            AttachResult::Failed => row[0].write_str("failed"),
+            AttachResult::Weak => row[0].write_str("weak, nothing sent"),
+            AttachResult::Unknown => row[0].write_str("register first"),
+            AttachResult::BadMessage => row[0].write_str("cannot be sent"),
+            AttachResult::Sent => row[0].write_str("SENT"),
+            AttachResult::Unsure => row[0].write_str("sent, no answer"),
+            AttachResult::Silence => row[0].write_str("nobody called"),
+            AttachResult::Received => row[0].write_str("RECEIVED"),
+            AttachResult::Left => row[0].write_str("left in network"),
+        };
+        let heard = t.add("Heard");
+        for (i, h) in a.heard.iter().enumerate().take_while(|(_, h)| **h != (0, 0, 0)) {
+            // the last ones fit
+            let n = a.heard.iter().take_while(|h| **h != (0, 0, 0)).count();
+            if i + 4 >= n {
+                let _ = write!(heard[0], "{:x}.{:x}.{:x} ", h.0, h.1, h.2);
+            }
+        }
+        for (note, talk) in t.note.iter_mut().zip(&a.talk) {
+            let from = talk.iter().position(|c| *c != 0).unwrap_or(talk.len());
+            let _ = note.write_str(core::str::from_utf8(&talk[from..]).unwrap_or(""));
+        }
+        if a.part.0 != 0 && a.sender_len > 0 {
+            // the message has left the network, so all of it is shown, in place of the figures
+            t.reset(title, ["Result", "", ""]);
+            let _ = write!(t.add("From")[0], "{}{} {}/{}", if a.result == AttachResult::Received { "" } else { "? " }, core::str::from_utf8(&a.sender[..a.sender_len as usize]).unwrap_or(""), a.part.0, a.part.1);
+            if a.data_len > 0 {
+                let _ = write!(t.add("Data")[0], "{} B", a.data_len);
+            }
+            let text = core::str::from_utf8(&a.text.as_flattened()[..a.text_len as usize]).unwrap_or("");
+            let mut letters = text.chars().map(|c| if c < ' ' { ' ' } else { c });
+            while t.len < 9 {
+                let row = t.add("");
+                letters.by_ref().take(18).for_each(|c| { let _ = row[0].write_char(c); });
+            }
+            for note in t.note.iter_mut() {
+                letters.by_ref().take(33).for_each(|c| { let _ = note.write_char(c); });
+            }
+        }
+    } else {
+        for c in a.cells.iter().filter(|c| c.0 != 0) {
+            let _ = write!(t.add("Cell")[0], "{}={} {:03}-{:02}", c.0, c.1, c.2, c.3);
+        }
+        let _ = write!(t.note[0], "cells {}/{} blocks {}+{}bad {:x}:{:x}", a.found, s.found, s.stay.0, s.stay.1, s.message.0, s.message.1);
+    }
+}
+
 /// Load the modem's DSP and see whether it lives (docs/GSM.md). The radio stays off.
 fn modem_dsp<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table) {
     use sc_hal::dsp::DspState;
     t.reset("Modem DSP", ["Result", "", ""]);
-    let s = sys.platform.dsp_probe();
+    let s = sys.platform.dsp_probe(false);
     let _ = t.add("DSP")[0].write_str(match s.state {
         DspState::Unsupported => "no driver",
         DspState::NoImage => "no image",
@@ -655,20 +783,41 @@ fn modem_dsp<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D,
         DspState::Started => "started",
     });
     let _ = write!(t.add("Set-up")[0], "{}/{} {}/{} {}", s.fixes.1, s.fixes.0, s.tables.1, s.tables.0, if s.ready { "ok" } else { "no" });
-    let [a, b, c, d] = s.answers;
-    let _ = write!(t.add("Levels")[0], "{}: {a} {b} {c} {d}", s.measured);
     let arfcn = |c: u16| match c {
         0..=124 => c,
         125..=498 => c + 387,
         _ => c + 476,
     };
+    // broadcast blocks read as each kind of record; * = in a wrong timeslot
+    let [a, b, c, d] = s.kinds.map(|(asked, good)| (good, asked));
+    let _ = write!(t.add("7 5 3 5*")[0], "{}/{} {}/{} {}/{} {}/{}", a.0, a.1, b.0, b.1, c.0, c.1, d.0, d.1);
+    let own = arfcn(s.cells[0].0);
+    let _ = match sc_gsm::channel::Channels::from_type1(&s.system[0]) {
+        Some(c) => write!(t.add("Its channels")[0], "{}, {own} {}", c.count(), if c.contains(own) { "in" } else { "missing" }),
+        None => t.add("Its channels")[0].write_str("-"),
+    };
     let [a, b, ..] = s.strongest.map(|(c, l)| (arfcn(c), l / 16));
     let _ = write!(t.add("Strongest")[0], "{}={} {}={}", a.0, a.1, b.0, b.1);
-    let _ = write!(t.add("Cells")[0], "{} of {}, {} bursts", s.found, s.searches, s.bursts);
-    let [x, ..] = s.cells;
-    let _ = write!(t.add("Channel data")[0], "{} {:04x}{:04x}", arfcn(x.0), x.1[0], x.1[1]);
     let seen = s.system.map(|b| if b[2] == 0 { '-' } else { '+' });
     let _ = write!(t.add("Broadcast")[0], "{}/{} {}bad {}{}{}{}", s.blocks.0, s.blocks_asked, s.blocks.1, seen[0], seen[1], seen[2], seen[3]);
+    // tries/spread, strongest level, weakest reception, patience, hours between reports
+    let _ = match sc_gsm::register::Access::from_type3(&s.system[2]) {
+        Some(c) => write!(
+            t.add("Access")[0],
+            "{}/{} p{} w{} {} {}h {:x}{}{}{}",
+            c.tries,
+            c.spread,
+            c.power,
+            c.weakest,
+            c.patience,
+            c.again.unwrap_or(0) / 3600,
+            c.closed,
+            if c.barred { " barred" } else { "" },
+            if c.combined { " comb" } else { "" },
+            if c.fine { " fine" } else { "" }
+        ),
+        None => t.add("Access")[0].write_str("-"),
+    };
     let network = t.add("Network");
     match sc_gsm::system::Cell::from_type3(&s.system[2]) {
         Some(c) => {
@@ -681,10 +830,32 @@ fn modem_dsp<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D,
     }
     let [asked, bad, empty, pages, given, other] = s.common;
     let _ = write!(t.note[0], "CCCH {asked}: {bad}bad {empty}- {pages}page {given}ch {other}?");
-    let _ = write!(t.note[1], "{:x}:{:x} sync", s.message.0, s.message.1);
-    for w in &s.burst[4..9] {
-        let _ = write!(t.note[1], " {w:x}");
-    }
+    let _ = write!(t.note[1], "stay {}+{}bad page {}.{}/{} sync {}/{} {:+} {:x}:{:x}", s.stay.0, s.stay.1, s.paging.0, s.paging.1, s.paging.2, s.checks.1, s.checks.0, s.drift, s.message.0, s.message.1);
+}
+
+/// Ask the cell for a channel without using it (docs/GSM.md). This transmits, a few times at most in one start of the phone.
+fn channel_request<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table) {
+    t.reset("Channel request", ["Result", "", ""]);
+    let s = sys.platform.dsp_probe(true);
+    let q = s.asked;
+    let _ = t.add("DSP")[0].write_str(if s.ready { "ready" } else { "no" });
+    let _ = write!(t.add("Cell")[0], "{:x} {}={}", s.system[2][3] as u16 * 256 + s.system[2][4] as u16, s.cells[0].0, s.strongest[0].1 / 16);
+    let _ = write!(t.add("Sent, taken")[0], "{} {}", q.sent, q.taken);
+    let [a, b, c, d, e] = q.levels;
+    let _ = write!(t.add("Levels")[0], "{a} {b} {c} {d} {e}");
+    let _ = match (q.answered, q.wait) {
+        (0, _) => t.add("Answer")[0].write_str("none"),
+        (n, None) => write!(t.add("Answer")[0], "to {n}, {:+}", q.off),
+        (n, Some(s)) => write!(t.add("Answer")[0], "to {n}, {:+}: wait {s}", q.off),
+    };
+    let (kind, slot, arfcn, advance) = q.channel;
+    let _ = write!(t.add("Channel")[0], "{kind}.{slot} {arfcn} ta{advance}");
+    let _ = write!(t.add("Blocks")[0], "{}+{}bad", s.stay.0, s.stay.1);
+    let _ = write!(t.add("Message")[0], "{:x}:{:x}", s.message.0, s.message.1);
+    let [asked, bad, _, _, given, _] = s.common;
+    let _ = write!(t.note[0], "CCCH {asked}: {bad}bad {given}ch");
+    let [a, b, c, d] = s.first;
+    let _ = write!(t.note[1], "{} {:x}:{:x} {:x}:{:x} {:x}:{:x} {:x}:{:x}", s.events, a.0, a.1, b.0, b.1, c.0, c.1, d.0, d.1);
 }
 
 /// Power the camera sensor, scan its I2C bus, show what answered (docs/CAMERA.md).

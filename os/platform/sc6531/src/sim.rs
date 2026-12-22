@@ -1,10 +1,11 @@
 //! SIM card interface: one ISO 7816 controller at 0x8900_0000 that both card slots share. Polled, no DMA, every wait bounded.
 //!
 //! The datasheet text we have does not describe the block. Registers and order come from the stock firmware's code (docs/GSM.md
-//! lists the functions); names of single bits are inferred from how it uses them. On the phone it reports an empty slot correctly; **no card has been read yet.**
+//! lists the functions); names of single bits are inferred from how it uses them. On the phone it reports an empty slot correctly and has read a card.
 use crate::hw::{adi_read, adi_write, adi_write_clr, adi_write_or, apb_power_off, apb_power_on, apb_reset, clr, delay_ms, millis, rd, set, wr};
 use sc_gsm::atr::Atr;
-use sc_gsm::sim::{alpha, file, Error, Sim};
+use sc_gsm::bcd::Digits;
+use sc_gsm::sim::{alpha, file, Error, PinState, Sim};
 use sc_gsm::t0::{self, Port};
 use sc_hal::sim::{SimProbe, SimState};
 
@@ -51,7 +52,7 @@ const WAIT_MS: u32 = 2500;
 /// Voltage and power-down registers on the analog die, per slot.
 const LDO: [(u32, u32); 2] = [(0x8200_1444, 0x8200_1448), (0x8200_1450, 0x8200_1454)];
 
-struct Controller {
+pub(crate) struct Controller {
     slot: usize,
     /// Extra pause after each byte sent, in ms; 0 = the card takes them back to back.
     gap_ms: u32,
@@ -118,7 +119,8 @@ impl Controller {
         clr(CTL0, which);
     }
 
-    fn byte(&mut self, timeout_ms: u32) -> Option<u8> {
+    /// The next byte from the card; `idle` runs while it is waited for.
+    fn byte(&mut self, timeout_ms: u32, idle: &mut dyn FnMut()) -> Option<u8> {
         let t = millis();
         loop {
             // the time is taken first, so a byte that arrives at the last moment still counts
@@ -129,16 +131,18 @@ impl Controller {
             if late {
                 return None;
             }
+            idle();
         }
     }
 
     /// Bytes still to be sent fall to `n` or below.
-    fn wait_tx(&mut self, n: usize) -> bool {
+    fn wait_tx(&mut self, n: usize, idle: &mut dyn FnMut()) -> bool {
         let t = millis();
         while (rd(COUNT) >> 8 & 0x7f) as usize > n {
             if millis().wrapping_sub(t) > 500 {
                 return false;
             }
+            idle();
         }
         true
     }
@@ -148,7 +152,7 @@ impl Controller {
         let mut a = Atr::default();
         let mut timeout = 300;
         loop {
-            let Some(b) = self.byte(timeout) else { return Err(!a.bytes().is_empty()) };
+            let Some(b) = self.byte(timeout, &mut || ()) else { return Err(!a.bytes().is_empty()) };
             timeout = 1200;
             match a.push(b) {
                 Ok(true) => return if a.checksum_ok() { Ok(a) } else { Err(true) },
@@ -158,13 +162,7 @@ impl Controller {
         }
     }
 
-    fn registers(&self) -> [u32; 4] {
-        [rd(INT_RAW), rd(CTL0), rd(CTL1), rd(COUNT)]
-    }
-}
-
-impl Port for Controller {
-    fn send(&mut self, bytes: &[u8]) -> bool {
+    fn transmit(&mut self, bytes: &[u8], idle: &mut dyn FnMut()) -> bool {
         // the card needs 16 bit times (1.8 ms) between its last byte and our first
         delay_ms(3);
         clr(CTL0, TX_ON);
@@ -172,21 +170,48 @@ impl Port for Controller {
         set(CTL0, TX_ON | RX_ON);
         for &b in bytes {
             if self.gap_ms > 0 {
-                if !self.wait_tx(0) {
+                if !self.wait_tx(0, idle) {
                     return false;
                 }
                 delay_ms(self.gap_ms);
             }
-            if !self.wait_tx(FIFO - 1) {
+            if !self.wait_tx(FIFO - 1, idle) {
                 return false;
             }
             wr(TX, b as u32);
         }
-        self.wait_tx(0)
+        self.wait_tx(0, idle)
+    }
+
+    fn registers(&self) -> [u32; 4] {
+        [rd(INT_RAW), rd(CTL0), rd(CTL1), rd(COUNT)]
+    }
+}
+
+impl Port for Controller {
+    fn send(&mut self, bytes: &[u8]) -> bool {
+        self.transmit(bytes, &mut || ())
     }
     fn recv(&mut self) -> Option<u8> {
-        self.byte(WAIT_MS)
+        self.byte(WAIT_MS, &mut || ())
     }
+}
+
+/// The card with something else to do while it is waited for.
+struct Shared<'a>(&'a mut Controller, &'a mut dyn FnMut());
+
+impl Port for Shared<'_> {
+    fn send(&mut self, bytes: &[u8]) -> bool {
+        self.0.transmit(bytes, self.1)
+    }
+    fn recv(&mut self) -> Option<u8> {
+        self.0.byte(WAIT_MS, self.1)
+    }
+}
+
+/// `Sim::authenticate` that keeps calling `idle` while the card works.
+pub(crate) fn authenticate(sim: &mut Sim<Controller>, random: &[u8; 16], idle: &mut dyn FnMut()) -> Result<([u8; 4], [u8; 8]), Error> {
+    Sim::new(Shared(&mut sim.port, idle)).authenticate(random)
 }
 
 impl Drop for Controller {
@@ -197,9 +222,43 @@ impl Drop for Controller {
     }
 }
 
-/// Power the card in `slot` (0 or 1), read what identifies its network, power it down again. Only reads: it never sends a PIN and never writes to the card.
-pub fn probe(slot: usize) -> SimProbe {
-    let mut out = SimProbe { state: SimState::NoAnswer, ..SimProbe::default() };
+/// Power the card in `slot` (0 or 1), read what identifies its network, power it down again. Never writes to the card; `pin` as in `Platform::sim_probe`.
+pub fn probe(slot: usize, pin: &str) -> SimProbe {
+    let mut out = SimProbe::default();
+    let Some(mut sim) = open(slot, &mut out) else { return out };
+    out.state = match read(&mut sim, &mut out, pin) {
+        Ok(()) => SimState::Ready,
+        Err(e) => failed(e, &mut out),
+    };
+    out.regs = sim.port.registers();
+    out
+}
+
+/// Unlock the card and get the subscriber's number from it. The card stays powered while the result lives, with the GSM directory selected.
+pub(crate) fn identify(slot: usize, pin: &str, out: &mut SimProbe) -> Option<(Sim<Controller>, Digits)> {
+    let mut sim = open(slot, out)?;
+    let mut number = || {
+        let state = sim.select_dir(file::DF_GSM)?;
+        out.tries = state.tries;
+        unlock(&mut sim, state, pin)?;
+        sim.imsi()
+    };
+    match number() {
+        Ok(imsi) => {
+            out.network.copy_from_slice(&imsi.as_str().as_bytes()[..5]); // `imsi` guarantees at least 6 digits
+            out.state = SimState::Ready;
+            Some((sim, imsi))
+        }
+        Err(e) => {
+            out.state = failed(e, out);
+            None
+        }
+    }
+}
+
+/// Power the card up and read its answer to reset; without a result `out.state` says why.
+fn open(slot: usize, out: &mut SimProbe) -> Option<Sim<Controller>> {
+    out.state = SimState::NoAnswer;
     let mut port = Controller::new(slot.min(1));
     'search: for mv in [1800, 3000] {
         for (i, flip) in [0, 0, CONVENTION, PARITY, CONVENTION | PARITY].into_iter().enumerate() {
@@ -219,7 +278,7 @@ pub fn probe(slot: usize) -> SimProbe {
                     if atr.specific && atr.speed != 0x11 {
                         // the card fixes a speed this driver does not set
                         out.state = SimState::Failed;
-                        return out;
+                        return None;
                     }
                     break 'search;
                 }
@@ -235,29 +294,23 @@ pub fn probe(slot: usize) -> SimProbe {
             }
         }
     }
-    if out.atr_len == 0 {
-        return out;
-    }
-    let mut sim = Sim::new(port);
-    out.state = match read(&mut sim, &mut out) {
-        Ok(()) => SimState::Ready,
-        Err(Error::Locked) => SimState::PinNeeded,
-        Err(Error::Blocked) => SimState::Blocked,
-        Err(e) => {
-            out.sw = match e {
-                Error::Card(sw) => sw,
-                Error::NotFound => 0x9404,
-                Error::Link(t0::Error::Procedure(b)) => b as u16,
-                _ => 0,
-            };
-            SimState::Failed
-        }
-    };
-    out.regs = sim.port.registers();
-    out
+    (out.atr_len != 0).then(|| Sim::new(port))
 }
 
-fn read(sim: &mut Sim<Controller>, out: &mut SimProbe) -> Result<(), Error> {
+fn failed(e: Error, out: &mut SimProbe) -> SimState {
+    match e {
+        Error::Locked => return SimState::PinNeeded,
+        Error::WrongPin => return SimState::PinWrong,
+        Error::Blocked => return SimState::Blocked,
+        Error::Card(sw) => out.sw = sw,
+        Error::NotFound => out.sw = 0x9404,
+        Error::Link(t0::Error::Procedure(b)) => out.sw = b as u16,
+        _ => {}
+    }
+    SimState::Failed
+}
+
+fn read(sim: &mut Sim<Controller>, out: &mut SimProbe, typed: &str) -> Result<(), Error> {
     let id = sim.iccid()?;
     copy_tail(id.as_str(), &mut out.iccid_tail);
     let pin = sim.select_dir(file::DF_GSM)?;
@@ -265,6 +318,7 @@ fn read(sim: &mut Sim<Controller>, out: &mut SimProbe) -> Result<(), Error> {
     if pin.enabled && pin.tries == 0 {
         return Err(Error::Blocked);
     }
+    unlock(sim, pin, typed)?;
     let imsi = sim.imsi()?;
     out.network.copy_from_slice(&imsi.as_str().as_bytes()[..5]); // `imsi` guarantees at least 6 digits
     // optional files: many cards have no name
@@ -282,6 +336,17 @@ fn read(sim: &mut Sim<Controller>, out: &mut SimProbe) -> Result<(), Error> {
     out.sms_slots = sim.select_file(file::SMS).map_or(0, |f| f.records());
     out.has_centre = matches!(sim.sms_centre(), Ok(Some(_)));
     Ok(())
+}
+
+/// Enter the PIN the user typed if the card wants one. Never spends the last try.
+fn unlock(sim: &mut Sim<Controller>, pin: PinState, typed: &str) -> Result<(), Error> {
+    if !pin.enabled {
+        return Ok(());
+    }
+    if typed.is_empty() || pin.tries < 2 {
+        return Err(Error::Locked);
+    }
+    sim.verify_pin(typed)
 }
 
 fn copy_tail(s: &str, out: &mut [u8]) {
