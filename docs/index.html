@@ -235,7 +235,7 @@ make emu STOCK_FLASH=/path/to/your/flash.bin</div>
         <details class="dd">
           <summary>Phones built on the SC6531E <span style="font-family:var(--mono);font-size:13px;color:var(--muted);font-weight:400;margin-left:auto">51 models</span></summary>
           <div class="body">
-            <p>Real phones known to use the SC6531E chip, from the fpdoom project's tested-devices list. LOSOS' has not been tried on any of them: do not flash it there. They are candidates for a port.</p>
+            <p>Real phones known to use the SC6531E chip. LOSOS' has not been tried on any of them: flash at your own risk. They are candidates.</p>
             <div class="brands">
               <div><h4>Nokia / HMD</h4><ul>
 <li><span class="dev">Nokia 105 (TA-1174, 2019)</span></li>
@@ -336,7 +336,7 @@ footer{border-top:1px solid var(--line);padding:24px 16px;text-align:center;colo
     <div class="help">
       <div class="hcard"><span class="ico">⌨</span><h3>Write code</h3><p>Rust or ARM assembly, kernel or drivers. Help port LOSOS' to new chipsets like the MT6261.</p><a href="https://github.com/kahurangitama/losos">Start on GitHub</a></div>
       <div class="hcard"><span class="ico">🐟</span><h3>Build Caviar apps</h3><p>Make an app in the Caviar format and give feature phones something new to do.</p><a href="APP_API.html">Read the docs</a></div>
-      <div class="hcard hot"><span class="ico">✓</span><h3>Test and report</h3><p>Run it on an Ergo E281 or in the emulator, tell us what breaks, and improve the docs as you go.</p><a href="https://github.com/kahurangitama/losos/issues">Open an issue</a></div>
+      <div class="hcard hot"><span class="ico">✓</span><h3>Test and report</h3><p>Run it on an real device or in the emulator, tell us what breaks, and improve the docs as you go.</p><a href="https://github.com/kahurangitama/losos/issues">Open an issue</a></div>
     </div>
   </div>
 </section>
@@ -353,13 +353,13 @@ a:focus-visible,summary:focus-visible{outline:2px solid var(--cyan);outline-offs
 </style>
 <section class="sec" id="state" style="padding-top:0">
   <div class="wrap">
-    <p class="eyebrow">Status on the Ergo E281</p>
+    <p class="eyebrow">Status</p>
     <h2 class="h2">What works <em>today.</em></h2>
     <div class="status"><table>
 <tr><th>Part</th><th>State</th></tr>
-<tr><td>Display, keypad, SD card, speaker, microphone, FM radio</td><td>Works</td></tr>
-<tr><td>Camera</td><td>Preview and photos; experimental</td></tr>
-<tr><td>Bluetooth</td><td>Pairing and file transfer; no music playback yet</td></tr>
+<tr><td>Display, keypad, SD card, speaker, microphone, FM radio, torchlight, USB mass storage, vibrator</td><td>Works</td></tr>
+<tr><td>Camera</td><td>Preview and taking photos; experimental</td></tr>
+<tr><td>Bluetooth</td><td>Pairing and file transfer; music playback;</td></tr>
 <tr><td>GSM</td><td>Registers in the network, sends and receives SMS; experimental</td></tr>
 <tr><td>Phone calls</td><td>Incoming calls show, vibrate and can be answered; the voice is not intelligible yet</td></tr>
 <tr><td>Mobile data</td><td>Not done</td></tr>
