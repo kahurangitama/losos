@@ -10,6 +10,7 @@ import time
 
 BASE = 0x04300000
 CAPACITY = 1 << 20
+FLASH_CAPACITY = 0x200000  # 0x100000..0x300000, the end of COLD in vendor/ergo/e281/memory.x
 BEGIN = 0xfffffff0
 OPENSSL = os.environ.get("E281_OPENSSL") or shutil.which("openssl", path="/opt/homebrew/opt/openssl/bin") or "openssl"
 KEY = Path(os.environ.get("E281_RAM_KEY", Path.home() / ".config/e281/ram-v1.pem"))
@@ -59,8 +60,6 @@ def build(api, out, tag, resident):
     pubfile = out / "ram.pub"
     pubfile.write_bytes(pub)
     feature = "ram-resident" if resident else "ram-trial"
-    if not resident and os.getenv("E281_BT_TRIAL") == "1":
-        feature = "bt-trial"
     env = dict(os.environ, E281_RAM_PUBLIC=str(pubfile), OS_TAG=feature,
                E281_DEBUG_ID=tag, STOCK_FLASH=str(api.STOCK))
     nightly = Path.home() / ".rustup/toolchains/nightly-aarch64-apple-darwin/bin"
@@ -85,7 +84,7 @@ def build(api, out, tag, resident):
     symbols = subprocess.check_output(["arm-none-eabi-nm", elf], text=True, env=env)
     addr = 0x100000 if resident else BASE
     if (f"{addr:08x} T _start" not in symbols or pub not in data or tag.encode() not in data
-            or not 32 <= len(data) <= CAPACITY):
+            or not 32 <= len(data) <= (FLASH_CAPACITY if resident else CAPACITY)):
         raise RuntimeError("unexpected RAM build layout, key or tag")
     meta = dict(build=tag, kind=feature, firmware=api.sha(data), public_sha256=api.sha(pub))
     sig = None

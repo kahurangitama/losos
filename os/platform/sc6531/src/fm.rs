@@ -4,7 +4,6 @@
 //! give the stock address. Tuning and seeking run in the receiver's own state machine: start one, then ask `status`.
 use crate::hw::{clr, delay_ms, millis, rd, set, wr};
 use sc_abi::RadioStatus;
-#[cfg(feature = "bt-trial")]
 use crate::audio::fm::record;
 
 const FM: usize = 0x8800_2000;
@@ -404,7 +403,6 @@ pub fn start(khz: u32, seek: i32) -> bool {
         return false;
     }
     crate::audio::fm::play(0);
-    #[cfg(feature = "bt-trial")]
     if record::on() {
         crate::bt::sound::set_volume(0);
     }
@@ -449,7 +447,6 @@ pub fn volume(level: u8) -> bool {
 
 /// Let be heard what there is to hear: not the noise where a search failed.
 fn sound(s: &State) {
-    #[cfg(feature = "bt-trial")]
     if crate::bt::headset() {
         let silent = s.volume == 0 || s.sought && !s.ok;
         crate::bt::sound::set_volume(if silent { 0 } else { (s.volume as u32 * 255 / sc_abi::RADIO_VOLUME_MAX as u32) as u8 });
@@ -472,7 +469,6 @@ fn sound(s: &State) {
 /// How the receiver is doing, or None while it still tunes or seeks (or is closed).
 /// Pass the receiver's sound on to the headset, and follow the headset when it comes. If it goes, the radio falls silent until
 /// the next key: the loudspeaker does not step in by itself.
-#[cfg(feature = "bt-trial")]
 pub fn sound_poll() {
     use crate::bt::sound as out;
     let s = state();
@@ -495,7 +491,6 @@ pub fn sound_poll() {
 }
 
 pub fn status() -> Option<RadioStatus> {
-    #[cfg(feature = "bt-trial")]
     sound_poll();
     let s = state();
     if !s.open {
@@ -517,10 +512,7 @@ pub fn status() -> Option<RadioStatus> {
     let (khz, rssi, offset, power) = (rd(CHAN_FREQ) & 0x1_ffff, rd(RSSI_STS), rd(FREQ_OFFSET), rd(INPWR_STS) & 0x1ff);
     clr(FM_CTRL, CTRL_FREEZE);
     // the receiver itself decides whether there is a station
-    #[cfg(feature = "bt-trial")]
     let bluetooth = record::on() && s.volume != 0;
-    #[cfg(not(feature = "bt-trial"))]
-    let bluetooth = false;
     let audible = if bluetooth || crate::audio::fm::audible() { RadioStatus::SOUND } else { 0 };
     Some(RadioStatus { khz, level: 512 - power, flags: s.ok as u32 | (s.ok as u32) << 1 | audible, rssi, offset })
 }
@@ -531,7 +523,6 @@ pub fn close() {
     if !s.open {
         return;
     }
-    #[cfg(feature = "bt-trial")]
     if record::on() {
         crate::bt::sound::close();
     }

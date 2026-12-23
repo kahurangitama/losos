@@ -11,7 +11,7 @@ after scripted and random key walks; "high-water" = highest non-zero word, so it
 |---|---|---|
 | `0x04000000..0x04100000` | 1 MiB | Vendor `ps` scatter-load area. We never touch it. **Whether anything still needs it after the takeover is unproven.** |
 | `0x04100000..0x04300000` | 2 MiB | Our RAM: `.data` + `.bss`, then the 1 MiB app arena, then the stack at the top (`_stack_size` is 64 KiB in the LVGL build: `vendor/ergo/e281/build.rs` overrides the 32 KiB of `memory.x`) |
-| `0x04300000..0x04400000` | 1 MiB | Copy of the firmware image that runs from RAM (`cpu::set_ram_exec`). The image is 868 KB, so about 180 KB at the end is unused. **`docs/BLUETOOTH.md` says the BT controller owns `0x04374000..0x043b0000`, which overlaps the image copy.** |
+| `0x04300000..0x04400000` | 1 MiB | Copy of the firmware image that runs from RAM (`cpu::set_ram_exec`), divided by `vendor/ergo/e281/layout.x`: 464 KiB code, 240 KiB for the Bluetooth controller (`0x04374000`), 252 KiB code and constants, 68 KiB behind the image for the Bluetooth file buffer. Service pages and the USB loader stay in the flash (`.cold`, flash builds only). |
 
 ## Before and after (`.bss` of the LVGL build)
 
@@ -43,7 +43,7 @@ after scripted and random key walks; "high-water" = highest non-zero word, so it
 2. **ICON_POOL**: done, it holds one page of the grid (81 KB).
 3. **WALLPAPER 150 KB**: decode only when a picture is set, or keep it in the app arena while the shell is idle. Changes what survives an app launch.
 4. **BENCH_CONTACTS / IMPORTED**: share one buffer (19 KB); the benchmark's "is it empty" check would need a clear.
-5. **Image copy tail**: `.text` includes rodata (fonts, about 400 KB?). If BT is ever started, the image copy must end before `0x04374000`; keeping fonts in flash would be needed.
+5. **Image copy tail**: used since 2026-12-23, see the table (`layout.x`).
 6. A real measurement on the phone: show `lv_mem_monitor().max_used` and a painted-stack high-water mark on the Hardware page.
 
 2026-12-19: `periph::BOUNCE` (4 KiB, SD DMA into unaligned buffers) was added to `.bss`; free RAM is about 4 KB lower than the table says.

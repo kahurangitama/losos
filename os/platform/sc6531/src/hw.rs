@@ -71,7 +71,6 @@ pub fn adi_read(addr: u32) -> u32 {
 }
 
 /// Read an ADI register for diagnostics, retaining a timeout as missing data.
-#[cfg(feature = "bt-trial")]
 pub fn adi_read_checked(addr: u32) -> Option<u32> {
     masked(|| {
         wr(ADI_RD_CMD, addr & 0xfff);

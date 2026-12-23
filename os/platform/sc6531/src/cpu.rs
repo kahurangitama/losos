@@ -176,6 +176,9 @@ pub fn clean_dcache(start: *const u8, len: usize) {
 struct Ttb([u32; 4096]);
 static mut TTB: Ttb = Ttb([0; 4096]);
 
+/// The flash megabyte from 0x0010_0000, uncached, also while [`set_ram_exec`] shows the copy in RAM at its own address.
+pub const NOR_ALIAS: usize = 0x0060_0000;
+
 /// Identity-map the address space and turn on the MMU and the data cache.
 ///
 /// * `0x00000000..0x00400000` flash (execute in place): cacheable, write-through.
@@ -200,6 +203,7 @@ pub unsafe fn enable_caches() {
         }
         *e = d;
     }
+    ttb.0[NOR_ALIAS >> 20] = 0x0010_0000 | 0xc12;
     sc_mmu_on(ttb.0.as_ptr());
 }
 

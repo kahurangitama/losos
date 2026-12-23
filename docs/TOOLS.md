@@ -38,7 +38,7 @@ Runs under UniFlash's venv (except `build`, which uses system python3). Full pro
 | `reboot`, `probe-rom` | watchdog reset; `probe-rom` waits 35 s for BootROM `1782:4d00` | no |
 | `backup [--manual\|--hub LOC:PORT]` | FDL in RAM, 4 MiB dump → `debug-backups/<id>/before.bin`, normal reset | no |
 | `verify [--manual] BUILD_ID` | byte-compare flash with saved `image.bin`, no write | no |
-| `ram-resident`, `ram-build`, `ram-cycle STEPS` | signed PSRAM trial (no FDL, no NOR); used for `bt-trial` etc. | no |
+| `ram-resident`, `ram-build`, `ram-cycle STEPS` | signed PSRAM trial (no FDL, no NOR) | no |
 | `cycle --write [--manual] [--build-id ID] STEPS` | build, backup, merge, **write**, verify, FDL reset, run steps | **yes** |
 | `hook-write --image F` | write stock firmware + capture hook (needs explicit go) | **yes** |
 

@@ -14,6 +14,14 @@ SECTIONS
     *(.rodata .rodata.*)
   } > ROM
 
+  .bss (NOLOAD) : ALIGN(4) {
+    _sbss = .;
+    *(.bss.*TTB*) /* aligned to 16 KiB: first, or the gap is lost */
+    *(.bss .bss.*) *(COMMON)
+    . = ALIGN(4);
+    _ebss = .;
+  } > RAM
+
   .data : ALIGN(4) {
     _sdata = .;
     *(.data .data.*)
@@ -21,13 +29,6 @@ SECTIONS
     _edata = .;
   } > RAM AT > ROM
   _sidata = LOADADDR(.data);
-
-  .bss (NOLOAD) : ALIGN(4) {
-    _sbss = .;
-    *(.bss .bss.*) *(COMMON)
-    . = ALIGN(4);
-    _ebss = .;
-  } > RAM
 
   /* App arena: sized per device in memory.x. Everything not used by stack/bss goes to apps if
      the device sets _arena_size accordingly. */

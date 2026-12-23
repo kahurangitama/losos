@@ -518,7 +518,6 @@ struct Buffers([[i16; BUF]; 2]);
 static mut BUFS: Buffers = Buffers([[0; BUF]; 2]);
 
 /// Part of a DMA buffer, for Bluetooth sound while the DAC is closed.
-#[cfg(feature = "bt-trial")]
 pub fn spare<const N: usize>() -> &'static mut [i16; N] {
     const { assert!(N <= BUF) };
     // SAFETY: single-threaded, and the DMA is stopped.

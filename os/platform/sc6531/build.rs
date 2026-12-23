@@ -13,12 +13,14 @@ fn main() {
     fs::copy("link.x", out.join("link.x")).unwrap();
     println!("cargo:rustc-link-search={}", out.display());
     println!("cargo:rerun-if-changed=link.x");
-    // Bluetooth controller blobs (local, see tools/bt_extract.py): empty when not extracted.
+    // Bluetooth controller blobs (local, see tools/bt_extract.py): zeros when not extracted.
     let dir = env::var_os("BT_BLOB_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("../../../build/bt"));
-    for n in ["blob_a.bin", "blob_b.bin"] {
+    for (n, len) in [("blob_a.bin", 0x37d4), ("blob_b.bin", 0x326c8)] {
         let p = dir.join(n);
         println!("cargo:rerun-if-changed={}", p.display());
-        fs::write(out.join(n), fs::read(&p).unwrap_or_default()).unwrap();
+        let blob = fs::read(&p).unwrap_or_else(|_| vec![0; len]);
+        assert_eq!(blob.len(), len, "{}: not the blob of an E281", p.display());
+        fs::write(out.join(n), blob).unwrap();
     }
     println!("cargo:rerun-if-env-changed=BT_BLOB_DIR");
     // DSP patch (local, see tools/dsp_extract.py): empty when not extracted.

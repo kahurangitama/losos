@@ -54,7 +54,6 @@ impl Platform for Sc6531ePlatform {
     fn idle(&mut self, max_ms: u32) {
         // wake in time to end a vibration pulse
         let max_ms = crate::vibra::limit(max_ms);
-        #[cfg(feature = "bt-trial")]
         {
             crate::fm::sound_poll();
             crate::bt::sound_poll();
@@ -84,7 +83,6 @@ impl Platform for Sc6531ePlatform {
         // sound and radio links are fed from the event loop
         let usb = unsafe { USB_OPEN };
         let busy = usb || crate::audio::active() || crate::audio::voice::active() || crate::fm::status().is_some() || crate::vibra::is_on() || self.preview.is_some();
-        #[cfg(feature = "bt-trial")]
         let busy = busy || crate::bt::indicator().is_some();
         if busy || !crate::sleep::enabled() { 4 } else { 30 }
     }
@@ -250,7 +248,6 @@ impl Platform for Sc6531ePlatform {
     fn jack_raw(&mut self) -> Option<[u8; 4]> {
         Some(crate::power::jack_raw())
     }
-    #[cfg(any(not(feature = "ram-trial"), feature = "bt-trial"))]
     fn bt_start(&mut self) -> Option<[u32; 4]> {
         Some(crate::bt::start())
     }
@@ -258,55 +255,42 @@ impl Platform for Sc6531ePlatform {
     fn bt_dump(&mut self, out: &mut [u8]) -> usize {
         crate::bt::dump(out)
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_status(&mut self) -> Option<sc_hal::BtStatus> {
         Some(crate::bt::status())
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_indicator(&mut self) -> Option<bool> {
         crate::bt::indicator()
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_visible(&mut self, on: bool) -> Option<Result<(), u16>> {
         Some(crate::bt::visible(on))
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_link_test(&mut self, addr: [u8; 6]) -> Option<Result<(), u8>> {
         Some(crate::bt::link_test(addr))
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_pair_laptop(&mut self, addr: [u8; 6]) -> Option<Result<(), u16>> {
         Some(crate::bt::pair_laptop(addr))
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_pair_poll(&mut self) -> Option<sc_hal::BtPair> {
         crate::bt::pair_poll()
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_file(&mut self) -> Option<sc_hal::BtPart<'_>> {
         crate::bt::file()
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_bond(&mut self) -> Option<([u8; 6], [u8; 16], bool)> {
         crate::bt::bond()
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_restore(&mut self, addr: [u8; 6], key: [u8; 16], audio: bool) -> bool {
         crate::bt::restore(addr, key, audio)
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_send_want(&mut self) -> Option<(u32, &mut [u8])> {
         crate::bt::send_want().map(|(at, b)| (at, b))
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_send_loaded(&mut self, ok: bool) {
         crate::bt::send_loaded(ok)
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_send_start(&mut self, name: &[u8], size: usize) -> bool {
         crate::bt::send_start(name, size)
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_send_poll(&mut self) -> sc_hal::BtSend {
         use sc_bluetooth::opp_client::Progress;
         match crate::bt::send_progress() {
@@ -316,31 +300,24 @@ impl Platform for Sc6531ePlatform {
             Some(Progress::Failed(c)) => sc_hal::BtSend::Failed(c),
         }
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_send_cancel(&mut self) {
         crate::bt::send_cancel()
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_file_offer(&mut self) -> Option<(&[u8], Option<u32>)> {
         crate::bt::file_offer()
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_file_answer(&mut self, accept: bool) {
         crate::bt::file_answer(accept);
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_file_done(&mut self, stored: bool) {
         crate::bt::file_done(stored);
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_pair_confirm(&mut self, accept: bool) {
         crate::bt::pair_confirm(accept);
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_search(&mut self) -> Option<[u32; 4]> {
         crate::bt::search()
     }
-    #[cfg(feature = "bt-trial")]
     fn bt_off(&mut self) {
         crate::bt::off();
     }
@@ -464,14 +441,12 @@ impl Platform for Sc6531ePlatform {
     }
     fn audio_open(&mut self, rate_hz: u32) -> bool {
         crate::audio::mic::close();
-        #[cfg(feature = "bt-trial")]
         if crate::bt::sound::open(rate_hz) {
             return true;
         }
         crate::audio::open(rate_hz)
     }
     fn audio_write(&mut self, pcm: &[i16]) -> usize {
-        #[cfg(feature = "bt-trial")]
         if crate::bt::sound::active() {
             let n = crate::bt::sound::write(pcm);
             crate::bt::sound_poll();
@@ -480,7 +455,6 @@ impl Platform for Sc6531ePlatform {
         crate::audio::write(pcm)
     }
     fn audio_space(&self) -> usize {
-        #[cfg(feature = "bt-trial")]
         if crate::bt::sound::active() {
             crate::bt::sound_poll();
             return crate::bt::sound::space();
@@ -488,17 +462,14 @@ impl Platform for Sc6531ePlatform {
         crate::audio::space()
     }
     fn audio_set_volume(&mut self, volume: u8) {
-        #[cfg(feature = "bt-trial")]
         crate::bt::sound::set_volume(volume);
         crate::audio::set_volume(volume)
     }
     fn audio_close(&mut self) {
-        #[cfg(feature = "bt-trial")]
         crate::bt::sound::close();
         crate::audio::close()
     }
     fn audio_dry(&self) -> u32 {
-        #[cfg(feature = "bt-trial")]
         if crate::bt::sound::active() {
             return crate::bt::sound::dry();
         }

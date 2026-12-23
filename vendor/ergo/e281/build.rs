@@ -4,17 +4,12 @@ fn main() {
     let trial = env::var_os("CARGO_FEATURE_RAM_TRIAL").is_some();
     let resident = env::var_os("CARGO_FEATURE_RAM_RESIDENT").is_some();
     assert!(!(trial && resident), "RAM trial and resident are distinct images");
-    let layout = if env::var_os("CARGO_FEATURE_BT_TRIAL").is_some() {
-        "bt-trial.x"
-    } else if trial {
-        "trial.x"
-    } else {
-        "memory.x"
-    };
-    let memory = fs::read_to_string(layout).unwrap();
-    println!("cargo:rerun-if-changed=trial.x");
-    println!("cargo:rerun-if-changed=bt-trial.x");
+    let memory = if trial { "trial.x" } else { "memory.x" };
+    let memory = fs::read_to_string(memory).unwrap() + &fs::read_to_string("layout.x").unwrap();
     fs::write(out.join("memory.x"), memory).unwrap();
+    println!("cargo:rerun-if-changed=trial.x");
+    println!("cargo:rerun-if-changed=layout.x");
+    println!("cargo:rustc-link-arg-bins=--enable-non-contiguous-regions");
     // Version string of the boot splash: "<workspace version>[-<OS_TAG>].<build number, 4 digits>". The build number is the
     // counter `tools/next_build.sh` keeps in `.build_number`; the tag is the environment variable OS_TAG (the Makefile sets
     // `emu` for emulator images and passes TAG=... for the others).

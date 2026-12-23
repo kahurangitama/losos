@@ -133,23 +133,21 @@ pub extern "C" fn __main() -> ! {
         // The resident already armed the hardware timer. Never run unguarded.
         loop { core::hint::spin_loop(); }
     }
-    #[cfg(feature = "bt-trial")]
-    unsafe {
-        // These icons load in the controller window (bt-trial.x); take them out before it can start.
-        unsafe extern "C" {
-            static _sibticons: u8;
-            static mut _sbticons: u8;
-            static _ebticons: u8;
-        }
-        let dst = &raw mut _sbticons;
-        core::ptr::copy_nonoverlapping(&raw const _sibticons, dst, &raw const _ebticons as usize - dst as usize);
-    }
     // MMU + data cache: the NES app and everything else is several times faster with cached RAM.
     #[cfg(not(feature = "no-dcache"))]
     unsafe {
         soc::cpu::enable_caches()
     };
     ram_exec(true);
+    // SAFETY: linker symbols (layout.x); free RAM behind the firmware's copy, used by nothing yet.
+    unsafe {
+        unsafe extern "C" {
+            static mut _sbehind: u32;
+            static _ebehind: u32;
+        }
+        let start = &raw mut _sbehind;
+        core::ptr::write_bytes(start as *mut u8, 0, &raw const _ebehind as usize - start as usize);
+    }
     // SAFETY: called once, right after the MMU came up; everything is still masked.
     #[cfg(not(feature = "no-dcache"))]
     unsafe {

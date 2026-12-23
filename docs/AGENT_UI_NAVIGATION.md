@@ -13,7 +13,7 @@ the user asked for. Read this before scripting any menu walk. Every point below 
 - Things that really take time:
   - Turning Bluetooth on: **6-7 s** (`wait:6000`..`7000`). Keys pressed while it says "Turning on..." are ignored.
   - Bluetooth search ("Search for devices"): **about 10-11 s**.
-  - `E281_BT_TRIAL=1 tools/e281 ram-cycle shot` (build, sign, flash to RAM): about 60-120 s. Run it in the foreground
+  - `tools/e281 ram-cycle shot` (build, sign, flash to RAM): about 60-120 s. Run it in the foreground
     but alone; do not chain other work behind it.
 - The user may message you while you work and any message can interrupt a long tool call. Prefer many short calls
   (under about 20 s) with a one-line status between them.

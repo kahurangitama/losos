@@ -191,13 +191,19 @@ Stage 11 now compares shared words with stage 10 without zeroing them.
 ### Reproduction
 
 Keep the locally extracted E281 blobs in build/bt. Run
-`E281_BT_TRIAL=1 tools/e281 ram-build` for an offline build or
-`E281_BT_TRIAL=1 tools/e281 ram-cycle shot` for a signed RAM test.
-See [RAM boot](RAM_BOOT.md) for key setup. The linker puts ARM9 code,
-controller source images and icon constants below 0x04374000, then
-places the remaining constants and .data load image at 0x043b0000.
-The intervening 240 KiB belongs to the controller. Ordinary RAM trials
-still disable the controller. BT trial stage 3 skips the NOR remap.
+`tools/e281 ram-build` for an offline build or
+`tools/e281 ram-cycle shot` for a signed RAM test.
+See [RAM boot](RAM_BOOT.md) for key setup. Every build has Bluetooth
+since 2026-12-23. The linker puts code and constants below 0x04374000
+and the rest from 0x043b0000; the 240 KiB between belong to the
+controller, and its image (blob B) is linked right there
+(`vendor/ergo/e281/layout.x`). Before each start a flash build puts blob B
+back from the flash. This is needed: the controller writes to the first ten
+4 KiB pages of blob B (observed on the phone, 2026-12-23, same ten in three
+off/on cycles), and without restoring them it does not start again. A RAM
+build has no second copy, so it keeps the four of these pages that are not
+all zeros (0, 1, 8, 9; 16 KiB) and checks the sums of the others (0xe2).
+Without `build/bt` the firmware builds too, and Bluetooth ends with 0xe0.
 
 On Settings → About phone → Hardware use the left softkey once per
 stage. Stop on error. After stage 11 use `tools/e281 run btsnap`.
@@ -224,6 +230,32 @@ Server `os/bluetooth/src/opp.rs`, client `opp_client.rs`, board glue
   and the MSC reply echoes the full body.
 - Test: `tools/bt/opp_send.swift` on the Mac, then `tools/e281 run btpair`
   for the trace.
+
+### E-BT-36 · Bluetooth in the common layout
+
+Observed on the phone, 2026-12-23, RAM build 20261223-215852-7620ebf4; no
+flash write. The flash build only booted to the menu in the emulator, its
+Bluetooth start (clean copy from the flash) has not run on a phone.
+
+- Off and on again three times: starts each time (but see the power domain
+  below). The build before it
+  (20261223-215449-dd808b1a) did not start a second time, because the
+  controller had written to pages 0 to 9 of blob B.
+- Mac to phone: 40,000 B twice, 1.5 s after the answer (about 23 KB/s), one
+  of them over the calculator, which went on with its number. Phone to Mac:
+  21,791 B. All identical by SHA-1.
+- No answer: the phone declined 31 s after the request (OBEX 0xc3), the Mac
+  test sender was still waiting. `End` declines and leaves the app open.
+- Power domain, found after that: now and then it does not come up (`e1`,
+  status field `0x12` for 100 ms, though it was 7, off, before). Cause
+  unknown. A failed start also left the shared IRAM to the controller, so
+  every later start ended with `e2` until a reboot. Now each failed start
+  goes through the whole shutdown, and stage 1 switches the domain off and
+  on once more. Build 20261223-221805-318e948d: 30 of 30 starts, the second
+  try was needed once (start 18) and worked. Before: 1 failure in 10.
+- The earbuds connect by themselves after the bond file was put back.
+- With a bond the phone cannot be made visible and a computer that is not
+  the bonded one does not get through (connection timeout after 15 s).
 
 ### Protocol core
 
@@ -314,7 +346,7 @@ path. AVDTP and RTP have only been exercised with test vectors.
 Target receiver is OPPO Enco Buds3 Pro. [OPPO specifications](https://www.oppo.com/en/accessories/enco-buds3-pro/specs/)
 list SBC and AAC. Use SBC first. Neither pairing nor a media session has been tested.
 
-For current bt-trial builds stage 12 also reads local version, supported features
+Stage 12 also reads local version, supported features
 and address status. Run `tools/e281 run btinfo`. The USB trace includes only
 an address classification. The test neither sends an inquiry nor connects to peers.
 The SD dump action is disabled in RAM trials.

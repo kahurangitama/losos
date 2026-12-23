@@ -198,7 +198,7 @@ impl Console {
                 adi_write(0x8200_157c, arg & 0xff);
                 reply[8..12].copy_from_slice(&adi_read(0x8200_157c).to_le_bytes());
             }
-            #[cfg(feature = "bt-trial")]
+            #[cfg(feature = "ram-trial")]
             10 => match crate::bt::sample(arg) {
                 Some(v) => reply[8..12].copy_from_slice(&v.to_le_bytes()),
                 None => reply[5] = 1,
@@ -250,7 +250,7 @@ impl Console {
                 }
             }
             // The recording for Bluetooth: DMA position, samples, rate.
-            #[cfg(all(feature = "ram-trial", feature = "bt-trial"))]
+            #[cfg(feature = "ram-trial")]
             15 => {
                 for (out, v) in reply[8..20].chunks_exact_mut(4).zip(crate::audio::fm::record::seen()) {
                     out.copy_from_slice(&v.to_le_bytes());

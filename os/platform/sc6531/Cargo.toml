@@ -6,7 +6,7 @@ description = "Spreadtrum SC6531E (ARM926EJ-S) support: boot, linker script, CPU
 build = "build.rs"
 
 [dependencies]
-sc-bluetooth = { path = "../../bluetooth", optional = true }
+sc-bluetooth = { path = "../../bluetooth" }
 sc-gsm = { path = "../../gsm" }
 sc-ramboot = { path = "../../ramboot", optional = true }
 sc-abi.workspace = true
@@ -15,7 +15,6 @@ sc-usb-msc.workspace = true
 
 [features]
 ram-resident = ["usb-debug", "dep:sc-ramboot"]
-bt-trial = ["ram-trial", "dep:sc-bluetooth"]
 ram-trial = ["usb-debug"]
 usb-debug = []
 adc-capture = []

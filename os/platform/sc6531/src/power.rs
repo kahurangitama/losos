@@ -218,7 +218,6 @@ impl Calibration {
 }
 
 /// Stock PS 0xaf6c selects block 3 via selector 14 and takes bits 14..17.
-#[cfg(feature = "bt-trial")]
 pub(super) fn bt_trim() -> Option<u32> {
     efuse_read(3).map(|v| (v >> 14) & 15)
 }
