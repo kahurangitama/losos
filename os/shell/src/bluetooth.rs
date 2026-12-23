@@ -253,8 +253,9 @@ impl Shell {
             return Action::None;
         }
         match k {
-            key::UP => self.step(host, -1),
-            key::DOWN => self.step(host, 1),
+            // the hint and the key name belong to the row
+            key::UP => self.step_redrawn(ui, host, -1),
+            key::DOWN => self.step_redrawn(ui, host, 1),
             _ if back => {
                 self.enter_group(crate::menus::CONNECTIONS, 0);
                 self.show_group(ui, host)

@@ -177,6 +177,19 @@ fn a_picture_goes_on_while_an_app_is_open() {
     assert_eq!(log, ["bt send A.JPG 2500000", "bt sent 2500000"]);
 }
 
+#[test]
+fn the_bluetooth_page_names_the_key_of_the_row() {
+    let sd = sdcard("bt-keys");
+    add_native(&sd, "files.cvr", "com.test.files", "Files", 3);
+    let r = run(sd, parse_script(&format!("{BT_PAGE},snap,down,wait400,down,wait400,down,wait400,snap,end,wait400")).unwrap());
+    let s = &r.sh.borrow().snapshots;
+    for (i, s) in s.iter().enumerate() {
+        sim::write_png(&std::env::temp_dir().join(format!("bt-keys-{i}.png")), s);
+    }
+    // "Turn off" for the switch, "Choose" for Send picture
+    assert!(s[0][295 * 240..] != s[1][295 * 240..]);
+}
+
 /// A file is offered at `at` ms. What the paired device heard, the snapshots, the card.
 fn offered(tag: &str, app: u32, at: u32, keys: &str, rings: std::ops::Range<u32>) -> (Vec<String>, Vec<Vec<u16>>, PathBuf) {
     let sd = sdcard(tag);

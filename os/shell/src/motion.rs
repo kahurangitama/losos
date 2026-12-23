@@ -61,6 +61,19 @@ impl Shell {
         }
     }
 
+    /// Move the selection on a screen whose texts depend on it: draw it again, the mark still glides.
+    pub(crate) fn step_redrawn<H: Host>(&mut self, ui: &mut Ui, host: &H, delta: i32) {
+        if self.count == 0 {
+            return;
+        }
+        let from = self.row_obj(self.sel).map(|r| r.geom());
+        self.show(ui, host, self.screen, (self.sel as i32 + delta).rem_euclid(self.count as i32) as usize);
+        if let (true, Some(mark), Some((x, y, _, _))) = (self.animate, self.mark, from) {
+            let (nx, ny, _, _) = mark.geom();
+            mark.slide_from(x - nx, y - ny, GLIDE_MS);
+        }
+    }
+
     /// How bar `i` of the screen changed since it was last drawn: 0 for the first time.
     pub(crate) fn level_change(&mut self, i: usize, level: usize) -> i32 {
         let was = self.levels[i].replace(level).unwrap_or(level);
