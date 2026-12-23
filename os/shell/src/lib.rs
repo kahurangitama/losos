@@ -237,13 +237,8 @@ pub struct Hardware {
     pub bt_run: Option<[u32; 4]>,
     /// See `Platform::bt_indicator`.
     pub bt_sign: Option<bool>,
-    /// See `Platform::bt_status`, refreshed after each step.
-    pub bt_status: Option<sc_hal::BtStatus>,
     /// A scan is about to run (the page is drawn once before the 10 s wait).
     pub bt_busy: bool,
-    /// Start time of the visibility window or the opcode that failed.
-    pub bt_visible: Option<Result<u32, u16>>,
-    pub bt_pair: Option<sc_hal::BtPair>,
     pub bt_link: Option<Result<(), u8>>,
     pub bt_link_busy: bool,
     /// Speaker amplifier selector reading (shown on the Hardware page).
@@ -1230,7 +1225,7 @@ impl Shell {
             }
             Bluetooth => {
                 use sc_hal::BtPair;
-                if matches!(self.hardware.bt_pair, Some(BtPair::Confirm(_))) {
+                if matches!(self.bt.state.pair, Some(BtPair::Confirm(_))) {
                     if k == key::OK || k == key::SOFT_L {
                         return Action::BtConfirm(true);
                     }
@@ -1239,12 +1234,12 @@ impl Shell {
                     }
                     return Action::None;
                 }
-                let paired = self.hardware.bt_pair == Some(BtPair::Paired);
-                let visible = self.hardware.bt_visible.is_some_and(|v| v.is_ok()) || paired;
+                let paired = self.bt.state.paired();
+                let visible = self.bt.state.is_visible() || paired;
                 if k == key::SOFT_L {
                     return if visible { Action::BtVisible } else { Action::BtStart };
                 }
-                if k == key::OK && !paired && self.hardware.bt_status.is_some_and(|s| {
+                if k == key::OK && !paired && self.bt.state.status.is_some_and(|s| {
                     s.error == 0 && s.controller.is_some_and(|c| c.address_ok)
                 }) {
                     return Action::BtVisible;
@@ -1564,7 +1559,7 @@ impl Shell {
 
     fn bluetooth_screen(&mut self, root: Obj) {
         title(root, "Bluetooth");
-        let st = self.hardware.bt_status;
+        let st = self.bt.state.status;
         let busy = self.hardware.bt_busy;
         let mut rs = BtRows { rows: core::array::from_fn(|_| ("", Text::new(), ink())), n: 0 };
         let Some(st) = st else {
@@ -1590,7 +1585,7 @@ impl Shell {
             let _ = t.write_str(if c.address_ok { "addr ok" } else { "NO ADDR" });
         }
         use sc_hal::BtPair;
-        match self.hardware.bt_pair {
+        match self.bt.state.pair {
             Some(BtPair::Confirm(code)) => {
                 let _ = write!(rs.row("Passkey", GOOD), "{code:06}");
                 let _ = rs.row("", ink()).write_str("Compare with the Mac's code");
@@ -1615,7 +1610,7 @@ impl Shell {
             }
             _ => {}
         }
-        match self.hardware.bt_visible {
+        match self.bt.state.visible {
             Some(Ok(_)) => {
                 let _ = rs.row("Visible", GOOD).write_str("LosOS BT (60 s)");
                 let _ = rs.row("", ink()).write_str("Select LosOS BT on the Mac");
@@ -1728,7 +1723,7 @@ impl Shell {
     }
 
     fn bt_laptop(&self) -> Option<[u8; 6]> {
-        let scan = self.hardware.bt_status?.scan?;
+        let scan = self.bt.state.status?.scan?;
         let mut computers = scan.devices[..scan.device_count as usize]
             .iter()
             .filter(|d| d.class >> 8 & 0x1f == 1);
@@ -1750,7 +1745,7 @@ impl Shell {
                 card.rect(10, y + 20, 204, 1).fill(line(), 0);
             }
         }
-        let right = if matches!(self.hardware.bt_pair, Some(sc_hal::BtPair::Confirm(_))) {
+        let right = if matches!(self.bt.state.pair, Some(sc_hal::BtPair::Confirm(_))) {
             "Reject"
         } else {
             "Back"

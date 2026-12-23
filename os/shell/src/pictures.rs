@@ -2,7 +2,7 @@
 use sc_hal::Storage;
 
 const MAX: usize = 40;
-pub const PATH: usize = 160;
+const PATH: usize = 160;
 const MAX_DEPTH: usize = 4;
 
 pub struct Pictures {

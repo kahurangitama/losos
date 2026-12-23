@@ -1,6 +1,7 @@
 //! Kernel/core. Single core, cooperative, no heap: one fixed app arena, one foreground app.
 #![no_std]
 
+pub mod bluetooth;
 pub mod input;
 mod loader;
 mod shims;
@@ -147,6 +148,7 @@ pub struct System<D, K, S, P> {
     grants: u32,
     /// What the running app may use: what it asked for in its metadata and was granted.
     pub(crate) app_perms: u32,
+    bt: bluetooth::Session,
     /// The file the running app sends over Bluetooth; length 0 = none.
     pub(crate) bt_path: [u8; BT_PATH_MAX],
     pub(crate) bt_len: usize,
@@ -168,7 +170,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
     pub fn new(display: D, keypad: K, storage: S, platform: P, arena: &'static mut [u32]) -> Self {
         let backlight = Backlight { set: None, percent: 100, timeout_ms: 0, last_key_ms: 0, level: 100, off: false, held: [0; 4], swallowed: 0 };
         let app_end = arena.len();
-        Self { app_end, call_at: 0, second: false, ui: None, backlight, volume: VOLUME_MAX, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, bt_path: [0; BT_PATH_MAX], bt_len: 0, display, keypad, storage, platform, arena }
+        Self { app_end, call_at: 0, second: false, ui: None, backlight, volume: VOLUME_MAX, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, bt: bluetooth::Session::new(), bt_path: [0; BT_PATH_MAX], bt_len: 0, display, keypad, storage, platform, arena }
     }
 
     /// Allow the next app launched to use these `perm::*` bits, if it asks for them. Only for one launch.
@@ -307,18 +309,25 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         (&mut self.storage, &mut *self.arena)
     }
 
-    /// Read the next part of the file being sent over Bluetooth, if there is room for one.
-    pub fn bt_send_feed(&mut self, path: &str) {
-        let Some((at, buf)) = self.platform.bt_send_want() else { return };
-        let mut n = 0;
-        while n < buf.len() {
-            match self.storage.read(path, at + n as u32, &mut buf[n..]) {
-                Ok(0) | Err(_) => break,
-                Ok(r) => n += r,
-            }
-        }
-        let ok = n == buf.len();
-        self.platform.bt_send_loaded(ok);
+    /// Bluetooth as it is now.
+    pub fn bt(&self) -> &bluetooth::State {
+        self.bt.state()
+    }
+
+    pub fn bt_ask(&mut self, wish: bluetooth::Wish) -> Result<(), bluetooth::Refusal> {
+        self.bt.ask(wish, &mut self.platform, &mut self.storage)
+    }
+
+    /// Call often: pairing and files only move on in here.
+    pub fn bt_step(&mut self) -> Option<bluetooth::Event> {
+        self.bt.step(&mut self.platform, &mut self.storage)
+    }
+
+    /// Use the controller past the session (the diagnostics page).
+    pub fn bt_direct<R>(&mut self, f: impl FnOnce(&mut P) -> R) -> R {
+        let r = f(&mut self.platform);
+        self.bt.reread(&mut self.platform);
+        r
     }
 
     /// Keep the app's transfer going: the shell does not run while an app does.
@@ -328,7 +337,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         }
         self.platform.bt_pair_poll();
         let path = self.bt_path;
-        self.bt_send_feed(core::str::from_utf8(&path[..self.bt_len]).unwrap_or(""));
+        bluetooth::feed(&mut self.platform, &mut self.storage, core::str::from_utf8(&path[..self.bt_len]).unwrap_or(""));
     }
 
     pub fn log(&mut self, msg: &str) {
