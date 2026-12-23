@@ -72,7 +72,7 @@ impl Shell {
     pub(crate) fn call_screen<H: Host>(&mut self, root: Obj, host: &H) {
         let c = &self.call;
         title(root, if c.incoming { "Incoming call" } else { "Call" });
-        avatar(root, 88, 62, 64, if c.state == CallState::Over { 0x5a6070 } else { 0x4f7be0 });
+        let picture = avatar(root, 88, 62, 64, if c.state == CallState::Over { 0x5a6070 } else { 0x4f7be0 });
         let number = c.number();
         let name = name_of(host.contacts(), number);
         let who = name.unwrap_or(if number.is_empty() { tr("Unknown number") } else { number });
@@ -92,6 +92,9 @@ impl Shell {
             })),
         };
         root.label(8, 206, 224, Font::S16, accent(), Align::Center, t.as_str());
+        if matches!(c.state, CallState::Dialling | CallState::Ringing | CallState::Incoming) {
+            self.call_dots = Some((core::array::from_fn(|i| root.rect(103 + 14 * i as i32, 196, 6, 6).fill(accent(), 3)), picture));
+        }
         if c.alive() && c.state != CallState::Incoming {
             let mut t = Text::new();
             let _ = write!(t, "{} {}", tr("Volume"), c.volume);
@@ -102,6 +105,18 @@ impl Shell {
             CallState::Ending => {}
             _ if c.alive() => softkeys(root, if c.speaker { "Earpiece" } else { "Speaker" }, "End call"),
             _ => softkeys(root, "", "Back"),
+        }
+    }
+
+    /// While nobody has answered: a wave through the dots every second, and the picture of a caller shakes.
+    pub(crate) fn call_waits(&mut self) {
+        let Some((dots, picture)) = self.call_dots.filter(|_| self.animate && self.now.wrapping_sub(self.dots_at) >= 1000) else { return };
+        self.dots_at = self.now;
+        for (i, d) in dots.into_iter().enumerate() {
+            d.hop(-7, 420, 110 * i as u32);
+        }
+        if self.call.state == CallState::Incoming {
+            picture.shake(7, 500);
         }
     }
 

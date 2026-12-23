@@ -3,7 +3,6 @@ name = "sc-shell"
 version.workspace = true
 edition.workspace = true
 description = "Home screen and launcher for the OS."
-build = "build.rs"
 
 [dependencies]
 sc-abi.workspace = true
@@ -14,6 +13,7 @@ sc-appmgr.workspace = true
 sc-image.workspace = true
 sc-gsm = { path = "../gsm" }
 sc-nui = { path = "../nui" }
+losos-wallpaper = { path = "../wallpaper" }
 
 [dev-dependencies]
 mkapp = { path = "../../tools/mkapp" }

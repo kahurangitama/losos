@@ -1,6 +1,7 @@
 //! Settings: the groups, sorted by purpose, and the pages of rows behind them.
 use crate::clock;
 use crate::draw::*;
+use crate::wallpaper::{COLORS, SPEEDS};
 use crate::{Action, Host, Screen, Shell, BACKLIGHT_TIMES, FONT_SIZES, LOCK_TIMES, MENU_LAYOUTS, PROFILES};
 use sc_abi::key;
 use sc_nui::{icons, Align, Font, Obj, Ui};
@@ -32,6 +33,9 @@ pub static GROUPS: [Group; 9] = [
         name: "Appearance",
         items: &[
             (&icons::IMAGE_14, "Wallpaper"),
+            (&icons::PALETTE_14, "Wallpaper colours"),
+            (&icons::REFRESH_14, "Moving wallpaper"),
+            (&icons::CLOCK_14, "Motion speed"),
             (&icons::MOON_14, "Theme"),
             (&icons::LANGUAGE_14, "Font size"),
             (&icons::GRID_14, "Menu layout"),
@@ -79,6 +83,8 @@ impl Shell {
             let value = match name {
                 "Wallpaper" if self.wallpaper_source.is_file() => self.wallpaper_name.as_str(),
                 "Wallpaper" => tr(self.wallpaper_name.as_str()),
+                "Wallpaper colours" => tr(COLORS[self.wallpaper_colors]),
+                "Motion speed" => tr(SPEEDS[self.wallpaper_speed].0),
                 "Theme" => tr(THEMES[theme_index()]),
                 "Backlight time" => tr(BACKLIGHT_TIMES[self.backlight_time].1),
                 "Font size" => tr(FONT_SIZES[self.font_size]),
@@ -89,13 +95,15 @@ impl Shell {
                 "Language" => self.languages.name(self.languages.index(self.language)),
                 _ => "",
             };
-            let opens = !matches!(name, "Backlight time" | "Auto-lock" | "Menu layout" | "Colour mode" | "Speaker");
+            let opens = !matches!(name, "Backlight time" | "Auto-lock" | "Menu layout" | "Colour mode" | "Speaker" | "Moving wallpaper" | "Motion speed");
             if let Some(n) = bars {
                 let mut t = Text::new();
                 t.say("{} of {}", &[&n, &8]);
                 row_value(r, t.as_str(), true);
             } else if name == "Speaker" {
                 row_switch(r, !self.speaker_off);
+            } else if name == "Moving wallpaper" {
+                row_switch(r, self.wallpaper_moves);
             } else {
                 row_value(r, value, opens);
             }
@@ -135,6 +143,7 @@ impl Shell {
                 match GROUPS[self.settings_sel].items[self.sel].1 {
                     "Brightness" => self.show(ui, host, Brightness, 0),
                     "Wallpaper" => self.show(ui, host, Wallpapers, self.wallpaper_sel),
+                    "Wallpaper colours" => self.show(ui, host, WallpaperColors, self.wallpaper_colors),
                     "Theme" => self.show(ui, host, Theme, theme_index()),
                     "Font size" => self.show(ui, host, FontSize, self.font_size),
                     "Volume" => self.show(ui, host, Volume, 0),
@@ -162,6 +171,8 @@ impl Shell {
                             "Auto-lock" => self.lock_time = (self.lock_time + 1) % LOCK_TIMES.len(),
                             "Menu layout" => self.menu_layout = (self.menu_layout + 1) % MENU_LAYOUTS.len(),
                             "Speaker" => self.speaker_off = !self.speaker_off,
+                            "Moving wallpaper" => self.wallpaper_moves = !self.wallpaper_moves,
+                            "Motion speed" => self.wallpaper_speed = (self.wallpaper_speed + 1) % SPEEDS.len(),
                             _ => {
                                 self.color_mode = match self.color_mode {
                                     sc_hal::ColorMode::Rgb565 => sc_hal::ColorMode::Rgb666,
@@ -188,6 +199,6 @@ mod tests {
         assert_eq!((GROUPS[CONNECTIONS].name, GROUPS[TIME].name), ("Connections", "Date & time"));
         assert_eq!(GROUPS[CONNECTIONS].items[1].1, "USB storage");
         assert_eq!(GROUPS[TIME].items[1].1, "Alarm");
-        assert!(GROUPS.iter().all(|g| g.items.len() <= 6), "more do not fit on the page");
+        assert!(GROUPS.iter().all(|g| g.items.len() <= 8), "more do not fit on the page");
     }
 }

@@ -64,6 +64,7 @@ impl Shell {
         self.notices.copy_within(0..NOTICES - 1, 1);
         self.notices[0] = Some(n);
         self.notice_sel = None;
+        self.notice_new = self.animate;
     }
 
     pub fn drop_notice(&mut self, kind: NoticeKind) {
@@ -163,12 +164,16 @@ impl Shell {
     }
 
     /// Notices as cards at the bottom of Home. The selected one is outlined.
-    pub(crate) fn notice_cards(&self, root: Obj) {
+    pub(crate) fn notice_cards(&mut self, root: Obj) {
+        let new = core::mem::take(&mut self.notice_new);
         let n = self.notice_count();
         let first = self.notice_sel.map_or(0, |s| (s + 1).saturating_sub(VISIBLE));
         for (k, i) in (first..n.min(first + VISIBLE)).enumerate() {
             let Some(notice) = self.notices[i] else { continue };
             let card = root.rect(10, 200 + k as i32 * 30, 220, 26).fill(card(), 8);
+            if new && i == 0 {
+                card.spring_from(230, 0, 380, 0);
+            }
             if self.notice_sel == Some(i) {
                 card.border(accent(), 1);
             }
@@ -249,9 +254,11 @@ impl Shell {
             match i {
                 0 | 1 => {
                     let level = if i == 0 { self.volumes[self.profile] as u32 } else { self.brightness };
-                    for b in 0..8u32 {
-                        let on = b < level;
-                        r.rect(104 + b as i32 * 14, 12, 11, 12).fill(if on { accent() } else { off() }, 3);
+                    let d = self.level_change(i, level as usize);
+                    for b in 0..8 {
+                        let on = b < level as i32;
+                        let block = r.rect(104 + b * 14, 12, 11, 12).fill(if on { accent() } else { off() }, 3);
+                        hop_changed(block, b, level as i32, d);
                     }
                 }
                 2 => {

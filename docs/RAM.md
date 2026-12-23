@@ -28,7 +28,7 @@ after scripted and random key walks; "high-water" = highest non-zero word, so it
 | 1 MiB | app arena | `gb` needs 1025 KB (code+data+bss+resources, after the menus and save states), `nes` 887 KB, `music` 553 KB, `gallery` 327 KB. It can shrink by about 100 KB at most. |
 | 128 KB | LVGL heap | peak 27 KB (shell UI); apps unknown |
 | 150 KB each x2 | `FRAMEBUF`, `lvgl::BUF` | yes: direct rendering into two frames |
-| 150 KB | `runner::WALLPAPER` | decoded picture wallpaper; **0% used until a picture is chosen** |
+| 150 KB | `runner::WALLPAPER` | the wallpaper in use: a decoded picture or a frame of one of the computed styles; only the two gradients do without it |
 | 81 KB | `launcher::ICON_POOL` | one page of the grid: 12 icons of 48x48, 3 bytes a pixel (RGB565 + alpha) |
 | 60 KB | `audio::BUFS` | audio DMA, leave alone (see `audio-buzz-findings`) |
 | 3 x 18.9 KB | `CONTACTS`, `IMPORTED`, `BENCH_CONTACTS` | the last two are used by one-off actions (vCard import, benchmark) |

@@ -22,7 +22,7 @@ mod tree;
 use core::ffi::c_void;
 use sc_hal::Display;
 use gfx::rgb565;
-use tree::{tree, Prop, BOX, ICON, IMAGE, MASK, RING};
+use tree::{tree, Ease, Prop, BOX, ICON, IMAGE, MASK, RING};
 
 pub const W: u16 = 240;
 pub const H: u16 = 320;
@@ -126,27 +126,53 @@ impl Obj {
     pub fn child_count(self) -> usize {
         tree().child_count(self.0)
     }
-    fn slide(self, n: usize, d: i32, ms: u32, prop: Prop) {
-        let t = tree();
-        for i in 0..n {
-            let c = t.nth_child(self.0, i);
-            if c == 0 {
-                break;
+    /// Let the first `n` children fly in from (`dx`, `dy`) away, `step` ms apart from the top left on. The soft key bar and
+    /// full-screen backgrounds stay.
+    pub fn enter(self, n: usize, dx: i32, dy: i32, ms: u32, step: i32) {
+        tree().enter(self.0, n, dx, dy, ms, step)
+    }
+    /// Come from (`dx`, `dy`) away after `delay` ms, a little too far and back.
+    pub fn spring_from(self, dx: i32, dy: i32, ms: u32, delay: u32) {
+        for (prop, d) in [(Prop::Tx, dx), (Prop::Ty, dy)] {
+            if d != 0 {
+                tree().start_with(self.0, prop, d as i16, 0, ms, delay, Ease::Spring);
             }
-            let (y, h) = t.style_y_h(c);
-            if y >= 292 || h >= 300 {
-                continue;
-            }
-            t.start(c, prop, d as i16, 0, ms);
         }
     }
-    /// Slide the first `n` children in from `dx` pixels to the side. The softkey bar and full-screen backgrounds stay.
-    pub fn slide_children_in(self, n: usize, dx: i32, ms: u32) {
-        self.slide(n, dx, ms, Prop::Tx)
+    /// Jump by `dy` and fall back.
+    pub fn hop(self, dy: i32, ms: u32, delay: u32) {
+        tree().start_with(self.0, Prop::Ty, dy as i16, 0, ms, delay, Ease::Hop)
     }
-    /// Like [`Obj::slide_children_in`], but vertically.
-    pub fn slide_children_in_y(self, n: usize, dy: i32, ms: u32) {
-        self.slide(n, dy, ms, Prop::Ty)
+    /// Swing `dx` to both sides.
+    pub fn shake(self, dx: i32, ms: u32) {
+        tree().start_with(self.0, Prop::Tx, dx as i16, 0, ms, 0, Ease::Shake)
+    }
+    /// Leave by (`dx`, `dy`) and stay there.
+    pub fn slide_away(self, dx: i32, dy: i32, ms: u32) {
+        tree().start(self.0, Prop::Tx, 0, dx as i16, ms);
+        tree().start(self.0, Prop::Ty, 0, dy as i16, ms);
+    }
+    /// Change place and size from `from` to `to`, each (x, y, width, height).
+    pub fn morph(self, from: (i32, i32, i32, i32), to: (i32, i32, i32, i32), ms: u32) {
+        let t = tree();
+        for (prop, a, b) in [(Prop::X, from.0, to.0), (Prop::Y, from.1, to.1), (Prop::W, from.2, to.2), (Prop::H, from.3, to.3)] {
+            t.start(self.0, prop, a as i16, b as i16, ms);
+        }
+    }
+    /// (x, y, width, height) in the parent.
+    pub fn geom(self) -> (i32, i32, i32, i32) {
+        let n = tree().node(self.0);
+        let ((x, y), (w, h)) = (n.pos(), n.size());
+        (x, y, w, h)
+    }
+    /// A box of the same place and size, under this widget and its siblings.
+    pub fn under(self) -> Obj {
+        Obj(tree().under(self.0))
+    }
+    /// Room for a border of `width` without drawing one.
+    pub fn inset(self, width: i32) -> Obj {
+        tree().set_inset(self.0, width);
+        self
     }
     /// Slide in from `dy` pixels below (or above, if negative).
     pub fn slide_in_y(self, dy: i32, ms: u32) {
@@ -477,7 +503,7 @@ mod tests {
                 b.slide_in_y(20, 100);
             }
             assert_eq!(r.child_count(), 100);
-            ui.refresh_now(&mut fb, 0);
+            ui.run(&mut fb, 0);
         }
         ui.clear();
         assert!(!ui.animating());
@@ -508,6 +534,77 @@ mod tests {
         }
         assert!(!ui.animating());
         assert_eq!(px(&fb, 0, 10), 0xffff);
+    }
+
+    #[test]
+    fn entering_rows_come_one_after_the_other() {
+        let (_g, mut ui, mut fb) = fresh();
+        let r = ui.screen();
+        r.rect(0, 0, 240, 320).fill(0x101010, 0);
+        r.rect(0, 42, 40, 20).fill(0xffffff, 0);
+        r.rect(0, 222, 40, 20).fill(0xffffff, 0);
+        r.rect(0, 294, 40, 20).fill(0xffffff, 0);
+        r.enter(4, 100, 0, 200, 20);
+        let at = |fb: &Fb, y| (0..W as usize).find(|&x| px(fb, x, y) == 0xffff);
+        ui.run(&mut fb, 1000);
+        assert_eq!((at(&fb, 50), at(&fb, 230), at(&fb, 300)), (Some(100), Some(100), Some(0)), "the soft keys stay");
+        ui.run(&mut fb, 1100);
+        let (first, last) = (at(&fb, 50).unwrap(), at(&fb, 230).unwrap());
+        assert!(first < 60 && last == 100, "{first} {last}");
+        for t in 0..20 {
+            ui.run(&mut fb, 1120 + t * 20);
+        }
+        assert_eq!((at(&fb, 50), at(&fb, 230)), (Some(0), Some(0)));
+        assert!(!ui.animating());
+    }
+
+    #[test]
+    fn springs_hops_and_swings_end_in_place() {
+        let (_g, mut ui, mut fb) = fresh();
+        let start = |i: usize, b: Obj| match i {
+            0 => b.spring_from(60, 0, 300, 0),
+            1 => b.hop(-20, 300, 0),
+            2 => b.shake(20, 300),
+            _ => b.morph((0, 0, 200, 200), (100, 100, 20, 20), 300),
+        };
+        for i in 0..4 {
+            let b = ui.clear().rect(100, 100, 20, 20).fill(0xffffff, 0);
+            start(i, b);
+            let corner = |fb: &Fb| (0..W as usize * H as usize).map(|p| (p % W as usize, p / W as usize)).find(|&(x, y)| px(fb, x, y) != 0).unwrap();
+            let mut seen = std::vec::Vec::new();
+            for t in 0..20 {
+                ui.run(&mut fb, 1000 + t * 20);
+                seen.push(corner(&fb));
+            }
+            assert!(!ui.animating());
+            assert_eq!(seen.last(), Some(&(100, 100)), "{i}");
+            match i {
+                0 => assert!(seen[0].0 == 160 && seen.iter().any(|p| p.0 < 100)),
+                1 => assert!(seen[0].1 == 100 && seen.iter().any(|p| p.1 < 85) && seen.iter().all(|p| p.1 <= 100)),
+                2 => assert!(seen.iter().any(|p| p.0 < 90) && seen.iter().any(|p| p.0 > 105)),
+                _ => assert_eq!(seen[0], (0, 0)),
+            }
+        }
+    }
+
+    #[test]
+    fn a_box_goes_under_its_siblings() {
+        let (_g, mut ui, mut fb) = fresh();
+        let list = ui.screen().rect(0, 0, 100, 100);
+        let a = list.rect(0, 0, 50, 20);
+        let b = list.rect(0, 20, 50, 20);
+        a.label(0, 0, 50, Font::S12, 0xffffff, Align::Left, "x");
+        let m = b.under().fill(0xff0000, 0);
+        assert_eq!((m.geom(), list.child_count()), ((0, 20, 50, 20), 3));
+        a.fill(0x00ff00, 0);
+        m.set_pos(0, 0);
+        ui.refresh_now(&mut fb, 0);
+        assert_eq!((px(&fb, 40, 10), px(&fb, 40, 30)), (rgb565(0x00ff00), 0));
+        // the chain of children is whole: a new one is the last, and all go with the parent
+        list.rect(0, 40, 50, 20);
+        assert_eq!(list.child_count(), 4);
+        list.clear();
+        assert_eq!(list.child_count(), 0);
     }
 
     #[test]

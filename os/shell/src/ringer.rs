@@ -44,6 +44,10 @@ impl Ringer {
         }
     }
 
+    pub fn is_ringing(&self) -> bool {
+        self.tune.is_some()
+    }
+
     /// Keep the queue full; to be called at least every 100 ms.
     pub fn tick<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>) {
         if self.tune.is_none() {

@@ -12,6 +12,7 @@ mod editor;
 mod home;
 pub mod lang;
 mod menus;
+mod motion;
 mod launcher;
 mod personal;
 mod charge;
@@ -28,6 +29,7 @@ mod sms;
 pub mod tests;
 mod testrun;
 mod wallpaper;
+pub use wallpaper::Wallpaper;
 
 pub use contacts::Contacts;
 pub use calls::Calls;
@@ -97,6 +99,8 @@ pub enum Action {
     DisplayTest,
     /// Load wallpaper choice `n` and show it with [`Shell::preview_wallpaper`].
     PreviewWallpaper(usize),
+    /// Paint the built-in wallpaper a reset goes back to.
+    DefaultWallpaper,
     /// Keep the previewed wallpaper, which is choice `n`.
     SetWallpaper(usize),
     /// Switch the interface to language `n` of [`Shell::languages`].
@@ -177,6 +181,7 @@ pub enum Screen {
     Lock,
     Wallpapers,
     WallpaperPreview,
+    WallpaperColors,
     Theme,
     FontSize,
     Profiles,
@@ -285,7 +290,7 @@ pub struct Shell {
     pub version: &'static str,
     /// Settings > Bluetooth state.
     pub bt: bluetooth::BtUi,
-    /// Where the wallpaper came from: `#2` for a built-in one, a path for a picture, empty if none was chosen.
+    /// Where the wallpaper came from: `#2` or `#1:` and its look for a built-in one, a path for a picture, empty if none was chosen.
     wallpaper_source: settings::Source,
     /// Wall-clock seconds minus RTC seconds, and the RTC reading when that was established.
     clock_offset: Option<(i64, u32)>,
@@ -344,10 +349,15 @@ pub struct Shell {
     /// What Info shows: a `BUILTIN` entry, or an app (index into the host's list).
     info_entry: Option<usize>,
     info_app: Option<usize>,
-    wallpaper: &'static [u8],
+    wallpaper: Wallpaper,
     wallpaper_name: Text,
+    wallpaper_moves: bool,
+    /// Index into [`wallpaper::SPEEDS`].
+    wallpaper_speed: usize,
+    /// Index into [`wallpaper::COLORS`].
+    wallpaper_colors: usize,
     wallpaper_sel: usize,
-    preview: &'static [u8],
+    preview: Wallpaper,
     /// The date and time being edited, and whether the next digit starts the selected field over.
     edit: clock::DateTime,
     field_fresh: bool,
@@ -368,12 +378,33 @@ pub struct Shell {
     menu_note: Option<Obj>,
     /// The focus of the launcher grid, under the tiles.
     menu_box: Option<Obj>,
+    /// The icons of the page shown.
+    tile_icons: [Option<Obj>; launcher::PAGE],
     /// The keys on the tiles of the page shown.
     key_labels: [Option<Obj>; launcher::PAGE],
     row_h: i32,
     list_h: i32,
     scroll: i32,
     toast: Option<Obj>,
+    /// The toast is on its way out.
+    toast_leaves: bool,
+    /// The mark of the focus, under the rows.
+    mark: Option<Obj>,
+    /// The way to the next screen leads back.
+    back: bool,
+    /// 1: the next page of the launcher is shown, -1: the one before.
+    page_turn: i32,
+    /// The bars on the screen as last drawn, see `level_change`.
+    levels: [Option<usize>; 2],
+    /// Digits of the dialled number as last drawn.
+    dial_shown: usize,
+    /// The next clock face, notice or lock card drawn moves.
+    minute_new: bool,
+    notice_new: bool,
+    shake: bool,
+    /// The dots of a call that is not answered yet, and the picture above them.
+    call_dots: Option<([Obj; 3], Obj)>,
+    dots_at: u32,
     toast_until: u32,
     notices: [Option<home::Notice>; home::NOTICES],
     notice_sel: Option<usize>,
@@ -384,7 +415,7 @@ pub struct Shell {
     low_battery_posted: bool,
     clock_notice_posted: bool,
     now: u32,
-    /// Smooth list scrolling. The benchmark turns it off to time complete frames.
+    /// Motion of all kinds. The benchmark turns it off to time complete frames.
     pub animate: bool,
     pub bench: Bench,
     pub(crate) table: tests::Table,
@@ -410,8 +441,6 @@ pub struct Shell {
     test_values: [Text; tests::TESTS.len()],
 }
 
-/// Screen transition and selection highlight animations.
-const FADE_MS: u32 = 110;
 /// Entries every phone has. Anything that depends on hardware (a camera, a radio) is an app.
 /// The launcher entries that are part of the OS; every app on the SD card gets a tile of its own after them.
 const BUILTIN: [&str; 4] = ["Phone", "Contacts", "Messages", "Settings"];
@@ -480,14 +509,17 @@ impl Shell {
             alarm_ring: false,
             info_entry: None,
             info_app: None,
-            wallpaper: wallpaper::MOUNTAINS,
+            wallpaper: Wallpaper::PLAIN,
             wallpaper_name: {
                 let mut t = Text::new();
                 let _ = t.write_str(wallpaper::BUILT_IN[0]);
                 t
             },
+            wallpaper_moves: false,
+            wallpaper_speed: 0,
+            wallpaper_colors: 0,
             wallpaper_sel: 0,
-            preview: wallpaper::MOUNTAINS,
+            preview: Wallpaper::PLAIN,
             edit: clock::DEFAULT,
             field_fresh: true,
             shown_minute: None,
@@ -501,12 +533,24 @@ impl Shell {
             list: None,
             menu_title: None,
             menu_note: None,
+            tile_icons: [None; launcher::PAGE],
             key_labels: [None; launcher::PAGE],
             menu_box: None,
             row_h: 0,
             list_h: 0,
             scroll: 0,
             toast: None,
+            toast_leaves: false,
+            mark: None,
+            back: false,
+            page_turn: 0,
+            levels: [None; 2],
+            dial_shown: 0,
+            minute_new: false,
+            notice_new: false,
+            shake: false,
+            call_dots: None,
+            dots_at: 0,
             toast_until: 0,
             notices: [None; home::NOTICES],
             notice_sel: None,
@@ -600,7 +644,7 @@ impl Shell {
     }
 
     pub fn show<H: Host>(&mut self, ui: &mut Ui, host: &H, screen: Screen, sel: usize) {
-        self.screen = screen;
+        let from = core::mem::replace(&mut self.screen, screen);
         self.sel = sel;
         self.rows = [None; MAX_ROWS];
         self.count = 0;
@@ -612,8 +656,17 @@ impl Shell {
         self.menu_box = None;
         self.menu_note = None;
         self.key_labels = [None; launcher::PAGE];
+        self.tile_icons = [None; launcher::PAGE];
         self.scroll = 0;
         self.toast = None;
+        self.toast_leaves = false;
+        self.mark = None;
+        self.call_dots = None;
+        if from != screen {
+            self.levels = [None; 2];
+            self.dial_shown = 0;
+        }
+        draw::begin_switches(from == screen && self.animate);
         draw::forget_battery_fill();
         let root = ui.clear();
         root.fill(bg(), 0);
@@ -644,6 +697,7 @@ impl Shell {
             Screen::Lock => self.lock(root),
             Screen::Wallpapers => self.wallpapers(root, host),
             Screen::WallpaperPreview => self.wallpaper_preview(root, host),
+            Screen::WallpaperColors => self.wallpaper_colors_screen(root),
             Screen::Theme => self.theme_screen(root),
             Screen::FontSize => self.font_screen(root),
             Screen::Profiles => self.profiles_screen(root),
@@ -662,13 +716,15 @@ impl Shell {
             Screen::Tests => self.tests_screen(root),
             Screen::Table => self.table_screen(root),
         }
-        let content = root.child_count();
         draw::set_signs(self.signs());
+        self.mark = self.row_obj(self.sel).filter(|_| self.count > 0).map(|r| r.under().fill(draw::sel(), 6).border(draw::sel_line(), 1));
+        let content = root.child_count();
         status_bar(root);
         for i in 0..self.count.min(MAX_ROWS) {
             self.style_row(i);
         }
         self.reveal(false);
+        self.enter(root, content, from);
     }
 
     /// The widget showing item `i`, if it is on screen.
@@ -684,7 +740,8 @@ impl Shell {
         }
         let Some(r) = self.rows[slot] else { return };
         let on = i == self.sel;
-        focus(r, on, 6);
+        // the mark is under the row; what is in the row is placed inside its border
+        r.inset(1);
         // the value of the row
         let (from, to) = if on { (ink2(), sel_sub()) } else { (sel_sub(), ink2()) };
         r.recolor(from, to);
@@ -701,8 +758,10 @@ impl Shell {
             y = top + self.row_h - self.list_h;
         }
         if y != self.scroll {
+            // the recycled rows between two far places are not there to be seen
+            let far = (y - self.scroll).abs();
             self.scroll = y;
-            list.scroll_to(y, animated);
+            list.scroll_to(y, animated && far <= self.list_h);
         }
     }
 
@@ -711,10 +770,11 @@ impl Shell {
         self.style_row(old);
         self.populate(host);
         self.style_row(i);
+        self.move_mark();
         if self.screen == Screen::Menu {
             self.focus_tile(host, old, i);
         }
-        self.reveal(false);
+        self.reveal(self.animate);
     }
 
     /// Point the recycled rows of a long list at the items around the selection.
@@ -745,15 +805,27 @@ impl Shell {
 
     fn toast(&mut self, ui: &Ui, text: &str) {
         let t = match self.toast {
+            Some(t) if !self.toast_leaves => {
+                if self.animate {
+                    t.hop(-5, 260, 0);
+                }
+                t
+            }
             Some(t) => t,
             None => {
                 // above the soft keys, as wide as its text (29:199)
                 let w = (sc_nui::text_width(Font::Small, tr(text).as_bytes()) + 24).min(224);
                 let b = ui.screen().rect((240 - w) / 2, 264, w, 22).fill(raised(), 11).border(line(), 1);
+                if self.animate {
+                    b.spring_from(0, 56, 260, 0);
+                }
                 self.toast = Some(b);
                 b
             }
         };
+        if core::mem::take(&mut self.toast_leaves) {
+            t.spring_from(0, 56, 260, 0);
+        }
         t.clear();
         let w = (sc_nui::text_width(Font::Small, tr(text).as_bytes()) + 24).min(224);
         t.set_pos((240 - w) / 2, 264);
@@ -772,10 +844,18 @@ impl Shell {
         if minute != self.shown_minute {
             self.shown_minute = minute;
             if matches!(self.screen, Screen::Home | Screen::Lock) && self.toast.is_none() {
+                self.minute_new = self.animate;
                 self.show(ui, host, self.screen, self.sel);
+                self.minute_new = false;
             }
         }
-        if self.toast.is_some() && now_ms.wrapping_sub(self.toast_until) < u32::MAX / 2 {
+        self.call_waits();
+        let over = self.toast.filter(|_| now_ms.wrapping_sub(self.toast_until) < u32::MAX / 2);
+        if let Some(t) = over.filter(|_| self.animate && !self.toast_leaves) {
+            self.toast_leaves = true;
+            self.toast_until = now_ms.wrapping_add(160);
+            t.slide_away(0, 60, 150);
+        } else if over.is_some() {
             let (s, sel, scroll) = (self.screen, self.sel, self.scroll);
             self.show(ui, host, s, sel);
             if let Some(l) = self.list {
@@ -828,6 +908,7 @@ impl Shell {
         let ok = k == key::OK || k == key::SOFT_L || k == key::CALL;
         let power_off_armed = core::mem::take(&mut self.power_off_armed);
         let back = k == key::SOFT_R;
+        self.back = back || k == key::END;
         match self.screen {
             Home => match k {
                 key::LEFT => {
@@ -920,6 +1001,7 @@ impl Shell {
                 key::STAR if self.unlocking => self.show(ui, host, Home, 0),
                 _ => {
                     self.unlocking = false;
+                    self.shake = self.animate;
                     self.show(ui, host, Lock, 0)
                 }
             },
@@ -1115,7 +1197,7 @@ impl Shell {
                 _ if ok || back => self.show_group(ui, host),
                 _ => {}
             },
-            Wallpapers | WallpaperPreview | Theme | FontSize | Profiles | DateTime | Reset | Language => {
+            Wallpapers | WallpaperPreview | WallpaperColors | Theme | FontSize | Profiles | DateTime | Reset | Language => {
                 return self.personal_key(ui, host, k);
             }
             Hardware => {
@@ -1196,9 +1278,12 @@ impl Shell {
     }
 
     fn lock(&mut self, root: Obj) {
-        root.image(240, 320, self.wallpaper);
+        self.wallpaper.show(root);
         self.clock_face(root);
         let card = root.rect(14, 222, 212, 62).fill_opa(0x0c1626, 185, 10);
+        if core::mem::take(&mut self.shake) {
+            card.shake(9, 320);
+        }
         card.label(0, 13, 212, Font::S14, ink(), Align::Center, tr("Keypad locked"));
         let hint = if self.unlocking { "Now press *" } else { "Press Unlock, then *" };
         card.label(0, 35, 212, Font::S12, if self.unlocking { accent() } else { ink2() }, Align::Center, tr(hint));
@@ -1218,8 +1303,17 @@ impl Shell {
         if text.is_empty() {
             card.label(0, 24, 224, Font::S14, ink2(), Align::Center, tr("Enter a number"));
         } else {
-            card.label(4, if font == Font::S28 { 17 } else { 23 }, 216, font, ink(), Align::Center, text);
+            let l = card.label(4, if font == Font::S28 { 17 } else { 23 }, 216, font, ink(), Align::Center, text);
+            // the number makes room for the new digit, or closes up
+            if self.animate && self.dial_shown != self.number_len {
+                let half = sc_nui::text_width(font, text.as_bytes()) / self.number_len as i32 / 2;
+                match self.dial_shown {
+                    0 => l.spring_from(0, 18, 220, 0),
+                    n => l.slide_from(if n < self.number_len { half } else { -half }, 0, 100),
+                }
+            }
         }
+        self.dial_shown = self.number_len;
         if let Some(i) = host.contacts().find_number(typed) {
             avatar(root, 100, 156, 40, 0x4f7be0);
             root.label(8, 205, 224, Font::S16, accent(), Align::Center, host.contacts().name(i)).ellipsis(20);
@@ -1229,7 +1323,7 @@ impl Shell {
     }
 
     fn home(&mut self, root: Obj) {
-        root.image(240, 320, self.wallpaper);
+        self.wallpaper.show(root);
         self.clock_face(root);
         self.notice_cards(root);
         softkeys(root, "Menu", "Contacts");
@@ -1322,10 +1416,9 @@ impl Shell {
 
     fn brightness_screen(&mut self, root: Obj) {
         title(root, "Brightness");
-        root.icon(104, 82, &icons::BRIGHTNESS_32, accent());
-        for b in 0..8 {
-            root.rect(21 + b * 25, 160, 22, 22).fill(if (b as u32) < self.brightness { accent() } else { off() }, 5);
-        }
+        let icon = root.icon(104, 82, &icons::BRIGHTNESS_32, accent());
+        let d = self.level_change(0, self.brightness as usize);
+        level_blocks(root, icon, self.brightness as i32, d);
         for (x, s) in [(32, sym::MINUS), (148, sym::PLUS)] {
             let b = root.rect(x, 206, 60, 34).fill(card(), 10);
             b.label(0, 9, 60, Font::S16, ink(), Align::Center, s);
@@ -1337,10 +1430,9 @@ impl Shell {
         title(root, "Volume");
         let volume = self.volumes[self.profile];
         root.label(0, 126, 240, Font::S12, ink2(), Align::Center, tr(PROFILES[self.profile].0));
-        root.icon(104, 82, &icons::VOLUME_32, accent());
-        for b in 0..8 {
-            root.rect(21 + b * 25, 160, 22, 22).fill(if (b as usize) < volume { accent() } else { off() }, 5);
-        }
+        let icon = root.icon(104, 82, &icons::VOLUME_32, accent());
+        let d = self.level_change(0, volume);
+        level_blocks(root, icon, volume as i32, d);
         for (x, s) in [(32, sym::MINUS), (148, sym::PLUS)] {
             let b = root.rect(x, 206, 60, 34).fill(card(), 10);
             b.label(0, 9, 60, Font::S16, ink(), Align::Center, s);

@@ -8,7 +8,7 @@ pub const W: i32 = 240;
 pub const H: i32 = 320;
 pub const NODES: usize = 256;
 const ARENA: usize = 8192;
-const ANIMS: usize = 64;
+const ANIMS: usize = 96;
 const DIRTY: usize = 6;
 const BAND: usize = 16;
 
@@ -25,6 +25,8 @@ const F_SCROLL: u8 = 1;
 const F_FIXED_H: u8 = 2;
 const F_GRAD: u8 = 4;
 const F_DOTS: u8 = 8;
+/// The border takes its room but is not drawn.
+const F_INSET: u8 = 16;
 
 pub const SCREEN: u16 = 1;
 pub const APP: u16 = 2;
@@ -72,6 +74,22 @@ pub enum Prop {
     Ty,
     Opa,
     Scroll,
+    X,
+    Y,
+    W,
+    H,
+}
+
+/// How a value gets from its start to its end.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Ease {
+    Out,
+    /// Past the end and back.
+    Spring,
+    /// Rest at the end, go to the start and fall back, with a small second jump.
+    Hop,
+    /// Swing around the end, less and less.
+    Shake,
 }
 
 #[derive(Clone, Copy)]
@@ -82,6 +100,8 @@ struct Anim {
     to: i16,
     start: u32, // u32::MAX: starts at the next run
     dur: u32,
+    delay: u16,
+    ease: Ease,
 }
 
 pub struct Tree {
@@ -112,7 +132,7 @@ static mut TREE: Tree = Tree {
     peak: 0,
     arena: [0; ARENA],
     arena_end: 0,
-    anims: [Anim { node: 0, prop: Prop::Tx, from: 0, to: 0, start: 0, dur: 0 }; ANIMS],
+    anims: [Anim { node: 0, prop: Prop::Tx, from: 0, to: 0, start: 0, dur: 0, delay: 0, ease: Ease::Out }; ANIMS],
     nanims: 0,
     dirty: [Rect::EMPTY; DIRTY],
     ndirty: 0,
@@ -233,6 +253,40 @@ pub fn ease_out(t: i32) -> i32 {
     let v = 1024 - u;
     // y(u) = 3 v u^2 + u^3
     (3 * v * u / 1024 * u / 1024 + u * u / 1024 * u / 1024).clamp(0, 1024)
+}
+
+/// Progress 0..=1024 in; 0 at the start, 1024 at the end, about 1127 on the way.
+pub fn spring(t: i32) -> i32 {
+    let q = t.clamp(0, 1024) - 1024;
+    let q2 = q * q / 1024;
+    1024 + 2766 * (q2 * q / 1024) / 1024 + 1742 * q2 / 1024
+}
+
+/// Height of the jump, 0..=1024: a high one for the first two thirds, then one of a quarter.
+fn hop(t: i32) -> i32 {
+    let t = t.clamp(0, 1024);
+    let (at, len, high) = if t < 683 { (t, 683, 1024) } else { (t - 683, 341, 256) };
+    4 * at * (len - at) / len * high / len
+}
+
+/// Three swings, -1024..=1024.
+fn shake(t: i32) -> i32 {
+    let t = t.clamp(0, 1024);
+    // a triangle wave that starts and ends at 0
+    let p = (t * 3 + 256) % 1024;
+    let wave = if p < 512 { p * 4 - 1024 } else { 3072 - p * 4 };
+    wave * (1024 - t) / 1024
+}
+
+fn ease(e: Ease, from: i16, to: i16, t: i32) -> i16 {
+    let (from, to) = (from as i32, to as i32);
+    let p = match e {
+        Ease::Out => ease_out(t),
+        Ease::Spring => spring(t),
+        Ease::Hop => 1024 - hop(t),
+        Ease::Shake => 1024 - shake(t),
+    };
+    (from + (to - from) * p / 1024) as i16
 }
 
 // ------------------------------------------------------------------------------------------------ the tree
@@ -589,7 +643,14 @@ impl Tree {
         self.change(id, |n| {
             n.bcol = rgb565(rgb);
             n.bw = width.clamp(0, 255) as u8;
+            n.flags &= !F_INSET;
         });
+    }
+
+    /// Room for a border of `width` without drawing one.
+    pub fn set_inset(&mut self, id: u16, width: i32) {
+        self.set_border(id, 0, width);
+        self.nodes[id as usize].flags |= F_INSET;
     }
 
     pub fn set_scrollable(&mut self, id: u16) {
@@ -645,12 +706,96 @@ impl Tree {
             Prop::Ty => n.ty = v,
             Prop::Opa => n.fill_opa = v.clamp(0, 255) as u8,
             Prop::Scroll => n.scroll = v,
+            Prop::X => n.x = v,
+            Prop::Y => n.y = v,
+            Prop::W => n.w = v,
+            Prop::H => n.h = v,
         });
     }
 
+    fn prop(&self, id: u16, prop: Prop) -> i16 {
+        let n = &self.nodes[id as usize];
+        match prop {
+            Prop::Tx => n.tx,
+            Prop::Ty => n.ty,
+            Prop::Opa => n.fill_opa as i16,
+            Prop::Scroll => n.scroll,
+            Prop::X => n.x,
+            Prop::Y => n.y,
+            Prop::W => n.w,
+            Prop::H => n.h,
+        }
+    }
+
+    /// A box with the place and size of `id`, under it and its siblings.
+    pub fn under(&mut self, id: u16) -> u16 {
+        let n = self.nodes[id as usize];
+        let b = self.alloc(n.parent, BOX);
+        if b == 0 {
+            return 0;
+        }
+        self.nodes[b as usize].set_geom(n.x as i32, n.y as i32, n.w as i32, n.h as i32);
+        // from the last place among the children to the first; `id` is one too, so there are at least two
+        let p = n.parent as usize;
+        let (prev, first) = (self.nodes[b as usize].prev, self.nodes[p].first);
+        self.nodes[prev as usize].next = 0;
+        self.nodes[p].last = prev;
+        self.nodes[b as usize].prev = 0;
+        self.nodes[b as usize].next = first;
+        self.nodes[first as usize].prev = b;
+        self.nodes[p].first = b;
+        self.invalidate(b);
+        b
+    }
+
+    /// Let the first `n` children of `id` fly in from (`dx`, `dy`) away, one after the other from the top and the left, `step`
+    /// ms apart. Full-screen pictures, the page dots and the soft keys stay; of a list, its visible rows come one by one.
+    pub fn enter(&mut self, id: u16, n: usize, dx: i32, dy: i32, ms: u32, step: i32) {
+        let mut c = self.nodes[id as usize].first;
+        for _ in 0..n {
+            if c == 0 {
+                break;
+            }
+            let ch = self.nodes[c as usize];
+            if ch.y < 284 && ch.h < 300 {
+                if ch.flags & F_SCROLL != 0 {
+                    let mut r = ch.first;
+                    while r != 0 {
+                        let row = self.nodes[r as usize];
+                        let y = row.y as i32 - ch.scroll as i32;
+                        if y + row.h as i32 > 0 && y < ch.h as i32 {
+                            self.enter_one(r, row.x as i32, ch.y as i32 + y, dx, dy, ms, step);
+                        }
+                        r = row.next;
+                    }
+                } else {
+                    self.enter_one(c, ch.x as i32, ch.y as i32, dx, dy, ms, step);
+                }
+            }
+            c = ch.next;
+        }
+    }
+
+    fn enter_one(&mut self, id: u16, x: i32, y: i32, dx: i32, dy: i32, ms: u32, step: i32) {
+        let delay = ((y - 42).max(0) / 30 + x.max(0) / 80) * step;
+        for (prop, d) in [(Prop::Tx, dx), (Prop::Ty, dy)] {
+            // what already moves by itself keeps doing so
+            if d != 0 && !self.anims[..self.nanims].iter().any(|a| a.node == id && a.prop == prop) {
+                self.start_with(id, prop, d as i16, 0, ms, delay as u32, Ease::Out);
+            }
+        }
+    }
+
     pub fn start(&mut self, id: u16, prop: Prop, from: i16, to: i16, ms: u32) {
+        self.start_with(id, prop, from, to, ms, 0, Ease::Out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with(&mut self, id: u16, prop: Prop, from: i16, to: i16, ms: u32, delay: u32, ease: Ease) {
         self.stop(id, prop);
-        self.set_prop(id, prop, from);
+        // the jumps and swings begin where they end
+        let rest = matches!(ease, Ease::Hop | Ease::Shake);
+        self.set_prop(id, prop, if rest { to } else { from });
         if ms == 0 || from == to {
             self.set_prop(id, prop, to);
             return;
@@ -659,7 +804,7 @@ impl Tree {
             self.set_prop(id, prop, to);
             return;
         }
-        self.anims[self.nanims] = Anim { node: id, prop, from, to, start: u32::MAX, dur: ms };
+        self.anims[self.nanims] = Anim { node: id, prop, from, to, start: u32::MAX, dur: ms, delay: delay as u16, ease };
         self.nanims += 1;
     }
 
@@ -680,24 +825,21 @@ impl Tree {
         while i < self.nanims {
             let mut a = self.anims[i];
             if a.start == u32::MAX {
-                a.start = now;
-                self.anims[i].start = now;
+                a.start = now.wrapping_add(a.delay as u32);
+                self.anims[i].start = a.start;
             }
             let el = now.wrapping_sub(a.start);
+            if el > u32::MAX / 2 {
+                i += 1; // its delay has not passed
+                continue;
+            }
             let done = el >= a.dur;
             let v = if done {
                 a.to
             } else {
-                let p = ease_out((el as i32 * 1024) / a.dur as i32);
-                (a.from as i32 + (a.to as i32 - a.from as i32) * p / 1024) as i16
+                ease(a.ease, a.from, a.to, (el as i32 * 1024) / a.dur as i32)
             };
-            let cur = match a.prop {
-                Prop::Tx => self.nodes[a.node as usize].tx,
-                Prop::Ty => self.nodes[a.node as usize].ty,
-                Prop::Opa => self.nodes[a.node as usize].fill_opa as i16,
-                Prop::Scroll => self.nodes[a.node as usize].scroll,
-            };
-            if cur != v {
+            if self.prop(a.node, a.prop) != v {
                 self.set_prop(a.node, a.prop, v);
             }
             if done {
@@ -706,6 +848,15 @@ impl Tree {
             } else {
                 i += 1;
             }
+        }
+    }
+
+    /// Bring every animation to its end.
+    fn settle(&mut self) {
+        while self.nanims != 0 {
+            self.nanims -= 1;
+            let a = self.anims[self.nanims];
+            self.set_prop(a.node, a.prop, a.to);
         }
     }
 
@@ -746,7 +897,7 @@ impl Tree {
                         let g = (n.flags & F_GRAD != 0).then_some(n.grad);
                         gfx::round_rect(cv, clip, &r, n.radius as i32, n.fill, g, n.fill_opa, &mut self.corners);
                     }
-                    if n.bw != 0 {
+                    if n.bw != 0 && n.flags & F_INSET == 0 {
                         gfx::border(cv, clip, &r, n.radius as i32, n.bw as i32, n.bcol, 255, &mut self.corners);
                     }
                 }
@@ -856,6 +1007,9 @@ impl Tree {
             }
             self.last_run = now;
             self.step(now);
+        } else {
+            // work that lets nothing move follows
+            self.settle();
         }
         if self.ndirty != 0 {
             self.render(d);
@@ -866,6 +1020,9 @@ impl Tree {
 impl Node {
     pub fn pos(&self) -> (i32, i32) {
         (self.x as i32, self.y as i32)
+    }
+    pub fn size(&self) -> (i32, i32) {
+        (self.w as i32, self.h as i32)
     }
     pub fn set_geom(&mut self, x: i32, y: i32, w: i32, h: i32) {
         self.x = x as i16;

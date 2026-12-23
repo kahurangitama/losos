@@ -204,6 +204,11 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         }
     }
 
+    /// False after the backlight timed out.
+    pub fn screen_lit(&self) -> bool {
+        !self.backlight.off
+    }
+
     /// Time since a key was last pressed or released.
     pub fn idle_ms(&self) -> u32 {
         self.platform.millis().wrapping_sub(self.backlight.last_key_ms)

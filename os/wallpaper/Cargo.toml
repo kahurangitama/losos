@@ -1,0 +1,6 @@
+[package]
+name = "losos-wallpaper"
+version = "0.2.0"
+edition.workspace = true
+description = "Integer-only procedural wallpapers (copied unchanged from the losos-wallpaper project)"
+license = "MIT"

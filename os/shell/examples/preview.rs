@@ -159,6 +159,7 @@ fn main() {
         ("app_info", Screen::AppInfo, 0),
         ("widgets", Screen::Widgets, 0),
         ("profiles", Screen::Profiles, 0),
+        ("wallpaper_colors", Screen::WallpaperColors, 0),
         ("theme", Screen::Theme, 0),
         ("font_size", Screen::FontSize, 0),
         ("reset", Screen::Reset, 0),
@@ -168,16 +169,16 @@ fn main() {
         ("usb", Screen::Usb, 0),
     ];
     let mut snap = |sh: &mut Shell, ui: &mut Ui, fb: &mut Fb, name: &str| {
-        // let animations (the selection box glide) finish, except in the shot that wants to catch one
-        if !name.ends_with("glide") {
-            for _ in 0..4 {
-                now += 100;
-                ui.refresh_now(fb, now);
-            }
-        }
+        // a shot named so catches the motion on its way, any other the end of it
         ui.invalidate();
-        now += 100;
-        ui.refresh_now(fb, now);
+        now += 1000;
+        if name.ends_with("glide") {
+            ui.run(fb, now);
+            now += 60;
+            ui.run(fb, now);
+        } else {
+            ui.refresh_now(fb, now);
+        }
         let mut out = b"P6 240 320 255\n".to_vec();
         for p in &fb.px {
             let (r, g, b) = ((p >> 11) as u8, (p >> 5 & 63) as u8, (p & 31) as u8);
@@ -213,7 +214,11 @@ fn main() {
     }
     sh.show(&mut ui, &fake, Screen::Home, 0);
     sh.key(&mut ui, &mut fake, key::RIGHT);
+    snap(&mut sh, &mut ui, &mut fb, "menu_open_glide");
     snap(&mut sh, &mut ui, &mut fb, "menu_open");
+    sh.key(&mut ui, &mut fake, key::DOWN);
+    snap(&mut sh, &mut ui, &mut fb, "menu_tile_glide");
+    sh.key(&mut ui, &mut fake, key::UP);
     for _ in 0..2 {
         sh.key(&mut ui, &mut fake, key::RIGHT);
     }

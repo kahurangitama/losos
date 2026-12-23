@@ -18,6 +18,11 @@ written for this chip. The comparison numbers below were measured against that l
   22.5 KB cache (`svf.rs`). Only the icons are bitmaps, made by `tools/gen_fonts.py`. No kerning.
 * **Animation**: ease-out cubic bezier (0, 0, .58, 1) like LVGL, one animation per (object, property), started at the first
   frame after creation; scroll animations take `clamp(distance / 160 px/s, 200, 400)` ms.
+  Further curves: `Spring` (past the end and back), `Hop` (jump and fall), `Shake` (dying swing), each with an optional delay;
+  place and size can be animated too (`Obj::morph`). At most 96 at once, further ones jump to their end. `refresh_now` ends all running ones.
+* **Motion of the shell** (`os/shell/src/motion.rs`; no app code takes part): `way()` says from which side a screen flies in, row by row;
+  the mark of the focus is one box under the rows (`Shell::mark`, `menu_box` on the tiles) that glides; the tile of an app grows into a full screen
+  before the launch and shrinks back after it. A screen drawn again after a change does not fly in. `Shell::animate = false` turns all of it off (benchmark).
 
 ## Numbers (emulator, same `autobench` build, `tools/os_bench.sh`)
 

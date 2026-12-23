@@ -15,7 +15,7 @@ Headroom in that window is about 170 KB.
 | LVGL fonts | 196 | 22% | Montserrat 12/14/16/18/28/48, bitmaps 165 KB + descriptors/tables |
 | LVGL code and rodata | 170 | 19% | draw 55 KB, object core 31 KB, rest small |
 | Bluetooth experiment blobs | 221 | 25% | `blob_a.bin` 14 292 B + `blob_b.bin` 206 536 B from `build/bt` (`bt.rs`, `tools/bt_extract.py`) |
-| Built-in wallpaper | 154 | 17% | `wallpaper::MOUNTAINS`, 240x320 RGB565 (`os/shell/build.rs`) |
+| Built-in wallpaper | 154 | 17% | a 240x320 RGB565 picture; **gone since 2026-12-23**, see option 3 |
 | Rust code (shell, kernel, FAT, platform) | 118 | 13% | one LTO unit |
 | Other | ~18 | 2% | image decoders, compiler builtins |
 
@@ -39,7 +39,7 @@ S28 x9, S48 x5.
 |---|---|---|---|
 | 1 | Build without the BT blobs: `BT_BLOB_DIR=<empty dir>` (the BT code stays, blobs are empty) | 221 KB | none for the OS; the BT experiment cannot run from that build |
 | 2 | Cut the 48 pt font to the characters shown (digits and a few symbols) with `lv_font_conv` | about 80 KB | needs the list of characters S48 draws; check every `Font::S48` use |
-| 3 | Do not embed the wallpaper: generate it (gradient) or keep it compressed and decode on demand | 154 KB | changes the default look; the decode buffer (150 KB RAM) is separate, see `docs/RAM.md` |
+| 3 | **Done 2026-12-23:** no embedded wallpaper, the built-in ones are computed: gradients drawn straight into the frame and the styles below (`os/shell/src/wallpaper.rs`) | 153 744 B (image 989 680 -> 835 936 B) | the default look is now Aurora; pictures still need the decode buffer (150 KB RAM) |
 | 4 | LVGL flags: flex layout, box shadow, image transform, line draw, ARGB8888 image blend (4-7 KB each) | 20-40 KB total | only if the shell uses none of them; check first |
 | 5 | Other RAM items from `docs/RAM.md` (icon pool 108 KB -> about 36 KB, wallpaper buffer on demand) | RAM, not image | see that file |
 
@@ -54,6 +54,33 @@ cargo rustc -p dev-e281 --bin e281 --release --target thumbv5te-none-eabi \
 Sum the input sections under `.text` in the map by archive member (LVGL objects are `N_M.o` inside `libsc_lvgl`; Rust is one `cgu` object
 because of LTO). Per-font bitmap sizes: `arm-none-eabi-nm -n -S` and take the `glyph_bitmap` size just before each `lv_font_montserrat_*`
 (the order is shifted by one: it precedes the next font's struct).
+
+## Procedural wallpapers (2026-12-23)
+
+`os/wallpaper/` is the `losos-wallpaper` engine (MIT) with a second renderer, `frame565`, that paints a whole frame fast enough to
+move: cells of 8x8 and 4x4 pixels are interpolated where the colours are smooth, the inner loops are ARM assembly (`src/kernel.rs`;
+other targets run the same steps in Rust, and the frames are equal bit for bit). `tests/frames.rs` compares it with the exact `scanline565`.
+
+| | Image | Difference |
+|---|---|---|
+| without the engine | 835 936 B | |
+| engine and settings, `opt-level = "z"` | 862 712 B | +26 776 B |
+| engine and settings, `opt-level = 3` (**used**) | 866 960 B | +31 024 B |
+
+`.bss` is unchanged: the 19.8 KB of working memory are in the idle app arena, the frame is the wallpaper buffer that was there before.
+
+Milliseconds for one 240x320 frame, measured on the E281 (seed 42, mean of ten phases):
+
+| Style | exact renderer | `frame565` | `frame565`, `opt-level = "z"` |
+|---|---|---|---|
+| Aurora | 403 | 14.9 | 15.4 |
+| Ocean | 865 | 28.1 | 29.3 |
+| Plasma | 395 | 17.9 | 20.3 |
+| Orbs | 907 | 42.9 | 51.1 |
+| Crystal | 499 | 29.4 | 46.0 |
+
+A moving wallpaper gets 16-19 frames a second in the preview on the phone (limit 20, `FRAME_MS` in `os/shell/src/wallpaper.rs`),
+display transfer included. It stands still 60 s after the last key and while the screen is dark. Power use is not measured.
 
 ## Built-in tile icons (2026-12-23)
 

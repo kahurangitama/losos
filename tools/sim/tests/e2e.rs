@@ -71,7 +71,7 @@ fn launch_app_and_return_to_menu_on_end() {
     let sd = sdcard("launch");
     add_app(&sd, "counter.cvr", "Counter");
     // Home -> OK opens the menu on Contacts -> Down: the only app, after the four of the system -> OK starts it -> End leaves it again
-    let s = run(sd, parse_script("wait500,snap,ok,wait500,down,snap,ok,wait500,snap,end,wait500,snap").unwrap());
+    let s = run(sd, parse_script("wait500,snap,ok,wait500,down,wait500,snap,ok,wait500,snap,end,wait500,snap").unwrap());
     let sh = s.sh.borrow();
     let shots = &sh.snapshots;
     assert_ne!(shots[0], shots[1], "OK opens the menu");

@@ -2,6 +2,7 @@
 use crate::draw::{set_theme, theme_index, THEMES};
 use crate::lang::ENGLISH;
 use crate::launcher::tile_hash;
+use crate::wallpaper::{COLORS, SPEEDS};
 use crate::{clock, Shell, BACKLIGHT_TIMES, FONT_SIZES, LOCK_TIMES, MAX_TILES, PROFILES};
 
 /// Version 2 saves the launcher order as name hashes; version 1 saved a permutation of the nine old entries.
@@ -12,7 +13,7 @@ const PATH: usize = 160;
 /// Enough for [`Shell::encode_settings`].
 pub const ENCODED_MAX: usize = 24 + PATH + 4 + 2 * MAX_TILES + 8;
 
-/// Where the wallpaper came from: `#2` for a built-in one, a path for a picture, empty if none was chosen.
+/// Where the wallpaper came from: `#2` or `#1:` and its look for a built-in one, a path for a picture, empty if none was chosen.
 #[derive(Clone, Copy)]
 pub struct Source {
     buf: [u8; PATH],
@@ -45,15 +46,16 @@ impl Shell {
     pub(crate) fn encode_settings(&self, out: &mut [u8; ENCODED_MAX]) -> usize {
         out.fill(0);
         out[0] = VERSION;
-        // brightness is 1..=8 (bits 0-3), the layout is 0 or 1 (bits 4-6; 2 and 3 were layouts of older versions), bit 7 = loudspeaker amplifier off
-        out[1] = self.brightness as u8 | (self.menu_layout as u8) << 4 | (self.speaker_off as u8) << 7;
+        // brightness is 1..=8 (bits 0-3), the layout is 0 or 1 (bits 4-5; 2 and 3 were layouts of older versions), bit 6 = moving wallpaper, bit 7 = loudspeaker amplifier off
+        out[1] = self.brightness as u8 | (self.menu_layout as u8) << 4 | (self.wallpaper_moves as u8) << 6 | (self.speaker_off as u8) << 7;
         for (o, &v) in out[2..5].iter_mut().zip(&self.volumes) {
             *o = v as u8;
         }
         out[5] = self.profile as u8;
         out[6] = self.backlight_time as u8;
         out[7] = self.lock_time as u8;
-        out[8] = self.font_size as u8;
+        // bits 0-1 the font size, 2-3 the speed and 4-7 the colours of the wallpaper
+        out[8] = self.font_size as u8 | (self.wallpaper_speed as u8) << 2 | (self.wallpaper_colors as u8) << 4;
         out[9] = theme_index() as u8;
         if let Some((offset, rtc)) = self.clock_offset {
             out[10] = 1;
@@ -95,7 +97,8 @@ impl Shell {
         }
         let index = |v: u8, len: usize| (v as usize).min(len - 1);
         self.brightness = (data[1] as u32 & 0xf).clamp(1, 8);
-        self.menu_layout = ((data[1] >> 4) & 7 == 1) as usize;
+        self.menu_layout = ((data[1] >> 4) & 3 == 1) as usize;
+        self.wallpaper_moves = data[1] & 0x40 != 0;
         self.speaker_off = data[1] & 0x80 != 0;
         for (v, &b) in self.volumes.iter_mut().zip(&data[2..5]) {
             *v = index(b, 9);
@@ -103,7 +106,9 @@ impl Shell {
         self.profile = index(data[5], PROFILES.len());
         self.backlight_time = index(data[6], BACKLIGHT_TIMES.len());
         self.lock_time = index(data[7], LOCK_TIMES.len());
-        self.font_size = index(data[8], FONT_SIZES.len());
+        self.font_size = index(data[8] & 3, FONT_SIZES.len());
+        self.wallpaper_speed = index(data[8] >> 2 & 3, SPEEDS.len());
+        self.wallpaper_colors = index(data[8] >> 4, COLORS.len());
         set_theme(index(data[9], THEMES.len()));
         self.clock_offset = (data[10] == 1).then(|| {
             (i64::from_le_bytes(data[11..19].try_into().unwrap()), u32::from_le_bytes(data[19..23].try_into().unwrap()))
@@ -198,6 +203,8 @@ mod tests {
         (a.profile, a.backlight_time, a.lock_time, a.font_size) = (2, 4, 0, 1);
         a.menu_layout = 1;
         a.speaker_off = true;
+        a.wallpaper_moves = true;
+        (a.wallpaper_speed, a.wallpaper_colors) = (SPEEDS.len() - 1, COLORS.len() - 1);
         (a.alarm_on, a.alarm_h, a.alarm_m) = (true, 6, 45);
         a.saved_order[..3].copy_from_slice(&[tile_hash("Settings"), tile_hash("Phone"), tile_hash("nes")]);
         a.saved_len = 3;
@@ -211,7 +218,8 @@ mod tests {
         b.decode_settings(&buf[..n]);
         assert_eq!((b.brightness, b.volumes, b.profile, b.backlight_time, b.lock_time, b.font_size), (3, [5, 2, 1], 2, 4, 0, 1));
         assert_eq!(b.menu_layout, 1);
-        assert!(b.speaker_off);
+        assert!(b.speaker_off && b.wallpaper_moves);
+        assert_eq!((b.wallpaper_speed, b.wallpaper_colors), (a.wallpaper_speed, a.wallpaper_colors));
         assert_eq!((b.alarm_on, b.alarm_h, b.alarm_m), (true, 6, 45));
         assert_eq!(b.saved_len, 3);
         assert_eq!(b.saved_order[..3], a.saved_order[..3]);

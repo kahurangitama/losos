@@ -1,7 +1,7 @@
 //! Connects the shell to a real [`System`]: keys, display, app launching, the benchmark.
 use crate::pictures::{self, Pictures};
 use crate::sweep::{self, sine, Sweep};
-use crate::{contacts::ENCODED_MAX as BOOK_MAX, draw, settings, wallpaper, Action, Bench, Contacts, Host, Info, Saving, Screen, Shell};
+use crate::{contacts::ENCODED_MAX as BOOK_MAX, draw, settings, wallpaper, Wallpaper, Action, Bench, Contacts, Host, Info, Saving, Screen, Shell};
 use crate::home::NoticeKind;
 use crate::calls::Calls;
 use crate::messages::{Messages, State};
@@ -175,6 +175,12 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     let mut bt_send_len = 0;
     let mut post = Post::default();
     let mut ringer = Ringer::default();
+    let mut motion = wallpaper::Motion::default();
+    // of the wallpaper in use, and of the one in the preview
+    let (_, mut look) = wallpaper::parse(shell.wallpaper_source.as_str());
+    let mut next_look = look;
+    let mut colors = shell.wallpaper_colors;
+    motion.start(look);
     loop {
         if shell.color_mode() != applied_mode {
             applied_mode = shell.color_mode();
@@ -397,9 +403,26 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 shell.toast(&ui, why);
             }
         }
+        if colors != shell.wallpaper_colors {
+            colors = shell.wallpaper_colors;
+            if let Some(n) = wallpaper::style(shell.wallpaper_name.as_str()) {
+                paint_wallpaper(sys, n, colors, look, look as u16);
+                motion.start(look);
+            }
+        }
+        let moving = shell.moving_wallpaper().filter(|_| sys.screen_lit() && !ringer.is_ringing());
+        if let Some((n, phase)) = moving.and_then(|n| Some((n, motion.next(now, sys.idle_ms(), shell.wallpaper_speed)?))) {
+            if shell.screen() == Screen::WallpaperPreview {
+                let (frame, work) = scratch(sys);
+                wallpaper::paint(n, colors, next_look, phase, frame, work.bytes());
+            } else {
+                paint_wallpaper(sys, n, colors, look, phase);
+            }
+            ui.invalidate();
+        }
         ui.run(&mut sys.display, now);
         // `next_event` presents what was just drawn.
-        let ev = sys.next_event(if ui.animating() || held.is_some() || shell.bt.sending { 4 } else { 30 });
+        let ev = sys.next_event(if ui.animating() || held.is_some() || shell.bt.sending { 4 } else if moving.is_some() { 10 } else { 30 });
         let now = sys.platform.millis();
         let mut pressed = None;
         // any key silences the phone, and whatever it opens finds the audio output free
@@ -551,6 +574,8 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                     shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), shell.screen(), shell.redraw_sel());
                     sys.grant_next_app(granted);
                 }
+                shell.zoom_in(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), i);
+                play(sys, &mut ui);
                 if mgr.launch(sys, i).is_err() {
                     sys.log("launch failed");
                 }
@@ -558,6 +583,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 // the app may have drawn into either frame
                 sys.display.flush();
                 sys.display.wait_idle();
+                shell.zoom_out(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)));
                 ui.invalidate();
             }
             Action::Benchmark => {
@@ -575,22 +601,27 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             Action::PreviewWallpaper(n) => {
                 held = None;
                 let host = Board::<S>::new(&mgr, book_ref(), pictures, None);
-                let frame = match n.checked_sub(wallpaper::BUILT_IN.len()) {
-                    None => {
-                        let frame = scratch(sys).0;
-                        wallpaper::paint(n, frame);
-                        Some(frame)
-                    }
-                    Some(i) => {
-                        // decoding takes a moment on the phone
-                        shell.wallpaper_loading(&ui);
-                        ui.refresh_now(&mut sys.display, sys.platform.millis());
-                        sys.display.flush();
-                        load_picture(sys, pictures.path(i))
-                    }
-                };
-                match frame {
-                    Some(f) => shell.preview_wallpaper(&mut ui, &host, bytes(f)),
+                let paper = Wallpaper::gradient(n).or_else(|| {
+                    let frame = match n.checked_sub(wallpaper::BUILT_IN.len()) {
+                        None => {
+                            next_look = wallpaper::new_look(next_look, sys.platform.millis() ^ sys.platform.rtc_seconds().unwrap_or(0) << 12);
+                            motion.start(next_look);
+                            let (frame, work) = scratch(sys);
+                            wallpaper::paint(n, colors, next_look, next_look as u16, frame, work.bytes());
+                            Some(frame)
+                        }
+                        Some(i) => {
+                            // decoding takes a moment on the phone
+                            shell.wallpaper_loading(&ui);
+                            ui.refresh_now(&mut sys.display, sys.platform.millis());
+                            sys.display.flush();
+                            load_picture(sys, pictures.path(i))
+                        }
+                    };
+                    frame.map(|f| Wallpaper::Picture(bytes(f)))
+                });
+                match paper {
+                    Some(p) => shell.preview_wallpaper(&mut ui, &host, p),
                     None => {
                         shell.show(&mut ui, &host, Screen::Wallpapers, n);
                         shell.wallpaper_failed(&ui);
@@ -598,15 +629,23 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 }
                 sys.touch();
             }
+            Action::DefaultWallpaper => {
+                (_, look) = wallpaper::parse("");
+                motion.start(look);
+                built_in_wallpaper(sys, &mut shell, 0, look);
+            }
             Action::SetWallpaper(n) => {
                 held = None;
-                let frame = scratch(sys).0;
                 match n.checked_sub(wallpaper::BUILT_IN.len()) {
                     None => {
-                        shell.set_wallpaper(if n == 0 { wallpaper::MOUNTAINS } else { copy_to_wallpaper(frame) }, wallpaper::BUILT_IN[n]);
-                        shell.wallpaper_source = settings::Source::new(&"#0#1#2#3#4"[n * 2..n * 2 + 2]);
+                        // the preview has painted it
+                        let paper = Wallpaper::gradient(n).unwrap_or_else(|| Wallpaper::Picture(copy_to_wallpaper(scratch(sys).0)));
+                        shell.set_wallpaper(paper, wallpaper::BUILT_IN[n]);
+                        shell.wallpaper_source = settings::Source::new(wallpaper::source(n, next_look).as_str());
+                        look = next_look;
                     }
                     Some(i) => {
+                        let frame = scratch(sys).0;
                         keep_wallpaper(&mut shell, frame, pictures.name(i));
                         shell.wallpaper_source = settings::Source::new(pictures.path(i));
                     }
@@ -1043,12 +1082,9 @@ fn measure<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
 fn restore_wallpaper<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell, pictures: &Pictures) {
     let source = shell.wallpaper_source;
     let path = source.as_str();
-    if let Some(n) = path.strip_prefix('#').and_then(|n| n.parse::<usize>().ok()).filter(|&n| n < wallpaper::BUILT_IN.len()) {
-        if n > 0 {
-            let frame = scratch(sys).0;
-            wallpaper::paint(n, frame);
-            shell.set_wallpaper(copy_to_wallpaper(frame), wallpaper::BUILT_IN[n]);
-        }
+    if path.starts_with('#') {
+        let (n, look) = wallpaper::parse(path);
+        built_in_wallpaper(sys, shell, n, look);
         return;
     }
     if !path.is_empty() {
@@ -1064,6 +1100,21 @@ fn restore_wallpaper<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut S
             return;
         }
     }
+    let (n, look) = wallpaper::parse("");
+    built_in_wallpaper(sys, shell, n, look);
+}
+
+fn built_in_wallpaper<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell, n: usize, look: u32) {
+    let paper = Wallpaper::gradient(n).unwrap_or_else(|| Wallpaper::Picture(paint_wallpaper(sys, n, shell.wallpaper_colors, look, look as u16)));
+    shell.set_wallpaper(paper, wallpaper::BUILT_IN[n]);
+}
+
+/// Paint one of the styles into the frame of the wallpaper in use. No app may be running.
+fn paint_wallpaper<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, n: usize, colors: usize, look: u32, phase: u16) -> &'static [u8] {
+    // SAFETY: single-threaded, and no UI image is drawn meanwhile.
+    let frame = unsafe { &mut *core::ptr::addr_of_mut!(WALLPAPER) };
+    wallpaper::paint(n, colors, look, phase, frame, scratch(sys).1.bytes());
+    bytes(frame)
 }
 
 /// The idle app arena, split into a frame for a wallpaper candidate and the decoder's working memory.
@@ -1113,7 +1164,19 @@ fn copy_to_wallpaper(frame: &Frame) -> &'static [u8] {
 }
 
 fn keep_wallpaper(shell: &mut Shell, frame: &Frame, name: &str) {
-    shell.set_wallpaper(copy_to_wallpaper(frame), name);
+    shell.set_wallpaper(Wallpaper::Picture(copy_to_wallpaper(frame)), name);
+}
+
+/// Let the animations just started run to their end. Keys wait.
+fn play<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui) {
+    let start = sys.platform.millis();
+    while ui.animating() && sys.platform.millis().wrapping_sub(start) < 400 {
+        ui.run(&mut sys.display, sys.platform.millis());
+        sys.display.flush();
+        sys.platform.idle(4);
+    }
+    ui.refresh_now(&mut sys.display, sys.platform.millis());
+    sys.display.flush();
 }
 
 /// How the shell normally renders: straight into framebuffers when the display has one, else through a full buffer.

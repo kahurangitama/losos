@@ -1,25 +1,36 @@
 //! Screens for making the phone yours: wallpaper, theme, font size, profiles, date and time, reset.
 use crate::clock::{self, DateTime};
 use crate::draw::*;
-use crate::wallpaper::{BUILT_IN, MOUNTAINS};
+use crate::wallpaper::{swatch, Wallpaper, BUILT_IN, COLORS};
 use crate::{dial_char, Action, Host, Screen, Shell, FONT_SIZES, PROFILES};
 use core::fmt::Write;
 use sc_abi::key;
 use sc_nui::{icons, sym, Align, Font, Obj, Ui};
 
 impl Shell {
-    /// Show `px` (a full-screen RGB565 frame) as the wallpaper candidate. The memory must stay valid and unchanged
+    /// Show `paper` as the wallpaper candidate. The memory of a picture must stay valid and unchanged
     /// for as long as the preview is on screen.
-    pub fn preview_wallpaper<H: Host>(&mut self, ui: &mut Ui, host: &H, px: &'static [u8]) {
-        self.preview = px;
+    pub fn preview_wallpaper<H: Host>(&mut self, ui: &mut Ui, host: &H, paper: Wallpaper) {
+        self.preview = paper;
         self.show(ui, host, Screen::WallpaperPreview, 0);
     }
 
-    /// Make `px` the wallpaper of the home and lock screens.
-    pub fn set_wallpaper(&mut self, px: &'static [u8], name: &str) {
-        self.wallpaper = px;
+    /// Make `paper` the wallpaper of the home and lock screens.
+    pub fn set_wallpaper(&mut self, paper: Wallpaper, name: &str) {
+        self.wallpaper = paper;
         self.wallpaper_name = Text::new();
         let _ = self.wallpaper_name.write_str(name);
+    }
+
+    /// The style to keep repainting on the page that is shown.
+    pub(crate) fn moving_wallpaper(&self) -> Option<usize> {
+        let name = match self.screen() {
+            _ if !self.wallpaper_moves || self.call_alive() => return None,
+            Screen::Home | Screen::Lock => self.wallpaper_name.as_str(),
+            Screen::WallpaperPreview => BUILT_IN.get(self.wallpaper_sel)?,
+            _ => return None,
+        };
+        crate::wallpaper::style(name)
     }
 
     pub fn wallpaper_failed(&mut self, ui: &Ui) {
@@ -40,11 +51,14 @@ impl Shell {
         self.font_size = 0;
         self.menu_layout = 0;
         self.speaker_off = false;
+        self.wallpaper_moves = false;
+        self.wallpaper_speed = 0;
+        self.wallpaper_colors = 0;
         self.saved_len = 0;
         self.alarm_on = false;
         set_theme(0);
         sc_nui::set_large_text(false);
-        self.set_wallpaper(MOUNTAINS, BUILT_IN[0]);
+        self.set_wallpaper(Wallpaper::PLAIN, BUILT_IN[0]);
         self.wallpaper_source = crate::settings::Source::NONE;
     }
 
@@ -71,6 +85,16 @@ impl Shell {
                 }
                 _ if back => self.show(ui, host, Wallpapers, self.wallpaper_sel),
                 _ if ok => return Action::SetWallpaper(self.wallpaper_sel),
+                _ => {}
+            },
+            WallpaperColors => match k {
+                key::UP => self.step(host, -1),
+                key::DOWN => self.step(host, 1),
+                _ if back => self.show_group(ui, host),
+                _ if ok => {
+                    self.wallpaper_colors = self.sel;
+                    self.show(ui, host, WallpaperColors, self.sel)
+                }
                 _ => {}
             },
             Theme => match k {
@@ -116,7 +140,8 @@ impl Shell {
                 _ if ok => {
                     self.reset_settings();
                     self.show_group(ui, host);
-                    self.toast(ui, "Settings were reset")
+                    self.toast(ui, "Settings were reset");
+                    return Action::DefaultWallpaper;
                 }
                 _ => {}
             },
@@ -187,7 +212,7 @@ impl Shell {
     }
 
     pub(crate) fn wallpaper_preview<H: Host>(&mut self, root: Obj, host: &H) {
-        root.image(240, 320, self.preview);
+        self.preview.show(root);
         let card = root.rect(14, 236, 212, 46).fill_opa(0x0c1626, 185, 10);
         card.label(8, 7, 196, Font::S14, ink(), Align::Center, wallpaper_name(host, self.wallpaper_sel)).ellipsis(17);
         let mut t = Text::new();
@@ -201,7 +226,10 @@ impl Shell {
     pub(crate) fn clock_face(&self, root: Obj) {
         match clock::get(self.now) {
             Some(t) => {
-                root.label(0, 46, 240, Font::S48, ink(), Align::Center, t.time(&mut [0; 5]));
+                let face = root.label(0, 46, 240, Font::S48, ink(), Align::Center, t.time(&mut [0; 5]));
+                if self.minute_new {
+                    face.hop(-10, 420, 0);
+                }
                 root.label(0, 104, 240, Font::S16, ink(), Align::Center, t.date().as_str());
             }
             None => {
@@ -220,6 +248,15 @@ impl Shell {
         }
         self.count = items.len();
         softkeys(root, "Select", "Back");
+    }
+
+    pub(crate) fn wallpaper_colors_screen(&mut self, root: Obj) {
+        self.choices(root, "Wallpaper colours", &COLORS, self.wallpaper_colors);
+        for i in 0..COLORS.len() {
+            for (k, c) in swatch(i).into_iter().flatten().enumerate() {
+                root.rect(136 + k as i32 * 16, 42 + i as i32 * ROW + (ROW - 12) / 2, 12, 12).fill(c, 3);
+            }
+        }
     }
 
     pub(crate) fn theme_screen(&mut self, root: Obj) {

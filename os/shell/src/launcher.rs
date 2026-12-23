@@ -108,6 +108,11 @@ const APP_COLORS: [(u32, u32); 8] = [
     (0x66717e, 0x3d4650),
 ];
 
+/// The mark of the focus on tile `i`: (x, y, width, height).
+pub(crate) fn tile_place(i: usize) -> (i32, i32, i32, i32) {
+    ((i % PAGE % 3) as i32 * 80 + 1, 42 + (i % PAGE / 3) as i32 * 60 + 1, 78, 58)
+}
+
 impl Shell {
     /// Columns of the grid, 0 for the list.
     pub(crate) fn grid_cols(&self) -> usize {
@@ -193,6 +198,7 @@ impl Shell {
             _ => ((page + 1) % pages * PAGE + row * cols).min(n - 1),
         };
         if to / PAGE != page {
+            self.page_turn = if k == key::LEFT || k == key::UP { -1 } else { 1 };
             self.show(ui, host, crate::Screen::Menu, to);
         } else {
             self.select(host, to);
@@ -212,10 +218,11 @@ impl Shell {
     }
 
     /// The icon of a tile at (x, y): its own, or the first letter of the name on a colour.
-    fn tile_icon<H: Host>(&self, host: &H, p: Obj, id: u8, slot: usize, side: i32, x: i32, y: i32) {
+    fn tile_icon<H: Host>(&self, host: &H, p: Obj, id: u8, slot: usize, side: i32, x: i32, y: i32) -> Obj {
         if let Some(px) = app_icon(host, id, slot, side as usize) {
-            p.icon_image(side as u16, side as u16, px).set_pos(x, y);
-            return;
+            let icon = p.icon_image(side as u16, side as u16, px);
+            icon.set_pos(x, y);
+            return icon;
         }
         let (top, bottom) = APP_COLORS[tile_hash(self.tile_name(host, id)) as usize % APP_COLORS.len()];
         let t = p.rect(x, y, side, side).fill(top, side * 11 / 48).gradient(bottom);
@@ -223,6 +230,15 @@ impl Shell {
         let letter = first_letter(tr(self.tile_name(host, id)), &mut b);
         let (font, line) = if side == 48 { (Font::DisplayTitle, 26) } else { (Font::Body, 17) };
         t.label(0, (side - line) / 2, side, font, WHITE, Align::Center, letter);
+        t
+    }
+
+    /// The icon of app `app` on the box that grows out of its tile.
+    pub(crate) fn cover_icon<H: Host>(&self, host: &H, cover: Obj, app: usize) -> Option<Obj> {
+        let id = BUILTIN.len() + app;
+        // only over its own tile: the icon takes the place of the one there in the pool
+        let here = self.menu_box.is_some() && self.tiles.get(self.sel).is_some_and(|&t| t as usize == id);
+        here.then(|| self.tile_icon(host, cover, id as u8, self.sel % PAGE, 48, 0, 0))
     }
 
     /// The launcher screen (67:1095).
@@ -242,11 +258,17 @@ impl Shell {
         }
     }
 
-    /// Put the mark of the focus, the title and the key's name on tile `i` of the page shown.
+    /// Glide the mark of the focus from tile `old` to tile `i` of the page shown, and show the title and the key's name of `i`.
     pub(crate) fn focus_tile<H: Host>(&mut self, host: &H, old: usize, i: usize) {
         if let Some(b) = self.menu_box {
-            let k = i % PAGE;
-            b.set_pos((k % 3) as i32 * 80 + 1, 42 + (k / 3) as i32 * 60 + 1);
+            let ((ox, oy, ..), (x, y, ..)) = (tile_place(old), tile_place(i));
+            b.set_pos(x, y);
+            if self.animate && old != i {
+                b.slide_from(ox - x, oy - y, crate::motion::GLIDE_MS);
+                if let Some(icon) = self.tile_icons[i % PAGE] {
+                    icon.hop(-6, 340, 40);
+                }
+            }
         }
         if let Some(d) = self.key_labels[old % PAGE] {
             d.color(ink3());
@@ -274,7 +296,7 @@ impl Shell {
         for k in 0..PAGE.min(self.tile_count - page * PAGE) {
             let (x, y) = ((k % 3) as i32 * 80, 42 + (k / 3) as i32 * 60);
             let id = self.tiles[page * PAGE + k];
-            self.tile_icon(host, root, id, k, 48, x + 16, y + 6);
+            self.tile_icons[k] = Some(self.tile_icon(host, root, id, k, 48, x + 16, y + 6));
             self.key_labels[k] = Some(root.label(x + 4, y + 4, 10, Font::Badge, ink3(), Align::Left, KEYS[k]));
             let news = if BUILTIN.get(id as usize) == Some(&"Messages") { host.messages().map_or(0, |m| m.count_new()) } else { 0 };
             badge(root, x + 58, y + 1, news);
@@ -282,7 +304,10 @@ impl Shell {
         self.focus_tile(host, self.sel, self.sel);
         let pages = self.tile_count.div_ceil(PAGE);
         if pages > 1 {
-            page_dots(root, 285, pages, page);
+            let lit = page_dots(root, 285, pages, page);
+            if self.animate && self.page_turn != 0 {
+                lit.slide_from(-9 * self.page_turn, 0, 220);
+            }
         }
     }
 

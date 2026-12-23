@@ -359,7 +359,47 @@ unsafe fn px(cv: &Canvas, x: i32, y: i32, vis: &Rect, c: u16, a: u32) {
     }
 }
 
+/// Ordered dithering, 4 x 4: how many sixteenths of a colour level each pixel adds.
+const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+
+/// Row `y` of a vertical gradient, `num / den` of the way from `a` to `b`: the colours of the pixels with `x & 3` = 0..=3.
+/// RGB565 alone shows bands in slow gradients.
+fn gradient_row(a: u16, b: u16, num: i32, den: i32, y: i32) -> [u16; 4] {
+    let level = |shift: u32, mask: u16| {
+        let (p, q) = ((a >> shift & mask) as i32, (b >> shift & mask) as i32);
+        p * 16 + (q - p) * 16 * num / den
+    };
+    let (r, g, b) = (level(11, 31), level(5, 63), level(0, 31));
+    BAYER[(y & 3) as usize].map(|d| {
+        let d = d as i32;
+        // whole levels stay as they are, so the ends of the gradient are exact and nothing overflows
+        (((r + d) >> 4) << 11 | ((g + d) >> 4) << 5 | (b + d) >> 4) as u16
+    })
+}
+
+/// Paint the pixels `x0..x1` of row `y`, as far as they are in `vis`, with the four colours of [`gradient_row`].
+unsafe fn dither_span(cv: &Canvas, y: i32, x0: i32, x1: i32, vis: &Rect, c: &[u16; 4]) {
+    let (x0, x1) = (x0.max(vis.x0), x1.min(vis.x1));
+    if x0 >= x1 {
+        return;
+    }
+    if c.iter().all(|&v| v == c[0]) {
+        fill16(cv.at(x0, y), (x1 - x0) as usize, c[0]);
+        return;
+    }
+    let row = core::slice::from_raw_parts_mut(cv.at(x0, y), (x1 - x0) as usize);
+    let c = [0, 1, 2, 3].map(|i| c[(x0 as usize + i) & 3]);
+    let mut four = row.chunks_exact_mut(4);
+    for p in &mut four {
+        p.copy_from_slice(&c);
+    }
+    for (p, c) in four.into_remainder().iter_mut().zip(c) {
+        *p = c;
+    }
+}
+
 /// Fill rounded rectangle `r` (clipped to `clip`), optionally with a vertical gradient from `c0` to `c1`, at opacity `opa`.
+/// Opaque gradients are dithered.
 pub unsafe fn round_rect(cv: &Canvas, clip: &Rect, r: &Rect, radius: i32, c0: u16, c1: Option<u16>, opa: u8, cc: &mut Corners) {
     let vis = clip.intersect(r);
     if opa == 0 || vis.is_empty() {
@@ -374,6 +414,11 @@ pub unsafe fn round_rect(cv: &Canvas, clip: &Rect, r: &Rect, radius: i32, c0: u1
             None => c0,
             Some(c1) => lerp565(c0, c1, ry * 255 / (h - 1).max(1)),
         };
+        let smooth = c1.filter(|_| opa == 255).map(|c1| gradient_row(c0, c1, ry, (h - 1).max(1), y));
+        let fill = |x0, x1| match &smooth {
+            Some(c) => dither_span(cv, y, x0, x1, &vis, c),
+            None => span(cv, y, x0, x1, &vis, col, opa as u32),
+        };
         let cy = if ry < rr {
             ry
         } else if ry >= h - rr {
@@ -382,7 +427,7 @@ pub unsafe fn round_rect(cv: &Canvas, clip: &Rect, r: &Rect, radius: i32, c0: u1
             -1
         };
         if cy < 0 {
-            span(cv, y, r.x0, r.x1, &vis, col, opa as u32);
+            fill(r.x0, r.x1);
             continue;
         }
         let cy = cy as usize;
@@ -392,7 +437,7 @@ pub unsafe fn round_rect(cv: &Canvas, clip: &Rect, r: &Rect, radius: i32, c0: u1
             px(cv, r.x0 + i, y, &vis, col, a);
             px(cv, r.x1 - 1 - i, y, &vis, col, a);
         }
-        span(cv, y, r.x0 + hi, r.x1 - hi, &vis, col, opa as u32);
+        fill(r.x0 + hi, r.x1 - hi);
     }
 }
 
@@ -618,5 +663,37 @@ pub unsafe fn icon(cv: &Canvas, clip: &Rect, x: i32, y: i32, w: i32, h: i32, src
             }
             d = d.add(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gradients_are_dithered_and_exact_at_the_ends() {
+        let (a, b) = (rgb565(0x05070f), rgb565(0xf0ff60));
+        assert_eq!(gradient_row(a, b, 0, 159, 7), [a; 4]);
+        assert_eq!(gradient_row(a, b, 159, 159, 8), [b; 4]);
+        assert_eq!(gradient_row(0xffff, 0xffff, 5, 9, 3), [0xffff; 4]);
+        // halfway between two levels of blue: half of the pixels of a 4 x 4 tile get the upper one
+        let upper = (0..4).flat_map(|y| gradient_row(10, 11, 1, 2, y)).filter(|&c| c == 11).count();
+        assert_eq!(upper, 8);
+    }
+
+    /// Drawn in pieces, as after a partial change, the picture is the same.
+    #[test]
+    fn a_gradient_does_not_depend_on_the_clip() {
+        let r = Rect::xywh(1, 2, 37, 30);
+        let draw = |clips: &[Rect]| {
+            let mut px = std::vec![0u16; 40 * 34];
+            let cv = Canvas { base: px.as_mut_ptr(), stride: 40 };
+            for c in clips {
+                unsafe { round_rect(&cv, c, &r, 8, 0x18e7, Some(0x3a5f), 255, &mut Corners::new()) };
+            }
+            px
+        };
+        let whole = draw(&[Rect::xywh(0, 0, 40, 34)]);
+        assert_eq!(whole, draw(&[Rect::xywh(0, 0, 14, 34), Rect::xywh(14, 0, 26, 11), Rect::xywh(14, 11, 26, 23)]));
     }
 }

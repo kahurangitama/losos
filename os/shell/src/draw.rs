@@ -309,10 +309,35 @@ pub fn row_value(r: Obj, text: &str, opens: bool) {
     }
 }
 
+/// The switches of the screen shown, in the order they are drawn: the knob of one that changed glides.
+struct Switches {
+    known: bool,
+    next: u32,
+    on: u32,
+}
+static mut SWITCHES: Switches = Switches { known: false, next: 0, on: 0 };
+
+/// A screen is about to be drawn; `same`: the one that is shown, again.
+pub fn begin_switches(same: bool) {
+    // SAFETY: UI runs on one thread.
+    unsafe {
+        SWITCHES.known = same;
+        SWITCHES.next = 0;
+    }
+}
+
 /// The switch at the end of a row (27:34).
 pub fn row_switch(r: Obj, on: bool) {
     let s = r.rect(202, 6, 24, 14).fill(if on { fill() } else { off() }, 7);
-    s.rect(if on { 12 } else { 2 }, 2, 10, 10).fill(if on { WHITE } else { ink2() }, 5);
+    let knob = s.rect(if on { 12 } else { 2 }, 2, 10, 10).fill(if on { WHITE } else { ink2() }, 5);
+    // SAFETY: UI runs on one thread.
+    let seen = unsafe { &mut *core::ptr::addr_of_mut!(SWITCHES) };
+    let bit = 1 << seen.next;
+    if seen.known && (seen.on & bit != 0) != on {
+        knob.slide_from(if on { -10 } else { 10 }, 0, 140);
+    }
+    seen.on = if on { seen.on | bit } else { seen.on & !bit };
+    seen.next = (seen.next + 1).min(31);
 }
 
 /// The mark of the chosen row among several (27:58).
@@ -342,26 +367,42 @@ pub fn tile(p: Obj, x: i32, y: i32, glyph: Icon, colors: (u32, u32)) {
     icon(t, glyph, 0, 0, WHITE);
 }
 
-/// The mark of the focused row or tile: `on` or not.
-pub fn focus(o: Obj, on: bool, radius: i32) {
-    // The border stays, in the colour of the ground: what is in the row is placed inside it.
-    o.fill(if on { sel() } else { bg() }, radius).border(if on { sel_line() } else { bg() }, 1);
+/// Let block `b` of a bar of blocks jump if the change `d` to `level` has just lit it or put it out.
+pub fn hop_changed(block: Obj, b: i32, level: i32, d: i32) {
+    if d > 0 && (level - d..level).contains(&b) {
+        block.hop(-8, 300, 0);
+    } else if d < 0 && (level..level - d).contains(&b) {
+        block.hop(5, 240, 0);
+    }
 }
 
-/// Dots under pages: the current one is lit (67:901).
-pub fn page_dots(root: Obj, y: i32, pages: usize, page: usize) {
+/// The eight large blocks of a level, under its `icon`.
+pub fn level_blocks(root: Obj, icon: Obj, level: i32, d: i32) {
+    for b in 0..8 {
+        let block = root.rect(21 + b * 25, 160, 22, 22).fill(if b < level { accent() } else { off() }, 5);
+        hop_changed(block, b, level, d);
+    }
+    if d != 0 {
+        icon.hop(-6, 300, 0);
+    }
+}
+
+/// Dots under pages: the current one is lit (67:901). Returns that one.
+pub fn page_dots(root: Obj, y: i32, pages: usize, page: usize) -> Obj {
+    let mut lit = root;
     let n = pages as i32;
     // 6 px for the current page, 4 px for the others, 5 px between them (67:901)
     let mut x = (245 - (4 * n + 2 + 5 * (n - 1))) / 2;
     for p in 0..pages {
         if p == page {
-            root.rect(x, y, 6, 6).fill(accent(), 3);
+            lit = root.rect(x, y, 6, 6).fill(accent(), 3);
             x += 11;
         } else {
             root.rect(x, y + 1, 4, 4).fill(line(), 2);
             x += 9;
         }
     }
+    lit
 }
 
 /// A count on a pink ground (27:80); nothing for zero.
@@ -377,12 +418,13 @@ pub fn badge(p: Obj, x: i32, y: i32, count: usize) {
 }
 
 /// Round contact picture placeholder.
-pub fn avatar(p: Obj, x: i32, y: i32, size: i32, bg: u32) {
+pub fn avatar(p: Obj, x: i32, y: i32, size: i32, bg: u32) -> Obj {
     let a = p.rect(x, y, size, size).fill(bg, size / 2);
     let head = size * 3 / 10;
     a.rect((size - head) / 2, size / 5, head, head).fill(WHITE, head / 2);
     let bw = size * 11 / 20;
     a.rect((size - bw) / 2, size * 11 / 20, bw, size / 4).fill(WHITE, size / 8);
+    a
 }
 
 /// The question whether app `name` may do what the bits of `wanted` stand for.
