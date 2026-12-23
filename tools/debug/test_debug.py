@@ -50,61 +50,15 @@ class Device:
 
 
 class Tests(unittest.TestCase):
-    def test_bt_hci_trace(self):
-        # Captured E281 reset, including the unused byte 0x4b.
-        reset = [0, 0, 4, 7, 0x01040e04, 0x4b000c03, 0, 0]
-        self.assertEqual(e281.bt_capabilities(reset + [0]*8), {"reset": True})
-        event = bytes.fromhex("04 0e 0b 01 05 10 00 fd 03 b4 05 00 09 00 09 53")
-        trace = reset + [0, 0, 4, 14] + list(struct.unpack("<4I", event))
-        self.assertEqual(e281.bt_capabilities(trace), {"reset": True, "acl_bytes": 1021, "acl_packets": 5})
-        def reply(op, data):
-            event = bytes([4, 14, 12, 1, op, 16, 0]) + data + bytes(1)
-            return [0, 0, 4, 15] + list(struct.unpack("<4I", event))
-        full = trace + reply(1, bytes([4, 0, 0, 4, 0, 0, 0, 0])) + reply(3, bytes.fromhex("0000000000000900"))
-        for flag, status in enumerate(("unknown", "zero", "all-ones", "present")):
-            caps = e281.bt_capabilities(full + [flag])
-            self.assertTrue(caps["br_edr"] and caps["extended_inquiry"] and caps["ssp"])
-            self.assertEqual(caps["address"], status)
-        full[27] = 14
-        self.assertNotIn("address", e281.bt_capabilities(full + [3]))
-        trace[11] = 15
-        self.assertEqual(e281.bt_capabilities(trace), {"reset": True})
-        trace[5] |= 1 << 16
-        self.assertEqual(e281.bt_capabilities(trace), {"reset": False})
-
-    def test_scan_summary(self):
-        e281.validate(["btscan"])
+    def test_btlast(self):
+        e281.validate(["btlast"])
         with tempfile.TemporaryDirectory() as tmp, patch("builtins.print"):
             c = e281.Console(Device())
-            c.request = Mock(side_effect=[struct.pack("<I", x) for x in (18, 3, 1, 0)])
-            c.run(["btscan"], Path(tmp))
+            c.request = Mock(side_effect=[struct.pack("<I", x) for x in (0xe1, 0x12, 0, 0)])
+            c.run(["btlast"], Path(tmp))
             row = json.loads((Path(tmp)/"results.json").read_text())["steps"][0]
-            self.assertEqual(row["result"], "OPPO Enco Buds3 Pro")
-            self.assertEqual(row["reports"], 3)
-            self.assertEqual([call.args for call in c.request.call_args_list],
-                             [(10, i) for i in range(1849, 1853)])
-
-    def test_btstats(self):
-        e281.validate(["btstats"])
-        with tempfile.TemporaryDirectory() as tmp, patch("builtins.print"):
-            c = e281.Console(Device())
-            data = (17, 0, 0, 0, 2, 10240, 2, 2, 0, 0, 0, 0)
-            c.request = Mock(side_effect=[struct.pack("<I", x) for x in data])
-            c.run(["btstats"], Path(tmp))
-            row = json.loads((Path(tmp)/"results.json").read_text())["steps"][0]
-            self.assertEqual((row["mode"], row["ms"], row["frames"], row["result_events"]), (2,10240,2,0))
-
-    def test_bt_snapshot_layout(self):
-        steps = ["btsnap", "btlink"]
-        e281.validate(steps)
-        with tempfile.TemporaryDirectory() as tmp, patch("builtins.print"):
-            path = Path(tmp)
-            e281.Console(Device()).run(steps, path)
-            self.assertEqual((path / "000-bt.bin").read_bytes(),
-                             struct.pack("<512I", *range(512)))
-            self.assertEqual((path / "001-link.bin").read_bytes(),
-                             struct.pack("<1304I", *range(512, 1816)))
-
+            self.assertEqual(row["last"], ["e1", "12", "0", "0"])
+            self.assertEqual([call.args for call in c.request.call_args_list], [(10, i) for i in range(1929, 1933)])
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

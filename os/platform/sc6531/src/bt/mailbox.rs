@@ -14,14 +14,6 @@ pub(super) static mut TRACE: [u32; 33] = [0; 33];
 const INTC0_RAW: usize = 0x8000_0004;
 /// The last packet is still in the TX area.
 static mut TX_BUSY: bool = false;
-/// Taken in time, timed out, TX flag left after the ack, longest wait in ms;
-/// RX flag there with the length, not there, left after the ack, unused.
-pub(super) static mut MAIL_STATS: [u32; 8] = [0; 8];
-
-fn count(index: usize) {
-    unsafe { MAIL_STATS[index] += 1 }
-}
-
 fn raised(channel: u32) -> bool {
     rd(INTC0_RAW) & (1 << channel) != 0
 }
@@ -34,17 +26,11 @@ fn tx_free() {
     let t = super::millis();
     while !raised(30) {
         if super::millis().wrapping_sub(t) >= 4 {
-            count(1);
             unsafe { TX_BUSY = false };
             return;
         }
     }
     notify(15);
-    count(0);
-    if raised(30) {
-        count(2);
-    }
-    unsafe { MAIL_STATS[3] = MAIL_STATS[3].max(super::millis().wrapping_sub(t)) };
 }
 
 pub(super) fn notify(bit: u32) {
@@ -174,9 +160,6 @@ pub(super) fn probe() -> [u32; 4] {
     [0x10, ok as u32, size as u32, t[3]]
 }
 
-/// One explicit GIAC inquiry. No connection or pairing request.
-pub(super) static mut RESULT: [u32; 4] = [0; 4];
-
 pub(super) fn send(bytes: &[u8]) -> bool {
     if rd(RX_LEN) != 0 || bytes.len() > 500 {
         return false;
@@ -197,7 +180,6 @@ pub(super) fn receive(buf: &mut [u8; 500], timeout: u32) -> Option<usize> {
         }
     }
     // The producer publishes the length before copying the payload.
-    count(if raised(29) { 4 } else { 5 });
     delay_ms(1);
     let n = rd(RX_LEN) as usize;
     if !(1..=buf.len()).contains(&n) {
@@ -210,9 +192,6 @@ pub(super) fn receive(buf: &mut [u8; 500], timeout: u32) -> Option<usize> {
         return None;
     }
     notify(14);
-    if raised(29) {
-        count(6);
-    }
     wr(RX_LEN, 0);
     notify(12);
     Some(n)
@@ -267,70 +246,13 @@ pub(super) fn create_connection(addr: [u8; 6]) -> [u8; 17] {
     connect
 }
 
-pub(super) fn link_test(addr: [u8; 6]) -> Result<(), u8> {
-    const TIMEOUT: u8 = 0xff;
-    let mut buf = [0; 500];
-    if !send(&create_connection(addr)) {
-        return Err(TIMEOUT);
-    }
-    let n = receive(&mut buf, 1000).ok_or(TIMEOUT)?;
-    notify(15);
-    if n != 7 || buf[..3] != [4, 15, 4] || buf[5..7] != [5, 4] {
-        return Err(TIMEOUT);
-    }
-    if buf[3] != 0 {
-        return Err(buf[3]);
-    }
-    let start = super::millis();
-    while super::millis().wrapping_sub(start) < 8000 {
-        let Some(n) = receive(&mut buf, 100) else {
-            continue;
-        };
-        if n != 14 || buf[..3] != [4, 3, 11] || buf[6..12] != addr {
-            continue;
-        }
-        if buf[3] != 0 {
-            return Err(buf[3]);
-        }
-        if buf[12] != 1 || u16::from_le_bytes([buf[4], buf[5]]) > 0x0eff {
-            return Err(TIMEOUT);
-        }
-        return disconnect([buf[4], buf[5]], &mut buf).ok_or(TIMEOUT);
-    }
-    Err(TIMEOUT)
-}
-
-fn disconnect(handle: [u8; 2], buf: &mut [u8; 500]) -> Option<()> {
-    let end = [1, 6, 4, 3, handle[0], handle[1], 0x13];
-    let start = super::millis();
-    let mut sent = false;
-    while super::millis().wrapping_sub(start) < 1000 {
-        if !sent {
-            sent = send(&end);
-        }
-        if receive(buf, 50) == Some(7) {
-            if sent && buf[..3] == [4, 15, 4] && buf[5..7] == [6, 4] {
-                notify(15);
-            }
-            if buf[..4] == [4, 5, 4, 0] && buf[4..6] == handle {
-                return Some(());
-            }
-        }
-    }
-    None
-}
-
-pub(super) static mut STATS: [u32; 8] = [0; 8];
-/// The last inquiry, kept for the Bluetooth page, and how many ran.
+/// The last inquiry.
 pub(super) static mut LAST: Option<sc_bluetooth::inquiry::Inquiry> = None;
-pub(super) static mut RUNS: u16 = 0;
 
-pub(super) fn scan(basic: bool) -> [u32; 4] {
-    let mode = if basic { 0 } else { 2 };
+/// One explicit GIAC inquiry, extended results. No connection or pairing request.
+pub(super) fn scan() -> [u32; 4] {
     unsafe {
-        STATS = [mode as u32, 0, 0, 0, 0, 0, 0, 0];
         LAST = None;
-        RUNS = RUNS.wrapping_add(1);
     }
     let mut buf = [0; 500];
     // Require a valid local address and Extended Inquiry Result capability.
@@ -342,7 +264,7 @@ pub(super) fn scan(basic: bool) -> [u32; 4] {
     if !configure(&[1, 1, 12, 8, 255, 255, 255, 255, 255, 95, 0, 0], &mut buf) {
         return [0xe7, 0, 0, 0];
     }
-    if !configure(&[1, 0x45, 12, 1, mode], &mut buf) {
+    if !configure(&[1, 0x45, 12, 1, 2], &mut buf) {
         return [0xe8, 0, 0, 0];
     }
     // GIAC, 8 * 1.28 s, unlimited responses within that time.
@@ -352,14 +274,8 @@ pub(super) fn scan(basic: bool) -> [u32; 4] {
     let mut s = sc_bluetooth::inquiry::Inquiry::default();
     let start = super::millis();
     let mut stream = sc_bluetooth::inquiry::Stream::new();
-    let mut chunks = 0;
     let mut pending = true;
-    let mut sampled = false;
     while s.complete.is_none() && super::millis().wrapping_sub(start) < 12000 {
-        if !sampled && super::millis().wrapping_sub(start) >= 500 {
-            super::rf_snapshot(3);
-            sampled = true;
-        }
         let Some(n) = receive(&mut buf, 100) else {
             continue;
         };
@@ -367,21 +283,8 @@ pub(super) fn scan(basic: bool) -> [u32; 4] {
             notify(15);
             pending = false
         }
-        chunks += 1;
         stream.feed(&mut s, &buf[..n]);
     }
-    unsafe {
-        STATS = [
-            mode as u32,
-            super::millis().wrapping_sub(start),
-            chunks,
-            stream.frames,
-            stream.results,
-            stream.ignored,
-            stream.stray,
-            stream.pending() as u32,
-        ]
-    };
     let complete = s.complete;
     let status = match s.complete {
         Some(0) if s.ambiguous => 0x13,

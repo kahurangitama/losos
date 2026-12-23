@@ -241,7 +241,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::BtSettings, shell.sel);
             }
         }
-        if !matches!(shell.screen(), Screen::Bluetooth | Screen::BtSettings) && shell.bt.state.is_visible() {
+        if shell.screen() != Screen::BtSettings && shell.bt.state.is_visible() {
             let _ = bt_ask(sys, &mut shell, Wish::Visible(false));
         }
         let hardware_page = shell.screen() == Screen::Hardware;
@@ -649,27 +649,6 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 held = None;
                 audio_session(sys, &mut ui, &mut shell, &mgr, pictures);
             }
-            Action::BtStart => {
-                if shell.bt.state.paired() {
-                    shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Bluetooth, 0);
-                    continue;
-                }
-                (shell.bt.state.visible, shell.bt.state.pair) = (None, None);
-                shell.hardware.bt_link = None;
-                let from = shell.screen();
-                // From stage 12 on a step is a 10 s scan that blocks the loop: say so on screen first.
-                if shell.bt.state.status.is_some_and(|b| b.stage >= 12 && b.error == 0) {
-                    shell.hardware.bt_busy = true;
-                    shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Bluetooth, 0);
-                    render_fast(sys, &mut ui);
-                }
-                shell.hardware.bt_run = sys.bt_direct(|p| p.bt_start());
-                shell.bt.state = *sys.bt();
-                shell.hardware.bt_busy = false;
-                let details = from == Screen::Bluetooth || shell.bt.state.status.is_some_and(|b| b.stage >= 12);
-                let to = if details { Screen::Bluetooth } else { Screen::Hardware };
-                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), to, 0);
-            }
             Action::BtVisible => {
                 let on = !shell.bt.state.is_visible() && !shell.bt.state.paired();
                 let done = bt_ask(sys, &mut shell, Wish::Visible(on));
@@ -730,22 +709,6 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                     shell.toast(&ui, "Search failed");
                 }
             }
-            Action::BtLinkTest(addr) => {
-                shell.hardware.bt_link_busy = true;
-                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Bluetooth, 0);
-                render_fast(sys, &mut ui);
-                shell.hardware.bt_link = sys.bt_direct(|p| p.bt_link_test(addr));
-                shell.bt.state = *sys.bt();
-                shell.hardware.bt_link_busy = false;
-                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Bluetooth, 0);
-            }
-            Action::BtDump => {
-                let mut buf = [0u8; 20480];
-                let n = sys.platform.bt_dump(&mut buf);
-                let ok = n > 0 && sys.storage.write_file("/BTDUMP.BIN", &buf[..n]).is_ok();
-                shell.hardware.bt_run = Some([0xf, n as u32, ok as u32, 0]);
-                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Hardware, 0);
-            }
             Action::ColorTest => {
                 held = None;
                 color_test(sys, shell.color_mode());
@@ -778,8 +741,8 @@ fn bt_event<D: Display, K: Keypad, S: Storage, P: Platform>(event: Event, sys: &
     let settings = shell.screen() == Screen::BtSettings;
     match event {
         Event::Changed | Event::Paired | Event::NotPaired(_) => {
-            if settings || shell.screen() == Screen::Bluetooth {
-                let sel = if settings { shell.sel } else { 0 };
+            if settings {
+                let sel = shell.sel;
                 shell.show(ui, &Board::new(mgr, book_ref(), pictures, Some(&mut sys.storage)), shell.screen(), sel);
             }
         }

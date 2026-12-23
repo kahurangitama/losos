@@ -595,12 +595,7 @@ pub trait Platform {
     fn bt_start(&mut self) -> Option<[u32; 4]> {
         None
     }
-    /// Copy what the Bluetooth controller exposes into `out` (shared memory 1 KB, the 272-byte parameter block at the start of the PSRAM
-    /// window, then IRAM `0x40002800..0x40007000`) and return the length. 0 if the board has none.
-    fn bt_dump(&mut self, _out: &mut [u8]) -> usize {
-        0
-    }
-    /// Everything the Bluetooth test knows, decoded for the Bluetooth page. `None` if the board has no Bluetooth test.
+    /// What the Bluetooth driver knows. `None` if the board has no Bluetooth.
     fn bt_status(&mut self) -> Option<BtStatus> {
         None
     }
@@ -608,12 +603,8 @@ pub trait Platform {
     fn bt_indicator(&mut self) -> Option<bool> {
         None
     }
-    /// Toggle the temporary Bluetooth Classic discovery test.
+    /// Become visible and pairable for a while, or stop that.
     fn bt_visible(&mut self, _on: bool) -> Option<Result<(), u16>> {
-        None
-    }
-    /// Test a Bluetooth Classic ACL connection to the selected peer.
-    fn bt_link_test(&mut self, _addr: [u8; 6]) -> Option<Result<(), u8>> {
         None
     }
     /// Start pairing with a peer selected from the current inquiry result.
@@ -728,15 +719,9 @@ pub mod records;
 /// What the controller answered to the HCI start-up commands.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct BtController {
-    pub reset: bool,
     /// From Read Buffer Size: ACL payload limit and credits. 0 if not answered.
     pub acl_bytes: u16,
     pub acl_packets: u16,
-    /// From Read Local Version. 0 if not answered.
-    pub hci_version: u8,
-    pub lmp_version: u8,
-    /// From Read Local Supported Features.
-    pub features: Option<[u8; 8]>,
     /// The local address is set (not all zero, not all ones).
     pub address_ok: bool,
 }
@@ -751,43 +736,19 @@ pub struct BtDevice {
     pub rssi: Option<i8>,
     pub name: [u8; 24],
     pub name_len: u8,
-    /// The name was shortened by the device (EIR type 8).
-    pub short_name: bool,
-    /// Number of responses heard from it.
-    pub heard: u16,
-    /// The name is exactly the receiver we look for.
-    pub target: bool,
 }
 
 /// The last inquiry.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct BtScan {
-    /// 0 standard, 1 with RSSI, 2 extended.
-    pub mode: u8,
-    /// 0x11 done, nothing matched / 0x12 receiver found / 0x13 several matches / 0xe6..0xe9 set-up failed / 0xea controller error / 0xeb timeout.
-    pub status: u8,
-    /// HCI status of Inquiry Complete, 255 if it never came.
-    pub hci_status: u8,
-    pub ms: u32,
-    /// H4 events received, of them inquiry results, not understood, bytes outside any event.
-    pub frames: u32,
-    pub results: u32,
-    pub ignored: u32,
-    pub stray: u32,
-    /// Responses counted (may repeat a device).
-    pub reports: u16,
     pub devices: [BtDevice; 6],
     pub device_count: u8,
-    /// Devices beyond those kept in `devices`.
-    pub dropped: u16,
-    /// Number of scans run since the controller started.
-    pub runs: u16,
 }
 
-/// What the Bluetooth page shows.
+/// See `Platform::bt_status`.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct BtStatus {
-    /// Last start stage done (0 = not started, 12 = HCI up, 13+ = scans).
+    /// Last start stage done (0 = not started, 12 = HCI up, 13 = searched).
     pub stage: u8,
     /// Error code of the last step (0xe0.. as in `bt_start`), 0 if none.
     pub error: u8,

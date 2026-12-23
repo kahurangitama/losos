@@ -257,6 +257,48 @@ Bluetooth start (clean copy from the flash) has not run on a phone.
 - With a bond the phone cannot be made visible and a computer that is not
   the bonded one does not get through (connection timeout after 15 s).
 
+### E-BT-37 · The test page and the traces are gone
+
+2026-12-23. The service menu's Bluetooth page ("BT step", link test,
+`/BTDUMP.BIN`) and the driver's snapshots and event traces are removed, and
+with them the console steps `bthci`, `btinfo`, `btscan`, `btstats`, `btrf`,
+`btlink`, `btsnap` and `btpair` named in the older entries. They are in Git
+up to commit `2dc97da`.
+
+- What is left for a failure: the result of the last start or search. In a RAM
+  trial `tools/e281 run btlast` prints it, and the "BT control" row of
+  Service menu > Hardware shows `error <code>`. Codes: see `start` in
+  `os/platform/sc6531/src/bt.rs`.
+- Release image, measured: 8,988 B less code and constants, 4,184 B less RAM.
+- On the phone after the removal: power on and off (E-BT-38). Not repeated:
+  search, headphones, file transfer, the "BT control" row.
+
+### E-BT-38 · Switched off asleep, the controller did not start again
+
+2026-12-23, RAM builds on the phone; no flash write.
+
+- Observed: after an "on" of 9 s every later start failed with `0xec` (no
+  answer to the startup command) until a reboot; after an "on" of 3.8 s the
+  next start worked. The length of the "off" (1.3 or 4 s) made no difference.
+  Runs 20261223-230122-37a65a1c, 20261223-230525-4010ea4a.
+- Observed, build 20261223-231255-f4aacc84, registers read before and after:
+
+  | Register | After boot | Switched off asleep, and after the failed start |
+  |---|---|---|
+  | `0x8b0002e4` | `0x7b0003` | `0x3b0003` (bit 22 cleared) |
+  | `0x8b000324` | `0x1df` | `0x1d3` (bits 2, 3 cleared) |
+
+- The controller's own sleep routine (blob A) clears these bits and sets them
+  again when it wakes up. Switched off in between, they stay cleared.
+- Fix: stage 1 of the start sets them before the power-up. Build
+  20261223-231556-8c151f4d: 19 of 19 starts. The first after boot, 4 with a short "on", 4 with 9 s,
+  then 10 cycles of 5 s on and 2.5 s off (run 20261223-231858-00eeef55), the
+  rhythm that failed before.
+- Tried and dropped: the stock shutdown order with its goodbye command. Every
+  start after the first failed (run 20261223-230907-8d29b748).
+- Commit `2dc97da` does not set the bits either, so the fault is probably
+  older than E-BT-37. Not tested: that commit was not run in this rhythm.
+
 ### Protocol core
 
 `cargo test --offline -p sc-bluetooth` exercises a no_std initiator

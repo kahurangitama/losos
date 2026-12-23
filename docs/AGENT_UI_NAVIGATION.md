@@ -26,7 +26,7 @@ tools/e281 run key:ok wait:50 key:down wait:50 shot
 
 - Key names: `up down left right ok soft_l soft_r call end star pound ext_a ext_b` and `0`..`9`.
   `soft_l` / `soft_r` are the left / right softkeys (their labels are at the bottom corners of the screen).
-- Other steps: `wait:<ms>` (0-600000), `shot` (PNG), `regs:usb`, `rtc:<n>`, `btpair` (Bluetooth trace, see below).
+- Other steps: `wait:<ms>` (0-600000), `shot` (PNG), `regs:usb`, `rtc:<n>`, `btlast` (result of the last Bluetooth start or search, see below).
 - Screenshots go to `build/debug/<run id>/<step index>.png`, where the index is the position of the `shot` step in the
   list (`020.png` = the 21st step). The command prints the run directory last. The newest PNG is `ls <dir> | tail -2`
   (the last entry is `results.json`).
@@ -112,9 +112,8 @@ seconds, so rely on the text line or the trace, not on catching the toast.
 
 ## Checking Bluetooth without images
 
-`tools/e281 run btpair` prints `events` (first 32 HCI events of the session) and `opp` (file-transfer trace, decoding
-in the source: `otrace` in `os/platform/sc6531/src/bt/pairing.rs`). Cheaper than screenshots for protocol questions.
-Add `shot` as the last step when you also want the screen.
+`tools/e281 run btlast` prints four words of the driver's last start or search: the first is `10` = started, `11`..`13` =
+searched, `e0`.. = error (list at `start` in `os/platform/sc6531/src/bt.rs`), the rest are its details.
 
 ## Checklist before pressing anything that changes state
 

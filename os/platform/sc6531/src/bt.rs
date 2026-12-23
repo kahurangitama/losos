@@ -104,63 +104,16 @@ static mut FIRST_LOAD: bool = true;
 
 static mut STEP: u32 = 0;
 static mut FIRST_START: bool = true;
-/// Shared memory 300 ms after the stage 11 probe starts.
-static mut LIVE: [u32; 256] = [0; 256];
-
-static mut LINK: [u32; 24 + 1280] = [0; 24 + 1280];
-
-static mut RF: [u32; 4] = [0; 4];
-
-/// Compare the M4's radio startup writes without changing those registers.
-fn rf_snapshot(at: usize) {
-    let ldo = crate::hw::adi_read_checked(0x8200_146c).map_or(2, |v| v & 1);
-    let glb_bit = (rd(0x8b00_02c8) >> 11) & 1;
-    unsafe { RF[at] = ldo | glb_bit << 2 };
-}
-
-/// UART2 snapshots before release and at the two mailbox samples.
-/// No TXD/RXD FIFO access, control writes or IRQ acknowledgements.
-fn link_snapshot(stage: usize) {
-    for (i, offset) in [8, 12, 16, 24, 28, 32, 36, 44].into_iter().enumerate() {
-        unsafe { LINK[stage * 8 + i] = rd(0x8500_0000 + offset) };
-    }
-    if stage == 2 && rd(SHARED + 0x3dc) == 0x043a_6000 && rd(SHARED + 0x3e0) == 0x1400 {
-        // Fixed range inside the reserved window. Never dereference a device-supplied pointer.
-        crate::cpu::flush_inval_dcache(0x043a_6000 as *const u8, 0x1400);
-        for i in 0..1280 {
-            unsafe { LINK[24 + i] = rd(0x043a_6000 + 4 * i) };
-        }
-    }
-}
-
-/// Expose only the saved samples, never direct host-selected MMIO.
+/// Words of `LAST_RUN` for the console, nothing else.
 pub fn sample(index: u32) -> Option<u32> {
-    // SAFETY: Hardware page and console are serialized by the main loop.
-    unsafe {
-        match index {
-            0..=255 if STEP >= 10 => Some(SNAP[index as usize]),
-            256..=511 if STEP >= 11 => Some(LIVE[index as usize - 256]),
-            512..=1815 if STEP >= 11 => Some(LINK[index as usize - 512]),
-            1816..=1848 if STEP >= 12 => Some(mailbox::TRACE[index as usize - 1816]),
-            1849..=1852 if STEP >= 13 => Some(mailbox::RESULT[index as usize - 1849]),
-            1853..=1860 if STEP >= 13 => Some(mailbox::STATS[index as usize - 1853]),
-            1861..=1864 if STEP >= 13 => Some(RF[index as usize - 1861]),
-            1865..=1928 => Some(pairing::sample(index as usize - 1865)),
-            1929..=1932 => Some(LAST_RUN[index as usize - 1929]),
-            1933..=1936 => Some(sound::sample(index - 1933)),
-            _ => None,
-        }
-    }
+    // SAFETY: the console and the session are serialized by the main loop.
+    let last = unsafe { LAST_RUN };
+    index.checked_sub(1929).and_then(|i| last.get(i as usize).copied())
 }
 
-static mut SNAP: [u32; 256] = [0; 256];
-/// IRAM above blob A (where the M4's stack would be, SP = 0x47d8 in its view = ARM9 0x40006fd8) and the parameter block, before the release.
-static mut SNAP_IRAM: [u32; 1024] = [0; 1024];
-static mut SNAP_PARAM: [u32; 68] = [0; 68];
-const IRAM_TOP: usize = 0x4000_6000;
 static mut WAS_OFF: bool = false;
 
-/// One stage of the start per call (a hang then shows which stage it was: the page is redrawn between calls).
+/// One stage of the start per call (the session calls until stage 12).
 /// Result: [stage just done, a value read back, shared memory word 0, word 1]. Stage `0xe0` = no image, `0xe1` = power domain did not settle,
 /// `0xe2` = copy verify failed (the sequence restarts from stage 1 on the next call).
 ///   1 clock bit 29 on + power domain on (waits for the status to settle)
@@ -168,9 +121,9 @@ static mut WAS_OFF: bool = false;
 ///   3 check that the layout keeps the firmware out of the window
 ///   4 two test words in the window   5 first 64 KB of blob B   6 rest of blob B
 ///   7 install parameter block + cache clean + verify   8 window registers   9 control bits + clock bit 0
-///   10 release the M4 reset, wait 300 ms, read the shared memory
+///   10 release the M4 reset, wait 800 ms   11 wait 300 ms   12 first HCI commands
 pub fn start() -> [u32; 4] {
-    if pairing::active() {
+    if pairing::active() || unsafe { STEP >= 12 } {
         return unsafe { LAST_RUN };
     }
     let r = start_step();
@@ -280,16 +233,14 @@ pub fn pair_poll() -> Option<sc_hal::BtPair> {
     result
 }
 
-/// Extended inquiry from stage 12 on, as stage 14 of `start` does.
+/// Extended inquiry, from stage 12 on.
 pub fn search() -> Option<[u32; 4]> {
     if pairing::active() || unsafe { STEP < 12 } {
         return None;
     }
-    unsafe { RF[3] = u32::MAX };
-    let r = mailbox::scan(false);
+    let r = mailbox::scan();
     unsafe {
-        STEP = 14;
-        mailbox::RESULT = r;
+        STEP = 13;
         LAST_RUN = r;
     }
     Some(r)
@@ -362,23 +313,9 @@ pub fn pair_confirm(accept: bool) {
     pairing::confirm(accept);
 }
 
-pub fn link_test(addr: [u8; 6]) -> Result<(), u8> {
-    if pairing::active() || unsafe { STEP < 13 } {
-        return Err(0xff);
-    }
-    let result = mailbox::link_test(addr);
-    // A timeout could leave a pending page or an open link. Reset ends either.
-    if matches!(result, Err(0xff)) {
-        wr(RESET_SET, M4_RESET);
-        unsafe { STEP = 0 };
-    }
-    result
-}
-
-/// Result of the last `start` call, for the Bluetooth page.
+/// Result of the last `start` or `search`: the code of the last error stays here.
 static mut LAST_RUN: [u32; 4] = [0; 4];
 
-/// Decode what the test has seen so far. Only saved results, no controller access.
 /// `None` = off, otherwise whether the headset's sound channel is up.
 pub fn indicator() -> Option<bool> {
     // SAFETY: single-threaded, only called from the UI loop.
@@ -386,6 +323,7 @@ pub fn indicator() -> Option<bool> {
     (step >= 12 && !matches!(last[0], 0xe0..=0xe5 | 0xec)).then(pairing::headset_connected)
 }
 
+/// The state the session needs. Only saved results, no controller access.
 pub fn status() -> sc_hal::BtStatus {
     use sc_hal::{BtController, BtDevice, BtScan, BtStatus};
     // SAFETY: single-threaded, only called from the UI loop.
@@ -397,51 +335,22 @@ pub fn status() -> sc_hal::BtStatus {
     };
     if step >= 12 {
         let t = unsafe { mailbox::TRACE };
-        // One captured Command Complete: words [.., .., .., length, packet 0..15].
-        let event = |at: usize, op: u16, size: usize| -> Option<[u8; 16]> {
-            let n = t[at + 3] as usize;
-            let mut b = [0u8; 16];
-            for i in 0..4 {
-                b[4 * i..4 * i + 4].copy_from_slice(&t[at + 4 + i].to_le_bytes());
-            }
-            let o = op.to_le_bytes();
-            (n == size + 7 && b[..3] == [4, 14, size as u8 + 4] && b[3] != 0 && b[4..7] == [o[0], o[1], 0]).then_some(b)
-        };
-        let mut c = BtController { reset: event(0, 0x0c03, 0).is_some(), ..Default::default() };
-        if let Some(b) = event(8, 0x1005, 7) {
+        let mut c = BtController { address_ok: t[32] == 3, ..Default::default() };
+        // The captured Command Complete of Read Buffer Size: words 8..16, the packet from word 12 on.
+        let mut b = [0u8; 16];
+        for (b, w) in b.chunks_exact_mut(4).zip(&t[12..16]) {
+            b.copy_from_slice(&w.to_le_bytes());
+        }
+        if t[11] == 14 && b[..3] == [4, 14, 11] && b[3] != 0 && b[4..7] == [0x05, 0x10, 0] {
             c.acl_bytes = u16::from_le_bytes([b[7], b[8]]);
             c.acl_packets = u16::from_le_bytes([b[10], b[11]]);
         }
-        if let Some(b) = event(16, 0x1001, 8) {
-            c.hci_version = b[7];
-            c.lmp_version = b[10];
-        }
-        if let Some(b) = event(24, 0x1003, 8) {
-            let mut f = [0; 8];
-            f.copy_from_slice(&b[7..15]);
-            c.features = Some(f);
-        }
-        c.address_ok = t[32] == 3;
         out.controller = Some(c);
     }
     if step >= 13 {
-        let (r, st) = unsafe { (mailbox::RESULT, mailbox::STATS) };
-        let mut scan = BtScan {
-            mode: st[0] as u8,
-            status: r[0] as u8,
-            hci_status: r[3] as u8,
-            ms: st[1],
-            frames: st[3],
-            results: st[4],
-            ignored: st[5],
-            stray: st[6],
-            reports: r[1] as u16,
-            runs: unsafe { mailbox::RUNS },
-            ..Default::default()
-        };
+        let mut scan = BtScan::default();
         if let Some(s) = unsafe { (*core::ptr::addr_of!(mailbox::LAST)).as_ref() } {
             scan.device_count = s.found;
-            scan.dropped = s.dropped;
             for (d, f) in scan.devices.iter_mut().zip(&s.devices[..s.found as usize]) {
                 *d = BtDevice {
                     addr: f.addr,
@@ -449,9 +358,6 @@ pub fn status() -> sc_hal::BtStatus {
                     rssi: f.rssi,
                     name: f.name,
                     name_len: f.name_len,
-                    short_name: f.short_name,
-                    heard: f.heard,
-                    target: f.target,
                 };
             }
         }
@@ -480,6 +386,10 @@ fn start_step() -> [u32; 4] {
             if was_off {
                 wr(APB_ON, 1 << 29);
             }
+            // The controller clears these when it goes to sleep and sets them when it wakes up. Switched off asleep, it
+            // left them cleared, and every later start failed with 0xec (docs/BLUETOOTH.md, E-BT-38).
+            crate::hw::set(0x8b00_02e4, 1 << 22);
+            crate::hw::set(0x8b00_0324, 0xc);
             // Now and then the domain stops half way (status 0x12, cause unknown); switched off and on again it comes up.
             if power_up() != 0 {
                 power_down();
@@ -537,80 +447,29 @@ fn start_step() -> [u32; 4] {
         9 => {
             clr(GLB_CTRL, 0x0008_0000 | 0x1c);
             wr(APB_ON, 1);
-            {
-                rf_snapshot(0);
-                link_snapshot(0);
-            }
             info = rd(GLB_CTRL);
-            for i in 0..256 {
-                unsafe { SNAP[i] = rd(SHARED + i * 4) };
-            }
-            for i in 0..1024 {
-                unsafe { SNAP_IRAM[i] = rd(IRAM_TOP + i * 4) };
-            }
-            for i in 0..68 {
-                unsafe { SNAP_PARAM[i] = rd(WIN_BASE + i * 4) };
-            }
         }
         10 => {
             // Release: stock writes the reset-set and then the reset-clear bit.
             unsafe { FIRST_START = false };
             wr(RESET_SET, M4_RESET);
             wr(RESET_CLEAR, M4_RESET);
-            delay_ms(300);
-            let mut a = [0u32; 256];
-            for i in 0..256 {
-                a[i] = rd(SHARED + i * 4);
-            }
-            let changed = (0..256).filter(|&i| a[i] != unsafe { SNAP[i] }).count() as u32;
-            delay_ms(500);
-            // words still changing half a second later: a running M4 would keep touching them
-            let moving = (0..256).filter(|&i| rd(SHARED + i * 4) != a[i]).count() as u32;
-            let nonzero = (0..256).filter(|&i| a[i] != 0).count() as u32;
-            for i in 0..256 {
-                unsafe { SNAP[i] = rd(SHARED + i * 4) };
-            }
+            delay_ms(800);
             if unsafe { WAS_OFF } {
                 wr(APB_OFF, 1 << 29);
             }
-            link_snapshot(1);
-            unsafe { STEP = 10 };
-            return [10, changed, moving, nonzero];
+            info = 0;
         }
         11 => {
-            // Preserve the live mailbox. The stock ARM9 checks +0x3f0 as a halfword.
-            let iram = (0..1024).filter(|&i| rd(IRAM_TOP + i * 4) != unsafe { SNAP_IRAM[i] }).count() as u32;
-            let param = (0..68).filter(|&i| rd(WIN_BASE + i * 4) != unsafe { SNAP_PARAM[i] }).count() as u32;
-            let marker = rd(SHARED + 0x3f0) & 0xffff;
+            // The controller sets up its mailbox.
             delay_ms(300);
-            let mut changed = 0;
-            for i in 0..256 {
-                let word = rd(SHARED + i * 4);
-                unsafe { LIVE[i] = word };
-                changed += (word != unsafe { SNAP[i] }) as u32;
-            }
-            {
-                rf_snapshot(1);
-                link_snapshot(2);
-            }
-            unsafe { STEP = 11 };
-            return [0xc, iram, param, marker << 16 | changed];
+            info = 0;
         }
-        0 => return fail(0xe0, 0),
-        13.. => {
-            unsafe { RF[3] = u32::MAX };
-            let r = mailbox::scan(step == 13);
-            unsafe {
-                STEP = if step == 13 {13} else {14};
-                mailbox::RESULT = r;
-            }
-            return r;
-        }
+        0 | 13.. => return fail(0xe0, 0),
         12 => {
             // Stock PS 0x3c224..0x3c22c publishes SYSTMR_MS after ready.
             wr(SHARED + 0x32c, millis());
             let result = mailbox::probe();
-            rf_snapshot(2);
             if result[0] == 0xec {
                 return fail(0xec, result[1]);
             }
@@ -620,24 +479,6 @@ fn start_step() -> [u32; 4] {
     }
     unsafe { STEP = step };
     [step, info, 0, 0]
-}
-
-/// Bytes for `/BTDUMP.BIN`: shared memory (1024), the parameter block at the window start (272), IRAM `0x40002800..0x40007000` (18432).
-pub fn dump(out: &mut [u8]) -> usize {
-    const PARTS: [(usize, usize); 3] = [(SHARED, 1024), (WIN_BASE, 272), (IRAM_DST, 0x4800)];
-    let total: usize = PARTS.iter().map(|p| p.1).sum();
-    // Do not access an unpowered controller from the Hardware page.
-    if unsafe { STEP } < 10 || out.len() < total {
-        return 0;
-    }
-    let mut at = 0;
-    for (base, len) in PARTS {
-        for i in 0..len / 4 {
-            out[at..at + 4].copy_from_slice(&rd(base + i * 4).to_le_bytes());
-            at += 4;
-        }
-    }
-    at
 }
 
 mod mailbox;

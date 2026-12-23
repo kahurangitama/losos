@@ -257,7 +257,6 @@ Until reboot = До перезапуску
 No storage = Немає сховища
 Saved data is damaged = Дані пошкоджено
 Last save failed = Збій збереження
-BT step = Крок BT
 
 # Bluetooth
 Bluetooth is not available = Bluetooth недоступний

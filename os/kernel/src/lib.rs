@@ -328,13 +328,6 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         self.bt.step(&mut self.platform, &mut self.storage)
     }
 
-    /// Use the controller past the session (the diagnostics page).
-    pub fn bt_direct<R>(&mut self, f: impl FnOnce(&mut P) -> R) -> R {
-        let r = f(&mut self.platform);
-        self.bt.reread(&mut self.platform);
-        r
-    }
-
     pub fn log(&mut self, msg: &str) {
         self.platform.log(msg);
     }

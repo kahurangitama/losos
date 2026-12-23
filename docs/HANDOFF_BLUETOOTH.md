@@ -39,7 +39,7 @@ Noticed, not changed: in `os/platform/sc6531/src/usb/debug.rs` opcode 14 is matc
 - The request appears over any app and pauses it. End means Decline and does not close the app.
 - Automatic decline after 30 s everywhere, the shell included.
 - After Accept the app stays paused; progress and result appear in the same window.
-- Settled in the same design round: the window waits for a recording or filming to end; power-on and search keep blocking; the diagnostics page talks to the driver directly.
+- Settled in the same design round: the window waits for a recording or filming to end; power-on and search keep blocking; the diagnostics page talked to the driver directly (removed since, see E-BT-37).
 - Separate commits on `Improvements`; no push was asked for.
 - Animation work: "аппки не чіпай лише шелл". Figma design is paused by the user.
 

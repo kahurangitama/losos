@@ -164,14 +164,3 @@ pub(super) fn packet(encoder: &mut Encoder, count: usize, out: &mut [u8]) -> Opt
     }
     Some(len)
 }
-
-/// For `btpair`: input rate, samples waiting, gain, dry count and whether the loudness check failed.
-pub fn sample(index: u32) -> u32 {
-    let s = sound();
-    match index {
-        0 => s.rate,
-        1 => s.len as u32,
-        2 => (s.gain >> 8) as u32,
-        _ => s.dry << 1 | s.muted as u32,
-    }
-}

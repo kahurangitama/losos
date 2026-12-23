@@ -357,14 +357,6 @@ impl Session {
         Ok(())
     }
 
-    /// The controller was used past the session: see what is left of it.
-    pub(crate) fn reread<P: Platform>(&mut self, p: &mut P) {
-        if !self.state.paired() {
-            (self.state.visible, self.state.pair) = (None, None);
-        }
-        self.state.status = p.bt_status();
-    }
-
     fn on<S: Storage, P: Platform>(&mut self, p: &mut P, st: &mut S) -> Result<(), Refusal> {
         let s = &mut self.state;
         s.want = true;

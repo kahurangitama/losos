@@ -251,10 +251,6 @@ impl Platform for Sc6531ePlatform {
     fn bt_start(&mut self) -> Option<[u32; 4]> {
         Some(crate::bt::start())
     }
-    #[cfg(not(feature = "ram-trial"))]
-    fn bt_dump(&mut self, out: &mut [u8]) -> usize {
-        crate::bt::dump(out)
-    }
     fn bt_status(&mut self) -> Option<sc_hal::BtStatus> {
         Some(crate::bt::status())
     }
@@ -263,9 +259,6 @@ impl Platform for Sc6531ePlatform {
     }
     fn bt_visible(&mut self, on: bool) -> Option<Result<(), u16>> {
         Some(crate::bt::visible(on))
-    }
-    fn bt_link_test(&mut self, addr: [u8; 6]) -> Option<Result<(), u8>> {
-        Some(crate::bt::link_test(addr))
     }
     fn bt_pair_laptop(&mut self, addr: [u8; 6]) -> Option<Result<(), u16>> {
         Some(crate::bt::pair_laptop(addr))

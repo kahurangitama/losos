@@ -150,37 +150,6 @@ def png565(data, w, h):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
-def bt_capabilities(words):
-    """Decode captured H4 command-complete events. Ignore word padding."""
-    if len(words) not in (16, 33):
-        raise ValueError("truncated Bluetooth trace")
-    def event(start, opcode, size):
-        length = words[start + 3]
-        data = struct.pack("<4I", *words[start+4:start+8])[:length]
-        if (length != size + 7 or data[:3] != bytes((4, 14, size + 4))
-                or not data[3] or data[4:7] != struct.pack("<HB", opcode, 0)):
-            return None
-        return data[7:]
-
-    reset = event(0, 0x0c03, 0) is not None
-    result = {"reset": reset}
-    params = event(8, 0x1005, 7)
-    if reset and params is not None:
-        acl_len, _, acl_count, _ = struct.unpack("<HBHH", params)
-        result.update(acl_bytes=acl_len, acl_packets=acl_count)
-    if len(words) == 33 and "acl_bytes" in result:
-        version = event(16, 0x1001, 8)
-        features = event(24, 0x1003, 8)
-        if version is not None:
-            result.update(hci_version=version[0], lmp_version=version[3])
-        if version is not None and features is not None:
-            result.update(features=features.hex(), ssp=bool(features[6] & 8),
-                          extended_inquiry=bool(features[6] & 1),
-                          br_edr=not bool(features[4] & 32),
-                          address={1: "zero", 2: "all-ones", 3: "present"}.get(words[32], "unknown"))
-    return result
-
-
 class Console:
     def __init__(self, dev):
         self.dev = dev
@@ -250,66 +219,10 @@ class Console:
                 path.write_text(json.dumps(snap, indent=1))
                 print(path, len(snap), "words")
                 row["file"] = path.name
-            elif op in ("bthci", "btinfo"):
-                row["words"] = [struct.unpack_from("<I", self.request(10, j))[0]
-                                for j in range(1816, 1849 if op == "btinfo" else 1832)]
-                for start in (0, 8):
-                    print("HCI", *(f"{v:08x}" for v in row["words"][start:start+8]))
-                row["controller"] = bt_capabilities(row["words"])
-                print(row["controller"])
-            elif op in ("btscan", "btstats"):
-                status, reports, named, code = [struct.unpack_from("<I", self.request(10, j))[0]
-                                                for j in range(1849, 1853)]
-                result = {0x11: "no match", 0x12: "OPPO Enco Buds3 Pro",
-                          0x13: "multiple matches", 0xe6: "preflight failed",
-                          0xe7: "event mask failed", 0xe8: "inquiry mode failed",
-                          0xe9: "mailbox busy", 0xea: "inquiry failed",
-                          0xeb: "inquiry timeout"}.get(status, "unknown")
-                row.update(status=status, reports=reports, named=named, hci_status=code, result=result)
-                if op == "btstats":
-                    keys = ("mode", "ms", "chunks", "frames", "result_events", "ignored", "stray", "partial")
-                    row.update(zip(keys, (struct.unpack_from("<I", self.request(10,j))[0]
-                                          for j in range(1853,1861))))
+            elif op == "btlast":
+                # The driver's last start or search: 0x10 = started, 0x11..0x13 = searched, 0xe0.. = error, then its details.
+                row["last"] = [f"{struct.unpack_from('<I', self.request(10, j))[0]:x}" for j in range(1929, 1933)]
                 print(row)
-            elif op == "btrf":
-                phases = ("before_m4", "after_m4", "after_hci", "inquiry")
-                for j, phase in enumerate(phases, 1861):
-                    value, = struct.unpack_from("<I", self.request(10, j))
-                    pd = value & 3
-                    row[phase] = dict(btpa_power_down=pd if pd < 2 else None,
-                                      glb_2c8_bit_11=None if value == 0xffffffff else (value >> 2) & 1)
-                print(row)
-            elif op == "btpair":
-                for key, span in (("events", range(1865, 1897)), ("opp", range(1897, 1921))):
-                    row[key] = [f"{word:08x}" for j in span
-                                if (word := struct.unpack_from("<I", self.request(10, j))[0])]
-                keys = ("tx_taken", "tx_timeout", "tx_flag_left", "tx_wait_ms",
-                        "rx_flag", "rx_no_flag", "rx_flag_left", "unused")
-                row["mail"] = dict(zip(keys, (struct.unpack_from("<I", self.request(10, j))[0]
-                                              for j in range(1921, 1929))))
-                row["start"] = [f"{struct.unpack_from('<I', self.request(10, j))[0]:x}" for j in range(1929, 1933)]
-                row["sound"] = [struct.unpack_from('<I', self.request(10, j))[0] for j in range(1933, 1937)]
-                print(row)
-            elif op == "btlink":
-                data = b"".join(self.request(10, j)[:4] for j in range(512, 1816))
-                path = out / f"{i:03}-link.bin"
-                path.write_bytes(data)
-                row.update(file=path.name, sha256=sha(data))
-                print(path, row["sha256"])
-                for j in range(3):
-                    print("UART2", j, *(f"{v:08x}" for v in struct.unpack_from("<8I", data, j * 32)))
-                print("Nonzero bytes in candidate buffer:", sum(v != 0 for v in data[96:]))
-            elif op == "btsnap":
-                data = b"".join(self.request(10, i)[:4] for i in range(512))
-                path = out / f"{i:03}-bt.bin"
-                path.write_bytes(data)
-                row.update(file=path.name, sha256=sha(data))
-                print(path, row["sha256"])
-                for j in range(0, 1024, 4):
-                    a, = struct.unpack_from("<I", data, j)
-                    b, = struct.unpack_from("<I", data, j + 1024)
-                    if a != b or j >= 0x3d4:
-                        print(f"+{j:03x} {a:08x} {b:08x}")
             elif op == "msclog":
                 # Last USB storage session (opcode 9): tag, value pairs.
                 names = {1: "CBW", 2: "IN timeout", 3: "blocks", 4: "bus reset", 5: "setup", 6: "read0", 7: "sd diag0", 8: "sd diag1", 9: "read1", 10: "csd0", 11: "csd1", 12: "csd2", 13: "csd3", 14: "csd blocks", 15: "part start", 16: "part size"}
@@ -363,7 +276,7 @@ def validate(steps):
         op, *a = step.split(":")
         if op == "regs" and len(a) == 1 and a[0] in GROUPS:
             continue
-        if op in ("shot", "snap", "msclog", "btsnap", "btlink", "bthci", "btinfo", "btscan", "btstats", "btrf", "btpair") and not a:
+        if op in ("shot", "snap", "msclog", "btlast") and not a:
             continue
         if op == "key" and len(a) in (1, 2) and a[0] in KEYS and (len(a) == 1 or 20 <= int(a[1]) <= 5000):
             continue

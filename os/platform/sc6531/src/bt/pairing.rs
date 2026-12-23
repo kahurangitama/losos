@@ -117,45 +117,6 @@ pub(super) fn file_done(stored: bool) {
 }
 
 const TIMEOUT: u8 = 0xff;
-pub(super) const TRACE_LEN: usize = 32;
-static mut TRACE: [u32; TRACE_LEN] = [0; TRACE_LEN];
-static mut TRACE_COUNT: usize = 0;
-
-fn trace(word: u32) {
-    unsafe {
-        if TRACE_COUNT < TRACE_LEN {
-            TRACE[TRACE_COUNT] = word;
-            TRACE_COUNT += 1;
-        }
-    }
-}
-
-static mut OTRACE: [u32; TRACE_LEN] = [0; TRACE_LEN];
-static mut OCOUNT: usize = 0;
-
-/// L2CAP signalling and the disconnect reason, in order: kind (1 in, 2 out, 3 link down), command, first parameter byte, id or reason.
-fn otrace(kind: u8, a: u8, b: u8, c: u8) {
-    unsafe {
-        if OCOUNT < TRACE_LEN {
-            OTRACE[OCOUNT] = u32::from_le_bytes([c, b, a, kind]);
-            OCOUNT += 1;
-        }
-    }
-}
-
-pub(super) fn sample(index: usize) -> u32 {
-    let last = 2 * TRACE_LEN - 8;
-    unsafe {
-        if index < TRACE_LEN {
-            TRACE[index]
-        } else if index >= last {
-            mailbox::MAIL_STATS[index - last]
-        } else {
-            OTRACE[index - TRACE_LEN]
-        }
-    }
-}
-
 struct Command {
     bytes: [u8; 26],
     len: usize,
@@ -300,21 +261,6 @@ impl Session {
     }
 
     fn event(&mut self, code: u8, data: &[u8]) {
-        let status = match (code, data) {
-            (0x0e, [_, lo, hi, status, ..]) | (0x0f, [status, _, lo, hi]) => {
-                u32::from_le_bytes([*lo, *hi, *status, code])
-            }
-            (0x03 | 0x05 | 0x06 | 0x36, [status, ..]) => u32::from_le_bytes([0, 0, *status, code]),
-            (0x1b, [_, _, slots, ..]) => u32::from_le_bytes([*slots, 0, 0, code]),
-            (0x1d, [status, _, _, lo, hi]) => u32::from_le_bytes([*lo, *hi, *status, code]),
-            (0x0d, [status, _, _, _, kind, ..]) => u32::from_le_bytes([*kind, 0, *status, code]),
-            (0x12, [status, .., role]) => u32::from_le_bytes([*role, 0, *status, code]),
-            _ => u32::from(code) << 24,
-        };
-        // Data credits and name answers would fill the trace.
-        if !matches!(code, 0x02 | 0x13) {
-            trace(status);
-        }
         match (code, data) {
             (0x0e, [credits, lo, hi, status, ..]) |
             (0x0f, [status, credits, lo, hi]) => {
@@ -370,7 +316,6 @@ impl Session {
                 self.handle = None;
                 self.dialing = false;
                 self.secure = 0;
-                otrace(3, 5, *reason, 0);
                 self.client.abort();
                 self.link_reset();
                 if self.state != BtPair::Paired {
@@ -398,7 +343,6 @@ impl Session {
                 self.todo = Some((0x0804, [*lo, *hi, 0, 0], 2));
             }
             (0x06, [status, lo, hi]) if *status != 0 && self.state == BtPair::Paired && self.handle == Some([*lo, *hi]) => {
-                otrace(3, 6, *status, 0);
                 self.client.abort();
             }
             (0x06, [status, lo, hi]) if *status != 0 && self.handle == Some([*lo, *hi]) => {
@@ -508,13 +452,7 @@ impl Session {
             if self.sdu_cid >= CLIENT_CID {
                 self.outgoing_at = millis();
             }
-            if self.sdu_cid == 1 && self.sdu_len > 4 {
-                otrace(1, sdu[0], sdu[4], sdu[1]);
-            }
             if self.audio && (self.sdu_cid == 1 || self.sdu_cid >= a2dp::FIRST_CID) {
-                if self.sdu_cid != 1 && self.sdu_len > 1 {
-                    otrace(5, sdu[0], sdu[1], sdu[2]);
-                }
                 self.a2dp.input(self.sdu_cid, &sdu[..self.sdu_len]);
             } else if self.sdu_cid == 1 || self.sdu_cid >= CLIENT_CID {
                 self.client.input(self.sdu_cid, &sdu[..self.sdu_len]);
@@ -655,16 +593,6 @@ impl Session {
         let link = self.a2dp.link();
         if link != self.a2dp_seen {
             self.a2dp_seen = link;
-            let (a, b) = match link {
-                Link::Idle => (0, 0),
-                Link::Signal => (1, 0),
-                Link::Setup => (2, 0),
-                Link::Media => (3, 0),
-                Link::Streaming => (4, 0),
-                Link::Suspended => (5, 0),
-                Link::Failed(code) => (0xff, code),
-            };
-            otrace(4, a, b, 0);
             let codec = self.a2dp.source().codec().filter(|_| link == Link::Streaming);
             sound::stream(codec.map_or(0, |c| c.hz));
             self.encoder = codec.map(sbc::Encoder::new);
@@ -720,7 +648,6 @@ impl Session {
         if !matches!(self.state, BtPair::Failed(_)) && self.pending.is_none() {
             if let Some(cmd) = &self.command {
                 if mailbox::send(&cmd.bytes[..cmd.len]) {
-                    trace(u32::from_le_bytes([cmd.bytes[1], cmd.bytes[2], 0, 1]));
                     self.pending = Some((u16::from_le_bytes([cmd.bytes[1], cmd.bytes[2]]), now));
                     self.command = None;
                 }
@@ -754,11 +681,6 @@ pub(super) fn begin(peer: Option<[u8; 6]>, audio: bool) {
     unsafe {
         (*core::ptr::addr_of_mut!(SESSION)).write(session);
         LIVE = 1;
-        TRACE = [0; TRACE_LEN];
-        TRACE_COUNT = 0;
-        OTRACE = [0; TRACE_LEN];
-        OCOUNT = 0;
-
     }
 }
 
