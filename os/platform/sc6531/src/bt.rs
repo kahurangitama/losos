@@ -454,7 +454,7 @@ fn start_step() -> [u32; 4] {
             unsafe { FIRST_START = false };
             wr(RESET_SET, M4_RESET);
             wr(RESET_CLEAR, M4_RESET);
-            delay_ms(800);
+            delay_ms(300);
             if unsafe { WAS_OFF } {
                 wr(APB_OFF, 1 << 29);
             }

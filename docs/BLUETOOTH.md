@@ -296,6 +296,11 @@ up to commit `2dc97da`.
   rhythm that failed before.
 - Tried and dropped: the stock shutdown order with its goodbye command. Every
   start after the first failed (run 20261223-230907-8d29b748).
+- The waits after the reset release are then 0.6 s instead of 1.1 s (stages
+  10 and 11, 300 ms each). Build 20261223-232429-6a6282b4: 9 of 9 starts, 4 of
+  them after 9 s on. The ten cycles after that were not completed: USB to the
+  phone was lost in the first one, 2 s after the power-off. The cable is the
+  likely reason, not confirmed.
 - Commit `2dc97da` does not set the bits either, so the fault is probably
   older than E-BT-37. Not tested: that commit was not run in this rhythm.
 
