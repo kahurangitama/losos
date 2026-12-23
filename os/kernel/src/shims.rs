@@ -487,44 +487,34 @@ extern "C" fn bt_send<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut 
         return r::DENIED;
     }
     let Some(path) = path_arg(path, plen).filter(|p| p.len() <= crate::BT_PATH_MAX) else { return r::BAD_FILE };
-    match s.platform.bt_status() {
-        None => return r::UNSUPPORTED,
-        Some(st) if st.stage < 12 || st.error != 0 => return r::OFF,
-        _ => {}
+    let now = s.bt.state();
+    if now.status.is_none() {
+        return r::UNSUPPORTED;
     }
-    if s.platform.bt_pair_poll() != Some(sc_hal::BtPair::Paired) {
+    if !now.ready() {
+        return r::OFF;
+    }
+    if !now.paired() {
         return r::NOT_PAIRED;
     }
     let mut b = [0u8; 1];
     if size == 0 || s.storage.read(path, size - 1, &mut b) != Ok(1) || s.storage.read(path, size, &mut b) != Ok(0) {
         return r::BAD_FILE;
     }
-    if !s.platform.bt_send_start(path.rsplit('/').next().unwrap_or(path).as_bytes(), size as usize) {
-        return r::BUSY;
+    match s.bt.send_for_app(path, size, &mut s.platform) {
+        Ok(()) => 0,
+        Err(_) => r::BUSY,
     }
-    s.bt_path[..path.len()].copy_from_slice(path.as_bytes());
-    s.bt_len = path.len();
-    0
 }
 
 extern "C" fn bt_send_status<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) -> i32 {
     let s = unsafe { sys::<D, K, S, P>(ctx) };
-    if s.bt_len == 0 {
-        return sc_abi::bt_send::IDLE;
-    }
-    match s.platform.bt_send_poll() {
-        sc_hal::BtSend::Idle => sc_abi::bt_send::IDLE,
-        sc_hal::BtSend::Busy(p) => p.min(100) as i32,
-        sc_hal::BtSend::Done => sc_abi::bt_send::DONE,
-        sc_hal::BtSend::Failed(c) => -(c.max(1) as i32),
-    }
+    s.bt.app_status()
 }
 
 extern "C" fn bt_send_cancel<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) {
     let s = unsafe { sys::<D, K, S, P>(ctx) };
-    if s.bt_len != 0 {
-        s.platform.bt_send_cancel();
-    }
+    s.bt.app_cancel(&mut s.platform);
 }
 
 extern "C" fn input_name<D: Display, K: Keypad, S: Storage, P: Platform>(_ctx: *mut c_void, index: u32, buf: *mut u8, cap: usize) -> i32 {

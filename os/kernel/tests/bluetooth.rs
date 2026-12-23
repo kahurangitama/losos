@@ -69,6 +69,7 @@ struct Radio {
     loads: Vec<bool>,
     buf: Vec<u8>,
     result: Option<BtSend>,
+    cancelled: usize,
     refuse_visible: bool,
 }
 
@@ -132,6 +133,10 @@ impl Platform for Radio {
             self.send = Some(size);
             true
         }
+    }
+    fn bt_send_cancel(&mut self) {
+        self.cancelled += 1;
+        self.send = None;
     }
     fn bt_send_want(&mut self) -> Option<(u32, &mut [u8])> {
         let left = self.send? - self.sent.len();
@@ -379,11 +384,11 @@ fn sends_a_file_from_the_card() {
     let wish = |size| Wish::Send { path: "/DCIM/A.JPG", name: "A.JPG", size };
     assert_eq!(p.ask(wish(0)), Err(Refusal::Failed));
     assert_eq!(p.ask(wish(3500)), Ok(()));
-    assert!(p.s.state().sending);
+    assert_eq!(p.s.state().sending, Some(0));
     assert_eq!(p.ask(wish(3500)), Err(Refusal::Busy));
     assert_eq!(p.run(), [Event::Sent]);
     assert_eq!(p.r.sent, noise(3500));
-    assert_eq!((p.s.state().sending, p.s.state().last), (false, Some(0)));
+    assert_eq!((p.s.state().sending, p.s.state().last), (None, Some(0)));
 }
 
 #[test]
@@ -399,4 +404,41 @@ fn a_send_that_fails_says_how() {
     p.c.files.insert("/A".into(), noise(10));
     p.ask(Wish::Send { path: "/A", name: "A", size: 11 }).unwrap();
     assert_eq!(p.run(), [Event::NotSent(6)]);
+}
+
+#[test]
+fn a_send_ends_when_cancelled_or_switched_off() {
+    for off in [false, true] {
+        let mut p = Phone::on();
+        p.c.files.insert("/A".into(), noise(9000));
+        p.ask(Wish::Send { path: "/A", name: "A", size: 9000 }).unwrap();
+        p.s.step(&mut p.r, &mut p.c);
+        if off {
+            p.ask(Wish::Off).unwrap();
+            p.r.send = None;
+            assert_eq!(p.run(), [Event::NotSent(1)]);
+        } else {
+            p.ask(Wish::Cancel).unwrap();
+            assert_eq!((p.run(), p.r.cancelled, p.s.state().last), (vec![], 1, None));
+        }
+        assert_eq!(p.s.state().sending, None);
+    }
+}
+
+#[test]
+fn the_shell_hears_after_an_app_how_the_file_ended() {
+    for lost in [false, true] {
+        let mut p = Phone::on();
+        p.c.files.insert("/A".into(), noise(9000));
+        p.ask(Wish::Send { path: "/A", name: "A", size: 9000 }).unwrap();
+        for i in 0..30 {
+            if lost && i == 3 {
+                (p.r.pair, p.r.send) = (Some(BtPair::Failed(8)), None);
+            }
+            p.s.step_under_app(&mut p.r, &mut p.c);
+        }
+        assert_eq!(p.s.state().sending, None);
+        let events = p.run();
+        assert_eq!(events.iter().filter(|e| **e == if lost { Event::NotSent(1) } else { Event::Sent }).count(), 1, "{events:?}");
+    }
 }

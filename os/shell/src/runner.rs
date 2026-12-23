@@ -319,7 +319,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         }
         ui.run(&mut sys.display, now);
         // `next_event` presents what was just drawn.
-        let ev = sys.next_event(if ui.animating() || held.is_some() || shell.bt.state.sending { 4 } else if moving.is_some() { 10 } else { 30 });
+        let ev = sys.next_event(if ui.animating() || held.is_some() || shell.bt.state.sending.is_some() { 4 } else if moving.is_some() { 10 } else { 30 });
         let now = sys.platform.millis();
         let mut pressed = None;
         // any key silences the phone, and whatever it opens finds the audio output free

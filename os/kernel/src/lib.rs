@@ -148,10 +148,7 @@ pub struct System<D, K, S, P> {
     grants: u32,
     /// What the running app may use: what it asked for in its metadata and was granted.
     pub(crate) app_perms: u32,
-    bt: bluetooth::Session,
-    /// The file the running app sends over Bluetooth; length 0 = none.
-    pub(crate) bt_path: [u8; BT_PATH_MAX],
-    pub(crate) bt_len: usize,
+    pub(crate) bt: bluetooth::Session,
     pub display: D,
     pub keypad: K,
     pub storage: S,
@@ -170,7 +167,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
     pub fn new(display: D, keypad: K, storage: S, platform: P, arena: &'static mut [u32]) -> Self {
         let backlight = Backlight { set: None, percent: 100, timeout_ms: 0, last_key_ms: 0, level: 100, off: false, held: [0; 4], swallowed: 0 };
         let app_end = arena.len();
-        Self { app_end, call_at: 0, second: false, ui: None, backlight, volume: VOLUME_MAX, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, bt: bluetooth::Session::new(), bt_path: [0; BT_PATH_MAX], bt_len: 0, display, keypad, storage, platform, arena }
+        Self { app_end, call_at: 0, second: false, ui: None, backlight, volume: VOLUME_MAX, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, bt: bluetooth::Session::new(), display, keypad, storage, platform, arena }
     }
 
     /// Allow the next app launched to use these `perm::*` bits, if it asks for them. Only for one launch.
@@ -330,16 +327,6 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         r
     }
 
-    /// Keep the app's transfer going: the shell does not run while an app does.
-    fn bt_app_step(&mut self) {
-        if self.bt_len == 0 {
-            return;
-        }
-        self.platform.bt_pair_poll();
-        let path = self.bt_path;
-        bluetooth::feed(&mut self.platform, &mut self.storage, core::str::from_utf8(&path[..self.bt_len]).unwrap_or(""));
-    }
-
     pub fn log(&mut self, msg: &str) {
         self.platform.log(msg);
     }
@@ -351,7 +338,10 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         let start = self.platform.millis();
         loop {
             self.platform.watchdog_feed();
-            self.bt_app_step();
+            // the shell takes its own steps
+            if self.app_end < self.arena_bytes() / 4 {
+                self.bt.step_under_app(&mut self.platform, &mut self.storage);
+            }
             if let Some(ui) = self.ui.filter(|u| (u.active)()) {
                 (ui.pump)(&mut self.display, self.platform.millis());
                 self.display.flush();

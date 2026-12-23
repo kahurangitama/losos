@@ -179,6 +179,23 @@ fn files_sends_a_file_by_bluetooth_when_allowed() {
     assert_eq!(files_send("bt-end", "ok,wait50,down,star,wait10,end,wait100"), ["bt send a note.txt 50000", "bt cancelled"]);
 }
 
+/// Settings > Bluetooth, from the home screen.
+const BT_PAGE: &str = "wait500,ok,wait900,5,wait900,down,wait300,down,wait300,down,wait300,down,wait300,ok,wait600,ok,wait600";
+
+#[test]
+fn a_picture_goes_on_while_an_app_is_open() {
+    let sd = sdcard("bt-app");
+    add_native(&sd, "files.cvr", "com.test.files", "Files", 3);
+    fs::write(sd.join("A.JPG"), vec![1u8; 2_500_000]).unwrap();
+    let send = "down,wait200,down,wait200,down,wait200,ok,wait500,snap,ok,wait300,snap";
+    let r = run(sd, parse_script(&format!("{BT_PAGE},{send},end,wait400,end,wait400,end,wait400,ok,wait900,4,wait600,snap,wait4000,snap,end,wait600,snap")).unwrap());
+    for (i, s) in r.sh.borrow().snapshots.iter().enumerate() {
+        sim::write_png(&std::env::temp_dir().join(format!("bt-app-{i}.png")), s);
+    }
+    let log = r.log.borrow().iter().filter(|l| l.starts_with("bt ")).cloned().collect::<Vec<_>>();
+    assert_eq!(log, ["bt send A.JPG 2500000", "bt sent 2500000"]);
+}
+
 /// The recording app on an empty card; `key` answers the permission question. The log and the card.
 fn record(tag: &str, key: &str) -> (Vec<String>, PathBuf) {
     let sd = sdcard(tag);

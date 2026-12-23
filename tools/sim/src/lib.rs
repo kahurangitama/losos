@@ -347,7 +347,7 @@ impl Platform for SimPlatform {
         self.log.borrow_mut().push(format!("radio volume {level}"));
         self.radio.is_some()
     }
-    fn bt_status(&mut self) -> Option<sc_hal::BtStatus> { Some(sc_hal::BtStatus { stage: 12, ..Default::default() }) }
+    fn bt_status(&mut self) -> Option<sc_hal::BtStatus> { Some(sc_hal::BtStatus { stage: 12, controller: Some(sc_hal::BtController { address_ok: true, ..Default::default() }), ..Default::default() }) }
     fn bt_pair_poll(&mut self) -> Option<sc_hal::BtPair> { Some(sc_hal::BtPair::Paired) }
     fn bt_send_start(&mut self, name: &[u8], size: usize) -> bool {
         self.bt = SimBt { size, ..Default::default() };

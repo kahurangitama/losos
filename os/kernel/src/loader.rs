@@ -70,9 +70,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         self.app_end = self.arena_bytes() / 4;
         // The app may have left audio running: never let a finished app keep the speaker busy.
         self.app_perms = 0;
-        if core::mem::take(&mut self.bt_len) != 0 {
-            self.platform.bt_send_cancel();
-        }
+        self.bt.app_cancel(&mut self.platform);
         self.platform.camera_close();
         self.platform.mic_close();
         self.platform.radio_close();

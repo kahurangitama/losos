@@ -6,6 +6,9 @@ use sc_hal::{BtPair, BtSend, BtStatus, Platform, Storage};
 const BOND_FILE: &str = "/BTBOND.BIN";
 const BOND_LEN: usize = 47;
 const NAME: usize = 24;
+const NO_LINK: u8 = 1;
+/// How often to look for something new while no file is moving and an app wants the time.
+const LOOK_MS: u32 = 100;
 /// The start stage from which the radio works.
 const STARTED: u8 = 12;
 /// Every start stage once, with some to spare.
@@ -59,14 +62,14 @@ pub struct State {
     pub peer: Option<[u8; 6]>,
     pub peer_name: Name<NAME>,
     pub offer: Option<Offer>,
-    /// A file is on its way to the paired device.
-    pub sending: bool,
+    /// A file is on its way to the paired device: percent done.
+    pub sending: Option<u8>,
     /// How the last send ended: 0 sent, else the failure code (1 no link, 2 no service, 3 RFCOMM, 4 OBEX, 5 refused, 6 other).
     pub last: Option<u8>,
 }
 
 impl State {
-    pub const OFF: Self = Self { want: false, status: None, visible: None, pair: None, peer: None, peer_name: Name::EMPTY, offer: None, sending: false, last: None };
+    pub const OFF: Self = Self { want: false, status: None, visible: None, pair: None, peer: None, peer_name: Name::EMPTY, offer: None, sending: None, last: None };
 
     /// The radio is on and works.
     pub fn ready(&self) -> bool {
@@ -98,6 +101,8 @@ pub enum Wish<'a> {
     Unpair,
     /// Send the file at `path` as `name`.
     Send { path: &'a str, name: &'a str, size: u32 },
+    /// Stop sending; there is no event for it.
+    Cancel,
     /// Take the offered file, or not.
     Answer(bool),
 }
@@ -145,14 +150,19 @@ pub struct Session {
     /// The file being sent.
     path: [u8; crate::BT_PATH_MAX],
     path_len: usize,
+    /// An app sends it and follows it by itself: no event for the shell.
+    by_app: bool,
     /// The file being received, empty = none, and how much of it is stored.
     file: Name<16>,
     stored: u32,
+    /// What happened while an app ran, for the shell.
+    missed: Option<Event>,
+    looked: u32,
 }
 
 impl Session {
     pub const fn new() -> Self {
-        Self { state: State::OFF, path: [0; crate::BT_PATH_MAX], path_len: 0, file: Name::EMPTY, stored: 0 }
+        Self { state: State::OFF, path: [0; crate::BT_PATH_MAX], path_len: 0, by_app: false, file: Name::EMPTY, stored: 0, missed: None, looked: 0 }
     }
 
     pub fn state(&self) -> &State {
@@ -201,16 +211,11 @@ impl Session {
                 p.bt_pair_confirm(same);
                 true
             }
-            Wish::Send { path, name, size } => {
-                if size == 0 || path.len() > self.path.len() {
-                    return Err(Refusal::Failed);
+            Wish::Send { path, name, size } => return self.send(path, name, size, p),
+            Wish::Cancel => {
+                if s.sending.take().is_some() {
+                    p.bt_send_cancel();
                 }
-                if !p.bt_send_start(name.as_bytes(), size as usize) {
-                    return Err(Refusal::Busy);
-                }
-                self.path[..path.len()].copy_from_slice(path.as_bytes());
-                self.path_len = path.len();
-                s.sending = true;
                 true
             }
             Wish::Answer(accept) => {
@@ -224,6 +229,9 @@ impl Session {
 
     /// Move everything on a little. At most one event a call: call again soon.
     pub fn step<S: Storage, P: Platform>(&mut self, p: &mut P, st: &mut S) -> Option<Event> {
+        if self.missed.is_some() {
+            return self.missed.take();
+        }
         if self.state.status.is_none() {
             self.state.status = p.bt_status();
             if self.state.status.is_some() {
@@ -234,18 +242,77 @@ impl Session {
         if paired.is_some() {
             return paired;
         }
-        if self.state.sending {
+        if self.state.sending.is_some() {
             feed(p, st, core::str::from_utf8(&self.path[..self.path_len]).unwrap_or(""));
             let (code, event) = match p.bt_send_poll() {
                 BtSend::Done => (0, Event::Sent),
-                BtSend::Failed(c) => (c, Event::NotSent(c)),
-                _ => return self.receive(p, st),
+                BtSend::Failed(c) => (c.max(1), Event::NotSent(c.max(1))),
+                BtSend::Busy(done) => {
+                    self.state.sending = Some(done.min(100));
+                    return self.receive(p, st);
+                }
+                // switched off under it
+                BtSend::Idle => (NO_LINK, Event::NotSent(NO_LINK)),
             };
-            self.state.last = Some(code);
-            self.state.sending = false;
-            return Some(event);
+            (self.state.last, self.state.sending) = (Some(code), None);
+            if !self.by_app {
+                return Some(event);
+            }
         }
         self.receive(p, st)
+    }
+
+    /// `step` for while an app runs: the shell learns about it afterwards.
+    pub fn step_under_app<S: Storage, P: Platform>(&mut self, p: &mut P, st: &mut S) {
+        let now = p.millis();
+        let moving = self.state.sending.is_some() || self.file.get().is_some();
+        // A headset sends no files, and the platform keeps its sound going by itself.
+        if !moving && (!self.state.paired() || now.wrapping_sub(self.looked) < LOOK_MS || p.bt_indicator() == Some(true)) {
+            return;
+        }
+        self.looked = now;
+        let missed = self.missed.take();
+        self.missed = match self.step(p, st) {
+            None | Some(Event::Changed | Event::Offer) if missed.is_some() => missed,
+            new => new,
+        };
+    }
+
+    /// `Wish::Send` from the running app.
+    pub(crate) fn send_for_app<P: Platform>(&mut self, path: &str, size: u32, p: &mut P) -> Result<(), Refusal> {
+        self.send(path, path.rsplit('/').next().unwrap_or(path), size, p)?;
+        self.by_app = true;
+        Ok(())
+    }
+
+    /// The running app's file: `sc_abi::bt_send`.
+    pub(crate) fn app_status(&self) -> i32 {
+        match (self.by_app, self.state.sending, self.state.last) {
+            (true, Some(done), _) => done as i32,
+            (true, None, Some(0)) => sc_abi::bt_send::DONE,
+            (true, None, Some(code)) => -(code as i32),
+            _ => sc_abi::bt_send::IDLE,
+        }
+    }
+
+    /// The running app no longer wants its file sent, or it ended.
+    pub(crate) fn app_cancel<P: Platform>(&mut self, p: &mut P) {
+        if core::mem::take(&mut self.by_app) && self.state.sending.take().is_some() {
+            p.bt_send_cancel();
+        }
+    }
+
+    fn send<P: Platform>(&mut self, path: &str, name: &str, size: u32, p: &mut P) -> Result<(), Refusal> {
+        if size == 0 || path.len() > self.path.len() {
+            return Err(Refusal::Failed);
+        }
+        if self.state.sending.is_some() || !p.bt_send_start(name.as_bytes(), size as usize) {
+            return Err(Refusal::Busy);
+        }
+        self.path[..path.len()].copy_from_slice(path.as_bytes());
+        self.path_len = path.len();
+        (self.state.sending, self.state.last, self.by_app) = (Some(0), None, false);
+        Ok(())
     }
 
     /// The controller was used past the session: see what is left of it.
@@ -372,7 +439,7 @@ impl Session {
 }
 
 /// Read the next part of the file being sent, if there is room for one.
-pub(crate) fn feed<S: Storage, P: Platform>(p: &mut P, st: &mut S, path: &str) {
+fn feed<S: Storage, P: Platform>(p: &mut P, st: &mut S, path: &str) {
     let Some((at, buf)) = p.bt_send_want() else { return };
     let mut n = 0;
     while n < buf.len() {
