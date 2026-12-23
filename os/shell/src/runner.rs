@@ -2,7 +2,11 @@
 use crate::pictures::{self, Pictures};
 use crate::sweep::{self, sine, Sweep};
 use crate::{contacts::ENCODED_MAX as BOOK_MAX, draw, settings, wallpaper, Action, Bench, Contacts, Host, Info, Saving, Screen, Shell};
+use crate::home::NoticeKind;
+use crate::messages::{Messages, State};
+use sc_hal::dsp::{CallState, NetState, Order, Sending};
 use sc_hal::records as store;
+use sc_hal::sim::SimState;
 use sc_abi::{key, EV_KEY_DOWN, EV_KEY_UP, EV_QUIT};
 use sc_appmgr::AppManager;
 use sc_hal::{Display, Error, Keypad, Platform, Storage};
@@ -50,6 +54,10 @@ impl<S: Storage> Host for Board<'_, S> {
     fn contacts(&self) -> &Contacts {
         self.contacts
     }
+    fn messages(&self) -> Option<&Messages> {
+        // SAFETY: single-threaded; only the shell loop changes them, while no `Board` is in use.
+        Some(unsafe { &*core::ptr::addr_of!(MESSAGES) })
+    }
     fn picture_count(&self) -> usize {
         self.pictures.len()
     }
@@ -71,6 +79,7 @@ impl<S: Storage> Host for Board<'_, S> {
 }
 
 static mut CONTACTS: Contacts = Contacts::new();
+static mut MESSAGES: Messages = Messages::new();
 static mut PICTURES: Pictures = Pictures::new();
 /// The wallpaper in use, unless it is the one in flash.
 static mut WALLPAPER: Frame = [0; W * H];
@@ -157,6 +166,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     let mut bt_len = 0u32;
     let mut bt_send_path = [0u8; pictures::PATH];
     let mut bt_send_len = 0;
+    let mut post = Post::default();
     loop {
         if shell.color_mode() != applied_mode {
             applied_mode = shell.color_mode();
@@ -165,7 +175,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         sys.set_backlight_policy(hooks.backlight, shell.backlight_percent(), shell.backlight_timeout_ms());
         sys.set_volume(shell.volume());
         sys.platform.audio_speaker(!shell.speaker_off());
-        if shell.screen() != Screen::Lock && shell.lock_after_ms() != 0 && sys.idle_ms() >= shell.lock_after_ms() {
+        if shell.screen() != Screen::Lock && !shell.call_alive() && shell.lock_after_ms() != 0 && sys.idle_ms() >= shell.lock_after_ms() {
             held = None;
             shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Lock, 0);
         }
@@ -181,6 +191,23 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         }
         if let Some(message) = saver.tick(sys, &mut shell, now) {
             shell.toast(&ui, message);
+        }
+        if post.tick(sys, &mut shell, now) {
+            match shell.screen() {
+                s @ (Screen::Home | Screen::Lock | Screen::Menu) => shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), s, shell.redraw_sel()),
+                s @ (Screen::Messages | Screen::Message | Screen::Group) => shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), s, shell.sel),
+                _ => {}
+            }
+        }
+        if post.ring(sys, &mut shell, now) {
+            held = None;
+            let s = if shell.call_alive() { Screen::Call } else { shell.screen() };
+            if s == Screen::Call {
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), s, 0);
+            }
+        }
+        if let Some(t) = post.say.take() {
+            shell.toast(&ui, t);
         }
         if matches!(shell.screen(), Screen::Bluetooth | Screen::BtSettings) && shell.hardware.bt_status.is_none() {
             shell.hardware.bt_status = sys.platform.bt_status();
@@ -365,6 +392,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             Some(e) if e.kind == EV_QUIT => {
                 held = None;
                 long = None;
+                if shell.call_alive() {
+                    sys.platform.gsm_call(Order::HangUp);
+                    continue;
+                }
                 let host = Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage));
                 // End on Home clears the selected notification instead
                 if shell.screen() == Screen::Home && shell.clear_selected_notice() {
@@ -596,6 +627,47 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 let message = save_book(sys, &mut shell).unwrap_or("Contact deleted");
                 shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Contacts, 0);
                 shell.toast(&ui, message);
+            }
+            Action::SendMessage => {
+                held = None;
+                let message = post.send(sys, &shell);
+                if message.is_none() {
+                    shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Messages, 1);
+                }
+                shell.toast(&ui, message.unwrap_or("Sending..."));
+            }
+            Action::ReadMessage(id) => {
+                let all = messages();
+                if all.is_new(id) {
+                    all.set_state(id, State::Read);
+                    post.notice(&mut shell);
+                }
+            }
+            Action::DeleteMessage(id) => {
+                held = None;
+                messages().delete(id);
+                // its number may be given to another message
+                post.sending = post.sending.filter(|&s| s != id);
+                post.notice(&mut shell);
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Messages, 0);
+            }
+            Action::Dial => {
+                held = None;
+                if sys.platform.gsm_net().state != NetState::Home {
+                    shell.toast(&ui, "Not in the network");
+                } else if sys.platform.gsm_dial(shell.dialled()) {
+                    post.looked_at = None;
+                } else {
+                    shell.toast(&ui, "This number cannot be called");
+                }
+            }
+            Action::Call(order) => {
+                held = None;
+                sys.platform.gsm_call(order);
+            }
+            Action::Network => {
+                held = None;
+                post.switch(sys, &shell);
             }
             Action::ImportContacts => {
                 held = None;
@@ -1549,5 +1621,173 @@ fn bt_restore_bond<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Sys
         shell.bt.peer_name[..b[22] as usize].copy_from_slice(&b[23..23 + b[22] as usize]);
         shell.bt.peer_len = b[22];
         shell.hardware.bt_pair = Some(sc_hal::BtPair::Paired);
+    }
+}
+
+/// The short messages. The reference must not outlive the statement it is used in.
+fn messages() -> &'static mut Messages {
+    // SAFETY: single-threaded; no `Board` is alive where the shell loop calls this.
+    unsafe { &mut *core::ptr::addr_of_mut!(MESSAGES) }
+}
+
+/// Takes short messages from the network to the card and follows the one being sent.
+#[derive(Default)]
+struct Post {
+    looked_at: Option<u32>,
+    tried_at: Option<u32>,
+    warned: bool,
+    sending: Option<u16>,
+    call_at: u32,
+    buzz_at: u32,
+    /// For the user, after the screen is drawn.
+    say: Option<&'static str>,
+}
+
+const POST_MS: u32 = 500;
+const CALL_MS: u32 = 100;
+/// From one pulse of the motor to the next while somebody calls.
+const BUZZ_MS: u32 = 2000;
+/// Between two tries to write the messages when the card refuses.
+const POST_AGAIN_MS: u32 = 30_000;
+
+impl Post {
+    /// True if a screen that shows messages or the network needs to be drawn again.
+    fn tick<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, shell: &mut Shell, now: u32) -> bool {
+        if self.looked_at.is_some_and(|t| now.wrapping_sub(t) < POST_MS) {
+            return false;
+        }
+        let first = self.looked_at.replace(now).is_none();
+        let (_, arena) = sys.storage_and_scratch();
+        assert!(arena.len() * 4 >= Messages::FILE);
+        // SAFETY: large enough, any contents are valid bytes, and no app is running while the OS uses it.
+        let buf = unsafe { core::slice::from_raw_parts_mut(arena.as_mut_ptr() as *mut u8, Messages::FILE) };
+        messages().load(&mut sys.storage, buf);
+        let mut redraw = first;
+        let mut came = false;
+        // what finds no room stays with the network
+        while messages().has_room() {
+            let Some(m) = sys.platform.gsm_message() else { break };
+            messages().receive(&m.bytes[..(m.len as usize).min(m.bytes.len())]);
+            came = true;
+        }
+        if came || first {
+            self.notice(shell);
+            redraw = true;
+        }
+        if came {
+            sys.wake_screen();
+            self.say = Some("New message");
+        }
+        let n = sys.platform.gsm_net();
+        if let Some(id) = self.sending {
+            let end = match n.sending {
+                Sending::Sent => Some((State::Sent, "Message sent")),
+                Sending::Unsure => Some((State::Unsure, "Not known if it arrived")),
+                Sending::Refused(_) => Some((State::Failed, "The network refused the message")),
+                Sending::Failed | Sending::None => Some((State::Failed, "Message not sent")),
+                // it was still waiting when the network was switched off
+                Sending::Waiting if matches!(n.state, NetState::Off | NetState::Broken | NetState::Refused(_)) => Some((State::Failed, "Message not sent")),
+                Sending::Waiting => None,
+            };
+            if let Some((state, message)) = end {
+                self.sending = None;
+                messages().set_state(id, state);
+                self.say = Some(message);
+                redraw = true;
+            }
+        }
+        let line = match n.state {
+            NetState::Off => "Off",
+            NetState::NoCard if matches!(n.card, SimState::PinNeeded | SimState::PinWrong) => "PIN needed",
+            NetState::NoCard => "No SIM card",
+            NetState::Home => "On",
+            NetState::NoNetwork => "No network",
+            NetState::Refused(_) => "Refused",
+            NetState::Broken => "Failed",
+            NetState::Leaving => "Switching off",
+            _ => "Searching",
+        };
+        let signal = match n.state {
+            NetState::Off | NetState::Broken | NetState::NoCard => None,
+            NetState::Home => Some((n.level / 10).clamp(1, 4)),
+            // the short stays in between do not count as a loss
+            NetState::Registering => shell.signal.or(Some(0)),
+            _ => Some(0),
+        };
+        if (line, signal) != (shell.net_line, shell.signal) {
+            (shell.net_line, shell.signal) = (line, signal);
+            redraw = true;
+        }
+        if messages().needs_saving() && self.tried_at.is_none_or(|t| now.wrapping_sub(t) >= POST_AGAIN_MS) {
+            match messages().save(&mut sys.storage) {
+                Ok(()) => (self.tried_at, self.warned) = (None, false),
+                Err(_) => {
+                    self.tried_at = Some(now);
+                    if !core::mem::replace(&mut self.warned, true) {
+                        self.say = Some("Messages are not on the card");
+                    }
+                }
+            }
+        }
+        redraw
+    }
+
+    /// Follow the phone call. True if its screen needs to be drawn.
+    fn ring<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, shell: &mut Shell, now: u32) -> bool {
+        if now.wrapping_sub(self.call_at) < CALL_MS {
+            return false;
+        }
+        self.call_at = now;
+        let call = sys.platform.gsm_net().call;
+        if call.state == CallState::Incoming && now.wrapping_sub(self.buzz_at) >= BUZZ_MS {
+            self.buzz_at = now;
+            sys.wake_screen();
+            sys.platform.vibrate(700);
+        }
+        let state = shell.call_state();
+        let changed = shell.follow_call(call);
+        // no dark screen in a call: the first key would only light it
+        if call.alive() || call.state != state && call.state != CallState::None {
+            sys.wake_screen();
+        }
+        changed
+    }
+
+    fn notice(&self, shell: &mut Shell) {
+        match crate::sms::new_messages(messages()) {
+            Some(t) => shell.post_notice(NoticeKind::Messages, t.as_str()),
+            None => shell.drop_notice(NoticeKind::Messages),
+        }
+    }
+
+    /// Hand the written message to the network. Returns why not.
+    fn send<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, shell: &Shell) -> Option<&'static str> {
+        let (to, text) = shell.written();
+        if sys.platform.gsm_net().state != NetState::Home {
+            return Some("Not in the network");
+        }
+        if self.sending.is_some() {
+            return Some("Another message is on its way");
+        }
+        if !messages().has_room() {
+            return Some("No room for messages");
+        }
+        if !sys.platform.gsm_send(to, text) {
+            return Some("Message not sent");
+        }
+        self.sending = messages().sending(to, text, crate::clock::get(sys.platform.millis()));
+        self.tried_at = None;
+        None
+    }
+
+    fn switch<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, shell: &Shell) {
+        match sys.platform.gsm_net().state {
+            NetState::Off | NetState::NoCard | NetState::Broken | NetState::Refused(_) => {
+                let (pin, n) = &shell.pin;
+                sys.platform.gsm_on(0, core::str::from_utf8(&pin[..*n]).unwrap_or(""));
+            }
+            _ => sys.platform.gsm_off(),
+        }
+        self.looked_at = None;
     }
 }

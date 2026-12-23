@@ -79,7 +79,7 @@ impl Platform for Sc6531ePlatform {
     fn nap_ms(&self) -> u32 {
         // sound and radio links are fed from the event loop
         let usb = unsafe { USB_OPEN };
-        let busy = usb || crate::audio::active() || crate::fm::status().is_some() || crate::vibra::is_on() || self.preview.is_some();
+        let busy = usb || crate::audio::active() || crate::audio::voice::active() || crate::fm::status().is_some() || crate::vibra::is_on() || self.preview.is_some();
         #[cfg(feature = "bt-trial")]
         let busy = busy || crate::bt::indicator().is_some();
         if busy || !crate::sleep::enabled() { 4 } else { 30 }
@@ -88,6 +88,7 @@ impl Platform for Sc6531ePlatform {
         crate::power::rtc_alarm(at)
     }
     fn power_off(&mut self) {
+        crate::dsp::service::finish();
         crate::power::power_off()
     }
     fn set_keypad_light(&mut self, on: bool) {
@@ -137,13 +138,59 @@ impl Platform for Sc6531ePlatform {
         crate::jpeg::decode(job, shrink, work, source, sink)
     }
     fn sim_probe(&mut self, slot: u8, pin: &str) -> sc_hal::sim::SimProbe {
+        if crate::task::running() {
+            return Default::default();
+        }
         crate::sim::probe(slot as usize, pin)
     }
     fn dsp_probe(&mut self, ask: bool) -> sc_hal::dsp::DspProbe {
-        crate::dsp::probe(ask)
+        if crate::task::running() {
+            return if SOUND && !ask { crate::dsp::service::rehearse() } else { Default::default() };
+        }
+        if SOUND {
+            crate::audio::voice::follow(true);
+        }
+        let p = crate::dsp::probe(ask);
+        if SOUND {
+            crate::audio::voice::follow(false);
+        }
+        p
     }
     fn gsm_attach(&mut self, slot: u8, pin: &str, job: sc_hal::dsp::Job) -> sc_hal::dsp::Attach {
+        if crate::task::running() {
+            return Default::default();
+        }
         crate::dsp::attach::attach(slot as usize, pin, job)
+    }
+    fn gsm_on(&mut self, slot: u8, pin: &str) -> bool {
+        if SOUND && !crate::task::running() {
+            crate::audio::voice::prepare();
+        }
+        crate::dsp::service::on(slot, pin)
+    }
+    fn gsm_off(&mut self) {
+        crate::dsp::service::off()
+    }
+    fn gsm_net(&self) -> sc_hal::dsp::Net {
+        let mut net = crate::dsp::service::net();
+        // asked for all the time: the place where the codec follows the call
+        if SOUND {
+            crate::audio::voice::follow(net.call.alive() && net.call.state != sc_hal::dsp::CallState::Incoming);
+            (net.sound, net.heard) = crate::audio::voice::seen();
+        }
+        net
+    }
+    fn gsm_send(&mut self, to: &str, text: &str) -> bool {
+        crate::dsp::service::send(to, text)
+    }
+    fn gsm_dial(&mut self, to: &str) -> bool {
+        crate::dsp::service::dial(to)
+    }
+    fn gsm_call(&mut self, order: sc_hal::dsp::Order) {
+        crate::dsp::service::command(order)
+    }
+    fn gsm_message(&mut self) -> Option<sc_hal::dsp::Tpdu> {
+        crate::dsp::service::message()
     }
     fn camera_probe(&mut self) -> sc_hal::camera::CameraProbe {
         self.camera_close();
@@ -455,7 +502,7 @@ impl Platform for Sc6531ePlatform {
 }
 
 /// Trial builds run unattended with injected keys: they stay silent (no audio, radio or vibration) unless built with E281_SOUND set.
-const SOUND: bool = !cfg!(feature = "ram-trial") || option_env!("E281_SOUND").is_some();
+pub(crate) const SOUND: bool = !cfg!(feature = "ram-trial") || option_env!("E281_SOUND").is_some();
 
 // ---------------------------------------------------------------- keypad
 

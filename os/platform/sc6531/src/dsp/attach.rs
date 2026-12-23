@@ -4,13 +4,15 @@
 //!
 //! Records, data and commands are the stock firmware's (docs/GSM.md, E-035 to E-067).
 use super::*;
+use sc_gsm::cc::Call;
 use sc_gsm::channel::{Channels, Sequence, Use, dsp_number};
 use sc_gsm::mm::{Phone, Reason};
-use sc_gsm::register::{Connection, Outcome, Step};
+use sc_gsm::register::{CARRIED, Connection, Outcome, Step};
 use sc_gsm::relay::{self, Rp};
-use sc_gsm::rr::Channel;
+use sc_gsm::rr::{Assignment, Channel};
 use sc_gsm::system::Cell;
-use sc_hal::dsp::{Attach, AttachResult, Job};
+use sc_gsm::tpdu::Address;
+use sc_hal::dsp::{Attach, AttachResult, Job, Order, Traffic};
 use sc_hal::sim::SimProbe;
 
 const LIMIT: u8 = 5;
@@ -21,13 +23,22 @@ static mut SENT: u8 = 0;
 /// Channel requests of all connections together.
 const ASK_CAP: u8 = 40;
 /// Who we are to the network since the last registration, and the cipher key. Only here, never stored.
-static mut REGISTERED: Option<(Phone, [u8; 8])> = None;
+pub(super) static mut REGISTERED: Option<(Phone, [u8; 8])> = None;
 /// Frames to wait for a call of the network, about a minute.
-const WAIT_FRAMES: u32 = 13_000;
+pub(super) const WAIT_FRAMES: u32 = 13_000;
+/// Frames between two checks of the cell's timing, and between two of its level.
+const CHECK_EVERY: u32 = 204;
+const LEVEL_EVERY: u32 = 102;
+/// Bad blocks in a row after which the cell counts as lost, about a second.
+const LOST: u8 = 40;
+/// `Job::Listen` checks the timing every other time, to compare.
+static mut FOLLOW: bool = false;
 /// Rounds of `clear`, half a second each.
 const ROUNDS: u8 = 20;
 /// Channels where the card's network was heard since the phone started: looked at first.
 static mut KNOWN: [u16; 8] = [0; 8];
+/// A cell of ours whose channels came to nothing twice: looked at last.
+pub(super) static mut SHUNNED: u16 = 0;
 /// Channels searched, strongest first: up to two minutes when all are.
 const LOOK_AT: usize = 240;
 /// System Information 1 and 3 come at least every 8 multiframes.
@@ -36,8 +47,12 @@ const READ_FRAMES: u32 = 51 * 10;
 const LEVELS: [u8; ASK_LIMIT as usize] = [5, 0, 0, 0, 0];
 /// Longest stay on the given channel; the procedure's own clocks end it earlier.
 const LINE_MS: u32 = 70_000;
+/// The DSP takes a frame every 4.6 ms.
+const STOPPED_MS: u32 = 1000;
 /// Two places for a new timing advance. Stock 0x36a7e.
 const TIMING: usize = 0x3e4 / 2;
+/// What a traffic channel carries. Stock 0x37a06.
+pub(super) const MODE: usize = 0x3e8 / 2;
 /// Where ciphering starts. Stock 0x36362.
 const CIPHER_FROM: usize = 0x3f0 / 2;
 /// Bit of a record's word 1: ciphering starts here.
@@ -47,17 +62,19 @@ const NO_ROOM: u8 = 22;
 /// NV record with the IMEI of slot 1.
 const IMEI: u16 = 5;
 
-struct Found {
-    radio: u16,
-    sync: [u16; 11],
-    offset: u32,
+pub(super) struct Found {
+    pub radio: u16,
+    pub sync: [u16; 11],
+    pub offset: u32,
 }
 
 /// What a connection is for.
-enum Talk {
-    Register,
+pub(super) enum Talk {
+    Register(Reason),
+    Leave,
     /// Our short message with its reference; None = the network called.
     Short(Option<(relay::Message, u8)>),
+    Call(Address),
 }
 
 /// Find the network of the card in `slot`, then do the `job` there, once.
@@ -69,12 +86,12 @@ pub fn attach(slot: usize, pin: &str, job: Job) -> Attach {
     let mut a = Attach { card, ..Attach::default() };
     // SAFETY: one thread, never touched by an interrupt
     let known = unsafe { REGISTERED }.filter(|(p, _)| p.imsi == imsi);
-    let mut talk = Talk::Register;
+    let mut talk = Talk::Register(Reason::SwitchedOn);
     if let Job::Send { to, text } = job {
         // before anything is sent, so that a message that cannot go costs nothing
         // SAFETY: as above
         let reference = unsafe { SENT } + 1;
-        let Some(m) = message(&mut sim, to, text, reference) else {
+        let Some(m) = centre(&mut sim).and_then(|c| message(&c, to, text, reference)) else {
             a.result = AttachResult::BadMessage;
             return a;
         };
@@ -82,26 +99,27 @@ pub fn attach(slot: usize, pin: &str, job: Job) -> Attach {
     }
     let p = session(|p| {
         let mut number = p.frame_next;
-        let Some(cell) = home(p, &mut a, imsi.as_str(), &mut number) else { return };
+        let Some(mut cell) = home(p, &mut a, imsi.as_str(), &mut number) else { return };
         let access = Access::from_type3(&p.system[2]);
         let Some(access) = access.filter(|x| x.allows(0x3ff) && x.closed & 0x3ff == 0) else {
             a.closed = true;
             return;
         };
-        if job == Job::Listen || crate::audio::speaker_enabled() {
+        if job == Job::Listen {
+            // SAFETY: as above
+            p.follow = unsafe {
+                FOLLOW = !FOLLOW;
+                !FOLLOW
+            };
+            p.stay = (0, 0);
+            common_blocks(p, &mut cell, &mut number, WAIT_FRAMES, |_, _, _| false, |_, _, _| false);
+            return;
+        }
+        if crate::audio::speaker_enabled() {
             return;
         }
         let (phone, key) = if job == Job::Register {
-            let mut phone = Phone::new(imsi);
-            // given to the network only when it asks
-            phone.imei = nv(IMEI).and_then(|r| r.get(..8)).map(|b| sc_gsm::bcd::Digits::unpack_from(b, 1)).filter(|d| d.len() == 15);
-            // the same without its check digit, then the version of the software: ours, the first
-            phone.imei_version = phone.imei.and_then(|d| {
-                let mut v = *b"0000000000000001";
-                v[..14].copy_from_slice(&d.as_str().as_bytes()[..14]);
-                sc_gsm::bcd::Digits::new(core::str::from_utf8(&v).ok()?)
-            });
-            (phone, [0; 8])
+            (phone(imsi), [0; 8])
         } else {
             let here = &p.system[2][5..10];
             let Some(k) = known.filter(|(p, _)| p.area.is_some_and(|area| area == here)) else {
@@ -117,7 +135,8 @@ pub fn attach(slot: usize, pin: &str, job: Job) -> Attach {
         };
         if why == Why::Paged {
             let mut called = false;
-            common_blocks(p, &cell, &mut number, WAIT_FRAMES, |_, b, _| {
+            p.follow = true;
+            common_blocks(p, &mut cell, &mut number, WAIT_FRAMES, |_, b, _| {
                 called = sc_gsm::rr::paged(b, &phone);
                 called
             }, |_, _, _| false);
@@ -128,7 +147,7 @@ pub fn attach(slot: usize, pin: &str, job: Job) -> Attach {
             talk = Talk::Short(None);
         }
         // a call must be answered at once
-        if why != Why::Paged && !clear(p, &mut a, &cell, &mut number) {
+        if why != Why::Paged && !clear(p, &mut a, &mut cell, &mut number) {
             a.result = AttachResult::Weak;
             return;
         }
@@ -136,7 +155,9 @@ pub fn attach(slot: usize, pin: &str, job: Job) -> Attach {
         // SAFETY: as above
         let (count, limit) = unsafe {
             match why {
-                Why::Register => (&mut *(&raw mut TRIED), LIMIT),
+                Why::Register | Why::Leave => (&mut *(&raw mut TRIED), LIMIT),
+                // calls are made by the service only, never by this job
+                Why::Call => return,
                 Why::Short => (&mut *(&raw mut SENT), SEND_LIMIT),
                 Why::Paged => (&mut *(&raw mut ANSWERED), LIMIT),
             }
@@ -145,7 +166,7 @@ pub fn attach(slot: usize, pin: &str, job: Job) -> Attach {
             return;
         }
         *count += 1;
-        let Some(channel) = request(p, &cell, access, why, &mut number) else { return };
+        let Some(channel) = request(p, &mut cell, access, why, &mut number) else { return };
         let Some(mut line) = Line::new(p, &mut a, phone, key, channel, &access, &cell, number, talk) else { return };
         line.run(&mut sim);
         let (phone, key) = (line.phone, line.key);
@@ -158,8 +179,22 @@ pub fn attach(slot: usize, pin: &str, job: Job) -> Attach {
     a
 }
 
+/// The phone with this card, not known to the network yet.
+pub(super) fn phone(imsi: sc_gsm::bcd::Digits) -> Phone {
+    let mut phone = Phone::new(imsi);
+    // given to the network only when it asks
+    phone.imei = nv(IMEI).and_then(|r| r.get(..8)).map(|b| sc_gsm::bcd::Digits::unpack_from(b, 1)).filter(|d| d.len() == 15);
+    // the same without its check digit, then the version of the software: ours, the first
+    phone.imei_version = phone.imei.and_then(|d| {
+        let mut v = *b"0000000000000001";
+        v[..14].copy_from_slice(&d.as_str().as_bytes()[..14]);
+        sc_gsm::bcd::Digits::new(core::str::from_utf8(&v).ok()?)
+    });
+    phone
+}
+
 /// Wait until about two multiframes in a row are read without trouble.
-fn clear(p: &mut DspProbe, a: &mut Attach, cell: &Found, number: &mut u32) -> bool {
+pub(super) fn clear(p: &mut DspProbe, a: &mut Attach, cell: &mut Found, number: &mut u32) -> bool {
     for round in 1..=ROUNDS {
         p.stay = (0, 0);
         common_blocks(p, cell, number, 2 * 51, |_, _, _| false, |_, _, _| false);
@@ -193,36 +228,46 @@ fn letter(b: &[u8; 23]) -> u8 {
     if b[0] >> 2 & 7 == 3 { c.to_ascii_lowercase() } else { c }
 }
 
-/// The relay message for one short message; the service centre comes from the card.
-fn message(sim: &mut sc_gsm::sim::Sim<crate::sim::Controller>, to: &str, text: &str, reference: u8) -> Option<relay::Message> {
-    use sc_gsm::{sim::file, tpdu};
+/// The short message service centre, from the card. That takes too long while the DSP waits for its next frames.
+pub(super) fn centre(sim: &mut sc_gsm::sim::Sim<crate::sim::Controller>) -> Option<sc_gsm::tpdu::Address> {
+    use sc_gsm::sim::file;
     sim.select_dir(file::DF_TELECOM).ok()?;
-    let centre = sim.sms_centre().ok()??;
+    let centre = sim.sms_centre().ok()?;
     sim.select_dir(file::DF_GSM).ok()?;
+    centre
+}
+
+/// The relay message for one short message.
+pub(super) fn message(centre: &sc_gsm::tpdu::Address, to: &str, text: &str, reference: u8) -> Option<relay::Message> {
+    use sc_gsm::tpdu;
     let plan = tpdu::plan(text).filter(|p| p.parts == 1)?;
     let m = tpdu::submit(&tpdu::Address::new(to)?, text, &plan, 1, reference, 0, false)?;
-    relay::send(0, reference, &centre, m.bytes())
+    relay::send(0, reference, centre, m.bytes())
 }
 
 /// Go through the strongest channels until a cell belongs to the network in `imsi`.
-fn home(p: &mut DspProbe, a: &mut Attach, imsi: &str, number: &mut u32) -> Option<Found> {
+pub(super) fn home(p: &mut DspProbe, a: &mut Attach, imsi: &str, number: &mut u32) -> Option<Found> {
     let mut strongest = [(0, 0); LOOK_AT];
+    p.frame_next = *number;
     levels(p, &mut strongest);
     *number = p.frame_next;
     // SAFETY: one thread, never touched by an interrupt
-    let known = unsafe { KNOWN };
+    let (known, shunned) = unsafe { (KNOWN, SHUNNED) };
     let mut seen = 0;
     let first = strongest.iter().filter(|s| known.contains(&s.0));
     let rest = strongest.iter().filter(|s| !known.contains(&s.0) && !drowned(&strongest, s));
-    for &(channel, level) in first.chain(rest).filter(|s| s.0 != 0) {
+    for &(channel, level) in first.chain(rest).filter(|s| s.0 != shunned).chain(strongest.iter().filter(|s| s.0 == shunned)).filter(|s| s.0 != 0) {
         feed_watchdog();
+        if service::stopping() {
+            return None;
+        }
         a.looked += 1;
         a.weakest = (level >> 4) as u8;
         let radio = tune(channel, level);
         let Some(sync) = look(p, number, radio, if known.contains(&channel) { 4 } else { 2 }) else { continue };
-        let cell = Found { radio, sync, offset: network_offset(&sync) };
+        let mut cell = Found { radio, sync, offset: network_offset(&sync) };
         p.system = Default::default();
-        common_blocks(p, &cell, number, READ_FRAMES, |p, b, _| {
+        common_blocks(p, &mut cell, number, READ_FRAMES, |p, b, _| {
             if b[1] == 6 {
                 if let Some(s) = b[2].checked_sub(0x19).and_then(|i| p.system.get_mut(i as usize)) {
                     *s = *b;
@@ -263,12 +308,13 @@ fn is_home(c: &Cell, imsi: &str) -> bool {
 }
 
 fn feed_watchdog() {
-    if crate::watchdog::enabled() {
+    // in the background it watches over the main program
+    if crate::watchdog::enabled() && !crate::task::inside() {
         crate::watchdog::feed();
     }
 }
 
-fn arfcn(number: u16) -> u16 {
+pub(super) fn arfcn(number: u16) -> u16 {
     match number {
         125..=498 => number + 387,
         499..=547 => number + 476,
@@ -278,20 +324,73 @@ fn arfcn(number: u16) -> u16 {
 
 /// Read the broadcast and common channels for `frames` frames or until `block` returns true. `free` may queue a
 /// record of its own for a frame without a block (our number, the network's); false = it did not.
-fn common_blocks(p: &mut DspProbe, cell: &Found, number: &mut u32, frames: u32, mut block: impl FnMut(&mut DspProbe, &[u8; 23], u32) -> bool, mut free: impl FnMut(&mut DspProbe, u32, u32) -> bool) {
+pub(super) fn common_blocks(p: &mut DspProbe, cell: &mut Found, number: &mut u32, frames: u32, mut block: impl FnMut(&mut DspProbe, &[u8; 23], u32) -> bool, mut free: impl FnMut(&mut DspProbe, u32, u32) -> bool) {
     let mut r = record(NORMAL, 0, 0);
     r[4] = (cell.sync[9] >> 10 & 7) << 8;
     r[6] = cell.radio;
     r[10] = 0x1ff;
-    let (start, t) = (*number, millis());
+    let (mut start, mut t) = (*number, millis());
+    let mut frames = frames;
+    let mut level = 0;
+    let mut done = 0;
+    let long = frames >= WAIT_FRAMES;
+    let (mut check, mut measure) = (start + CHECK_EVERY, start + LEVEL_EVERY);
+    let gains = gains().unwrap_or([0, 15, 30]);
+    let mut gain = gains[1];
     let mut part = 4;
-    while number.wrapping_sub(start) < frames && millis().wrapping_sub(t) < frames * 5 + 200 {
+    let mut lost = 0;
+    // where to begin when the cell is lost: a way that led to nothing readable is not tried again
+    let mut begin = 0;
+    p.first_sync = [cell.sync[5], cell.sync[6], cell.sync[7], cell.sync[8]];
+    while number.wrapping_sub(start) < frames && millis().wrapping_sub(t) < frames * 5 + 200 && !service::stopping() {
         feed_watchdog();
-        if let Some(e) = event() {
+        let e = event();
+        service::try_sound(e);
+        if let Some(e) = e {
+            service::heard(e);
             note(p, e);
         }
-        if let Some((kind, good, ours, b)) = answer() {
+        let at = ((done + number.wrapping_sub(start)) / (WAIT_FRAMES / 6 + 1)) as usize % 6;
+        while let Some([channel, value, _, state]) = level_answer() {
+            if channel != cell.radio & 0x3ff {
+                continue;
+            }
+            let w = &mut p.watch[at];
+            w.states[(state as usize).min(3)] += 1;
+            gain = other_gain(&gains, gain, state).unwrap_or(gain);
+            if state == 1 {
+                level = value;
+                let v = (value.wrapping_add(8) >> 4).min(63) as u8;
+                service::level(v);
+                // the cell may get weaker or stronger while we stay
+                let fit = tune(channel, value);
+                if (fit >> 10).abs_diff(r[6] >> 10) >= 3 {
+                    (r[6], cell.radio) = (fit, fit);
+                }
+                w.level = if w.level == (0, 0) { (v, v) } else { (w.level.0.min(v), w.level.1.max(v)) };
+            }
+        }
+        if let Some((w, b)) = answer_words() {
+            let (kind, good, ours) = (w[0], w[1] == 0, w[2] as u32 | (w[3] as u32 & 0xff) << 16);
+            if kind == SYNC {
+                let s = &mut p.watch[at];
+                if good {
+                    s.sync.0 += 1;
+                    s.words = [w[5], w[6], w[8]];
+                    s.timing = w[7] as i16;
+                } else {
+                    s.sync.1 += 1;
+                }
+            }
             if kind == BROADCAST {
+                let s = &mut p.watch[at];
+                *(if good { &mut s.good } else { &mut s.bad }) += 1;
+                s.gain = (r[6] >> 10) as u8;
+                service::block(good);
+                lost = if good { 0u8 } else { lost.saturating_add(1) };
+                if good {
+                    begin = 0;
+                }
                 let count = if good { &mut p.stay.0 } else { &mut p.stay.1 };
                 *count += 1;
                 if good && block(p, &b, (ours + cell.offset) % HYPERFRAME) {
@@ -299,11 +398,62 @@ fn common_blocks(p: &mut DspProbe, cell: &Found, number: &mut u32, frames: u32, 
                 }
             }
         }
-        if queued() >= 4 {
+        if long && part == 4 && lost >= LOST {
+            // nothing comes any more: find the cell's bursts again
+            lost = 0;
+            p.again.0 += 1;
+            let channel = cell.radio & 0x3ff;
+            let fresh = if level != 0 { tune(channel, level) } else { r[6] };
+            let mut found = None;
+            for way in begin..4 {
+                feed_watchdog();
+                if way == 3 {
+                    // the frames are counted from the start again
+                    let gone = number.wrapping_sub(start);
+                    if gone >= frames || !restart(p) {
+                        return;
+                    }
+                    done += gone;
+                    *number = p.frame_next;
+                    (start, t, frames) = (*number, millis(), frames - gone);
+                    (check, measure) = (start + CHECK_EVERY, start + LEVEL_EVERY);
+                }
+                found = look_as(p, number, if way < 2 { r[6] } else { fresh }, 2, (way == 1) as u16);
+                if found.is_some() {
+                    p.ways[way] += 1;
+                    service::way(way);
+                    begin = (way + 1).min(3);
+                    if way >= 2 {
+                        (r[6], cell.radio) = (fresh, fresh);
+                    }
+                    break;
+                }
+            }
+            if let Some(sync) = found {
+                // the same cell, or one that hides it
+                if sync[9] >> 10 & 0x3f == cell.sync[9] >> 10 & 0x3f {
+                    p.again.1 += 1;
+                }
+                (cell.sync, cell.offset) = (sync, network_offset(&sync));
+                r[4] = (sync[9] >> 10 & 7) << 8;
+            }
+            service::lost(found.is_some());
+            if crate::task::inside() && found.is_none() {
+                return;
+            }
             continue;
         }
+        if queued() >= 4 {
+            rest();
+            continue;
+        }
+        if queued() == 0 && *number > start + 8 {
+            service::gap();
+        }
         let frame = (*number + cell.offset) % HYPERFRAME;
-        if part == 4 && matches!(frame % 51 % 10, 2 | 6) && frame % 51 < 50 {
+        // a try of the speech channel leaves only the first block of 51 frames, to see how well we still hear
+        let speech = service::try_speech();
+        if part == 4 && if speech { frame % 51 == 2 } else { matches!(frame % 51 % 10, 2 | 6) && frame % 51 < 50 } {
             part = 0;
         }
         if part < 4 {
@@ -311,6 +461,19 @@ fn common_blocks(p: &mut DspProbe, cell: &Found, number: &mut u32, frames: u32, 
             r[2] = *number as u16;
             push(&r, &[0xffff; 3]);
             part += 1;
+        } else if speech && service::speech_record(*number, frame, &r) {
+        } else if long && p.follow && frame % 51 == 11 && *number >= check {
+            // the DSP keeps its timing by these, stock 0x591e6
+            check = *number + CHECK_EVERY;
+            let mut c = record(CHECK, *number, 0);
+            c[1] |= SYNC << 4;
+            c[4] = 0xff;
+            c[6] = r[6];
+            c[10] = 0x1ff;
+            push(&c, &[0xffff; 3]);
+        } else if long && frame % 51 == 10 && *number >= measure {
+            measure = *number + LEVEL_EVERY;
+            queue_channels(MEASURE, *number, 0, &[(gain as u16) << 10 | cell.radio & 0x3ff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff]);
         } else if !free(p, *number, frame) {
             queue(IDLE, *number, 0);
         }
@@ -320,14 +483,20 @@ fn common_blocks(p: &mut DspProbe, cell: &Found, number: &mut u32, frames: u32, 
 
 /// The next received block: kind, good, our number of its last frame, data.
 fn answer() -> Option<(u16, bool, u32, [u8; 23])> {
-    let w = burst::<21>()?;
-    let block = core::array::from_fn(|i| w[9 + i / 2].to_be_bytes()[i % 2]);
+    let (w, block) = answer_words()?;
     Some((w[0], w[1] == 0, w[2] as u32 | (w[3] as u32 & 0xff) << 16, block))
 }
 
+/// The same with all its words.
+fn answer_words() -> Option<([u16; 21], [u8; 23])> {
+    let w = burst::<21>()?;
+    Some((w, core::array::from_fn(|i| w[9 + i / 2].to_be_bytes()[i % 2])))
+}
+
 /// Ask for a channel, as often as the cell allows.
-fn request(p: &mut DspProbe, cell: &Found, access: Access, why: Why, number: &mut u32) -> Option<Channel> {
+pub(super) fn request(p: &mut DspProbe, cell: &mut Found, access: Access, why: Why, number: &mut u32) -> Option<Channel> {
     // both ends of `common_blocks` need it
+    let (channel, sync) = (cell.radio & 0x3ff, cell.sync);
     let requests = core::cell::RefCell::new(Requests::new(access, LEVELS, why, ASK_CAP));
     let mut given = None;
     let frames = ASK_EVERY * (access.tries.min(ASK_LIMIT) as u32 + 1);
@@ -337,28 +506,38 @@ fn request(p: &mut DspProbe, cell: &Found, access: Access, why: Why, number: &mu
     }, |p, ours, frame| {
         let mut q = requests.borrow_mut();
         let now = frame % 51 == 20 && ours >= q.next && p.asked.answered == 0 && p.asked.sent < access.tries;
-        now && q.send(p, ours, frame, cell.radio & 0x3ff, &cell.sync)
+        now && q.send(p, ours, frame, channel, &sync)
     });
     given
 }
 
 /// The connection on the channel the network gave.
-struct Line<'a> {
+pub(super) struct Line<'a> {
     p: &'a mut DspProbe,
     a: &'a mut Attach,
-    phone: Phone,
+    pub phone: Phone,
     connection: Connection,
     sequence: Sequence,
     offset: u32,
     gain: u8,
     band: u16,
-    number: u32,
+    pub number: u32,
     /// Where nothing is cut in the middle, both directions start.
     live: bool,
-    /// The data of the block to be sent next is with the DSP.
+    /// The data of the block to be sent next is with the DSP, on the main and on the slow channel: beside speech a block of
+    /// the slow one takes 104 frames, with many others in between.
     ready: bool,
+    slow_ready: bool,
+    /// A block of the slow channel has begun since we came here. Stock 0x5b89a.
+    slow_live: bool,
     step: Option<Step>,
-    key: [u8; 8],
+    pub key: [u8; 8],
+    /// The algorithm in use, 0 = none.
+    algorithm: u8,
+    /// The DSP has to be told what the channel carries.
+    mode: bool,
+    /// The frequencies of the channel before this one.
+    before: Option<Sequence>,
     power: u8,
     /// Level and timing the DSP has, None = none yet, and the place for the next.
     power_set: Option<u8>,
@@ -366,20 +545,27 @@ struct Line<'a> {
     places: (u8, u8),
     /// The last block was not the end of its message.
     more: bool,
+    /// The first frame of the connection.
+    began: u32,
+    /// When there was last room for a frame, and how far the sound was.
+    moved: (u32, u8),
+    /// Figures of a call, for the test page.
+    traffic: Traffic,
+    pub voice: super::voice::Voice,
 }
 
 impl<'a> Line<'a> {
-    fn new(p: &'a mut DspProbe, a: &'a mut Attach, mut phone: Phone, key: [u8; 8], channel: Channel, access: &Access, cell: &Found, number: u32, talk: Talk) -> Option<Self> {
+    pub fn new(p: &'a mut DspProbe, a: &'a mut Attach, mut phone: Phone, key: [u8; 8], channel: Channel, access: &Access, cell: &Found, number: u32, talk: Talk) -> Option<Self> {
         let channels = Channels::from_type1(&p.system[0]).or(Channels::parse(&[0; 16]))?;
-        let sequence = Sequence::new(&channel.hop, &channels)?;
-        // every frequency must be one the DSP has
-        if (0..1326).any(|f| dsp_number(sequence.channel(&channel.hop, f)).is_none()) {
-            return None;
-        }
+        let sequence = Sequence::new(&channel.hop, &channels).filter(|s| known(s, &channel))?;
         a.hops = if matches!(channel.hop, Hop::Fixed(_)) { 1 } else { channels.count().min(255) as u8 };
+        let (offset, order) = if let Hop::Hopping { offset, sequence, .. } = channel.hop { (offset, sequence) } else { (0, 0) };
+        a.channel = [channel.kind, channel.slot, channel.training, sequence.count() as u8, order, offset, a.hops, p.system[0][3]];
         let frame = (number + cell.offset) % HYPERFRAME;
         let connection = match talk {
-            Talk::Register => Connection::new(channel, access, &phone.location_update(Reason::SwitchedOn), frame),
+            Talk::Register(reason) => Connection::new(channel, access, &phone.location_update(reason), frame),
+            Talk::Leave => Connection::leave(channel, access, &phone.leaving(), frame),
+            Talk::Call(number) => Connection::call(channel, access, &phone.call(), frame, Call::to(number)),
             Talk::Short(out) => {
                 let first = if out.is_some() { phone.short_message() } else { phone.paging_answer() };
                 Connection::short(channel, access, &first, frame, out)
@@ -398,19 +584,31 @@ impl<'a> Line<'a> {
             gain: (cell.radio >> 10) as u8,
             live: false,
             ready: false,
+            slow_ready: false,
+            slow_live: false,
+            began: 0,
+            moved: (millis(), 0),
             step: None,
             key,
+            algorithm: 0,
+            mode: false,
+            before: None,
             power_set: None,
             timing_set: None,
             places: (last_place ^ 1, 1),
             more: false,
+            traffic: Traffic { release: 0xff, ..Default::default() },
+            voice: Default::default(),
         })
     }
 
-    fn run(&mut self, sim: &mut sc_gsm::sim::Sim<crate::sim::Controller>) {
+    /// Hold the connection to its end.
+    pub fn run(&mut self, sim: &mut sc_gsm::sim::Sim<crate::sim::Controller>) -> Outcome {
         let (t, start) = (millis(), self.number);
+        self.began = start;
+        let mut end = None;
         let mut left = false;
-        while millis().wrapping_sub(t) < LINE_MS {
+        while millis().wrapping_sub(t) < LINE_MS || self.connection.call.is_some() && self.number < HYPERFRAME - 1000 {
             self.turn();
             match self.step.take() {
                 Some(Step::Authenticate { key, random }) => {
@@ -423,7 +621,44 @@ impl<'a> Line<'a> {
                     left = !self.taken();
                     self.connection.take(left.then_some(NO_ROOM));
                 }
+                Some(Step::Assigned(to)) => match { self.traffic.orders += 1; self.frequencies(&to) } {
+                    Ok(s) => {
+                        self.connection.moved(&to);
+                        self.before = Some(core::mem::replace(&mut self.sequence, s));
+                        self.arrive();
+                        self.power = uplink::level(self.band, 0, to.power);
+                        // without a word about it the DSP goes on ciphering as before
+                        if let Some(c) = to.cipher {
+                            self.algorithm = if c & 1 != 0 { (c >> 1 & 7) + 1 } else { 0 };
+                            if self.algorithm != 0 {
+                                self.cipher(self.algorithm);
+                            }
+                        }
+                        self.traffic = Traffic {
+                            slot: to.channel.slot,
+                            training: to.channel.training,
+                            hops: !matches!(to.channel.hop, Hop::Fixed(_)),
+                            radio: self.band,
+                            mode: to.mode,
+                            cipher: (self.algorithm, to.cipher.is_some()),
+                            ..self.traffic
+                        };
+                    }
+                    Err(cause) => {
+                        self.traffic.refused = cause;
+                        self.connection.refuse(cause);
+                    }
+                },
+                Some(Step::Back) => {
+                    if let Some(s) = self.before.take() {
+                        self.sequence = s;
+                    }
+                    self.arrive();
+                    self.traffic.back = true;
+                }
+                Some(Step::Mode) => self.mode = true,
                 Some(Step::Done(o)) => {
+                    end = Some(o);
                     self.a.result = match o {
                         Outcome::Registered => AttachResult::Registered,
                         Outcome::Refused(cause) => AttachResult::Refused(cause),
@@ -432,6 +667,8 @@ impl<'a> Line<'a> {
                         Outcome::Unsure => AttachResult::Unsure,
                         Outcome::Received if left => AttachResult::Left,
                         Outcome::Received => AttachResult::Received,
+                        // the service looks at the outcome itself
+                        Outcome::Left | Outcome::Called => AttachResult::None,
                     };
                     break;
                 }
@@ -439,7 +676,41 @@ impl<'a> Line<'a> {
             }
         }
         self.a.frames = self.number - start;
+        if self.connection.call.is_some() {
+            let t = &mut self.traffic;
+            (t.power, t.advance, t.talk) = (self.power, self.connection.channel.advance, self.a.talk);
+            (t.linked, t.deaf) = (self.connection.settled(), self.connection.deaf());
+            (t.lasted, t.why, t.blocks) = (tenths(start, self.number).max(1), self.connection.why, [self.a.main, self.a.slow]);
+            service::traffic(*t);
+        }
         (self.a.power, self.a.advance) = (self.power, self.connection.channel.advance);
+        end.unwrap_or_else(|| self.connection.cut())
+    }
+
+    /// The frequencies of a new channel, or why it cannot be used (GSM 04.08, 10.5.2.31).
+    fn frequencies(&self, to: &Assignment) -> Result<Sequence, u8> {
+        if matches!(to.channel.kind, 2 | 3) {
+            return Err(8);
+        }
+        if !CARRIED.contains(&to.mode) {
+            return Err(9);
+        }
+        let s = match (&to.list, &to.cell) {
+            (Some(list), _) => Sequence::through(list),
+            (None, Some(cell)) => Sequence::new(&to.channel.hop, cell),
+            (None, None) => Channels::from_type1(&self.p.system[0]).or(Channels::parse(&[0; 16])).and_then(|c| Sequence::new(&to.channel.hop, &c)),
+        };
+        s.filter(|s| known(s, &to.channel)).ok_or(10)
+    }
+    /// On another channel: everything the DSP keeps for it is new.
+    fn arrive(&mut self) {
+        self.band = self.sequence.channel(&self.connection.channel.hop, 0);
+        (self.live, self.ready, self.more, self.mode) = (false, false, false, true);
+        (self.slow_ready, self.slow_live) = (false, false);
+        (self.power_set, self.timing_set) = (None, None);
+        // no silent pauses of ours. Stock 0x54e86 on every new channel
+        send([0xd, 0, 0, 0, 0]);
+        service::voice(0);
     }
 
     /// Keep the text of the message that came, behind that of an earlier one. False if it cannot be read or shown as a whole:
@@ -447,6 +718,9 @@ impl<'a> Line<'a> {
     fn taken(&mut self) -> bool {
         use sc_gsm::tpdu::{Alphabet, Deliver, Sender};
         let Some(Rp::Data { tpdu, .. }) = self.connection.arrived() else { return false };
+        if crate::task::inside() {
+            return service::keep(tpdu);
+        }
         let Some(m) = Deliver::parse(tpdu) else { return false };
         let a = &mut *self.a;
         let (mut letters, mut bytes) = (0, 0);
@@ -491,32 +765,88 @@ impl<'a> Line<'a> {
     fn turn(&mut self) {
         feed_watchdog();
         if let Some(e) = event() {
+            self.voice.heard(e);
+            service::heard(e);
             note(self.p, e);
         }
         if let Some((kind, good, ours, b)) = answer() {
             self.block(kind, good, (ours + self.offset) % HYPERFRAME, &b);
         }
         // after the end nothing more goes out
-        if matches!(self.step, Some(Step::Done(_))) || queued() >= 5 {
+        if matches!(self.step, Some(Step::Done(_))) {
             return;
         }
+        if queued() >= 5 {
+            // a DSP that stopped would keep us here for ever, deaf to the user
+            if millis().wrapping_sub(self.moved.0) > STOPPED_MS {
+                service::stopped(self.moved.1);
+                self.step = Some(Step::Done(Outcome::Failed));
+            }
+            rest();
+            return;
+        }
+        self.moved = (millis(), service::sound());
         if queued() == 0 {
             self.a.gaps += 1;
+            service::gap();
+        }
+        if crate::task::inside() {
+            let frame = (self.number + self.offset) % HYPERFRAME;
+            let order = service::order().filter(|_| self.connection.call.is_some());
+            if let Some(Order::Volume(up)) = order {
+                service::louder(up);
+            } else if let Some(o) = order {
+                let mut answered = false;
+                self.connection.with_call(&mut self.phone, frame, |c, say| match o {
+                    Order::Answer => {
+                        answered = true;
+                        c.answer(say);
+                    }
+                    Order::HangUp => c.hang_up(say),
+                    Order::Tone(key) => c.tone(key, say),
+                    Order::Volume(_) => {}
+                });
+                if answered {
+                    self.traffic.answered = tenths(self.began, self.number).max(1);
+                }
+            }
+            if let Some(c) = &self.connection.call {
+                service::calling(c);
+                let carried = self.connection.channel.speech() && matches!(self.connection.mode, 1 | 0x21);
+                self.voice.turn(c.speaks() && carried, service::volume());
+            }
         }
         self.frame();
         self.number += 1;
     }
 
     fn block(&mut self, kind: u16, good: bool, frame: u32, b: &[u8; 23]) {
+        if self.connection.channel.speech() {
+            let t = &mut self.traffic;
+            if let Some(k) = t.kinds.iter_mut().find(|k| k.0 == kind as u8 || (k.1, k.2) == (0, 0)) {
+                *k = (kind as u8, k.1 + good as u16, k.2 + !good as u16);
+            }
+        }
         if kind == Use::Slow as u16 {
             let count = if good { &mut self.a.slow.0 } else { &mut self.a.slow.1 };
             *count += 1;
+            if self.connection.channel.speech() {
+                self.traffic.course.rotate_left(1);
+                self.traffic.course[23] = if good { b'A' } else { b'a' } + service::sound().min(25);
+            }
             self.connection.slow(good.then_some(b));
-        } else if kind == Use::Main as u16 {
+        } else if kind == Use::Main as u16 && !self.connection.channel.speech() || matches!(kind, 4 | 0x10 | 0x11) && self.connection.channel.speech() {
+            // in the place of speech only what is good was meant as a message
+            if !good && kind != Use::Main as u16 {
+                return;
+            }
             let count = if good { &mut self.a.main.0 } else { &mut self.a.main.1 };
             *count += 1;
             self.a.talk[0].rotate_left(1);
             self.a.talk[0][31] = if good { letter(b) } else { b'x' };
+            if let Some(s) = self.a.start.iter_mut().find(|s| **s == 0) {
+                *s = self.a.talk[0][31];
+            }
             if !good {
                 return;
             }
@@ -525,7 +855,7 @@ impl<'a> Line<'a> {
                 Step::Nothing => {}
                 Step::Cipher(Some(n)) => {
                     self.cipher(n);
-                    self.a.cipher = n;
+                    (self.a.cipher, self.algorithm) = (n, n);
                 }
                 Step::Cipher(None) => {}
                 s => self.step = Some(s),
@@ -550,6 +880,13 @@ impl<'a> Line<'a> {
         if b[1] == 3 && length == 0 || numbered && !first {
             return;
         }
+        if numbered && length >= 2 {
+            self.traffic.messages.rotate_left(1);
+            self.traffic.messages[7] = (b[3], b[4]);
+            if (b[3], b[4]) == (6, 0x0d) {
+                self.traffic.release = b[5];
+            }
+        }
         let used = self.a.heard.iter().position(|h| *h == (0, 0, 0)).unwrap_or(self.a.heard.len());
         if used == 0 || self.a.heard[used - 1] != kind {
             if let Some(h) = self.a.heard.get_mut(used) {
@@ -561,22 +898,43 @@ impl<'a> Line<'a> {
     /// Queue the next frame.
     fn frame(&mut self) {
         let frame = (self.number + self.offset) % HYPERFRAME;
-        if let s @ Step::Done(_) = self.connection.tick(frame) {
+        self.connection.clock(&mut self.phone, frame);
+        if let s @ (Step::Done(_) | Step::Back) = self.connection.tick(frame) {
             self.step = Some(s);
         }
         let channel = self.connection.channel;
         let (down, up) = (channel.down(frame), channel.up(frame));
         self.live |= up.is_none() && down.is_none_or(|d| d.1 == 0);
         let transmit = match up {
+            // speech always goes out, whatever is in it
+            Some((Use::Speech, _)) => true,
+            Some((Use::Slow, _)) => self.slow_ready,
             Some(_) => self.ready,
             None => false,
         };
+        self.slow_live |= matches!(down, Some((Use::Slow, 0)));
+        let whole = !channel.speech() || self.slow_live || !matches!(down, Some((Use::Slow, _)));
         let radio = dsp_number(self.sequence.channel(&channel.hop, frame)).unwrap_or(0);
-        let r = channel.record(frame, self.number, radio, self.gain, 0, transmit).filter(|_| self.live);
+        let r = channel.record(frame, self.number, radio, self.gain, 0, transmit).filter(|_| self.live && whole);
+        self.traffic.frames += channel.speech() as u32;
         match r {
             Some(mut r) => {
-                if transmit && up.is_some_and(|u| u.1 == 0) {
-                    r[5] |= self.settings();
+                // stock 0x5b4d4 changes things only at the first of 13 frames of a traffic channel
+                let speech = channel.speech();
+                if transmit && if speech { frame % 13 == 0 } else { up.is_some_and(|u| u.1 == 0) } {
+                    r[5] |= self.settings() | if speech { 0x20 } else { 0 };
+                }
+                if speech && self.mode && r[0] == 4 {
+                    // full rate, enhanced full rate, messages only. Stock 0x68552
+                    let mode = match self.connection.mode {
+                        1 => 1,
+                        0x21 => 2,
+                        _ => 7,
+                    };
+                    if put_sure(MODE, mode) {
+                        r[4] |= 0x1000;
+                        self.mode = false;
+                    }
                 }
                 push(&r, &[0xffff; 3]);
             }
@@ -584,13 +942,21 @@ impl<'a> Line<'a> {
                 queue(IDLE, self.number, 0);
             }
         }
-        if up.is_some_and(|u| u.1 == 3) {
-            self.ready = false;
+        match up {
+            Some((Use::Slow, 3)) => self.slow_ready = false,
+            Some((_, 3)) => self.ready = false,
+            _ => {}
         }
         // as stock does, the data goes to the DSP one frame ahead of its first burst
         let next = (frame + 1) % HYPERFRAME;
         if let Some((on, 0)) = channel.up(next).filter(|_| self.live && self.step.is_none()) {
             let data = match on {
+                Use::Speech => {
+                    let Some(b) = self.connection.next(next) else { return };
+                    self.a.talk[1].rotate_left(1);
+                    self.a.talk[1][31] = letter(&b);
+                    b
+                }
                 Use::Main => {
                     let b = self.connection.block(next);
                     self.a.talk[1].rotate_left(1);
@@ -599,9 +965,14 @@ impl<'a> Line<'a> {
                 }
                 Use::Slow => self.connection.report(self.power, None),
             };
-            self.ready = hand_over(&uplink::block(on, &data));
-            if self.ready {
-                let count = if on == Use::Main { &mut self.a.sent.0 } else { &mut self.a.sent.1 };
+            let given = hand_over(&uplink::block(on, &data));
+            *if on == Use::Slow { &mut self.slow_ready } else { &mut self.ready } = given;
+            if given {
+                if channel.speech() {
+                    let t = &mut self.traffic;
+                    *if on == Use::Slow { &mut t.sent.1 } else { &mut t.sent.0 } += 1;
+                }
+                let count = if on != Use::Slow { &mut self.a.sent.0 } else { &mut self.a.sent.1 };
                 *count += 1;
             }
         }
@@ -650,4 +1021,14 @@ impl<'a> Line<'a> {
             send(c);
         });
     }
+}
+
+/// Between two frames, in tenths of a second.
+fn tenths(from: u32, to: u32) -> u16 {
+    (to.wrapping_sub(from) * 6 / 130) as u16
+}
+
+/// Every frequency must be one the DSP has.
+fn known(s: &Sequence, channel: &Channel) -> bool {
+    (0..1326).all(|f| dsp_number(s.channel(&channel.hop, f)).is_some())
 }

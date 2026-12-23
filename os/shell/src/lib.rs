@@ -2,6 +2,7 @@
 #![no_std]
 
 mod appui;
+mod call;
 mod bluetooth;
 mod clock;
 mod contacts;
@@ -20,11 +21,14 @@ mod pictures;
 mod runner;
 mod settings;
 mod sweep;
+mod messages;
+mod sms;
 pub mod tests;
 mod testrun;
 mod wallpaper;
 
 pub use contacts::Contacts;
+pub use messages::Messages;
 
 pub use runner::{run, Hooks};
 
@@ -43,6 +47,9 @@ pub trait Host {
         ""
     }
     fn contacts(&self) -> &Contacts;
+    fn messages(&self) -> Option<&Messages> {
+        None
+    }
     /// Pictures that can be used as a wallpaper.
     fn picture_count(&self) -> usize {
         0
@@ -93,6 +100,16 @@ pub enum Action {
     /// Store what [`Shell::edited_contact`] returns.
     SaveContact,
     DeleteContact(usize),
+    /// Send what [`Shell::written`] returns.
+    SendMessage,
+    /// Message `id` was opened.
+    ReadMessage(u16),
+    DeleteMessage(u16),
+    /// Call the number [`Shell::dialled`] returns.
+    Dial,
+    Call(sc_hal::dsp::Order),
+    /// Switch the mobile network on or off.
+    Network,
     /// Add the contacts from the vCard files that are not in the book yet.
     ImportContacts,
     /// Give the SD card to a computer over USB until the user stops it; the host shows progress with
@@ -136,6 +153,11 @@ pub enum Screen {
     Contact,
     EditContact,
     DeleteContact,
+    Messages,
+    Message,
+    MessageMenu,
+    DeleteMessage,
+    WriteMessage,
     Hardware,
     Settings,
     /// A page of rows: entry `settings_sel` of `menus::GROUPS`.
@@ -143,6 +165,8 @@ pub enum Screen {
     Brightness,
     Volume,
     Dial,
+    /// The phone call there is, or how the last one ended.
+    Call,
     Lock,
     Wallpapers,
     WallpaperPreview,
@@ -361,6 +385,15 @@ pub struct Shell {
     pub(crate) pin: ([u8; 8], usize),
     /// Digits of a phone number typed for a test, without the +; forgotten when used.
     pub(crate) sms_to: ([u8; 15], usize),
+    sms: sms::Sms,
+    call: sc_hal::dsp::PhoneCall,
+    /// Where its screen leads back to.
+    call_back: (Screen, usize),
+    /// When `*` was last typed: twice in a row is a `+`.
+    star_at: u32,
+    /// State of the mobile network for Settings, and its bars in the status bar.
+    pub(crate) net_line: &'static str,
+    pub(crate) signal: Option<u8>,
     tests_sel: usize,
     last_test: usize,
     test_values: [Text; tests::TESTS.len()],
@@ -478,6 +511,12 @@ impl Shell {
             table: tests::Table::new(),
             pin: ([0; 8], 0),
             sms_to: ([0; 15], 0),
+            sms: sms::Sms::new(),
+            call: Default::default(),
+            call_back: (Screen::Home, 0),
+            star_at: 0,
+            net_line: "Off",
+            signal: None,
             tests_sel: 0,
             last_test: 0,
             test_values: core::array::from_fn(|i| {
@@ -536,7 +575,7 @@ impl Shell {
     }
 
     fn signs(&self) -> draw::Signs {
-        draw::Signs { headset: self.headset_plugged(), bluetooth: self.hardware.bt_sign, alarm: self.alarm_on, silent: self.volume() == 0 }
+        draw::Signs { headset: self.headset_plugged(), bluetooth: self.hardware.bt_sign, alarm: self.alarm_on, silent: self.volume() == 0, signal: self.signal }
     }
 
     pub fn volume(&self) -> u8 {
@@ -572,6 +611,11 @@ impl Shell {
             Screen::Contact => self.contact_screen(root, host),
             Screen::EditContact => self.edit_contact_screen(root),
             Screen::DeleteContact => self.delete_contact_screen(root, host),
+            Screen::Messages => self.messages_screen(root, host),
+            Screen::Message => self.message_screen(root, host),
+            Screen::MessageMenu => self.message_menu_screen(root, host),
+            Screen::DeleteMessage => self.delete_message_screen(root),
+            Screen::WriteMessage => self.write_screen(root, host),
             Screen::Hardware => self.hardware_screen(root),
             Screen::Bluetooth => self.bluetooth_screen(root),
             Screen::BtSettings => self.bt_settings_screen(root),
@@ -579,6 +623,7 @@ impl Shell {
             Screen::BtSend => self.bt_send_screen(root, host),
             Screen::Volume => self.volume_screen(root),
             Screen::Dial => self.dial(root, host),
+            Screen::Call => self.call_screen(root, host),
             Screen::Lock => self.lock(root),
             Screen::Wallpapers => self.wallpapers(root, host),
             Screen::WallpaperPreview => self.wallpaper_preview(root, host),
@@ -802,6 +847,7 @@ impl Shell {
                         self.enter_group(menus::GROUPS.len() - 1, 0);
                         self.show(ui, host, Hardware, 0)
                     }
+                    Some(home::NoticeKind::Messages) => self.show(ui, host, Messages, 1),
                     Some(home::NoticeKind::Alarm) => {
                         self.drop_notice(home::NoticeKind::Alarm);
                         self.show(ui, host, Home, 0)
@@ -818,6 +864,7 @@ impl Shell {
                 _ if k == key::CALL || dial_char(k).is_some() => {
                     self.number_len = 0;
                     if let Some(c) = dial_char(k) {
+                        self.star_at = self.now;
                         self.number[0] = c;
                         self.number_len = 1;
                     }
@@ -874,8 +921,14 @@ impl Shell {
                     self.show(ui, host, Lock, 0)
                 }
             },
+            Call => return self.call_key(ui, host, k),
             Dial => match dial_char(k) {
+                Some(b'*') if self.number_len == 1 && self.number[0] == b'*' && self.now.wrapping_sub(self.star_at) < 1500 => {
+                    self.number[0] = b'+';
+                    self.show(ui, host, Dial, 0)
+                }
                 Some(c) if self.number_len < self.number.len() => {
+                    self.star_at = self.now;
                     self.number[self.number_len] = c;
                     self.number_len += 1;
                     self.show(ui, host, Dial, 0)
@@ -887,7 +940,7 @@ impl Shell {
                 }
                 None if back && self.dial_from_home => self.show(ui, host, Home, 0),
                 None if back => self.show(ui, host, Menu, self.menu_sel),
-                None if ok => self.toast(ui, "Calls are not available yet"),
+                None if ok => return self.place_call(ui),
                 None => {}
             },
             Menu if self.moving => {
@@ -932,6 +985,7 @@ impl Shell {
                             self.show(ui, host, Dial, 0)
                         }
                         "Contacts" => self.open_contacts(ui, host),
+                        "Messages" => self.show(ui, host, Messages, 0),
                         "Settings" => self.show(ui, host, Settings, 0),
                         _ => self.toast(ui, "Not available yet"),
                     }
@@ -971,8 +1025,19 @@ impl Shell {
                     self.show(ui, host, Contacts, self.contact);
                 }
                 _ if ok => match self.sel {
-                    0 => self.toast(ui, "Calls are not available yet"),
-                    1 => self.toast(ui, "Messages are not available yet"),
+                    0 => {
+                        let number = host.contacts().number(self.found[self.contact] as usize);
+                        self.number_len = 0;
+                        for b in number.bytes().filter(|b| b.is_ascii_digit() || b"+*#".contains(b)).take(self.number.len()) {
+                            self.number[self.number_len] = b;
+                            self.number_len += 1;
+                        }
+                        return self.place_call(ui);
+                    }
+                    1 => {
+                        let number = host.contacts().number(self.found[self.contact] as usize);
+                        self.write_message(ui, host, number, "", true)
+                    }
                     2 => {
                         let i = self.found[self.contact] as usize;
                         let all = host.contacts();
@@ -996,6 +1061,7 @@ impl Shell {
                 editor::Outcome::Cancel if self.editor.contact().is_some() => self.show(ui, host, Contact, 2),
                 editor::Outcome::Cancel => self.show(ui, host, Contacts, 0),
             },
+            Messages | Message | MessageMenu | DeleteMessage | WriteMessage => return self.messages_key(ui, host, k),
             MenuOptions => match k {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),

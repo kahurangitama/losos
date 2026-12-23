@@ -1,7 +1,7 @@
 //! Render the shell's screens on the host: `cargo run -p sc-shell --example preview -- <outdir> [pack.lng]` writes PPM files.
 use sc_hal::Display;
 use sc_nui::Ui;
-use sc_shell::{Contacts, Host, Screen, Shell};
+use sc_shell::{Contacts, Host, Messages, Screen, Shell};
 use std::{env, fs};
 
 struct Fb {
@@ -35,7 +35,7 @@ impl Display for Fb {
 }
 
 /// The apps of `build/apps/*.sexy` with the icons they ship, so that the screens show the real pictures.
-struct Fake(Box<Contacts>, Vec<(String, Vec<u8>)>);
+struct Fake(Box<Contacts>, Vec<(String, Vec<u8>)>, Option<Box<Messages>>);
 
 impl Fake {
     fn load_apps() -> Vec<(String, Vec<u8>)> {
@@ -60,6 +60,9 @@ impl Fake {
 }
 
 impl Host for Fake {
+    fn messages(&self) -> Option<&Messages> {
+        self.2.as_deref()
+    }
     fn app_count(&self) -> usize {
         self.1.len()
     }
@@ -127,7 +130,7 @@ fn main() {
     let dir = env::args().nth(1).expect("usage: preview <outdir>");
     let mut ui = unsafe { Ui::init() };
     let mut fb = Fb { px: vec![0; 240 * 320], win: (0, 0, 239, 319), at: (0, 0) };
-    let mut fake = Fake(Box::new(Contacts::new()), Fake::load_apps());
+    let mut fake = Fake(Box::new(Contacts::new()), Fake::load_apps(), None);
     for (name, number) in [("Alex Chen", "5550101"), ("Anna Li", "5550102"), ("Daniel Wu", "5550103"), ("Maria Gomez", "5550104"), ("Support", "5550105")] {
         fake.0.add(name, number);
     }
@@ -234,6 +237,38 @@ fn main() {
     sh.set_menu_layout(2);
     sh.show(&mut ui, &fake, Screen::Menu, 9);
     snap(&mut sh, &mut ui, &mut fb, "menu_big");
+    // messages: the empty list, a list, one of them, its menu, writing
+    fake.2 = Some(Box::new(Messages::new()));
+    sh.show(&mut ui, &fake, Screen::Messages, 0);
+    snap(&mut sh, &mut ui, &mut fb, "messages_none");
+    let all = fake.2.as_mut().unwrap();
+    let mut from = |text: &str| {
+        let ucs: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let head = [0x04, 12, 0x91, 0x83, 0x50, 0x10, 0x32, 0x54, 0x76, 0, 8, 0x62, 0x21, 0x22, 0x02, 0x50, 0, 0x80, ucs.len() as u8];
+        all.receive(&[&head[..], &ucs].concat()).unwrap()
+    };
+    from("Привіт! Ти вдома?");
+    let long = from("Вхідне повідомлення на всі сімдесят знаків, які вміщає одна SMS-ка!");
+    all.sending("5550101", "Вже їду, буду за двадцять хвилин", None);
+    all.sending("+380501234567", &"A message as long as it can be, with words of every length. ".repeat(3)[..160], None);
+    assert!(all.is_new(long));
+    sh.show(&mut ui, &fake, Screen::Messages, 1);
+    snap(&mut sh, &mut ui, &mut fb, "messages");
+    for (name, k) in [("message", key::OK), ("message_menu", key::SOFT_L), ("message_write", key::OK), ("message_to", key::OK)] {
+        sh.key(&mut ui, &mut fake, k);
+        let s = sh.screen();
+        sh.show(&mut ui, &fake, s, 0);
+        snap(&mut sh, &mut ui, &mut fb, name);
+    }
+    // a phone call
+    use sc_hal::dsp::{CallState, PhoneCall};
+    let mut call = PhoneCall { incoming: true, len: 13, seconds: 83, cause: 17, ..Default::default() };
+    call.number[..13].copy_from_slice(b"+380501234567");
+    for (name, state) in [("call_in", CallState::Incoming), ("call_active", CallState::Active), ("call_over", CallState::Over)] {
+        sh.follow_call(PhoneCall { state, ..call });
+        sh.show(&mut ui, &fake, Screen::Call, 0);
+        snap(&mut sh, &mut ui, &mut fb, name);
+    }
     sh.hardware.bt_sign = Some(true);
     sh.hardware.jack = Some([0, 0x20, 0, 0]);
     sh.show(&mut ui, &fake, Screen::Settings, 0);

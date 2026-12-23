@@ -76,7 +76,7 @@ pub fn themed(rgb: u32) -> u32 {
 
 // UI runs on one thread; the target has no atomics.
 static mut BATTERY: Option<(Option<u8>, bool)> = None;
-static mut SIGNS: Signs = Signs { headset: false, bluetooth: None, alarm: false, silent: false };
+static mut SIGNS: Signs = Signs { headset: false, bluetooth: None, alarm: false, silent: false, signal: None };
 /// The battery's fill bar while charging, so that `charge_animation` can grow it without rebuilding the screen.
 static mut FILL: Option<Obj> = None;
 static mut FILL_STEP: u32 = u32::MAX;
@@ -115,6 +115,8 @@ pub struct Signs {
     pub bluetooth: Option<bool>,
     pub alarm: bool,
     pub silent: bool,
+    /// Bars of the mobile network, 0..=4; `None` = switched off.
+    pub signal: Option<u8>,
 }
 
 pub fn set_signs(signs: Signs) {
@@ -157,13 +159,19 @@ pub fn set_battery(value: Option<(Option<u8>, bool)>) -> bool {
     unsafe { core::mem::replace(&mut *core::ptr::addr_of_mut!(BATTERY), value) != value }
 }
 
-/// Time on the left, battery on the right. There is no signal indicator: the modem is not running.
+/// Time and mobile network on the left, battery on the right.
 pub fn status_bar(root: Obj) {
     let mut time = [0; 5];
     if let Some(t) = crate::clock::get(sc_nui::now_ms()) {
         root.label(12, 4, 52, Font::S12, TEXT, Align::Left, t.time(&mut time));
     }
     let signs = unsafe { SIGNS };
+    if let Some(bars) = signs.signal {
+        for i in 0..4 {
+            let h = 4 + i * 2;
+            root.rect(58 + i * 4, 17 - h, 3, h).fill_opa(TEXT, if i < bars as i32 { 255 } else { 70 }, 0);
+        }
+    }
     let mut x = 153;
     let mut place = || {
         x -= 17;

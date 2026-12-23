@@ -193,7 +193,7 @@ fn connect() {
 /// Set the path up, silent. The receiver must be running: it clocks the ADC side. False if the self-test failed.
 pub fn open() -> bool {
     let s = sound();
-    if s.open || s.refused {
+    if s.open || s.refused || super::voice::active() {
         return s.open;
     }
     record::stop();
@@ -306,7 +306,7 @@ pub mod record {
     }
 
     fn begin(mic: Option<u32>) {
-        if on() {
+        if on() || super::super::voice::active() {
             return;
         }
         super::close();

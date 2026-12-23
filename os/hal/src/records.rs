@@ -31,7 +31,7 @@ pub const fn capacity(slot: usize) -> usize {
     SLOTS[slot].1 * SECTOR - HEAD
 }
 
-fn crc32(mut crc: u32, data: &[u8]) -> u32 {
+pub fn crc32(mut crc: u32, data: &[u8]) -> u32 {
     crc = !crc;
     for &b in data {
         crc ^= b as u32;

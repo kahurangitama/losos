@@ -13,7 +13,7 @@ pub struct Message {
     len: u8,
 }
 impl Message {
-    fn new(parts: &[&[u8]]) -> Self {
+    pub(crate) fn new(parts: &[&[u8]]) -> Self {
         let mut m = Self::default();
         for b in parts.iter().flat_map(|p| p.iter()) {
             if let Some(to) = m.buf.get_mut(m.len as usize) {
@@ -111,7 +111,11 @@ impl Phone {
         }
     }
     fn mobility(&mut self, kind: u8, rest: &[&[u8]]) -> Message {
-        let mut m = Message::new(&[&[MOBILITY, kind | (self.sequence as u8) << 6]]);
+        self.numbered(MOBILITY, kind, rest)
+    }
+    /// A message with a number, which calls and mobility messages share (GSM 04.07, 11.2.3.2.3).
+    pub fn numbered(&mut self, first: u8, kind: u8, rest: &[&[u8]]) -> Message {
+        let mut m = Message::new(&[&[first, kind | (self.sequence as u8) << 6]]);
         self.sequence = !self.sequence;
         for part in rest {
             m = Message::new(&[m.bytes(), part]);
@@ -128,12 +132,26 @@ impl Phone {
         let first = self.abilities[0];
         self.mobility(8, &[&[self.key << 4 | reason as u8], &area, &[first], &id[..n]])
     }
+    /// The only message of a new connection: the phone is being switched off (IMSI detach, GSM 04.08, 9.2.12).
+    pub fn leaving(&mut self) -> Message {
+        self.sequence = false;
+        let (id, n) = self.best();
+        let first = self.abilities[0];
+        self.mobility(1, &[&[first], &id[..n]])
+    }
     /// First message of a new connection: we want to send a short message (GSM 04.08, 9.2.9).
     pub fn short_message(&mut self) -> Message {
+        self.service(4)
+    }
+    /// First message of a new connection: we want to call somebody.
+    pub fn call(&mut self) -> Message {
+        self.service(1)
+    }
+    fn service(&mut self, kind: u8) -> Message {
         self.sequence = false;
         let (id, n) = self.best();
         let abilities = self.abilities;
-        self.mobility(0x24, &[&[self.key << 4 | 4, 3], &abilities, &id[..n]])
+        self.mobility(0x24, &[&[self.key << 4 | kind, 3], &abilities, &id[..n]])
     }
     /// First message of a new connection: we were paged.
     pub fn paging_answer(&mut self) -> Message {
@@ -270,6 +288,7 @@ mod tests {
         assert!(m.bytes().len() <= 20);
         (p.temporary, p.area, p.key) = (Some([1, 2, 3, 4]), Some([9; 5]), 2);
         assert_eq!(p.location_update(Reason::Periodic).bytes(), [5, 8, 0x21, 9, 9, 9, 9, 9, 0x33, 5, 0xf4, 1, 2, 3, 4]);
+        assert_eq!(p.leaving().bytes(), [5, 1, 0x33, 5, 0xf4, 1, 2, 3, 4]);
         assert_eq!(p.paging_answer().bytes(), [6, 0x27, 2, 3, 0x33, 0x18, 0, 5, 0xf4, 1, 2, 3, 4]);
     }
 

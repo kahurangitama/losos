@@ -1,5 +1,7 @@
 # Bluetooth on the SC6531E / E281 (research notes, 2026-12-19)
 
+**State 2026-12-22: music plays in Bluetooth headphones (A2DP source, SBC), heard clean by the user; pairing and file transfer work both ways. FM radio over Bluetooth is written, untested.** The notes below are older and describe the way there.
+
 Current work on feature/bluetooth targets the E281 as an A2DP **source**.
 Pairing and file transfer (Object Push, both ways) work, see E-BT-33 to
 E-BT-35. Music playback over Bluetooth is not yet available. Earlier entries describe the state at the time.

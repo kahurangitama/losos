@@ -68,6 +68,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             sim_card(sys, &mut t, 1, &mut shell.pin);
             true
         }
+        name @ ("Network" | "Network off") => {
+            stay(sys, &mut t, name, &mut shell.pin);
+            true
+        }
         "Own network" => {
             network(sys, &mut t, "Own network", Job::Listen, &mut shell.pin);
             true
@@ -761,10 +765,127 @@ fn network<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             }
         }
     } else {
-        for c in a.cells.iter().filter(|c| c.0 != 0) {
+        for w in s.watch.iter().filter(|w| w.good + w.bad > 0) {
+            let _ = write!(t.add(if s.follow { "f" } else { "-" })[0], "{}b {}-{} {}/{} {} {:x} {:x}", w.bad, w.level.0, w.level.1, w.sync.0, w.sync.1, w.timing, w.words[1], w.words[2]);
+        }
+        for c in a.cells.iter().filter(|c| c.0 != 0 && s.stay == (0, 0)) {
             let _ = write!(t.add("Cell")[0], "{}={} {:03}-{:02}", c.0, c.1, c.2, c.3);
         }
-        let _ = write!(t.note[0], "cells {}/{} blocks {}+{}bad {:x}:{:x}", a.found, s.found, s.stay.0, s.stay.1, s.message.0, s.message.1);
+        let _ = write!(t.note[0], "{}+{}bad lost {} {:?}", s.stay.0, s.stay.1, s.again.0, s.ways);
+        let [g, b, c, d] = s.first_sync;
+        let _ = write!(t.note[1], "{g:x} {b:x} {} {d:x}", c as i16);
+    }
+}
+
+/// Switch on the stay in the network, or show how it goes; "Network off" ends it.
+fn stay<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table, name: &str, pin: &mut ([u8; 8], usize)) {
+    use sc_hal::dsp::NetState;
+    use sc_hal::sim::SimState;
+    let off = name == "Network off";
+    t.reset(if off { "Network off" } else { "Network" }, ["Result", "", ""]);
+    let before = sys.platform.gsm_net().state;
+    let started = !off && matches!(before, NetState::Off | NetState::NoCard | NetState::Broken | NetState::Refused(_))
+        && sys.platform.gsm_on(0, core::str::from_utf8(&pin.0[..pin.1]).unwrap_or(""));
+    if off {
+        sys.platform.gsm_off();
+    }
+    let n = sys.platform.gsm_net();
+    t.pin = !started && matches!(n.card, SimState::PinNeeded | SimState::PinWrong);
+    if t.pin {
+        *pin = ([0; 8], 0);
+    }
+    let _ = write!(t.add("State")[0], "{:?}{}", n.state, if n.left { ", said goodbye" } else { "" });
+    if n.state == NetState::NoCard {
+        let _ = t.add("Card")[0].write_str(card_state(n.card));
+    }
+    let _ = write!(t.add("Cell")[0], "{}={} {:03}-{:02}", n.channel, n.level, n.network.0, n.network.1);
+    if n.traffic.lasted > 0 {
+        return after_a_call(t, &n);
+    }
+    let _ = write!(t.add("Blocks")[0], "{}+{}bad", n.blocks.0, n.blocks.1);
+    let _ = write!(t.add("Lost, looked")[0], "{}/{} {}", n.lost.1, n.lost.0, n.searches);
+    let _ = write!(t.add("Reports")[0], "{}/{}", n.reports.1, n.reports.0);
+    let _ = write!(t.add("Calls, SMS")[0], "{} {} v{}", n.calls, n.messages, n.voice);
+    let _ = write!(t.add("Since, next")[0], "{} {}", n.since, n.next.unwrap_or(0));
+    let _ = write!(t.add("Gaps")[0], "{}", n.gaps);
+    // packet data: mode of the network, routing area, waiting times, how it acknowledges
+    let v = &mut t.add("Packet")[0];
+    let _ = match sc_gsm::gprs::Packet::from_type13(&n.packet) {
+        Some(p) => write!(v, "m{} a{:x} {}/{} {}{}", p.mode, p.routing_area, p.answer_ms, p.linger_ms, p.countdown, if p.block_ack { "b" } else { "" }),
+        None => v.write_str(if n.packet[1] == 0 { "-" } else { "?" }),
+    };
+    let _ = write!(t.note[0], "longest {} ms, stack free {}", n.longest, n.stack);
+    let f = &n.failed;
+    if f.count > 0 {
+        t.note[0] = crate::Text::new();
+        let _ = write!(t.note[0], "{}+{} ", f.blocks.0, f.blocks.1);
+        let [kind, slot, training, hops, order, offset, all, format] = f.channel;
+        let _ = write!(t.note[0], "{kind}.{slot} t{training} h{hops}/{all} {order}.{offset} {format:x} ");
+        t.note[1] = crate::Text::new();
+        let _ = write!(t.note[1], "{}|", core::str::from_utf8(&f.start).unwrap_or("").trim_end_matches('\0'));
+    }
+    if n.sound != [0; 4] {
+        let _ = write!(t.note[1], "{:x?} ", n.sound);
+    }
+    for c in n.trail.iter().filter(|c| c.at > 0) {
+        let _ = write!(t.note[1], "{}{}", if c.paged { "P" } else { "" }, c.at);
+        let _ = if c.failed { write!(t.note[1], "!{}.{}/{} ", c.stage.0, c.stage.2, c.stage.1) } else { write!(t.note[1], ":{:x}/{} ", c.call, c.cause) };
+    }
+    let _ = write!(t.note[1], "{:?} {}x s{} r{}/{} {}+{} ", n.ways, f.count, f.stage, f.requests.1, f.requests.0, f.blocks.0, f.blocks.1);
+    for talk in f.talk.iter().filter(|_| f.count > 0) {
+        let from = talk.iter().position(|c| *c != 0).unwrap_or(talk.len()).max(12);
+        let _ = write!(t.note[1], "{}|", core::str::from_utf8(&talk[from..]).unwrap_or(""));
+    }
+}
+
+/// The figures of the last call's own channel instead of those of the stay.
+fn after_a_call(t: &mut Table, n: &sc_hal::dsp::Net) {
+    let c = &n.traffic;
+    let v = &mut t.add("Call")[0];
+    tenths(v, c.answered as u32);
+    let _ = v.write_str(" of ");
+    tenths(v, c.lasted as u32);
+    let _ = write!(v, " e{} r{:x} o{}/{}", c.why, c.release, c.orders, c.refused);
+    let [main, slow] = c.blocks;
+    let _ = write!(t.add("Blocks")[0], "{}+{} {}+{}", main.0, main.1, slow.0, slow.1);
+    let _ = write!(t.add("Channel")[0], "{} s{} t{} m{:x} a{}", c.radio, c.slot, c.training, c.mode, c.cipher.0);
+    let v = &mut t.add("Frames")[0];
+    let _ = write!(v, "{} p{}+{} ", c.frames, c.power, c.advance);
+    for (on, name) in [(c.hops, "h"), (c.cipher.1, "c"), (c.linked, "L"), (c.back, "B"), (c.deaf, "D")] {
+        let _ = v.write_str(if on { name } else { "" });
+    }
+    let [asked, mic, ear] = n.exchange;
+    let _ = write!(t.add("Voice")[0], "v{} {asked} {mic} {ear}", n.voice);
+    // the loudest look at the microphone and at the earpiece, then the maxima of all
+    let top = |l: &[i16; 20]| l.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
+    for (name, looks) in ["Mic", "Ear"].into_iter().zip(n.heard.chunks(4)) {
+        let Some(l) = looks.iter().max_by_key(|l| top(l)) else { continue };
+        let row = t.add(name);
+        for v in l {
+            let _ = write!(row[0], "{}", (b'n' as i32 + *v as i32 * 12 / top(l).max(1) as i32) as u8 as char);
+        }
+    }
+    for l in &n.heard {
+        let _ = write!(t.note[0], "{} ", top(l));
+    }
+    for m in c.messages.iter().filter(|m| **m != (0, 0)) {
+        let _ = write!(t.note[0], "{:x}.{:x} ", m.0, m.1);
+    }
+    let _ = write!(t.note[1], "{} ", core::str::from_utf8(&c.course).unwrap_or("").trim_start_matches('\0'));
+    for s in n.sound {
+        let _ = write!(t.note[1], "{s:x} ");
+    }
+    let _ = write!(t.note[1], "g{} s{}/{} ", n.gaps, n.stopped.0, n.stopped.1);
+    for e in n.events {
+        let _ = write!(t.note[1], "{:x}:{:x} ", e.0, e.1);
+    }
+    for (kind, good, bad) in c.kinds.iter().filter(|k| (k.1, k.2) != (0, 0)) {
+        let _ = write!(t.note[1], "{kind:x}:{good}+{bad} ");
+    }
+    let _ = write!(t.note[1], "{}+{} ", c.sent.0, c.sent.1);
+    for c in n.trail.iter().filter(|c| c.at > 0).take(2) {
+        let _ = write!(t.note[1], "{}{}", if c.paged { "P" } else { "" }, c.at);
+        let _ = if c.failed { write!(t.note[1], "!{}.{}/{} ", c.stage.0, c.stage.2, c.stage.1) } else { write!(t.note[1], ":{:x}/{} ", c.call, c.cause) };
     }
 }
 
@@ -773,6 +894,29 @@ fn modem_dsp<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D,
     use sc_hal::dsp::DspState;
     t.reset("Modem DSP", ["Result", "", ""]);
     let s = sys.platform.dsp_probe(false);
+    if s.live[0].0 > 0 {
+        let mut good = [0; 2];
+        s.live.iter().for_each(|l| good = [good[0] + l.1, good[1] + l.2]);
+        let _ = write!(t.note[0], "{}+{} ", good[0], good[1]);
+        let m = &s.interface.1;
+        t.note[0] = crate::Text::new();
+        for l in &s.played.1 {
+            let max = l.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0).max(1) as i32;
+            let _ = write!(t.note[0], "{max} ");
+            let row = t.add("");
+            for v in l {
+                let _ = write!(row[0], "{}", (b'n' as i32 + *v as i32 * 12 / max) as u8 as char);
+            }
+        }
+        let _ = write!(t.note[1], "{}/{} half {} ad {} da {} mic {} {}", s.played.0[0], s.played.0[1], m[0], m[1], m[2], m[3], m[4]);
+        let _ = write!(t.note[0], "v{} ", s.step);
+        let [x, y] = s.exchange;
+        let _ = write!(t.note[0], "{}/{}/{} {}/{}/{} ", x[0], x[1], x[2], y[0], y[1], y[2]);
+        for e in sys.platform.gsm_net().events {
+            let _ = write!(t.note[0], "{:x}:{:x} ", e.0, e.1);
+        }
+        return;
+    }
     let _ = t.add("DSP")[0].write_str(match s.state {
         DspState::Unsupported => "no driver",
         DspState::NoImage => "no image",
@@ -782,20 +926,15 @@ fn modem_dsp<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D,
         DspState::Stopped => "stopped",
         DspState::Started => "started",
     });
-    let _ = write!(t.add("Set-up")[0], "{}/{} {}/{} {}", s.fixes.1, s.fixes.0, s.tables.1, s.tables.0, if s.ready { "ok" } else { "no" });
+    let _ = write!(t.add("Set-up")[0], "{}/{} {}/{} {} v{}/{}", s.fixes.1, s.fixes.0, s.tables.1, s.tables.0, if s.ready { "ok" } else { "no" }, s.voice.0, s.voice.1);
     let arfcn = |c: u16| match c {
         0..=124 => c,
         125..=498 => c + 387,
         _ => c + 476,
     };
-    // broadcast blocks read as each kind of record; * = in a wrong timeslot
-    let [a, b, c, d] = s.kinds.map(|(asked, good)| (good, asked));
-    let _ = write!(t.add("7 5 3 5*")[0], "{}/{} {}/{} {}/{} {}/{}", a.0, a.1, b.0, b.1, c.0, c.1, d.0, d.1);
-    let own = arfcn(s.cells[0].0);
-    let _ = match sc_gsm::channel::Channels::from_type1(&s.system[0]) {
-        Some(c) => write!(t.add("Its channels")[0], "{}, {own} {}", c.count(), if c.contains(own) { "in" } else { "missing" }),
-        None => t.add("Its channels")[0].write_str("-"),
-    };
+    for (name, [a, b, c, d]) in ["Codec", "in a call"].into_iter().zip(s.vbc) {
+        let _ = write!(t.add(name)[0], "{a:x} {b:x} {c:x} {d:x}");
+    }
     let [a, b, ..] = s.strongest.map(|(c, l)| (arfcn(c), l / 16));
     let _ = write!(t.add("Strongest")[0], "{}={} {}={}", a.0, a.1, b.0, b.1);
     let seen = s.system.map(|b| if b[2] == 0 { '-' } else { '+' });

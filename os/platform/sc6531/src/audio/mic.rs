@@ -29,7 +29,7 @@ const PATH: usize = (VBC + 0x80) as usize;
 const SECOND_CHANNEL: u32 = 1;
 const PGA: u32 = B + 0x18;
 /// Of `B+0x20`: the microphone's supply. The other bits are amplifier and mixers.
-const BIAS: u32 = 1 << 1;
+pub(super) const BIAS: u32 = 1 << 1;
 
 struct Mic {
     /// The low-cut filter's shift, and its state in 1/256.
@@ -64,9 +64,13 @@ pub fn open(rate: u32, gain: u8) -> bool {
 /// 0 = quietest ..= 255 = loudest.
 pub fn set_gain(gain: u8) {
     if fm::record::mic() {
-        let v = hw::adi_read(PGA);
-        hw::adi_write(PGA, v & !(7 << 6) | (gain as u32 >> 5) << 6);
+        amplify(gain as u32 >> 5);
     }
+}
+/// The amplifier's step, 0..=7.
+pub(super) fn amplify(step: u32) {
+    let v = hw::adi_read(PGA);
+    hw::adi_write(PGA, v & !(7 << 6) | step << 6);
 }
 
 /// Take the oldest samples; `None` if the recording is not running (any more). `pcm`: at least 512 samples.

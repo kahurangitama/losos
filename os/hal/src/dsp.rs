@@ -31,6 +31,22 @@ pub struct DspProbe {
     pub fixes: (u8, u8),
     /// Calibration tables from the phone's own NV sent to it and confirmed.
     pub tables: (u8, u8),
+    /// Sound of calls, tried without one: parts of the table confirmed, commands taken.
+    pub voice: (u8, u8),
+    /// Switches, buffer sizes, DAC gain and ADC path of the voice codec before those commands and under them.
+    pub vbc: [[u16; 4]; 2],
+    /// The codec's interface with the DSP at work: its registers from +0x10; then in 100 ms the changes of
+    /// the buffer half and the halves the ADC and the DAC went through, and the loudest sample of both microphone channels.
+    pub interface: ([u16; 32], [u16; 5]),
+    /// A tone asked of the DSP (Hz, level; 0 = none) and what it played, looped back inside the VBC: eight looks at
+    /// a buffer of 20 samples.
+    pub played: ([u16; 2], [[i16; 20]; 8]),
+    /// The voice exchange (`Net::exchange`) before and after command 0x37.
+    pub exchange: [[u16; 3]; 2],
+    /// The same tried on a phone in its network: frames the DSP took and blocks it read (good, bad) before the codec opens, with the
+    /// codec handed over, under the sound commands, and after all that; how far the sound got.
+    pub live: [(u16, u16, u16); 4],
+    pub step: u8,
     /// It took the end of the set-up from the queue.
     pub ready: bool,
     /// Frame records it took after the start, and when it took the first and the last, in ms.
@@ -68,6 +84,14 @@ pub struct DspProbe {
     /// Sync bursts decoded again meanwhile (answers, good), how far the timing moved by the last one.
     pub checks: (u16, u16),
     pub drift: i16,
+    /// A minute on one cell, in equal parts; `follow` = its timing was checked meanwhile.
+    pub watch: [Watch; 6],
+    pub follow: bool,
+    /// Words 5-8 of the sync burst it began with; how often the cell was lost and looked for again, and found.
+    pub first_sync: [u16; 4],
+    pub again: (u8, u8),
+    /// What found it: the same search, with the flag in word 5, with a new gain, a restarted DSP.
+    pub ways: [u8; 4],
     /// Channel requests, when asked for.
     pub asked: Asked,
     /// Its events other than confirmations, and the first ones (kind, value).
@@ -77,6 +101,23 @@ pub struct DspProbe {
     pub message: (u16, u16),
     /// Memory switch and boot vector, boot mode, interrupt status.
     pub regs: [u32; 3],
+}
+
+/// Reception during one part of a long stay on a cell.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Watch {
+    pub good: u16,
+    pub bad: u16,
+    /// Lowest and highest level measured (0 = none).
+    pub level: (u8, u8),
+    /// Sync bursts decoded again (good, bad) and the last one's place in time.
+    pub sync: (u8, u8),
+    pub timing: i16,
+    /// Gain field in use at the end; level answers by state (1 = good, 2 and 3 = another gain needed).
+    pub gain: u8,
+    pub states: [u8; 4],
+    /// Words 5, 6 and 8 of the last good sync burst; the meaning of 6 and 8 is not known.
+    pub words: [u16; 3],
 }
 
 /// Channel requests sent to the cell, and the network's answer.
@@ -154,6 +195,10 @@ pub struct Attach {
     /// The last blocks of the main channel from and to the network, a letter each: `.` idle, `x` bad, I a message,
     /// R N J its acknowledgement, S U D M the link opens, agrees, closes, is closed; small = link for short messages.
     pub talk: [[u8; 32]; 2],
+    /// The first blocks from the network, as in `talk`; the channel given: kind, slot, training sequence, frequencies it goes through,
+    /// sequence number, offset, frequencies of the cell, first byte of their description.
+    pub start: [u8; 20],
+    pub channel: [u8; 8],
     /// Blocks read just before sending: good, bad, rounds until it was good enough.
     pub air: (u16, u16, u8),
 }
@@ -180,4 +225,225 @@ pub enum AttachResult {
     Silence,
     Received,
     Left,
+}
+
+/// The last connection that came to nothing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct LastFailure {
+    /// How many there were.
+    pub count: u16,
+    /// How far it came: 1 reception too bad, 2 no channel given, 3 the channel cannot be used, 4 ended on the channel.
+    pub stage: u8,
+    /// Requests sent; which one was answered.
+    pub requests: (u8, u8),
+    /// Blocks read there: good, bad.
+    pub blocks: (u16, u16),
+    /// As `Attach::talk`.
+    pub talk: [[u8; 32]; 2],
+    /// As in `Attach`.
+    pub start: [u8; 20],
+    pub channel: [u8; 8],
+}
+
+/// Where the phone stands with the network while it stays in it (`Platform::gsm_on`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum NetState {
+    #[default]
+    Off,
+    /// The card or the DSP is being started.
+    Starting,
+    /// The card is not usable; `Net::card` says why.
+    NoCard,
+    /// The DSP did not start.
+    Broken,
+    Searching,
+    /// No cell of the card's network that lets us in; it looks again from time to time.
+    NoNetwork,
+    Registering,
+    /// Not registered yet, the next try comes later.
+    Waiting,
+    /// Registered.
+    Home,
+    /// The network does not want this card or phone (its cause); given up.
+    Refused(u8),
+    Leaving,
+}
+
+/// What became of the last message given to `Platform::gsm_send`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Sending {
+    #[default]
+    None,
+    Waiting,
+    Sent,
+    /// It may have arrived. It is not sent again.
+    Unsure,
+    /// With the cause of the network or the service centre.
+    Refused(u8),
+    Failed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Net {
+    pub state: NetState,
+    pub card: super::sim::SimState,
+    /// Country and network code, channel, level in dB above -110 dBm.
+    pub network: (u16, u16),
+    pub channel: u16,
+    pub level: u8,
+    pub sending: Sending,
+    /// Since it was switched on: blocks read (good, bad); times the cell was lost and found again at once; searches.
+    pub blocks: (u32, u32),
+    pub lost: (u16, u16),
+    /// What found it: the same search, a flag in it, a new gain, a restarted DSP.
+    pub ways: [u16; 4],
+    pub failed: LastFailure,
+    /// The network took our leave.
+    pub left: bool,
+    pub searches: u16,
+    /// Reports of our place (tried, accepted), calls of the network answered, messages taken.
+    pub reports: (u16, u16),
+    pub calls: u16,
+    pub messages: u16,
+    /// Times the DSP ran out of frames, the longest stay in the interrupt in ms, unused stack in bytes.
+    pub gaps: u16,
+    pub longest: u32,
+    pub stack: u32,
+    /// Seconds in the network; until the next periodic report.
+    pub since: u32,
+    pub next: Option<u32>,
+    /// The call, or the last one.
+    pub call: PhoneCall,
+    /// The sound of the call: 0 none, 6 = the codec is open, 5 = it is the DSP's, 1 and 2 = it takes its settings,
+    /// 10.. = the next of its commands, 4 on, 9 refused by the DSP.
+    pub voice: u8,
+    /// Some seconds into the last call, for the test page: maxima of the shared buffers for sound to and from the DSP, their indices.
+    pub sound: [u16; 4],
+    /// What the cell says of packet data: its System Information type 13, all 0 = not heard.
+    pub packet: [u8; 23],
+    /// The voice exchange of the call: events of the DSP asking for it, the widest swing of the microphone and of the other side in 20 ms.
+    pub exchange: [u16; 3],
+    /// At the same time: four looks at the microphone, then four at what the DSP plays (20 samples of 8 kHz each).
+    pub heard: [[i16; 20]; 8],
+    /// The last connections, newest first.
+    pub trail: [Contact; 4],
+    /// The last traffic channel.
+    pub traffic: Traffic,
+    /// The last events of the DSP, newest first, each kind once in a row; times it stopped in a connection, and how far the sound was.
+    pub events: [(u16, u16); 4],
+    pub stopped: (u8, u8),
+}
+
+/// How a call's connection and its own channel did, for the test page. Nothing of what was said.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Traffic {
+    pub slot: u8,
+    pub training: u8,
+    pub hops: bool,
+    /// Its first frequency.
+    pub radio: u16,
+    /// As in the network's order: 1 full rate, 0x21 enhanced.
+    pub mode: u8,
+    /// The algorithm, and whether the order named it.
+    pub cipher: (u8, bool),
+    /// Spent there; 0 = there was none.
+    pub frames: u32,
+    /// Answers of the DSP: kind, good, bad.
+    pub kinds: [(u8, u16, u16); 5],
+    /// Blocks given to it: messages, reports.
+    pub sent: (u16, u16),
+    /// The network answered there; we went back; the reports of the network stopped.
+    pub linked: bool,
+    pub back: bool,
+    pub deaf: bool,
+    pub power: u8,
+    pub advance: u8,
+    /// As `Attach::talk`.
+    pub talk: [[u8; 32]; 2],
+    /// Tenths of a second to the answer of the user, and to the end; 0 = never.
+    pub answered: u16,
+    pub lasted: u16,
+    /// Orders to change the channel, the cause we refused the last with.
+    pub orders: u8,
+    pub refused: u8,
+    /// `Connection::why`, and the cause in the network's release (0xff = none came).
+    pub why: u8,
+    pub release: u8,
+    /// Good and bad blocks of the main and the slow channel, on both channels.
+    pub blocks: [(u16, u16); 2],
+    /// Protocol and type of the last messages, newest last.
+    pub messages: [(u8, u8); 8],
+    /// The slow channel's blocks, newest last: capital = good, small = bad; the letter is `Net::voice` at that time, A = 0.
+    pub course: [u8; 24],
+}
+
+/// What became of one connection, for the test page. Names nobody.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Contact {
+    /// Seconds since the start of the phone; 0 = none.
+    pub at: u32,
+    /// The network called.
+    pub paged: bool,
+    pub failed: bool,
+    /// If it failed: where (`LastFailure::stage`), requests sent, which one was answered.
+    pub stage: (u8, u8, u8),
+    /// States the call went through, bit = `CallState`; and its cause.
+    pub call: u8,
+    pub cause: u8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum CallState {
+    #[default]
+    None,
+    /// Ours, on its way; it rings there.
+    Dialling,
+    Ringing,
+    /// Somebody calls us.
+    Incoming,
+    Active,
+    Ending,
+    Over,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct PhoneCall {
+    pub state: CallState,
+    pub incoming: bool,
+    /// The other side, "+" and digits; empty = not told.
+    pub number: [u8; 21],
+    pub len: u8,
+    /// Seconds of talk.
+    pub seconds: u32,
+    /// Why it ended (GSM 04.08, annex H: 16 = as usual, 17 = busy); 0 = there was no connection.
+    pub cause: u8,
+    /// Loudness, 1 = quietest.
+    pub volume: u8,
+}
+impl PhoneCall {
+    pub fn number(&self) -> &str {
+        core::str::from_utf8(&self.number[..self.len as usize]).unwrap_or("")
+    }
+    /// Whether there is one now.
+    pub fn alive(&self) -> bool {
+        !matches!(self.state, CallState::None | CallState::Over)
+    }
+}
+
+/// What the user wants of the call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Order {
+    Answer,
+    HangUp,
+    /// The tone of a key, 0-9, * or #.
+    Tone(u8),
+    /// Louder or quieter.
+    Volume(bool),
+}
+
+/// A short message as it came (GSM 03.40, SMS-DELIVER).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Tpdu {
+    pub bytes: [u8; 176],
+    pub len: u8,
 }

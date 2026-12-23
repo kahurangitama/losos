@@ -3,6 +3,7 @@
 //! The order is the stock firmware's (docs/GSM.md, E-011). Nothing here gives the DSP a sound command or lets it write
 //! to the audio codec, and [`session`] leaves it in reset. Only [`Requests`] and [`attach`] transmit.
 use crate::hw::{delay_ms, millis, rd, set, wr};
+use crate::task::rest;
 use sc_gsm::register::{Access, Why};
 use sc_gsm::rr::{self, Answer, Hop};
 use sc_gsm::system::Common;
@@ -10,6 +11,8 @@ use sc_gsm::{register, uplink};
 use sc_hal::dsp::{DspProbe, DspState};
 
 pub mod attach;
+pub mod service;
+mod voice;
 
 static PATCH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dsp_patch.bin"));
 
@@ -39,6 +42,16 @@ const EVENT_IN: usize = 0x3e0 / 2;
 const EVENT_OUT: usize = 0x3e2 / 2;
 const SETUP_DATA: usize = 0x6f6 / 2;
 const SETUP_WORDS: usize = 0x280;
+/// Two buffers of 160 samples the DSP plays from (stock 0x37be2). The set-up tables run over them, so what is left of those must go:
+/// it was the tone with noise in calls.
+const SOUND_OUT: usize = 0x976 / 2;
+const SOUND_WORDS: usize = 320;
+/// The voice of a call goes through us in four buffers of 160 samples: what the DSP sends (at `SETUP_DATA`), what the microphone gave,
+/// what the DSP plays (`SOUND_OUT`), what the other side said; behind them the counts of the first and the third. It asks with this event,
+/// stock answers every second one (0x57d7c, 0x5fd52, 0x5fd70).
+const VOICE: u16 = 0x14;
+const VOICE_WORDS: usize = 160;
+const VOICE_COUNTS: usize = 0xbf6 / 2;
 /// A message id, its value, "taken" from us, and a word the stock sets to 0x8181 before the first command.
 const MESSAGE: usize = 0x7f8;
 /// A ring of 7 the DSP adds to while it receives blocks and reports with event 0x27; it stops with error 0x1900 when the ring is full.
@@ -91,7 +104,8 @@ const GAIN_MAX: u16 = 45;
 const GAIN_BELOW: u16 = 8;
 /// Measure the level of up to 6 channels.
 const MEASURE: u16 = 11;
-/// Answers: channel, level * 16, unknown, state (1 = good, 2 and 3 = other gain needed).
+/// Answers: channel, level * 16, unknown, state (1 = good, 2 = too strong for the gain used, 3 = too weak; then the value
+/// is that gain, not a level).
 const LEVELS: usize = 0x5c0 / 2;
 const LEVEL_IN: usize = 0x6b0 / 2;
 const LEVEL_OUT: usize = 0x6b2 / 2;
@@ -149,11 +163,20 @@ fn get(i: usize) -> u16 {
 fn put(i: usize, v: u16) {
     unsafe { core::ptr::write_volatile((SHARED + i * 2) as *mut u16, v) }
 }
+/// See `Net::sound`: 160 samples each, two to and two from the DSP.
+pub fn shared_sound() -> [u16; 4] {
+    let max = |at: usize| (at..at + SOUND_WORDS).map(|i| (get(i) as i16).unsigned_abs()).max().unwrap_or(0);
+    [max(SOUND_OUT), max(SETUP_DATA), get(0x6f0 / 2), get(0x6ee / 2)]
+}
 fn until(ms: u32, mut done: impl FnMut() -> bool) -> bool {
     let t = millis();
     while !done() {
-        if millis().wrapping_sub(t) > ms {
+        let gone = millis().wrapping_sub(t);
+        if gone > ms {
             return done();
+        }
+        if gone > 0 {
+            rest();
         }
     }
     true
@@ -240,6 +263,8 @@ fn start(p: &mut DspProbe) -> DspState {
 /// Start the DSP, set it up, let it count frames for a moment, put it back into reset.
 pub fn probe(ask: bool) -> DspProbe {
     session(|p| {
+        // first, so that all that follows shows that the DSP still works
+        voice::check(p);
         let mut strongest = p.strongest;
         levels(p, &mut strongest);
         search(p, ask);
@@ -309,6 +334,7 @@ fn confirmed(p: &mut DspProbe, id: u16) -> bool {
         match event() {
             Some([CONFIRMED, i, ..]) if i == id => return true,
             Some(e) => note(p, e),
+            None if millis() != t => rest(),
             None => {}
         }
     }
@@ -373,12 +399,39 @@ fn end_setup() -> bool {
     command(SETUP_END, 0) && until(100, || get(COMMAND_OUT) == get(COMMAND_IN))
 }
 
+/// The three gains the levels are measured with, most sensitive first. Stock 0x57738.
+fn gains() -> Option<[u8; 3]> {
+    let r = nv(1)?;
+    let g = [r.get(0x58)? / 2, r.get(0x5a)? / 2, r.get(0x5c)? / 2];
+    Some(if g[0] > 45 || g[1] > 45 { [0, 15, 30] } else { g })
+}
+
+/// The gain to measure with again after an answer with this `state`; None = no other. Stock 0x6657c.
+fn other_gain(gains: &[u8; 3], used: u8, state: u16) -> Option<u8> {
+    let at = gains.iter().position(|&g| g == used).unwrap_or(1);
+    match state {
+        2 => gains.get(at + 1).copied(),
+        3 => at.checked_sub(1).map(|i| gains[i]),
+        _ => None,
+    }
+}
+
+/// The next answer of a level measurement.
+fn level_answer() -> Option<[u16; 4]> {
+    if get(LEVEL_IN) == get(LEVEL_OUT) {
+        return None;
+    }
+    let next = (get(LEVEL_OUT) + 1) % LEVEL_SLOTS;
+    let answer = core::array::from_fn(|i| get(LEVELS + next as usize * 4 + i));
+    put_sure(LEVEL_OUT, next).then_some(answer)
+}
+
 /// How strong each channel is; the strongest go to `strongest`, in order. Receives only. Stock 0x58146 (request), 0x3626a and 0x6657c (answers).
 fn levels(p: &mut DspProbe, strongest: &mut [(u16, u16)]) {
     const NONE: u16 = 0xffff;
     p.radio_power = crate::hw::adi_read(LDO_RF);
-    let Some(first) = nv(1).and_then(|r| r.get(0x58)).map(|g| g / 2) else { return };
-    let mut gain = [first; CHANNELS + 1];
+    let Some(gains) = gains() else { return };
+    let mut gain = [gains[1]; CHANNELS + 1];
     let mut level = [NONE; CHANNELS + 1];
     let (mut at, mut pass, mut rest) = (1, 0, 0);
     let mut number = p.frame_next;
@@ -387,26 +440,21 @@ fn levels(p: &mut DspProbe, strongest: &mut [(u16, u16)]) {
         if let Some(e) = event() {
             note(p, e);
         }
-        while get(LEVEL_IN) != get(LEVEL_OUT) {
-            let next = (get(LEVEL_OUT) + 1) % LEVEL_SLOTS;
-            let [channel, value, _, state] = core::array::from_fn(|i| get(LEVELS + next as usize * 4 + i));
-            if !put_sure(LEVEL_OUT, next) {
-                return;
-            }
+        while let Some([channel, value, _, state]) = level_answer() {
             p.answers[(state as usize).min(3)] += 1;
             let c = channel as usize;
             if !(1..=CHANNELS).contains(&c) {
                 continue;
             }
-            // 2 and 3: the gain did not fit, the value says which one to try
-            let better = (value.wrapping_add(8) >> 4).min(63) as u8;
-            if state == 1 || better == gain[c] {
-                level[c] = value;
-            } else {
-                gain[c] = better;
+            match other_gain(&gains, gain[c], state) {
+                Some(g) => gain[c] = g,
+                None if state == 1 => level[c] = value,
+                // nothing there, or too strong for any
+                None => level[c] = if state == 3 { 0 } else { (gain[c] as u16) << 4 },
             }
         }
-        if (get(FRAME_IN) + FRAME_SLOTS - get(FRAME_OUT)) % FRAME_SLOTS >= 4 {
+        if queued() >= 4 {
+            crate::task::rest();
             continue;
         }
         let mut wanted = [NONE; 6];
@@ -474,12 +522,18 @@ fn tune(channel: u16, level: u16) -> u16 {
 
 /// Look for the synchronisation bursts of one channel, `tries` times at most. Returns the decoded one.
 fn look(p: &mut DspProbe, number: &mut u32, radio: u16, tries: u8) -> Option<[u16; 11]> {
+    look_as(p, number, radio, tries, 0)
+}
+
+/// The same with word 5, which the stock sets to 1 for some searches (0x593b8); its meaning is unknown.
+fn look_as(p: &mut DspProbe, number: &mut u32, radio: u16, tries: u8, word5: u16) -> Option<[u16; 11]> {
     for _ in 0..tries {
         // the number is the frame the record ends in
         let end = *number + SEARCH_FRAMES as u32 - 1;
         let mut r = record(SEARCH, end, SEARCH_FRAMES);
         r[1] |= 0x10;
         r[4] = 0xff;
+        r[5] = word5;
         r[6] = radio;
         r[10] = 0x3ff;
         let t = millis();
@@ -487,6 +541,7 @@ fn look(p: &mut DspProbe, number: &mut u32, radio: u16, tries: u8) -> Option<[u1
             if millis().wrapping_sub(t) > 200 {
                 return None;
             }
+            rest();
         }
         *number = end + 1;
         p.searches += 1;
@@ -516,6 +571,8 @@ fn look(p: &mut DspProbe, number: &mut u32, radio: u16, tries: u8) -> Option<[u1
                 queue(IDLE, *number, 0);
                 *number += 1;
                 idle += 1;
+            } else {
+                rest();
             }
         }
         if found.is_some() {
@@ -805,6 +862,21 @@ fn hand_over(e: &uplink::Entry) -> bool {
 }
 
 fn listen(p: &mut DspProbe, body: impl FnOnce(&mut DspProbe)) {
+    if set_up(p) {
+        body(p);
+    }
+    p.asked.taken = p.asked.sent.saturating_sub((get(SEND_IN).wrapping_sub(get(SEND_OUT)) & 3) as u8);
+    p.message = (get(MESSAGE), get(MESSAGE + 1));
+}
+
+/// Load the DSP again in the middle of a session; the frames are counted anew from `p.frame_next`.
+fn restart(p: &mut DspProbe) -> bool {
+    p.state = start(p);
+    p.state == DspState::Started && set_up(p)
+}
+
+/// Give the started DSP its fixes and tables and start the frames.
+fn set_up(p: &mut DspProbe) -> bool {
     delay_ms(1);
     (0..HELLO).filter(|i| !(0x7e0..CONTROL).contains(i)).for_each(|i| put(i, 0));
     put(TAKEN, 1);
@@ -825,11 +897,10 @@ fn listen(p: &mut DspProbe, body: impl FnOnce(&mut DspProbe)) {
     }
     p.ready = ok && rest.is_empty() && end_setup() && calibrate(p) && end_setup();
     if p.ready {
+        (0..SOUND_WORDS).for_each(|i| put(SOUND_OUT + i, 0));
         frames(p);
-        body(p);
     }
-    p.asked.taken = p.asked.sent.saturating_sub((get(SEND_IN).wrapping_sub(get(SEND_OUT)) & 3) as u8);
-    p.message = (get(MESSAGE), get(MESSAGE + 1));
+    p.ready
 }
 
 /// Queue a frame record without radio work; `number` is the frame it ends in.
@@ -892,6 +963,8 @@ fn frames(p: &mut DspProbe) {
         if (get(FRAME_IN) + FRAME_SLOTS - out) % FRAME_SLOTS < 4 {
             number += 1;
             queue(IDLE, number, 0);
+        } else {
+            rest();
         }
     }
     p.frame_next = number + 1;

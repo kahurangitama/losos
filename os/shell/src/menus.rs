@@ -41,7 +41,7 @@ pub const GROUPS: [Group; 9] = [
     Group {
         icon: Icon::Sym(sym::BLUETOOTH),
         name: "Connections",
-        items: &[(Icon::Sym(sym::BLUETOOTH), "Bluetooth"), (Icon::Sym(sym::SD_CARD), "USB storage")],
+        items: &[(Icon::Sym(sym::BLUETOOTH), "Bluetooth"), (Icon::Sym(sym::SD_CARD), "USB storage"), (Icon::Sym(sym::CALL), "Mobile network")],
     },
     Group { icon: Icon::Clock, name: "Date & time", items: &[(Icon::Clock, "Set the clock"), (Icon::Sym(sym::AUDIO), "Alarm")] },
     Group { icon: Icon::Sym(sym::EDIT), name: "Language & input", items: &[(Icon::Sym(sym::LIST), "Language")] },
@@ -93,6 +93,7 @@ impl Shell {
                 "Auto-lock" => tr(LOCK_TIMES[self.lock_time].1),
                 "Colour mode" => self.color_mode.name(),
                 "Menu layout" => tr(MENU_LAYOUTS[self.menu_layout]),
+                "Mobile network" => tr(self.net_line),
                 "Speaker" => tr(if self.speaker_off { "Off" } else { "On" }),
                 "Language" => self.languages.name(self.languages.index(self.language)),
                 _ => "",
@@ -150,6 +151,7 @@ impl Shell {
                     "Volume" => self.show(ui, host, Volume, 0),
                     "Bluetooth" => self.show(ui, host, BtSettings, 0),
                     "USB storage" => return Action::UsbStorage,
+                    "Mobile network" => return Action::Network,
                     "Set the clock" => {
                         self.edit = clock::get(self.now).unwrap_or(clock::DEFAULT);
                         self.field_fresh = true;

@@ -15,6 +15,7 @@ pub enum NoticeKind {
     LowBattery,
     ClockUnset,
     Alarm,
+    Messages,
 }
 
 #[derive(Clone, Copy)]

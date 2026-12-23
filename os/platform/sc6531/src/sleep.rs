@@ -201,6 +201,10 @@ fn probe() -> bool {
 
 /// Sleep until an interrupt or about `ms` milliseconds. Returns false if sleeping is not available (caller spins).
 pub fn light_sleep(ms: u32) -> bool {
+    if crate::task::running() {
+        sleep_ticks(ms);
+        return true;
+    }
     crate::irq::masked(|| sleep_masked(ms))
 }
 
@@ -235,6 +239,22 @@ fn sleep_masked(ms: u32) -> bool {
     crate::cpu::wait_for_interrupt();
     stop();
     true
+}
+
+/// The same while the background job has the timer: its ticks end each wait.
+fn sleep_ticks(ms: u32) {
+    const KEYS: u32 = 1 << crate::irq::KEYPAD;
+    let t = millis();
+    let mut key = false;
+    while !key && crate::task::running() && millis().wrapping_sub(t) < ms {
+        key = crate::irq::masked(|| {
+            let _keys = KeyWake::arm();
+            if rd(INTC_STATUS) & KEYS == 0 {
+                crate::cpu::wait_for_interrupt();
+            }
+            rd(INTC_STATUS) & KEYS != 0
+        });
+    }
 }
 
 struct KeyWake;

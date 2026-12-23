@@ -7,7 +7,8 @@
 //! status +0, enable +8, disable +0xc, software interrupt +0x10 (line 1); the FIQ half starts at +0x20. Lines are level triggered.
 //!
 //! The core takes interrupts only while at least one handler is attached. Handlers must not touch the analog die (ADI
-//! accesses are command + data pairs that main code may be in the middle of) and must quiet their own line.
+//! accesses are command + data pairs that main code may be in the middle of) and must quiet their own line. The background job (`task`) runs in one
+//! and may touch the analog die, as `hw` masks interrupts around each access.
 use crate::hw::{millis, rd, wr};
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
@@ -288,6 +289,9 @@ fn hit() {
 /// Prove the path on the hardware: `[software interrupts taken (of 3), timer interrupts taken (of 5), ms the five 10 ms timer periods
 /// took, stray lines of INTC0, of INTC1, ms until an RTC alarm set 3 s ahead came (0 = never)]`. None if the vectors are not installed.
 pub fn self_test() -> Option<[u32; 6]> {
+    if crate::task::running() {
+        return None; // it has the timer
+    }
     let hits = || unsafe { read_volatile(addr_of!(HITS)) };
     let wait = |n: u32| {
         let t = millis();

@@ -1,9 +1,11 @@
-//! Registering with the network, frame by frame: asking for a channel, the connection on it with its clocks and
-//! repeats, and what the result means for the next try (GSM 04.08, 3.3.1, 3.4, 4.4; GSM 05.08, 5.2).
+//! Connections with the network, frame by frame: asking for a channel, the connection on it with its clocks and
+//! repeats, the move to a channel for speech, and what the result means for the next try (GSM 04.08, 3.3.1, 3.4, 4.4;
+//! GSM 05.08, 5.2).
+use crate::cc::{Call, Say};
 use crate::lapdm::{self, FRAME, Link};
 use crate::mm::{self, Message, Phone};
 use crate::relay::{self, Cp, Rp};
-use crate::rr::{self, Answer, Channel};
+use crate::rr::{self, Answer, Assignment, Channel};
 
 const HYPERFRAME: u32 = 0x29_7000;
 /// A frame lasts 60/13 ms.
@@ -14,8 +16,15 @@ const fn frames(ms: u32) -> u32 {
 const ANSWER: u32 = frames(220) + 4;
 const RESULT: u32 = frames(20_000);
 const RELEASE: u32 = frames(10_000);
+/// The channel after the phone said goodbye (T3220).
+const FAREWELL: u32 = frames(5_000);
 /// No result for a short message (TR1M, GSM 04.11, 10).
 const SHORT: u32 = frames(45_000);
+
+/// First bytes of "assignment complete".
+const COMPLETE: [u8; 2] = [6, 0x29];
+/// Channel modes we can do: messages only, full rate and enhanced full rate speech.
+pub const CARRIED: [u8; 3] = [0, 1, 0x21];
 
 fn since(then: u32, now: u32) -> u32 {
     (now + HYPERFRAME - then) % HYPERFRAME
@@ -41,6 +50,8 @@ pub struct Access {
     pub patience: u8,
     /// Seconds after which to report again; None = never.
     pub again: Option<u32>,
+    /// It wants to know when a phone is switched off.
+    pub farewell: bool,
 }
 
 impl Access {
@@ -60,6 +71,7 @@ impl Access {
             weakest: b[15] & 63,
             patience: ((b[13] & 15) + 1) * 4,
             again: (b[12] != 0).then_some(b[12] as u32 * 360),
+            farewell: b[10] & 0x40 != 0,
         })
     }
     /// Whether a phone of these classes (from the card, a bit each) may call.
@@ -89,6 +101,9 @@ pub enum Why {
     Paged,
     /// To send a short message.
     Short,
+    Call,
+    /// To say that the phone is being switched off.
+    Leave,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -106,8 +121,9 @@ pub fn request_byte(why: Why, fine: bool, random: u8) -> u8 {
         Why::Register if fine => random & 0x0f,
         Why::Register => random & 0x1f,
         Why::Paged => 0x80 | random & 0x1f,
-        Why::Short if fine => 0x10 | random & 0x0f,
-        Why::Short => 0xe0 | random & 0x1f,
+        Why::Short | Why::Leave if fine => 0x10 | random & 0x0f,
+        // for a call this asks for a full rate channel, whatever the cell tells apart
+        Why::Short | Why::Leave | Why::Call => 0xe0 | random & 0x1f,
     }
 }
 
@@ -164,6 +180,10 @@ pub enum Outcome {
     Unsure,
     /// A short message came and the network has our answer to it.
     Received,
+    /// The network knows that the phone is gone.
+    Left,
+    /// There was a call; `Connection::call` says how it ended.
+    Called,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -175,8 +195,41 @@ pub enum Step {
     Cipher(Option<u8>),
     /// A short message is in `Connection::arrived`; answer with `Connection::take`.
     Arrived,
+    /// Go to this channel: `Connection::moved`, or `Connection::refuse` when it cannot be done.
+    Assigned(Assignment),
+    /// The new channel does not work: `Connection::channel` is the one before it again.
+    Back,
+    /// `Connection::mode` has changed.
+    Mode,
     /// Leave the channel.
     Done(Outcome),
+}
+
+/// What waits to be sent, in order.
+#[derive(Default)]
+struct Queue {
+    list: [Message; 8],
+    count: usize,
+}
+impl Queue {
+    fn push(&mut self, m: Message) {
+        if let Some(to) = self.list.get_mut(self.count) {
+            *to = m;
+            self.count += 1;
+        }
+    }
+    fn push_front(&mut self, m: Message) {
+        self.count = (self.count + 1).min(self.list.len());
+        self.list[..self.count].rotate_right(1);
+        self.list[0] = m;
+    }
+    fn first(&self) -> Option<&Message> {
+        self.list[..self.count].first()
+    }
+    fn pop(&mut self) {
+        self.list.rotate_left(1);
+        self.count = self.count.saturating_sub(1);
+    }
 }
 
 /// The short message side of a connection: its own data link, at most one message each way (GSM 04.11).
@@ -263,15 +316,24 @@ pub struct Connection {
     pub channel: Channel,
     /// Power level the network orders; None = no order yet.
     pub power: Option<u8>,
+    /// What the channel carries, as in `Assignment`.
+    pub mode: u8,
+    pub call: Option<Call>,
+    /// Where we were, until the new channel works.
+    before: Option<(Channel, Option<u8>, u8)>,
     link: Link,
     short: Option<Short>,
-    reply: Option<Message>,
+    queue: Queue,
     outcome: Option<Outcome>,
+    /// Nothing more is to be said once the first message is through.
+    leaving: bool,
     /// When the last frame that wants an answer went out, and when the current phase began.
     sent: u32,
     began: u32,
     health: u8,
     patience: u8,
+    /// Why it ended, for the test page: 1 the slow channel fell silent, 2 took too long, 3 no answer, 4 closed, 5 broken.
+    pub why: u8,
 }
 
 impl Connection {
@@ -279,16 +341,84 @@ impl Connection {
         let mut link = Link::new(0);
         link.connect(first.bytes());
         let patience = access.patience;
-        Connection { channel, power: None, link, short: None, reply: None, outcome: None, sent: frame, began: frame, health: patience, patience }
+        Connection { channel, power: None, mode: 0, call: None, before: None, link, short: None, queue: Queue::default(), outcome: None, leaving: false, sent: frame, began: frame, health: patience, patience, why: 0 }
     }
     /// A connection for short messages, `first` being `Phone::short_message` or `Phone::paging_answer`. Sends `out`
     /// (from `relay::send` in transaction 0, with its reference) once the network agrees.
     pub fn short(channel: Channel, access: &Access, first: &Message, frame: u32, out: Option<(relay::Message, u8)>) -> Self {
         Connection { short: Some(Short::new(out)), ..Self::new(channel, access, first, frame) }
     }
+    /// A connection for `Phone::leaving`: it ends with `Left` when the network has the message.
+    pub fn leave(channel: Channel, access: &Access, first: &Message, frame: u32) -> Self {
+        Connection { leaving: true, ..Self::new(channel, access, first, frame) }
+    }
+    /// A connection for a call, `first` being `Phone::call`.
+    pub fn call(channel: Channel, access: &Access, first: &Message, frame: u32, call: Call) -> Self {
+        Connection { call: Some(call), ..Self::new(channel, access, first, frame) }
+    }
     fn end(&self) -> Step {
+        Step::Done(self.cut())
+    }
+    /// The link is gone: back to the channel before this one, if we have just come from it.
+    fn failed(&mut self) -> Step {
+        let Some((channel, power, mode)) = self.before.take() else { return self.end() };
+        (self.channel, self.power, self.mode) = (channel, power, mode);
+        // not "complete", which is the first in the queue or on its way
+        if self.queue.first().is_some_and(|m| m.bytes()[..2] == COMPLETE) {
+            self.queue.pop();
+        }
+        self.refuse(1);
+        self.anew();
+        Step::Back
+    }
+    /// The channel we are on has answered.
+    pub fn settled(&self) -> bool {
+        self.before.is_none()
+    }
+    /// Too many blocks of the slow channel in a row were lost.
+    pub fn deaf(&self) -> bool {
+        self.health == 0
+    }
+    fn anew(&mut self) {
+        self.link = Link::new(0);
+        self.link.connect(&[]);
+        self.health = self.patience;
+    }
+    /// We are on the channel of the order from now on.
+    pub fn moved(&mut self, to: &Assignment) {
+        // what the network has not acknowledged goes out again there (GSM 04.08, 3.4.3.1), but not about the old channel
+        if let Some(m) = self.link.unsent().filter(|m| m[0] & 15 != 6) {
+            self.queue.push_front(Message::new(&[m]));
+        }
+        self.before = Some((self.channel, self.power, self.mode));
+        self.channel = Channel { advance: self.channel.advance, ..to.channel };
+        (self.power, self.mode) = (Some(to.power), to.mode);
+        self.queue.push_front(Message::new(&[&COMPLETE, &[0]]));
+        self.anew();
+    }
+    /// Stay here, with the cause.
+    pub fn refuse(&mut self, cause: u8) {
+        self.queue.push_front(Message::new(&[&[6, 0x2f, cause]]));
+    }
+    /// Do something with the call, which may send messages.
+    pub fn with_call(&mut self, phone: &mut Phone, frame: u32, f: impl FnOnce(&mut Call, Say)) {
+        let (queue, Some(c)) = (&mut self.queue, &mut self.call) else { return };
+        f(c, &mut |first, kind, rest| queue.push(phone.numbered(first, kind, rest)));
+        if c.over() && self.outcome != Some(Outcome::Called) {
+            self.result(Outcome::Called, frame);
+        }
+    }
+    /// Call once for every frame, before `tick`: the clocks of the call.
+    pub fn clock(&mut self, phone: &mut Phone, frame: u32) {
+        self.with_call(phone, frame, |c, say| c.clock(frame, say));
+    }
+    /// What became of it if it ends now.
+    pub fn cut(&self) -> Outcome {
         let unsure = self.short.as_ref().is_some_and(|s| s.given);
-        Step::Done(self.outcome.unwrap_or(if unsure { Outcome::Unsure } else { Outcome::Failed }))
+        if self.call.is_some() {
+            return Outcome::Called;
+        }
+        self.outcome.unwrap_or(if unsure { Outcome::Unsure } else { Outcome::Failed })
     }
     /// The relay message that came (`relay::parse_rp` reads it).
     pub fn arrived(&self) -> Option<Rp<'_>> {
@@ -311,15 +441,20 @@ impl Connection {
     /// Call once for every frame, before the block that starts in it is asked for.
     pub fn tick(&mut self, frame: u32) -> Step {
         let limit = match (&self.outcome, &self.short) {
+            (Some(Outcome::Left), _) => FAREWELL,
             (Some(_), _) => RELEASE,
             (None, Some(_)) => SHORT,
             (None, None) => RESULT,
         };
-        if self.health == 0 || since(self.began, frame) > limit {
+        // a call has clocks of its own
+        let calling = self.call.is_some_and(|c| !c.over());
+        if self.health == 0 || !calling && since(self.began, frame) > limit {
+            self.why = if self.health == 0 { 1 } else { 2 };
             return self.end();
         }
         if self.link.waiting() && since(self.sent, frame) >= ANSWER && self.link.timeout() == lapdm::Event::Failed {
-            return self.end();
+            self.why = 3;
+            return self.failed();
         }
         if let Some(s) = &mut self.short {
             if s.link.waiting() && since(s.sent, frame) >= ANSWER && s.link.timeout() == lapdm::Event::Failed {
@@ -330,16 +465,20 @@ impl Connection {
     }
     /// The next block for the main channel, which starts in `frame`.
     pub fn block(&mut self, frame: u32) -> [u8; FRAME] {
-        if self.reply.is_some_and(|m| self.link.send(m.bytes())) {
-            self.reply = None;
+        self.next(frame).unwrap_or_else(Link::idle)
+    }
+    /// The same; None = nothing to say, which leaves a traffic channel to the speech.
+    pub fn next(&mut self, frame: u32) -> Option<[u8; FRAME]> {
+        if self.queue.first().is_some_and(|m| self.link.send(m.bytes())) {
+            self.queue.pop();
         }
         let waited = self.link.waiting();
         let f = self.link.next_frame();
         if self.link.waiting() && !waited {
             self.sent = frame;
         }
-        // short messages wait until everything else is through
-        if f.is_none() && !self.link.waiting() {
+        // short messages wait until everything else is through; on a traffic channel they would go another way
+        if f.is_none() && !self.link.waiting() && !self.channel.speech() {
             if let Some(s) = &mut self.short {
                 s.feed();
                 let waited = s.link.waiting();
@@ -347,10 +486,10 @@ impl Connection {
                 if s.link.waiting() && !waited {
                     s.sent = frame;
                 }
-                return f.unwrap_or_else(Link::idle);
+                return f;
             }
         }
-        f.unwrap_or_else(Link::idle)
+        f
     }
     /// A good block of the main channel.
     pub fn receive(&mut self, phone: &mut Phone, frame: u32, b: &[u8; FRAME]) -> Step {
@@ -371,32 +510,94 @@ impl Connection {
         }
         match self.link.receive(b) {
             lapdm::Event::Message => {}
-            lapdm::Event::Closed | lapdm::Event::Failed => return self.end(),
-            lapdm::Event::Nothing | lapdm::Event::Connected => return Step::Nothing,
+            e @ (lapdm::Event::Closed | lapdm::Event::Failed) => {
+                self.why = if e == lapdm::Event::Closed { 4 } else { 5 };
+                return self.failed();
+            }
+            // the network now releases the channel
+            lapdm::Event::Connected if self.leaving => return self.result(Outcome::Left, frame),
+            lapdm::Event::Connected => {
+                self.before = None;
+                return Step::Nothing;
+            }
+            lapdm::Event::Nothing => return Step::Nothing,
         }
-        let (reply, event) = phone.receive(self.link.message());
-        self.reply = reply.or(self.reply);
+        let m = self.link.message();
+        match (m.first().map_or(0, |b| b & 15), m.get(1).copied().unwrap_or(0)) {
+            (3, _) => {
+                let mut m = [0; lapdm::MAX];
+                let n = self.link.message().len();
+                m[..n].copy_from_slice(self.link.message());
+                self.about_a_call(phone, frame, &m[..n]);
+                return Step::Nothing;
+            }
+            (6, 0x2e) => {
+                return match rr::assignment(m) {
+                    Ok(a) => Step::Assigned(a),
+                    Err(cause) => {
+                        self.refuse(cause);
+                        Step::Nothing
+                    }
+                };
+            }
+            // to another cell: we cannot (GSM 04.08, 3.4.4.4)
+            (6, 0x2b) => {
+                self.queue.push(Message::new(&[&[6, 0x28, 1]]));
+                return Step::Nothing;
+            }
+            (6, 0x10) => {
+                let Some(&[a, b, c, mode]) = m.get(2..).and_then(|m| m.first_chunk()) else { return Step::Nothing };
+                // the answer names the mode in use, changed or not
+                if CARRIED.contains(&mode) && self.channel.speech() {
+                    self.mode = mode;
+                }
+                self.queue.push(Message::new(&[&[6, 0x17, a, b, c, self.mode]]));
+                return Step::Mode;
+            }
+            _ => {}
+        }
+        let (reply, event) = phone.receive(m);
+        if let Some(m) = reply {
+            self.queue.push(m);
+        }
         match event {
             mm::Event::Nothing => Step::Nothing,
             mm::Event::Authenticate { key, random } => Step::Authenticate { key, random },
             mm::Event::Cipher(n) => {
-                self.agreed();
+                self.agreed(phone, frame);
                 Step::Cipher(n)
             }
             mm::Event::Accepted => {
-                self.agreed();
+                self.agreed(phone, frame);
                 Step::Nothing
             }
             mm::Event::Registered => self.result(Outcome::Registered, frame),
-            mm::Event::Refused(cause) => self.result(Outcome::Refused(cause), frame),
+            mm::Event::Refused(cause) => {
+                if let Some(c) = &mut self.call {
+                    c.cut();
+                }
+                self.result(Outcome::Refused(cause), frame)
+            }
             mm::Event::Release(_) => {
                 self.link.close();
                 Step::Nothing
             }
         }
     }
-    /// The network takes the connection (ciphering says so too): our short message may go.
-    fn agreed(&mut self) {
+    fn about_a_call(&mut self, phone: &mut Phone, frame: u32, m: &[u8]) {
+        if self.call.is_some_and(|c| !c.over() || m[0] & 0xf0 == 0x80) {
+            return self.with_call(phone, frame, |c, say| c.receive(m, say));
+        }
+        let queue = &mut self.queue;
+        let mut say = |first: u8, kind: u8, rest: &[&[u8]]| queue.push(phone.numbered(first, kind, rest));
+        match Call::offered(m, &mut say) {
+            Some(c) => (self.call, self.outcome) = (Some(c), None),
+            None => Call::refuse(m, &mut say),
+        }
+    }
+    /// The network takes the connection (ciphering says so too): our number or short message may go.
+    fn agreed(&mut self, phone: &mut Phone, frame: u32) {
+        self.with_call(phone, frame, |c, say| c.start(say));
         if let Some(s) = self.short.as_mut().filter(|s| s.out.is_some() && !s.link.is_up()) {
             s.open = true;
         }
@@ -407,7 +608,7 @@ impl Connection {
     }
     /// The card's answer to `Step::Authenticate`.
     pub fn authenticated(&mut self, phone: &mut Phone, key: u8, answer: [u8; 4]) {
-        self.reply = Some(phone.authenticated(key, answer));
+        self.queue.push(phone.authenticated(key, answer));
     }
     /// A block of the slow channel, None = a bad one. Its first two bytes order the power and the timing advance.
     pub fn slow(&mut self, b: Option<&[u8; 23]>) {
@@ -458,7 +659,7 @@ pub struct Tries(u8);
 impl Tries {
     pub fn next(&mut self, o: Outcome, access: &Access) -> Next {
         let next = match o {
-            Outcome::Registered | Outcome::Sent | Outcome::Unsure | Outcome::Received => Next::Rest(access.again),
+            Outcome::Registered | Outcome::Sent | Outcome::Unsure | Outcome::Received | Outcome::Left | Outcome::Called => Next::Rest(access.again),
             Outcome::Refused(2 | 3 | 6) => Next::Never,
             Outcome::Refused(11) => Next::OtherNetwork,
             Outcome::Refused(12 | 13 | 15) => Next::OtherArea,
@@ -536,6 +737,21 @@ mod tests {
         // 58 slots at 27 in 51 frames
         assert!(at.windows(2).all(|w| w[1] - w[0] >= 102), "{at:?}");
         assert!(f - at[4] < 1083);
+    }
+
+    #[test]
+    fn says_goodbye_once() {
+        let (mut p, a) = (phone(), access());
+        assert!(!a.farewell && Access::from_type3(&type3(0x41, [0; 3])).unwrap().farewell);
+        let c = Channel { kind: 8, ..Default::default() };
+        let mut k = Connection::leave(c, &a, &p.leaving(), 0);
+        let mut cell = Cell::default();
+        cell.hear(&k.block(15));
+        assert_eq!(cell.heard[0][..2], [5, 1]);
+        assert_eq!(k.receive(&mut p, 40, &cell.say().unwrap()), Step::Nothing);
+        // the network lets the channel go without a word, or closes the link
+        assert_eq!(k.tick(40 + FAREWELL), Step::Nothing);
+        assert_eq!(k.tick(41 + FAREWELL), Step::Done(Outcome::Left));
     }
 
     #[test]
@@ -727,6 +943,7 @@ mod tests {
                 }
                 Step::Cipher(n) => cipher = n,
                 Step::Done(o) => return (o, p, cell, cipher),
+                other => panic!("{other:?}"),
             }
         }
     }
@@ -807,6 +1024,124 @@ mod tests {
         }
         unreachable!()
     }
+    /// The cell's side of a call out: agreed, proceeding, a traffic channel, and after the move ringing, taken, ended.
+    /// `works` = the new channel does.
+    fn call(seed: u32, lost: u16, works: bool) -> (Connection, Cell) {
+        use crate::cc::Phase;
+        let (mut dice, mut p) = (Dice(seed), phone());
+        let mut cell = Cell { script: std::vec![CIPHER.to_vec(), std::vec![0x83, 2]], due: 1, ..Default::default() };
+        let first = p.call();
+        let to = Call::to(crate::tpdu::Address::new("100").unwrap());
+        let mut k = Connection::call(Channel { kind: 9, ..Default::default() }, &access(), &first, 0, to);
+        let (mut down, mut up, mut moves) = (None, None, 0);
+        let order = [6, 0x2e, 0x0a, 0x63, 0x64, 7, 0x63, 1];
+        for f in 1.. {
+            k.clock(&mut p, f);
+            match k.tick(f) {
+                Step::Done(_) => return (k, cell),
+                Step::Back => (down, up) = (None, None),
+                _ => {}
+            }
+            let phase = k.call.unwrap().phase;
+            // an order wants no reply on this channel, and none after a refused one
+            if phase == Phase::Proceeding && moves == 0 && cell.script.is_empty() && cell.open.is_none() {
+                moves = 1;
+                (cell.due, cell.script) = (0, std::vec![order.to_vec()]);
+            }
+            if phase == Phase::Active && f % 4000 == 0 {
+                k.with_call(&mut p, f, |c, say| c.hang_up(say));
+            }
+            let main = |u: Option<(Use, u8)>, part| u == Some((if k.channel.speech() { Use::Speech } else { Use::Main }, part));
+            let (starts, ends) = (main(k.channel.up(f), 0), main(k.channel.up(f), 3));
+            let (first, last) = (main(k.channel.down(f), 0), main(k.channel.down(f), 3));
+            let there = works || !k.channel.speech();
+            if starts {
+                up = k.next(f);
+            }
+            if first && there {
+                down = cell.say();
+            }
+            if ends && there {
+                up.take().filter(|_| dice.roll() % 100 >= lost).iter().for_each(|b| cell.hear(b));
+            }
+            if last {
+                let Some(b) = down.take().filter(|_| dice.roll() % 100 >= lost) else { continue };
+                match k.receive(&mut p, f, &b) {
+                    Step::Done(_) => return (k, cell),
+                    Step::Assigned(a) => {
+                        k.moved(&a);
+                        (down, up) = (None, None);
+                        let mut script = std::vec![std::vec![0x83, 1], std::vec![0x83, 7], std::vec![0x83, 0x2d], std::vec![6, 0x0d, 0]];
+                        if !works {
+                            script = std::vec![std::vec![0x83, 0x2a, 8, 2, 0xe0, 0x80 | 47], std::vec![6, 0x0d, 0]];
+                        }
+                        let heard = core::mem::take(&mut cell.heard);
+                        // it waits for: complete; nothing more; our "taken"; our end and the last word
+                        cell = Cell { script, heard, ..Default::default() };
+                        cell.due = cell.heard.len() + 1;
+                    }
+                    _ => {}
+                }
+                if k.call.unwrap().phase == Phase::Ringing && cell.script.len() == 3 {
+                    cell.due = cell.heard.len();
+                }
+                if k.call.unwrap().phase == Phase::Active && cell.script.len() == 2 {
+                    cell.due = cell.due.max(cell.heard.iter().position(|m| m[1] & 0x3f == 0x25).map_or(usize::MAX, |i| i + 1));
+                }
+                if k.call.unwrap().phase == Phase::Ending {
+                    cell.due = cell.heard.len();
+                }
+            }
+        }
+        unreachable!()
+    }
+
+    #[test]
+    fn a_call_goes_to_its_own_channel_and_ends() {
+        use crate::cc::NORMAL;
+        let (k, cell) = call(1, 0, true);
+        let kinds: std::vec::Vec<_> = cell.heard.iter().map(|m| (m[0], m[1] & 0x3f)).collect();
+        assert_eq!(kinds, [(5, 0x24), (6, 0x32), (3, 5), (6, 0x29), (3, 0x0f), (3, 0x25), (3, 0x2a)]);
+        assert!(cell.closed && k.channel.speech() && k.mode == 1);
+        assert_eq!((k.cut(), k.call.unwrap().cause), (Outcome::Called, NORMAL));
+        // numbered in turn, whatever the protocol
+        let numbers: std::vec::Vec<_> = cell.heard.iter().filter(|m| m[0] != 6).map(|m| m[1] >> 6).collect();
+        assert_eq!(numbers, [0, 1, 0, 1, 0]);
+    }
+
+    #[test]
+    fn a_dead_new_channel_leads_back() {
+        let (k, cell) = call(1, 0, false);
+        assert!(!k.channel.speech());
+        assert!(cell.heard.iter().any(|m| m[..] == [6, 0x2f, 1]) && !cell.heard.iter().any(|m| m[..2] == COMPLETE));
+        assert_eq!(k.call.unwrap().cause, 47);
+    }
+
+    #[test]
+    fn a_call_comes_in_and_a_mode_changes() {
+        let mut p = phone();
+        let mut k = Connection::short(Channel { kind: 1, ..Default::default() }, &access(), &p.paging_answer(), 0, None);
+        let mut cell = Cell { due: 1, script: std::vec![std::vec![0x13, 5, 4, 1, 0xa0], std::vec![6, 0x10, 1, 2, 3, 0x21], std::vec![6, 0x2b]], ..Default::default() };
+        let mut answered = false;
+        for f in 1..2000 {
+            k.clock(&mut p, f);
+            assert_eq!(k.tick(f), Step::Nothing);
+            if k.channel.up(f) == Some((Use::Speech, 0)) {
+                k.next(f).iter().for_each(|b| cell.hear(b));
+                if let Some(b) = cell.say() {
+                    k.receive(&mut p, f, &b);
+                }
+                if k.call.is_some() && !answered {
+                    answered = true;
+                    k.with_call(&mut p, f, |c, say| c.answer(say));
+                }
+            }
+        }
+        let heard: std::vec::Vec<_> = cell.heard[1..].iter().map(|m| (m[0], m[1] & 0x3f)).collect();
+        assert_eq!(heard, [(0x93, 8), (0x93, 1), (0x93, 7), (6, 0x17), (6, 0x28)]);
+        assert_eq!(k.mode, 0x21);
+    }
+
     const AGREE: &[u8] = &[5, 0x21];
     const CIPHER: &[u8] = &[6, 0x35, 1];
     const TAKEN: [&[u8]; 2] = [&[0x89, 4], &[0x89, 1, 2, 3, 7]];

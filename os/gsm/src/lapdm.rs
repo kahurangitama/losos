@@ -129,6 +129,10 @@ impl Link {
             self.due = true;
         }
     }
+    /// The message the network has not acknowledged as a whole.
+    pub fn unsent(&self) -> Option<&[u8]> {
+        (self.state == State::Up && self.out_len > 0).then(|| &self.out[..self.out_len])
+    }
     /// The last whole message received.
     pub fn message(&self) -> &[u8] {
         &self.input[..self.in_len]

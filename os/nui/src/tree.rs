@@ -513,6 +513,17 @@ impl Tree {
         });
     }
 
+    /// Wrap the text of a label at its width and make it as high as that needs. Returns the height.
+    pub fn wrap(&mut self, id: u16) -> i32 {
+        let n = self.nodes[id as usize];
+        let f = FONTS[n.font as usize];
+        let mut lines = 0;
+        each_line(f, &self.arena[n.off as usize..n.off as usize + n.len as usize], n.w as i32, usize::MAX, |i, _| lines = i + 1);
+        let h = lines.max(1) as i32 * f.line as i32;
+        self.ellipsis(id, h);
+        h
+    }
+
     pub fn resize(&mut self, id: u16, w: i32, h: i32) {
         self.change(id, |n| {
             n.w = w as i16;

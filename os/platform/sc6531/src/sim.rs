@@ -132,6 +132,7 @@ impl Controller {
                 return None;
             }
             idle();
+            crate::task::rest();
         }
     }
 
@@ -143,6 +144,7 @@ impl Controller {
                 return false;
             }
             idle();
+            crate::task::rest();
         }
         true
     }

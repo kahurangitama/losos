@@ -19,6 +19,8 @@ pub fn clr(a: usize, bits: u32) {
     wr(a, rd(a) & !bits)
 }
 
+use crate::irq::masked;
+
 // ---------------------------------------------------------------- time
 
 const SYSTMR_MS: usize = 0x8100_300c;
@@ -37,7 +39,9 @@ pub fn millis() -> u32 {
 
 pub fn delay_ms(ms: u32) {
     let t = millis();
-    while millis().wrapping_sub(t) < ms {}
+    while millis().wrapping_sub(t) < ms {
+        crate::task::rest();
+    }
 }
 
 // ---------------------------------------------------------------- ADI (analog die interface)
@@ -58,30 +62,37 @@ fn spin(mut f: impl FnMut() -> bool) -> bool {
 
 /// Read a 16-bit analog-die register (`addr` is the 0x8200_xxxx bus address).
 pub fn adi_read(addr: u32) -> u32 {
-    wr(ADI_RD_CMD, addr & 0xfff);
-    spin(|| rd(ADI_RD_DATA) & (1 << 31) == 0);
-    rd(ADI_RD_DATA) & 0xffff
+    // command and data belong together: the background job uses the analog die too
+    masked(|| {
+        wr(ADI_RD_CMD, addr & 0xfff);
+        spin(|| rd(ADI_RD_DATA) & (1 << 31) == 0);
+        rd(ADI_RD_DATA) & 0xffff
+    })
 }
 
 /// Read an ADI register for diagnostics, retaining a timeout as missing data.
 #[cfg(feature = "bt-trial")]
 pub fn adi_read_checked(addr: u32) -> Option<u32> {
-    wr(ADI_RD_CMD, addr & 0xfff);
-    spin(|| rd(ADI_RD_DATA) & (1 << 31) == 0).then(|| rd(ADI_RD_DATA) & 0xffff)
+    masked(|| {
+        wr(ADI_RD_CMD, addr & 0xfff);
+        spin(|| rd(ADI_RD_DATA) & (1 << 31) == 0).then(|| rd(ADI_RD_DATA) & 0xffff)
+    })
 }
 
 pub fn adi_write(addr: u32, val: u32) {
-    spin(|| rd(ADI_FIFO_STS) & (1 << 22) == 0); // FIFO not full
-    wr(addr as usize, val);
-    spin(|| rd(ADI_FIFO_STS) & (1 << 21) != 0); // FIFO drained
+    masked(|| {
+        spin(|| rd(ADI_FIFO_STS) & (1 << 22) == 0); // FIFO not full
+        wr(addr as usize, val);
+        spin(|| rd(ADI_FIFO_STS) & (1 << 21) != 0); // FIFO drained
+    })
 }
 
 pub fn adi_write_or(addr: u32, bits: u32) {
-    adi_write(addr, adi_read(addr) | bits)
+    masked(|| adi_write(addr, adi_read(addr) | bits))
 }
 
 pub fn adi_write_clr(addr: u32, bits: u32) {
-    adi_write(addr, adi_read(addr) & !bits)
+    masked(|| adi_write(addr, adi_read(addr) & !bits))
 }
 
 // ---------------------------------------------------------------- power / reset gates

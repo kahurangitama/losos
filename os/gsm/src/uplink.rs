@@ -25,9 +25,14 @@ fn entry(kind: u16, data: &[u8]) -> Entry {
 pub fn request(bsic: u8, request: u8) -> Entry {
     entry(0, &[0, bsic, 0, request])
 }
-/// A block of a signalling channel.
+/// A block of messages: 1 = slow channel, 2 = signalling channel, 3 = in place of speech.
 pub fn block(on: Use, data: &[u8; 23]) -> Entry {
-    entry(if on == Use::Slow { 1 } else { 2 }, data)
+    let kind = match on {
+        Use::Slow => 1,
+        Use::Main => 2,
+        Use::Speech => 3,
+    };
+    entry(kind, data)
 }
 
 /// Frame record of an access burst. **It switches the transmitter on.** `ours` is the DSP's frame number, `radio` its
@@ -81,6 +86,8 @@ mod tests {
         let e = block(Use::Main, &core::array::from_fn(|i| i as u8 + 1));
         assert_eq!((e.words[0], e.words[1], e.words[4], e.words[14], e.words[15], e.words[16]), (2, 2, 0x0102, 0x1516, 0x1700, 0));
         assert_eq!(block(Use::Slow, &[0; 23]).command, [4, 1, 1, 0, 0]);
+        // stock 0x57018
+        assert_eq!(block(Use::Speech, &[0; 23]).command, [4, 3, 1, 0, 0]);
     }
 
     #[test]

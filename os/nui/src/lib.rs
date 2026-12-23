@@ -137,6 +137,10 @@ impl Obj {
         tree().ellipsis(self.0, h);
         self
     }
+    /// Wrap a label at its width and make it as high as the text needs. Returns the height.
+    pub fn wrap(self) -> i32 {
+        tree::tree().wrap(self.0)
+    }
     /// A plain transparent rectangle.
     pub fn rect(self, x: i32, y: i32, w: i32, h: i32) -> Obj {
         let t = tree();

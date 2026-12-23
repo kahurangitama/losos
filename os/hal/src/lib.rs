@@ -433,6 +433,30 @@ pub trait Platform {
     fn gsm_attach(&mut self, _slot: u8, _pin: &str, _job: dsp::Job) -> dsp::Attach {
         dsp::Attach::default()
     }
+    /// Register in the network of the card in `slot` and stay there in the background until `gsm_off`. **Transmits.** `pin` as for
+    /// `sim_probe`; the other card and DSP functions do nothing meanwhile. False = already on, or unsupported.
+    fn gsm_on(&mut self, _slot: u8, _pin: &str) -> bool {
+        false
+    }
+    /// Take leave of the network and stop; `gsm_net` tells when it is `Off`, after some seconds.
+    fn gsm_off(&mut self) {}
+    fn gsm_net(&self) -> dsp::Net {
+        dsp::Net::default()
+    }
+    /// Send one short message, once; `gsm_net().sending` tells what became of it. False = not registered, or one is on its way.
+    fn gsm_send(&mut self, _to: &str, _text: &str) -> bool {
+        false
+    }
+    /// Call a number; `gsm_net().call` tells how it goes. False = not registered, a call is there already, or not a number to
+    /// call from here: emergency numbers are refused until calls are proven.
+    fn gsm_dial(&mut self, _to: &str) -> bool {
+        false
+    }
+    fn gsm_call(&mut self, _order: dsp::Order) {}
+    /// The next message that came. The network no longer has it.
+    fn gsm_message(&mut self) -> Option<dsp::Tpdu> {
+        None
+    }
     /// Power up the camera sensor and probe the bus for what answers (read-only; for the Tests page). Default: unsupported.
     fn camera_probe(&mut self) -> camera::CameraProbe {
         camera::CameraProbe::default()

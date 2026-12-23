@@ -93,7 +93,7 @@ impl Editor {
 }
 
 /// The state of the text entry, 44 px high: layout and case, then the words to choose from or what the keys do.
-fn input_line(root: Obj, y: i32, no_word: bool) {
+pub(crate) fn input_line(root: Obj, y: i32, no_word: bool) {
     let i = input::get();
     let (name, t9) = i.name(i.method()).unwrap_or(("", false));
     let case = match i.case {

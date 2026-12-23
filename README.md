@@ -49,7 +49,7 @@
 </div>
 
 > [!WARNING]
-> LOSOS' runs on one model so far, the **Ergo E281**, and is not ready to be your only phone: voice calls do not work yet.
+> LOSOS' runs on one model so far, the **Ergo E281**, and is not ready to be your only phone: calls are experimental, there is no ringtone and no emergency calls.
 > Flashing can make a phone unusable. Have a verified backup of the original firmware and a tested way to restore it.
 
 ## What works
@@ -67,8 +67,8 @@
 | ✅ | **USB storage** | the SD card as a disk on a computer; slow, about 0.1 MB/s |
 | 🧪 | **Camera** | preview and JPEG photos, no video recording ([camera](docs/CAMERA.md)) |
 | 🧪 | **GSM registration, SMS in and out** | SIM slot 1; slot 2 is untested ([GSM](docs/GSM.md)) |
-| 🚧 | **Phone calls** | incoming calls show, vibrate and can be answered; **the voice is not intelligible yet**, outgoing calls are untested |
-| ⬜ | **GPRS** | |
+| 🧪 | **Phone calls** | incoming calls with voice both ways, vibration only, no ringtone; outgoing calls are untested ([GSM](docs/GSM.md)) |
+| 🚧 | **GPRS** | begun, no data connection yet; the chip has no EDGE |
 
 English is built in, other languages are packs on the card, Ukrainian included ([languages](docs/LANGUAGES.md)).
 

@@ -11,6 +11,7 @@ use crate::hw;
 
 pub mod fm;
 pub mod mic;
+pub mod voice;
 
 const VBC: u32 = 0x8200_3000;
 const AUD: u32 = 0x8a00_2000;
@@ -99,9 +100,9 @@ fn speaker_cut() {
     fld(false, B, 0x580);
 }
 
-/// Whether an enable of either amplifier variant is on (reads only).
+/// Whether an enable of either amplifier variant is on (reads only). A call's own sound does not count.
 pub fn speaker_enabled() -> bool {
-    hw::adi_read(B + 0x20) & 3 != 0 || hw::adi_read(B) & 0x580 != 0
+    !voice::active() && (hw::adi_read(B + 0x20) & 3 != 0 || hw::adi_read(B) & 0x580 != 0)
 }
 
 fn speaker(on: bool) {
@@ -566,7 +567,7 @@ fn unplayed(s: &State) -> usize {
 
 pub fn open(rate_hz: u32) -> bool {
     let s = unsafe { &mut S };
-    if rate_hz == 0 || rate_hz > DAC_RATE {
+    if rate_hz == 0 || rate_hz > DAC_RATE || voice::active() {
         return false;
     }
     fm::close();

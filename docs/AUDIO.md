@@ -137,10 +137,10 @@ firmware, **[datasheet]** from the datasheet and not independently checked. Addr
 |---|---|---|---|
 | `0x8b0000a8` APB enable (set via `0x8b0010a8`) | bit 28; driver sets `0xd7ebcfde` | audio APB clock; the full value is stock's | [stock] |
 | `0x20500080` AHB enable (set via `0x20501080`) | `0x0009d3d7` | includes DMA | [stock] |
-| `0x8b0001c4` | bit 2 | VBC on | [stock] [phone] |
+| `0x8b0001c4` | bit 2 | VBC on for the ARM. Clear in a call: the DSP works the VBC then, and the ARM reads 0 (GSM.md E-094) | [stock] [phone] |
 | | bits 6, 5 | DAC0, DAC1 clocks | [stock] |
 | | bits 4, 3 | ADC0, ADC1 clocks | [stock] |
-| | bit 8 | **ARM owns the VBC.** Keep set while playing: when clear, VBC reads 0 and drops writes | [phone] |
+| | bit 8 | **VBC access.** Keep set while playing and in a call: when clear, VBC reads 0 and drops writes | [phone] |
 | | bits 10, 9 | **AUD gate.** When clear, every AUD register reads 0 | [phone] |
 | `0x8d2000b8[1:0]` = 2, `0x8d2000bc[2:0]` = 2 | | VBC clock source and divider | [stock] |
 | `0x8b0002d8` | bit 18 | VBC clock enable | [stock] |
@@ -224,7 +224,7 @@ The driver's `power_on()` (once per boot) and `codec_on()` (every `audio_open`) 
 | `B+0x1c` | `0x3823` | DAC L/R enables and output drivers |
 | `B+0x20` | 2, 7 | headphone mixer |
 | | 5, 11 | loudspeaker mixer |
-| | 9, 8 | third output mixer |
+| | 9, 8 | earpiece mixer (stock 0x48bd0, used in calls; GSM.md E-089) |
 | | 12 | part of stock's full speaker state (`0x1ba4`) |
 | | **0** | **power amplifier enable on the E281** (stock's "state 4") |
 | | 1 | amplifier enable of stock's other board variant ("state 3", with `B+0x00 \|= 0x580`); stock chooses by ADC channel 6 at boot |

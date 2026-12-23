@@ -27,6 +27,7 @@ pub mod power;
 pub mod dsp;
 pub mod sim;
 pub mod sleep;
+pub mod task;
 pub mod watchdog;
 pub mod usb;
 pub mod vibra;

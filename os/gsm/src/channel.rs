@@ -1,5 +1,5 @@
-//! Signalling channels of one phone (SDCCH and its SACCH): which frame carries what, on which frequency, and the
-//! DSP's frame records for it (docs/GSM.md, E-041, E-048 to E-050).
+//! Channels of one phone (SDCCH or full rate TCH, each with its SACCH): which frame carries what, on which frequency,
+//! and the DSP's frame records for it (docs/GSM.md, E-041, E-048 to E-050, E-080 to E-082).
 use crate::rr::{Channel, Hop};
 
 const HYPERFRAME: u32 = 0x29_7000;
@@ -9,6 +9,8 @@ const HYPERFRAME: u32 = 0x29_7000;
 pub enum Use {
     /// Level reports and the cell's orders while the phone is on the channel (SACCH).
     Slow = 3,
+    /// Speech, and messages in its place (TCH/F, FACCH).
+    Speech = 4,
     /// The messages (SDCCH).
     Main = 5,
 }
@@ -41,13 +43,33 @@ impl Channel {
             _ => None,
         }
     }
+    /// A full rate traffic channel.
+    pub fn speech(&self) -> bool {
+        self.kind == 1
+    }
+    /// Both directions of a traffic channel: 12 frames of speech, then one of the slow channel or none (GSM 05.02,
+    /// clause 7, table 1). Stock 0x5a0ec.
+    fn traffic(&self, frame: u32) -> Option<(Use, u8)> {
+        let part = frame % 13 % 4;
+        if frame % 13 < 12 {
+            return Some((Use::Speech, part as u8));
+        }
+        let at = (frame % 104 + 104 - 12 - 13 * (self.slot as u32 & 7)) % 104;
+        (at % 26 == 0).then_some((Use::Slow, (at / 26) as u8))
+    }
     /// What the network sends to us in this frame, and which quarter of the block.
     pub fn down(&self, frame: u32) -> Option<(Use, u8)> {
+        if self.speech() {
+            return self.traffic(frame);
+        }
         let (p, i) = self.plan()?;
         block(p.main_down[i], p.slow_down[i], frame)
     }
     /// What we send in this frame.
     pub fn up(&self, frame: u32) -> Option<(Use, u8)> {
+        if self.speech() {
+            return self.traffic(frame);
+        }
         let (p, i) = self.plan()?;
         block(p.main_up[i], p.slow_up[i], frame)
     }
@@ -60,6 +82,7 @@ impl Channel {
         let up = self.up(frame).filter(|_| transmit);
         let mut r = [0, ((ours >> 16) as u16) << 9, ours as u16, 0, 0, 0, 0xffff, 0xffff, 0xffff, 0xffff, 0x1ff];
         r[0] = match (down, up) {
+            (Some((Use::Speech, _)), Some(_)) => 4,
             (Some(_), None) => 2,
             (None, Some(_)) => 5,
             (Some(_), Some(_)) => 3,
@@ -67,16 +90,25 @@ impl Channel {
         };
         r[3] = (self.slot as u16 & 7) << 8;
         r[4] = (self.training as u16 & 7) << 8;
+        // where the other side describes its silence when it does not speak. Stock 0x5dd8a
+        if matches!(down, Some((Use::Speech, _))) && matches!(frame % 104, 52..=59) {
+            r[4] |= 0x2000;
+        }
         r[10] |= (cell as u16) << 10;
         let radio = radio & 0x3ff;
         if let Some((kind, part)) = down {
-            r[1] |= (kind as u16) << 4 | part as u16;
+            let kind = if kind == Use::Speech { 2 } else { kind as u16 };
+            r[1] |= kind << 4 | part as u16;
             // stock leaves the gain all ones here; read that way no block was good on the phone
             r[6] = (gain as u16) << 10 | radio;
         }
         if let Some((kind, part)) = up {
             r[1] |= (part as u16) << 2;
-            r[3] |= if kind == Use::Slow { 0x1000 } else { 0x2000 };
+            r[3] |= match kind {
+                Use::Slow => 0x1000,
+                Use::Main => 0x2000,
+                Use::Speech => 0x3000,
+            };
             r[7] = 0xfc00 | radio;
         }
         Some(r)
@@ -211,6 +243,18 @@ impl Sequence {
         }
         (s.count > 0).then_some(s)
     }
+    /// Through all channels of a list, or None if they are too many (GSM 04.08, 10.5.2.13).
+    pub fn through(list: &Channels) -> Option<Self> {
+        let mut s = Sequence { channels: [0; 64], count: 0 };
+        for c in (1..1024).chain([0]).filter(|&c| list.contains(c)) {
+            *s.channels.get_mut(s.count)? = c;
+            s.count += 1;
+        }
+        (s.count > 0).then_some(s)
+    }
+    pub fn count(&self) -> usize {
+        self.count
+    }
     /// ARFCN in a frame of the network (GSM 05.02, 6.2.3).
     pub fn channel(&self, hop: &Hop, frame: u32) -> u16 {
         let Hop::Hopping { offset, sequence, .. } = *hop else { return self.channels[0] };
@@ -259,7 +303,7 @@ mod tests {
                 assert_eq!(n, used);
             }
         }
-        assert_eq!(at(1).down(0), None);
+        assert_eq!(at(2).down(0), None);
     }
 
     #[test]
@@ -280,6 +324,26 @@ mod tests {
         // frame 87: second quarter of what we send, first of what we get
         let r = c.record(87, 0, 480, 30, 0, true).unwrap();
         assert_eq!((r[0], r[1], r[3], r[6], r[7]), (3, 0x34, 0x2300, 0x79e0, 0xfde0));
+    }
+
+    #[test]
+    fn a_traffic_channel_as_stock_runs_it() {
+        for slot in 0..8 {
+            let c = Channel { kind: 1, slot, training: 5, ..Default::default() };
+            let n = |on| (0..104).filter(|&f| c.up(f).is_some_and(|u| u.0 == on)).count();
+            assert_eq!((n(Use::Speech), n(Use::Slow)), (96, 4));
+            for part in 0..4 {
+                assert_eq!(c.down((slot as u32 * 13 + 12 + 26 * part) % 104), Some((Use::Slow, part as u8)));
+            }
+        }
+        let c = Channel { kind: 1, slot: 2, training: 5, ..Default::default() };
+        let r = c.record(6, 0x1_0002, 480, 30, 0, true).unwrap();
+        assert_eq!(r, [4, 0x200 | 2 << 4 | 2 << 2 | 2, 2, 0x3200, 0x500, 0, 0x79e0, 0xfde0, 0xffff, 0xffff, 0x1ff]);
+        let r = c.record(38 + 26, 0, 480, 30, 0, true).unwrap();
+        assert_eq!((r[0], r[1], r[3]), (3, 3 << 4 | 1 << 2 | 1, 0x1200));
+        assert_eq!(c.record(25, 0, 480, 30, 0, true), None);
+        let silence = |f| c.record(f, 0, 480, 30, 0, true).unwrap()[4] == 0x2500;
+        assert!((52..60).all(silence) && !silence(50) && !silence(60));
     }
 
     /// Writes a description the way annex J of GSM 04.08 reads it: the nodes in order.

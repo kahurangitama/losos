@@ -5,12 +5,16 @@ extern crate std;
 
 pub mod atr;
 pub mod bcd;
+pub mod cc;
 pub mod channel;
+pub mod gprs;
 pub mod gsm7;
 pub mod lapdm;
+pub mod llc;
 pub mod mm;
 pub mod register;
 pub mod relay;
+pub mod rlc;
 pub mod rr;
 pub mod sim;
 pub mod system;
