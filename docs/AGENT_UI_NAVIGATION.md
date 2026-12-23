@@ -100,13 +100,15 @@ seconds, so rely on the text line or the trace, not on catching the toast.
 
 ## Other screens you will meet
 
-- **"Receive file?" popup** (name and size, softkeys **Accept** / **Decline**): appears over any screen when the paired
-  Mac pushes a file. `ok` or `soft_l` accepts, `soft_r` or `end` declines. If nobody answers it declines itself after
-  25 s, and the sender then gets "forbidden". It appears a few seconds after the sender starts, so do not press `ok`
+- **"Receive file?" popup** (name and size, softkeys **Accept** / **Decline**): appears over any screen, any app
+  included, when the paired Mac pushes a file; what runs stands still until the window is gone. `ok` or `soft_l` accepts, `soft_r` or `end` declines. If nobody answers it declines itself after
+  30 s, and the sender then gets "forbidden". It appears a few seconds after the sender starts, so do not press `ok`
   early: an `ok` pressed before the popup exists lands on whatever screen is there (on the Bluetooth page it would hit
-  the selected row).
+  the selected row). Keys in the first 0.5 s are ignored. The same window then shows the progress (`soft_r` / `end` =
+  Cancel) and the result, "File received" or the error, until `ok`, a softkey, `end` or 30 s. It waits for the end of
+  a recording, a film or a phone call.
 - **Pairing code card** ("Pairing request" with six digits): `ok` / `soft_l` = Pair, `soft_r` / `end` = Cancel.
-- "File received" toast: shown only after the file was written to the SD card and read back byte for byte.
+- "File received" in that window: shown only after the file was written to the SD card and read back byte for byte.
 
 ## Checking Bluetooth without images
 

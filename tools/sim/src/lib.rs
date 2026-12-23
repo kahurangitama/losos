@@ -141,6 +141,10 @@ impl Display for SimDisplay {
         }
     }
     fn set_backlight(&mut self, _: u8) {}
+    fn direct(&mut self, x: u16, y: u16, w: u16, h: u16) -> Option<(*mut u16, usize)> {
+        assert!(x + w <= W && y + h <= H);
+        Some((self.sh.borrow_mut().fb[y as usize * W as usize + x as usize..].as_mut_ptr(), W as usize))
+    }
 }
 
 pub struct SimKeypad { pub sh: Handle, held: Option<u16> }
@@ -220,7 +224,11 @@ pub const RADIO_STATIONS: [u32; 7] = [88_400, 91_200, 95_100, 98_000, 101_500, 1
 
 /// Virtual clock: `idle` advances time instantly. Exits the idle loop of the OS once the
 /// key script is exhausted (there is nothing left that could wake the system).
-pub struct SimPlatform { pub sh: Handle, pub now: u32, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>>, pub radio: Option<(u32, bool, u32)>, pub radio_volume: u8, pub bt: SimBt, pub mic: Option<(u32, u32, u32)>, pub rings: std::ops::Range<u32>, pub blind: bool }
+pub struct SimPlatform { pub sh: Handle, pub now: u32, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>>, pub radio: Option<(u32, bool, u32)>, pub radio_volume: u8, pub bt: SimBt, pub mic: Option<(u32, u32, u32)>, pub rings: std::ops::Range<u32>, pub blind: bool, pub offer: SimOffer }
+
+/// A file of `size` ones from the paired device: when it is offered, the bytes given so far once it was accepted.
+#[derive(Default)]
+pub struct SimOffer { at: u32, size: usize, given: Option<usize>, part: Vec<u8> }
 
 /// A paired device that takes files: size and bytes so far of the one being sent.
 #[derive(Default)]
@@ -349,6 +357,25 @@ impl Platform for SimPlatform {
     }
     fn bt_status(&mut self) -> Option<sc_hal::BtStatus> { Some(sc_hal::BtStatus { stage: 12, controller: Some(sc_hal::BtController { address_ok: true, ..Default::default() }), ..Default::default() }) }
     fn bt_pair_poll(&mut self) -> Option<sc_hal::BtPair> { Some(sc_hal::BtPair::Paired) }
+    fn bt_file_offer(&mut self) -> Option<(&[u8], Option<u32>)> {
+        let o = &self.offer;
+        (o.size > 0 && self.now >= o.at && o.given.is_none()).then_some((b"photo.jpg", Some(o.size as u32)))
+    }
+    fn bt_file_answer(&mut self, accept: bool) {
+        self.log.borrow_mut().push(format!("bt answer {accept} at {}", self.now));
+        if accept { self.offer.given = Some(0) } else { self.offer.size = 0 }
+    }
+    fn bt_file(&mut self) -> Option<sc_hal::BtPart<'_>> {
+        let o = &mut self.offer;
+        let given = o.given.filter(|&n| n < o.size && self.now % 100 < 4)?;
+        o.part = vec![1; (o.size - given).min(1000)];
+        let last = given + o.part.len() == o.size;
+        Some(sc_hal::BtPart { name: b"photo.jpg", data: &o.part, first: given == 0, end: last.then_some(true) })
+    }
+    fn bt_file_done(&mut self, stored: bool) {
+        let o = &mut self.offer;
+        o.given = o.given.map(|n| if stored { n + o.part.len() } else { o.size });
+    }
     fn bt_send_start(&mut self, name: &[u8], size: usize) -> bool {
         self.bt = SimBt { size, ..Default::default() };
         self.log.borrow_mut().push(format!("bt send {} {size}", String::from_utf8_lossy(name)));
@@ -396,20 +423,25 @@ pub struct Sim { pub sh: Handle, pub log: Rc<RefCell<Vec<String>>>, pub audio: R
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn run(sdcard: PathBuf, script: Vec<Step>) -> Sim {
-    start(sdcard, script, 0..0, false)
+    start(sdcard, script, 0..0, false, SimOffer::default())
 }
 
 /// The phone has a camera, but no picture ever comes from it.
 pub fn run_blind(sdcard: PathBuf, script: Vec<Step>) -> Sim {
-    start(sdcard, script, 0..0, true)
+    start(sdcard, script, 0..0, true, SimOffer::default())
 }
 
 /// Somebody calls during `rings` (milliseconds) and gives up.
 pub fn run_called(sdcard: PathBuf, script: Vec<Step>, rings: std::ops::Range<u32>) -> Sim {
-    start(sdcard, script, rings, false)
+    start(sdcard, script, rings, false, SimOffer::default())
 }
 
-fn start(sdcard: PathBuf, script: Vec<Step>, rings: std::ops::Range<u32>, blind: bool) -> Sim {
+/// The paired device offers a file of `size` bytes at `at` milliseconds; somebody may call as well.
+pub fn run_offered(sdcard: PathBuf, script: Vec<Step>, at: u32, size: usize, rings: std::ops::Range<u32>) -> Sim {
+    start(sdcard, script, rings, false, SimOffer { at, size, ..Default::default() })
+}
+
+fn start(sdcard: PathBuf, script: Vec<Step>, rings: std::ops::Range<u32>, blind: bool, offer: SimOffer) -> Sim {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let sh = new_shared(script);
     let log = Rc::new(RefCell::new(vec![]));
@@ -417,7 +449,7 @@ fn start(sdcard: PathBuf, script: Vec<Step>, rings: std::ops::Range<u32>, blind:
     let arena: &'static mut [u32] = Box::leak(vec![0u32; 256 * 1024].into_boxed_slice());
     let mut sys: SimSystem = sc_kernel::System::new(
         SimDisplay::new(sh.clone()), SimKeypad::new(sh.clone()), SimStorage(sdcard),
-        SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone(), radio: None, radio_volume: 0, bt: SimBt::default(), mic: None, rings, blind }, arena);
+        SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone(), radio: None, radio_volume: 0, bt: SimBt::default(), mic: None, rings, blind, offer }, arena);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sc_shell::run(&mut sys, sc_shell::Hooks { backlight: |_| {}, ram_exec: |_| false, cpu_info: || [0; 3], version: env!("CARGO_PKG_VERSION") })));
     let Err(p) = r;
     if p.downcast_ref::<ScriptDone>().is_none() { std::panic::resume_unwind(p) }

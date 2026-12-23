@@ -408,6 +408,7 @@ extern "C" fn camera_frame<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: 
         return -1;
     }
     let buf = unsafe { core::slice::from_raw_parts_mut(dst, pixels) };
+    s.busy_at = None;
     s.platform.camera_frame(buf, w as usize, h as usize)
 }
 
@@ -427,6 +428,7 @@ extern "C" fn camera_film<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *
     use sc_hal::camera::{SRC_H, SRC_W};
     let Some((head, quant)) = sc_image::encode::header(SRC_W, SRC_H, quality.clamp(1, 100), sc_image::encode::S422, 256, out) else { return -1 };
     s.touch();
+    s.busy_at = Some(s.platform.millis());
     match s.platform.camera_film(preview, &quant, work, &mut out[head..]) {
         Some(0) => 0,
         Some(n) => (head + n) as i32,
@@ -437,6 +439,7 @@ extern "C" fn camera_film<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *
 extern "C" fn camera_close<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) {
     let s = unsafe { sys::<D, K, S, P>(ctx) };
     if s.app_perms & sc_abi::perm::CAMERA != 0 {
+        s.busy_at = None;
         s.platform.camera_close();
     }
 }
@@ -564,7 +567,8 @@ extern "C" fn input_state<D: Display, K: Keypad, S: Storage, P: Platform>(_ctx: 
 extern "C" fn mic_open<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, rate_hz: u32, gain: u32) -> i32 {
     let s = unsafe { sys::<D, K, S, P>(ctx) };
     let allowed = s.app_perms & sc_abi::perm::MICROPHONE != 0 && sc_abi::MIC_RATES.contains(&rate_hz);
-    if allowed && s.platform.mic_open(rate_hz, gain.min(255) as u8) { 0 } else { -1 }
+    s.mic = allowed && s.platform.mic_open(rate_hz, gain.min(255) as u8);
+    if s.mic { 0 } else { -1 }
 }
 
 extern "C" fn mic_read<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, pcm: *mut i16, count: usize) -> i32 {
@@ -584,7 +588,9 @@ extern "C" fn mic_gain<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut
 }
 
 extern "C" fn mic_close<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) {
-    unsafe { sys::<D, K, S, P>(ctx) }.platform.mic_close();
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    s.mic = false;
+    s.platform.mic_close();
 }
 
 fn bytes<'a>(data: *const u8, len: usize) -> &'a [u8] {

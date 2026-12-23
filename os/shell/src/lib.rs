@@ -135,7 +135,6 @@ pub enum Action {
     BtVisible,
     BtConfirm(bool),
     /// Accept or decline the offered file.
-    BtOffer(bool),
     /// Send picture `n` of the picture list to the paired device.
     BtSend(usize),
     /// Forget the paired device and switch Bluetooth off.
@@ -204,7 +203,6 @@ pub enum Screen {
     /// Settings > Bluetooth.
     BtSettings,
     /// A file offered over Bluetooth: accept or decline.
-    BtOffer,
     /// Choose a picture to send over Bluetooth.
     BtSend,
 }
@@ -684,7 +682,6 @@ impl Shell {
             Screen::Hardware => self.hardware_screen(root),
             Screen::Bluetooth => self.bluetooth_screen(root),
             Screen::BtSettings => self.bt_settings_screen(root),
-            Screen::BtOffer => self.bt_offer_screen(root),
             Screen::BtSend => self.bt_send_screen(root, host),
             Screen::Volume => self.volume_screen(root),
             Screen::Dial => self.dial(root, host),
@@ -1216,13 +1213,6 @@ impl Shell {
                 key::OK | key::SOFT_L if host.picture_count() > 0 => return Action::BtSend(self.sel),
                 _ => {}
             },
-            BtOffer => {
-                return match k {
-                    key::OK | key::SOFT_L => Action::BtOffer(true),
-                    key::SOFT_R | key::END => Action::BtOffer(false),
-                    _ => Action::None,
-                };
-            }
             Bluetooth => {
                 use sc_hal::BtPair;
                 if matches!(self.bt.state.pair, Some(BtPair::Confirm(_))) {

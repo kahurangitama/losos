@@ -6,7 +6,7 @@ use sc_hal::Display;
 
 pub const W: i32 = 240;
 pub const H: i32 = 320;
-pub const NODES: usize = 256;
+pub const NODES: usize = 272;
 const ARENA: usize = 8192;
 const ANIMS: usize = 96;
 const DIRTY: usize = 6;
@@ -30,6 +30,10 @@ const F_INSET: u8 = 16;
 
 pub const SCREEN: u16 = 1;
 pub const APP: u16 = 2;
+/// Over both, while `Tree::window`.
+pub const WINDOW: u16 = 3;
+/// Nodes only the window gets.
+const KEPT: usize = 16;
 
 #[derive(Clone, Copy)]
 pub struct Node {
@@ -121,6 +125,7 @@ pub struct Tree {
     pub now: u32,
     last_run: u32,
     pub app: bool,
+    pub window: bool,
     corners: Corners,
     pub last_frame: *const u16,
 }
@@ -141,6 +146,7 @@ static mut TREE: Tree = Tree {
     now: 0,
     last_run: 0,
     app: false,
+    window: false,
     corners: Corners::new(),
     last_frame: core::ptr::null(),
 };
@@ -294,7 +300,7 @@ fn ease(e: Ease, from: i16, to: i16, t: i32) -> i16 {
 impl Tree {
     pub fn init(&mut self) {
         self.free = 0;
-        for i in (3..NODES).rev() {
+        for i in (4..NODES).rev() {
             self.nodes[i] = NODE0;
             self.nodes[i].next = self.free;
             self.free = i as u16;
@@ -308,6 +314,8 @@ impl Tree {
             n.fill_opa = 255;
         }
         self.nodes[SCREEN as usize].kind = BOX;
+        self.nodes[WINDOW as usize] = NODE0;
+        self.window = false;
         self.live = 0;
         self.nanims = 0;
         self.ndirty = 0;
@@ -324,6 +332,28 @@ impl Tree {
         APP
     }
 
+    /// The window, empty and without a background: what is behind it stays in sight.
+    pub fn window(&mut self) -> u16 {
+        self.clear(WINDOW);
+        let n = &mut self.nodes[WINDOW as usize];
+        *n = NODE0;
+        (n.kind, n.w, n.h) = (BOX, W as i16, H as i16);
+        self.window = true;
+        self.invalidate_all();
+        WINDOW
+    }
+
+    pub fn window_end(&mut self, repaint: bool) {
+        self.clear(WINDOW);
+        self.nodes[WINDOW as usize].kind = 0;
+        self.window = false;
+        if repaint {
+            self.invalidate_all();
+        } else {
+            self.ndirty = 0;
+        }
+    }
+
     pub fn app_end(&mut self) {
         if !self.app {
             return;
@@ -336,7 +366,7 @@ impl Tree {
 
     pub fn alloc(&mut self, parent: u16, kind: u8) -> u16 {
         let id = self.free;
-        if id == 0 {
+        if id == 0 || !self.window && self.live as usize + KEPT + 4 >= NODES {
             return 0; // out of nodes: the scratch node swallows whatever is done to it
         }
         self.free = self.nodes[id as usize].next;
@@ -962,7 +992,12 @@ impl Tree {
     unsafe fn paint(&mut self, cv: &Canvas, clip: &Rect) {
         let root = if self.app { APP } else { SCREEN };
         let r = Rect::xywh(0, 0, W, H);
-        self.draw(cv, root, r, clip);
+        if !self.window || self.nodes[WINDOW as usize].fill_opa != 255 {
+            self.draw(cv, root, r, clip);
+        }
+        if self.window {
+            self.draw(cv, WINDOW, r, clip);
+        }
     }
 
     pub fn render(&mut self, d: &mut dyn Display) {

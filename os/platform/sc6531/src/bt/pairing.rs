@@ -28,9 +28,10 @@ struct Inbox {
     last: bool,
     whole: bool,
     size: Option<u32>,
-    asked: Option<u32>,
+    /// The user has not decided yet.
+    asked: bool,
 }
-static mut INBOX: Inbox = Inbox { data: [0; FILE_MAX], len: 0, name: [0; 48], name_len: 0, open: false, ready: false, parts: 0, last: false, whole: false, size: None, asked: None };
+static mut INBOX: Inbox = Inbox { data: [0; FILE_MAX], len: 0, name: [0; 48], name_len: 0, open: false, ready: false, parts: 0, last: false, whole: false, size: None, asked: false };
 
 fn inbox() -> &'static mut Inbox {
     unsafe { &mut *core::ptr::addr_of_mut!(INBOX) }
@@ -48,7 +49,7 @@ impl Sink for Receiver {
         i.name_len = name.len();
         i.size = len;
         (i.len, i.parts, i.last) = (0, 0, false);
-        i.asked = Some(millis());
+        i.asked = true;
         Offer::Ask
     }
     fn data(&mut self, bytes: &[u8]) -> bool {
@@ -66,7 +67,7 @@ impl Sink for Receiver {
     }
     fn end(&mut self, ok: bool) {
         let i = inbox();
-        if i.open && (ok || i.parts > 0 || i.ready) {
+        if i.open {
             i.ready = true;
             (i.last, i.whole) = (true, ok);
         }
@@ -83,17 +84,21 @@ pub(super) fn file() -> Option<sc_hal::BtPart<'static>> {
 /// A file waiting for the user's decision: `(name, size)`.
 pub(super) fn offer() -> Option<(&'static [u8], Option<u32>)> {
     let i = inbox();
-    i.asked.map(|_| (&i.name[..i.name_len], i.size))
+    i.asked.then(|| (&i.name[..i.name_len], i.size))
 }
 
 pub(super) fn answer(accept: bool) {
     let i = inbox();
-    if i.asked.take().is_none() {
+    if !core::mem::take(&mut i.asked) {
         return;
     }
     i.open = accept;
     if let Some(s) = session() {
         s.opp.answer(accept, &mut Receiver(s.sending()));
+        if i.open && !s.opp.receiving() {
+            // the sender gave up just before
+            Receiver(false).end(false);
+        }
     }
 }
 
@@ -693,11 +698,8 @@ impl Session {
             let Some(n) = mailbox::receive(&mut buf, 0) else { break };
             self.feed(&buf[..n]);
         }
-        if inbox().asked.is_some_and(|at| millis().wrapping_sub(at) >= 25_000 && millis().wrapping_sub(at) < 0x8000_0000) {
-            answer(false);
-        }
-        if inbox().asked.is_some() && !self.opp.asking() {
-            inbox().asked = None;
+        if inbox().asked && !self.opp.asking() {
+            inbox().asked = false;
         }
         if self.command.is_none() && self.pending.is_none() {
             if let Some((op, p, n)) = self.todo.take() {
@@ -746,7 +748,7 @@ pub(super) fn begin(peer: Option<[u8; 6]>, audio: bool) {
     }
     // A RAM build does not necessarily start from zeroed memory.
     let i = inbox();
-    (i.open, i.ready, i.asked, i.len, i.name_len, i.size) = (false, false, None, 0, 0, None);
+    (i.open, i.ready, i.asked, i.len, i.name_len, i.size) = (false, false, false, 0, 0, None);
     unsafe {
         (*core::ptr::addr_of_mut!(SESSION)).write(session);
         LIVE = 1;

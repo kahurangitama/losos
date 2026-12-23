@@ -4,8 +4,8 @@ use crate::{Action, Host, Screen, Shell};
 use core::fmt::Write;
 use sc_abi::key;
 use sc_hal::{BtDevice, BtPair};
-use sc_kernel::bluetooth::State;
-use sc_nui::{sym, Align, Font, Obj, Ui};
+use sc_kernel::bluetooth::{Incoming, NotReceived, Stage, State};
+use sc_nui::{icons, sym, window, Align, Font, Obj, Ui};
 
 /// How long the platform keeps the phone visible (`Platform::bt_visible`).
 pub(crate) const VISIBLE_MS: u32 = 60_000;
@@ -27,13 +27,11 @@ pub struct BtUi {
     pub state: State,
     /// Power-on or search in progress: the page is drawn once before the blocking call.
     pub busy: Option<&'static str>,
-    /// The page to return to once an offered file is answered.
-    pub back: Option<(Screen, usize)>,
 }
 
 impl Default for BtUi {
     fn default() -> Self {
-        Self { state: State::OFF, busy: None, back: None }
+        Self { state: State::OFF, busy: None }
     }
 }
 
@@ -198,7 +196,7 @@ impl Shell {
 
     fn bt_confirm(&mut self, root: Obj, code: u32) {
         let c = root.rect(12, 70, 216, 190).fill(card(), 14).border(accent(), 1);
-        c.label(0, 14, 216, Font::S28, accent(), Align::Center, sym::BLUETOOTH);
+        c.icon(92, 10, &icons::BLUETOOTH_32, accent());
         c.label(0, 48, 216, Font::S16, ink(), Align::Center, tr("Pairing request"));
         let mut name = Text::new();
         let _ = write!(name, "{}", self.bt_peer_name());
@@ -209,29 +207,6 @@ impl Shell {
         c.label(10, 142, 196, Font::S12, ink2(), Align::Center, tr("Pair only if the same code"));
         c.label(10, 158, 196, Font::S12, ink2(), Align::Center, tr("is shown on the other device."));
         softkeys(root, "Pair", "Cancel");
-    }
-
-    /// Ask whether to take the file the paired device wants to send.
-    pub(crate) fn bt_offer_screen(&mut self, root: Obj) {
-        let c = root.rect(12, 70, 216, 190).fill(card(), 14).border(accent(), 1);
-        c.label(0, 14, 216, Font::S28, accent(), Align::Center, sym::BLUETOOTH);
-        c.label(0, 48, 216, Font::S16, ink(), Align::Center, tr("Receive file?"));
-        let offer = self.bt.state.offer;
-        let name = offer.as_ref().and_then(|o| o.name.get()).unwrap_or("file");
-        c.label(10, 80, 196, Font::S14, ink(), Align::Center, name).ellipsis(24);
-        let mut size = Text::new();
-        match offer.and_then(|o| o.size) {
-            Some(b) if b >= 1024 => {
-                size.say("{} KB", &[&b.div_ceil(1024)]);
-            }
-            Some(b) => {
-                size.say("{} bytes", &[&b]);
-            }
-            None => {}
-        }
-        c.label(10, 108, 196, Font::S12, ink2(), Align::Center, size.as_str());
-        c.label(10, 142, 196, Font::S12, ink2(), Align::Center, tr("From the paired device"));
-        softkeys(root, "Accept", "Decline");
     }
 
     pub(crate) fn bt_send_screen<H: Host>(&mut self, root: Obj, host: &H) {
@@ -350,5 +325,65 @@ fn kind_icon(cod: u32) -> &'static str {
         4 => sym::AUDIO,
         2 => sym::CALL,
         _ => sym::BLUETOOTH,
+    }
+}
+
+/// `UiProvider::incoming`: the offered file over the shell or an app.
+pub(crate) fn incoming_window(d: &mut dyn sc_hal::Display, now: u32, app: bool, file: Option<&Incoming>) {
+    let first = !window::is_open();
+    let Some(file) = file else {
+        let kept = app && crate::runner::kept_screen().is_some();
+        window::close(!kept);
+        if kept {
+            crate::runner::put_screen_back(d);
+        } else {
+            sc_nui::app::pump_now(d, now);
+        }
+        return;
+    };
+    if first && app {
+        if sc_nui::app::active() {
+            sc_nui::app::pump_now(d, now);
+        }
+        crate::runner::keep_screen(d);
+    }
+    let root = window::open();
+    if let Some(px) = crate::runner::kept_screen().filter(|_| app) {
+        root.fill(bg(), 0);
+        root.image(240, 320, px);
+    }
+    root.rect(0, 0, 240, 320).fill_opa(0, 120, 0);
+    let c = root.rect(12, 70, 216, 190).fill(card(), 14).border(accent(), 1);
+    c.icon(92, 10, &icons::BLUETOOTH_32, accent());
+    let (title, right) = match file.stage {
+        Stage::Asked => (tr("Receive file?"), "Decline"),
+        Stage::Moving(_) => (tr("Receiving..."), "Cancel"),
+        Stage::Received => (tr("File received"), "Close"),
+        Stage::NotReceived(NotReceived::Interrupted) => (tr("Transfer interrupted"), "Close"),
+        Stage::NotReceived(NotReceived::NotStored) => (tr("Could not save file"), "Close"),
+    };
+    c.label(8, 48, 200, Font::S16, ink(), Align::Center, title);
+    c.label(10, 80, 196, Font::S14, ink(), Align::Center, file.offer.name.get().unwrap_or("file")).ellipsis(24);
+    let mut size = Text::new();
+    match (file.stage, file.offer.size) {
+        (Stage::Moving(n), Some(all)) => size.say("{} of {} KB", &[&(n / 1024), &all.div_ceil(1024)]),
+        (Stage::Moving(n), None) => size.say("{} KB", &[&(n / 1024)]),
+        (_, Some(b)) if b >= 1024 => size.say("{} KB", &[&b.div_ceil(1024)]),
+        (_, Some(b)) => size.say("{} bytes", &[&b]),
+        _ => {}
+    }
+    c.label(10, 108, 196, Font::S12, ink2(), Align::Center, size.as_str());
+    match (file.stage, file.offer.size) {
+        (Stage::Moving(n), Some(all)) if all > 0 => {
+            let bar = c.rect(20, 146, 176, 6).fill(line(), 3);
+            bar.rect(0, 0, (176 * n.min(all) as u64 / all as u64) as i32, 6).fill(accent(), 3);
+        }
+        _ => {
+            c.label(10, 142, 196, Font::S12, ink2(), Align::Center, tr("From the paired device"));
+        }
+    }
+    softkeys(root, if file.stage == Stage::Asked { "Accept" } else { "" }, right);
+    if first {
+        c.slide_in_y(250, 200);
     }
 }

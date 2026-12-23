@@ -1,6 +1,6 @@
 //! The Bluetooth session against a controller and a card in memory.
 use sc_hal::{BtController, BtPair, BtPart, BtSend, BtStatus, Error, Platform, Storage};
-use sc_kernel::bluetooth::{Event, NotPaired, NotReceived, Refusal, Session, Wish};
+use sc_kernel::bluetooth::{Event, NotPaired, NotReceived, Refusal, Session, Stage, Wish};
 use std::collections::{BTreeMap, VecDeque};
 
 const ADDR: [u8; 6] = [1, 2, 3, 4, 5, 6];
@@ -181,6 +181,17 @@ impl Phone {
     fn ask(&mut self, w: Wish) -> Result<(), Refusal> {
         self.s.ask(w, &mut self.r, &mut self.c)
     }
+    /// A file was offered and accepted.
+    fn accepted() -> Self {
+        let mut p = Self::on();
+        p.r.offer = Some(("a.txt", Some(1000)));
+        p.run();
+        p.ask(Wish::Answer(true)).unwrap();
+        p
+    }
+    fn stage(&self) -> Option<Stage> {
+        self.s.state().incoming.map(|i| i.stage)
+    }
     /// Everything that happens until nothing does.
     fn run(&mut self) -> Vec<Event> {
         let mut quiet = 0;
@@ -307,17 +318,64 @@ fn an_offer_waits_for_the_answer() {
     let mut p = Phone::on();
     p.r.offer = Some(("фото.jpg", Some(5000)));
     assert_eq!(p.run(), [Event::Offer]);
-    let o = p.s.state().offer.unwrap();
+    let o = p.s.state().incoming.unwrap().offer;
     assert_eq!((o.name.get(), o.size), (Some("фото.jpg"), Some(5000)));
     p.ask(Wish::Answer(true)).unwrap();
-    assert_eq!((p.s.state().offer, p.r.answers.as_slice()), (None, &[true][..]));
+    assert_eq!((p.stage(), p.r.answers.as_slice()), (Some(Stage::Moving(0)), &[true][..]));
     assert_eq!(p.run(), []);
     // the other side takes the next one back
     p.r.offer = Some(("b", None));
     assert_eq!(p.run(), [Event::Offer]);
     p.r.offer = None;
     assert_eq!(p.run(), [Event::Offer]);
-    assert_eq!(p.s.state().offer, None);
+    assert_eq!(p.stage(), None);
+}
+
+#[test]
+fn an_accepted_file_is_followed_to_its_end() {
+    let part = |n, first, end| ("a.txt", noise(n), first, end);
+    let mut p = Phone::accepted();
+    assert_eq!(p.receive(vec![part(700, true, None)]), []);
+    assert_eq!(p.stage(), Some(Stage::Moving(700)));
+    assert_eq!(p.receive(vec![part(300, false, Some(true))]), [Event::Received]);
+    assert_eq!(p.stage(), Some(Stage::Received));
+    p.ask(Wish::Answer(false)).unwrap();
+    assert_eq!((p.stage(), p.r.answers.len()), (None, 1));
+
+    // lost before the first part
+    let mut p = Phone::accepted();
+    assert_eq!(p.receive(vec![part(0, true, Some(false))]), [Event::NotReceived(NotReceived::Interrupted)]);
+    assert_eq!(p.stage(), Some(Stage::NotReceived(NotReceived::Interrupted)));
+    assert!(p.c.files.is_empty());
+
+    // a new offer takes the place of a result nobody put away
+    p.r.offer = Some(("b", None));
+    assert_eq!(p.run(), [Event::Offer]);
+    assert_eq!(p.stage(), Some(Stage::Asked));
+}
+
+#[test]
+fn a_file_on_its_way_can_be_stopped() {
+    let mut p = Phone::accepted();
+    p.receive(vec![("a.txt", noise(700), true, None)]);
+    p.ask(Wish::Answer(false)).unwrap();
+    assert_eq!((p.stage(), p.c.files.len(), p.r.answers.len()), (None, 0, 1));
+    assert_eq!(p.receive(vec![("a.txt", noise(700), false, None)]), []);
+    assert_eq!(p.r.done, [true, false]);
+    assert!(p.c.files.is_empty());
+    // the next one is taken
+    p.r.offer = Some(("b.txt", None));
+    p.run();
+    p.ask(Wish::Answer(true)).unwrap();
+    assert_eq!(p.receive(vec![("b.txt", noise(9), true, Some(true))]), [Event::Received]);
+}
+
+#[test]
+fn switching_off_leaves_no_half_file() {
+    let mut p = Phone::accepted();
+    p.receive(vec![("a.txt", noise(700), true, None)]);
+    p.ask(Wish::Off).unwrap();
+    assert_eq!((p.stage(), p.c.files.len()), (None, 0));
 }
 
 #[test]

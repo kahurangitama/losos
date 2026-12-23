@@ -337,6 +337,23 @@ impl Ui {
     }
 }
 
+/// The one window over the shell's screen or the running app's.
+pub mod window {
+    use super::*;
+
+    /// Empty, and without a background: what is behind it stays in sight unless it gets one.
+    pub fn open() -> Obj {
+        Obj(tree().window())
+    }
+    pub fn is_open() -> bool {
+        tree().window
+    }
+    /// Without `repaint` the caller puts back what was on the display when it opened.
+    pub fn close(repaint: bool) {
+        tree().window_end(repaint)
+    }
+}
+
 /// The screen of the running app.
 pub mod app {
     use super::*;
@@ -349,6 +366,10 @@ pub mod app {
     }
     pub fn end() {
         tree().app_end()
+    }
+    /// Everything that changed, at once.
+    pub fn pump_now(d: &mut dyn Display, now_ms: u32) {
+        tree().run(d, now_ms, true)
     }
     pub fn pump(d: &mut dyn Display, now_ms: u32) {
         tree().run(d, now_ms, false)

@@ -12,7 +12,7 @@ use sc_hal::sim::SimState;
 use sc_abi::{key, EV_KEY_DOWN, EV_KEY_UP, EV_QUIT};
 use sc_appmgr::AppManager;
 use sc_hal::{Display, Error, Keypad, Platform, Storage};
-use sc_kernel::bluetooth::{Event, NotPaired, NotReceived, Refusal, Wish};
+use sc_kernel::bluetooth::{Event, NotPaired, Refusal, Wish};
 use sc_kernel::{input, System};
 use sc_image::{Frame, Mode, Scratch, H, W};
 use sc_nui::Ui;
@@ -480,6 +480,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 // the app may have drawn into either frame
                 sys.display.flush();
                 sys.display.wait_idle();
+                // SAFETY: single-threaded, no reference is kept.
+                if unsafe { core::mem::take(&mut *core::ptr::addr_of_mut!(SCREEN_KEPT)) } {
+                    restore_wallpaper(sys, &mut shell, pictures);
+                }
                 shell.zoom_out(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)));
                 ui.invalidate();
             }
@@ -700,11 +704,6 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::BtSettings, 0);
                 shell.toast(&ui, message);
             }
-            Action::BtOffer(accept) => {
-                let _ = bt_ask(sys, &mut shell, Wish::Answer(accept));
-                let (screen, sel) = shell.bt.back.take().unwrap_or((Screen::Home, 0));
-                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), screen, sel);
-            }
             Action::BtPairLaptop(addr) => {
                 let name = shell.bt_found_name(addr);
                 let done = bt_ask(sys, &mut shell, Wish::Pair { addr, name: name.as_str() });
@@ -784,17 +783,6 @@ fn bt_event<D: Display, K: Keypad, S: Storage, P: Platform>(event: Event, sys: &
                 shell.show(ui, &Board::new(mgr, book_ref(), pictures, Some(&mut sys.storage)), shell.screen(), sel);
             }
         }
-        Event::Offer => {
-            let to = match (shell.bt.state.offer, shell.screen() == Screen::BtOffer) {
-                (Some(_), false) => {
-                    shell.bt.back = Some((shell.screen(), shell.sel));
-                    (Screen::BtOffer, 0)
-                }
-                (None, true) => shell.bt.back.take().unwrap_or((Screen::Home, 0)),
-                _ => return,
-            };
-            shell.show(ui, &Board::new(mgr, book_ref(), pictures, Some(&mut sys.storage)), to.0, to.1);
-        }
         Event::Received => unsafe { (*core::ptr::addr_of_mut!(PICTURES)).scan(&mut sys.storage) },
         _ => {}
     }
@@ -810,9 +798,6 @@ fn bt_event<D: Display, K: Keypad, S: Storage, P: Platform>(event: Event, sys: &
         Event::NotSent(2) => "It cannot receive files",
         Event::NotSent(5) => "Refused by the device",
         Event::NotSent(_) => "Could not send",
-        Event::Received => "File received",
-        Event::NotReceived(NotReceived::Interrupted) => "Transfer interrupted",
-        Event::NotReceived(NotReceived::NotStored) => "Could not save file",
         _ => return,
     };
     shell.toast(ui, message);
@@ -1055,6 +1040,33 @@ fn copy_to_wallpaper(frame: &Frame) -> &'static [u8] {
         dst.copy_from_slice(frame);
         bytes(dst)
     }
+}
+
+/// `WALLPAPER` holds the screen of the running app instead, see `keep_screen`.
+static mut SCREEN_KEPT: bool = false;
+
+/// Copy what the running app has on the screen to where the wallpaper was: nothing shows it while an app runs.
+/// Does nothing if the display has no frame to read.
+pub(crate) fn keep_screen(d: &mut dyn Display) {
+    let Some((p, stride)) = d.direct(0, 0, W as u16, H as u16).filter(|f| f.1 == W) else { return };
+    // SAFETY: `direct` gives H rows of `stride` pixels; `WALLPAPER` as in `copy_to_wallpaper`.
+    unsafe {
+        core::ptr::copy_nonoverlapping(p, core::ptr::addr_of_mut!(WALLPAPER) as *mut u16, stride * H);
+        SCREEN_KEPT = true;
+    }
+    d.direct_end(0, 0, W as u16, H as u16);
+}
+
+pub(crate) fn kept_screen() -> Option<&'static [u8]> {
+    // SAFETY: single-threaded; written by `keep_screen` only while no image shows it.
+    unsafe { SCREEN_KEPT.then(|| bytes(&*core::ptr::addr_of!(WALLPAPER))) }
+}
+
+pub(crate) fn put_screen_back(d: &mut dyn Display) {
+    let (Some(px), Some((p, _))) = (kept_screen(), d.direct(0, 0, W as u16, H as u16).filter(|f| f.1 == W)) else { return };
+    // SAFETY: as in `keep_screen`.
+    unsafe { core::ptr::copy_nonoverlapping(px.as_ptr() as *const u16, p, W * H) };
+    d.direct_end(0, 0, W as u16, H as u16);
 }
 
 fn keep_wallpaper(shell: &mut Shell, frame: &Frame, name: &str) {

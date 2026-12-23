@@ -5,7 +5,7 @@ use sc_kernel::UiProvider;
 use sc_nui::{app, Align, Font, Obj};
 
 pub fn provider() -> UiProvider {
-    UiProvider { api: &API, active: app::active, pump: app::pump, end: app::end }
+    UiProvider { api: &API, active: app::active, pump: app::pump, end: app::end, incoming: crate::bluetooth::incoming_window }
 }
 
 static API: UiApi = UiApi {

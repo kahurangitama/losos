@@ -568,6 +568,10 @@ impl Opp {
         }
     }
 
+    pub fn receiving(&self) -> bool {
+        self.receiving
+    }
+
     pub fn asking(&self) -> bool {
         self.held.is_some()
     }

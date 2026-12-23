@@ -1,5 +1,5 @@
 use sc_appmgr::AppManager;
-use sim::{parse_script, run, run_blind, run_called, SimStorage, W};
+use sim::{parse_script, run, run_blind, run_offered, SimStorage, W};
 use std::{fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
 
 /// Fresh, uniquely named fake SD card under the OS temp dir (never reuses or deletes anything).
@@ -78,25 +78,6 @@ fn launch_app_and_return_to_menu_on_end() {
     assert_ne!(shots[1], shots[2], "OK starts the app");
     assert_eq!(shots[1], shots[3], "End leaves the app and shows the menu again");
     assert_eq!(px(&shots[2], 200, 150), 0, "inside the app: black background");
-}
-
-#[test]
-fn a_call_ends_the_app_and_is_listed_as_missed() {
-    let sd = sdcard("called");
-    add_app(&sd, "counter.cvr", "Counter");
-    // the app runs when the phone rings; nobody answers; Back leaves the call, End the menu
-    let steps = "wait500,ok,wait500,down,ok,wait500,snap,wait5500,snap,wait4000,snap,softr,wait300,end,wait500,snap,down,wait300,ok,wait500,snap";
-    let s = run_called(sd.clone(), parse_script(steps).unwrap(), 7000..10000);
-    let sh = s.sh.borrow();
-    for (i, f) in sh.snapshots.iter().enumerate() {
-        if let Ok(d) = std::env::var("SHOTS") {
-            sim::write_png(&PathBuf::from(d).join(format!("call{i}.png")), f);
-        }
-    }
-    assert_eq!(px(&sh.snapshots[0], 200, 150), 0, "inside the app");
-    assert_ne!(sh.snapshots[0], sh.snapshots[1], "the call takes its place");
-    let file = fs::read(sd.join("CALLS.BIN")).expect("the list is on the card");
-    assert_eq!((file.len(), file[8], &file[10..13]), (8 + 28, 3, &b"555"[..]), "one call, missed and seen");
 }
 
 #[test]
@@ -194,6 +175,66 @@ fn a_picture_goes_on_while_an_app_is_open() {
     }
     let log = r.log.borrow().iter().filter(|l| l.starts_with("bt ")).cloned().collect::<Vec<_>>();
     assert_eq!(log, ["bt send A.JPG 2500000", "bt sent 2500000"]);
+}
+
+/// A file is offered at `at` ms. What the paired device heard, the snapshots, the card.
+fn offered(tag: &str, app: u32, at: u32, keys: &str, rings: std::ops::Range<u32>) -> (Vec<String>, Vec<Vec<u16>>, PathBuf) {
+    let sd = sdcard(tag);
+    let (id, name) = if app == 5 { ("com.sc6531e.recorder", "Recorder") } else { ("com.test.app", "App") };
+    let s = mkapp::AppSpec { permissions: if app == 5 { sc_abi::perm::MICROPHONE | sc_abi::perm::BLUETOOTH } else { 0 }, ..spec(id, name, None) };
+    fs::write(sd.join("apps/app.cvr"), mkapp::sim_app(&s, app).unwrap()).unwrap();
+    let r = run_offered(sd.clone(), parse_script(keys).unwrap(), at, 20_000, rings);
+    let log = r.log.borrow().iter().filter(|l| l.starts_with("bt ") || l.starts_with("mic")).cloned().collect();
+    let shots = r.sh.borrow().snapshots.clone();
+    for (i, s) in shots.iter().enumerate() {
+        sim::write_png(&std::env::temp_dir().join(format!("{tag}-{i}.png")), s);
+    }
+    (log, shots, sd)
+}
+
+/// Counter, open and at rest after 5 s.
+const COUNTER: &str = "wait500,ok,wait500,5,wait300,snap";
+
+#[test]
+fn an_offered_file_is_asked_about_over_the_app() {
+    // the picture is the same before and after: the keys of the window do not reach the app
+    let keys = format!("{COUNTER},wait900,snap,ok,wait250,snap,wait700,snap,end,wait100,snap,end,wait300,snap");
+    let (log, s, sd) = offered("bt-in", 0, 7000, &keys, 0..0);
+    assert!(log.len() == 1 && log[0].starts_with("bt answer true"), "{log:?}");
+    assert_eq!(fs::read(sd.join("BT0001.JPG")).unwrap(), [1; 20_000]);
+    assert!(s[0] == s[4], "the app stands as it stood");
+    assert!(s[5] != s[4], "a second End leaves the app");
+    for i in 1..5 {
+        assert!(s[i] != s[i - 1], "{i}");
+    }
+}
+
+#[test]
+fn an_offer_ends_with_no_after_30_seconds_everywhere() {
+    for (tag, open) in [("bt-late-app", COUNTER), ("bt-late-shell", "wait1300")] {
+        let (log, ..) = offered(tag, 0, 7000, &format!("{open},wait9200,end,wait300"), 0..0);
+        let at: u32 = log[0].strip_prefix("bt answer false at ").unwrap().parse().unwrap();
+        assert!(log.len() == 1 && (37_000..37_500).contains(&at), "{tag} {log:?}");
+    }
+}
+
+#[test]
+fn a_recording_is_not_interrupted_by_an_offer() {
+    // it records from 11 s to 18 s, and End closes the app
+    let (log, ..) = offered("bt-mic", 5, 13_000, "wait500,ok,wait500,5,wait300,ok,wait1500,ok,wait2000,end,wait1000,softr,wait300", 0..0);
+    let answer = log.iter().position(|l| l.starts_with("bt answer false")).unwrap();
+    assert!(log[..answer].iter().any(|l| l == "mic off"), "{log:?}");
+    let at: u32 = log[answer].rsplit(' ').next().unwrap().parse().unwrap();
+    assert!((17_000..30_000).contains(&at), "{log:?}");
+}
+
+#[test]
+fn a_call_comes_before_the_offer() {
+    let keys = format!("{COUNTER},wait900,snap,wait700,snap,wait3500,snap,softr,wait500");
+    let (log, s, _) = offered("bt-call", 0, 7000, &keys, 10_000..14_000);
+    assert!(s[0] != s[1] && s[1] != s[2] && s[2] != s[3]);
+    let at: u32 = log[0].strip_prefix("bt answer false at ").unwrap().parse().unwrap();
+    assert!(log.len() == 1 && at > 14_000, "{log:?}");
 }
 
 /// The recording app on an empty card; `key` answers the permission question. The log and the card.

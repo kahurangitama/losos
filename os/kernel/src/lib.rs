@@ -2,6 +2,7 @@
 #![no_std]
 
 pub mod bluetooth;
+mod incoming;
 pub mod input;
 mod loader;
 mod shims;
@@ -30,6 +31,9 @@ pub struct UiProvider {
     pub pump: fn(&mut dyn Display, u32),
     /// Delete the app's screen and restore the OS one. Must be harmless if the app never opened one.
     pub end: fn(),
+    /// Show an offered file over everything, or with `None` put back what was there. The flag: an app runs, and
+    /// may have drawn into the display by itself.
+    pub incoming: fn(&mut dyn Display, u32, bool, Option<&bluetooth::Incoming>),
 }
 
 /// System volume -> gain of the PCM output.
@@ -160,6 +164,10 @@ pub struct System<D, K, S, P> {
     call_at: u32,
     /// The screen shows the second frame at the end of `arena`, not the display's own.
     second: bool,
+    /// The running app has the microphone open.
+    pub(crate) mic: bool,
+    /// When a film or a phone call was last seen going on: an offered file waits a little longer.
+    pub(crate) busy_at: Option<u32>,
 }
 
 impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
@@ -167,7 +175,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
     pub fn new(display: D, keypad: K, storage: S, platform: P, arena: &'static mut [u32]) -> Self {
         let backlight = Backlight { set: None, percent: 100, timeout_ms: 0, last_key_ms: 0, level: 100, off: false, held: [0; 4], swallowed: 0 };
         let app_end = arena.len();
-        Self { app_end, call_at: 0, second: false, ui: None, backlight, volume: VOLUME_MAX, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, bt: bluetooth::Session::new(), display, keypad, storage, platform, arena }
+        Self { app_end, call_at: 0, second: false, mic: false, busy_at: None, ui: None, backlight, volume: VOLUME_MAX, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, bt: bluetooth::Session::new(), display, keypad, storage, platform, arena }
     }
 
     /// Allow the next app launched to use these `perm::*` bits, if it asks for them. Only for one launch.
@@ -331,6 +339,23 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         self.platform.log(msg);
     }
 
+    fn app_runs(&self) -> bool {
+        self.app_end < self.arena_bytes() / 4
+    }
+
+    /// Somebody calls. Looked at every now and then only.
+    fn call_waits(&mut self, now: u32) -> bool {
+        if now.wrapping_sub(self.call_at) < CALL_MS {
+            return false;
+        }
+        self.call_at = now;
+        self.platform.gsm_net().call.state == sc_hal::dsp::CallState::Incoming
+    }
+
+    fn key_change(&mut self, now: u32) -> Option<sc_hal::KeyEvent> {
+        self.display.debug_poll().or_else(|| self.keypad.poll()).filter(|k| self.backlight.key(k.key, k.pressed, now))
+    }
+
     /// Wait for the next input event. `timeout_ms`: 0 = poll, `u32::MAX` = forever.
     /// The End key is reported as `EV_QUIT` (key-down only).
     pub fn next_event(&mut self, timeout_ms: u32) -> Option<Event> {
@@ -339,8 +364,15 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         loop {
             self.platform.watchdog_feed();
             // the shell takes its own steps
-            if self.app_end < self.arena_bytes() / 4 {
+            if self.app_runs() {
                 self.bt.step_under_app(&mut self.platform, &mut self.storage);
+            }
+            if self.incoming_due() {
+                // whoever saw a key go down must see it come up
+                if let Some(k) = self.backlight.held.iter_mut().find(|k| **k != 0) {
+                    return Some(Event { kind: EV_KEY_UP, key: core::mem::take(k), arg: 0 });
+                }
+                self.incoming_window();
             }
             if let Some(ui) = self.ui.filter(|u| (u.active)()) {
                 (ui.pump)(&mut self.display, self.platform.millis());
@@ -348,15 +380,12 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             }
             self.backlight.tick(self.platform.millis());
             let now = self.platform.millis();
-            if self.app_end < self.arena_bytes() / 4 && now.wrapping_sub(self.call_at) >= CALL_MS {
-                self.call_at = now;
-                if self.platform.gsm_net().call.state == sc_hal::dsp::CallState::Incoming {
-                    // the shell answers it: the app ends as with the End key
-                    self.wake_screen();
-                    return Some(Event { kind: EV_QUIT, key: key::END, arg: 0 });
-                }
+            if self.app_runs() && self.call_waits(now) {
+                // the shell answers it: the app ends as with the End key
+                self.wake_screen();
+                return Some(Event { kind: EV_QUIT, key: key::END, arg: 0 });
             }
-            if let Some(k) = self.display.debug_poll().or_else(|| self.keypad.poll()).filter(|k| self.backlight.key(k.key, k.pressed, now)) {
+            if let Some(k) = self.key_change(now) {
                 return Some(if k.pressed && k.key == key::END {
                     Event { kind: EV_QUIT, key: k.key, arg: 0 }
                 } else {

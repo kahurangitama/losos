@@ -49,6 +49,23 @@ pub struct Offer {
     pub size: Option<u32>,
 }
 
+/// An offered file, from the question to its end.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Incoming {
+    pub offer: Offer,
+    pub stage: Stage,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Stage {
+    /// Waits for the user's answer.
+    Asked,
+    /// On its way, with the bytes stored so far.
+    Moving(u32),
+    Received,
+    NotReceived(NotReceived),
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct State {
     /// The user wants Bluetooth on. A failed pairing turns the controller off: ask for `On` again.
@@ -61,7 +78,8 @@ pub struct State {
     /// The device being paired from the phone, or the one that is paired.
     pub peer: Option<[u8; 6]>,
     pub peer_name: Name<NAME>,
-    pub offer: Option<Offer>,
+    /// Stays after its end until `Wish::Answer(false)`: the user has seen it.
+    pub incoming: Option<Incoming>,
     /// A file is on its way to the paired device: percent done.
     pub sending: Option<u8>,
     /// How the last send ended: 0 sent, else the failure code (1 no link, 2 no service, 3 RFCOMM, 4 OBEX, 5 refused, 6 other).
@@ -69,7 +87,7 @@ pub struct State {
 }
 
 impl State {
-    pub const OFF: Self = Self { want: false, status: None, visible: None, pair: None, peer: None, peer_name: Name::EMPTY, offer: None, sending: None, last: None };
+    pub const OFF: Self = Self { want: false, status: None, visible: None, pair: None, peer: None, peer_name: Name::EMPTY, incoming: None, sending: None, last: None };
 
     /// The radio is on and works.
     pub fn ready(&self) -> bool {
@@ -103,7 +121,7 @@ pub enum Wish<'a> {
     Send { path: &'a str, name: &'a str, size: u32 },
     /// Stop sending; there is no event for it.
     Cancel,
-    /// Take the offered file, or not.
+    /// Take the offered file, or not. `false` also stops the one on its way, and puts away the result of the last one.
     Answer(bool),
 }
 
@@ -117,7 +135,7 @@ pub enum Refusal {
 pub enum Event {
     /// Something in `State` is different.
     Changed,
-    /// `State::offer` came or went.
+    /// An offer came or went: `State::incoming`.
     Offer,
     Paired,
     NotPaired(NotPaired),
@@ -155,6 +173,8 @@ pub struct Session {
     /// The file being received, empty = none, and how much of it is stored.
     file: Name<16>,
     stored: u32,
+    /// The user stopped it: the rest is refused.
+    dropped: bool,
     /// What happened while an app ran, for the shell.
     missed: Option<Event>,
     looked: u32,
@@ -162,7 +182,7 @@ pub struct Session {
 
 impl Session {
     pub const fn new() -> Self {
-        Self { state: State::OFF, path: [0; crate::BT_PATH_MAX], path_len: 0, by_app: false, file: Name::EMPTY, stored: 0, missed: None, looked: 0 }
+        Self { state: State::OFF, path: [0; crate::BT_PATH_MAX], path_len: 0, by_app: false, file: Name::EMPTY, stored: 0, dropped: false, missed: None, looked: 0 }
     }
 
     pub fn state(&self) -> &State {
@@ -174,12 +194,12 @@ impl Session {
         let ok = match wish {
             Wish::On => return self.on(p, st),
             Wish::Off => {
-                self.off(p);
+                self.off(p, st);
                 true
             }
             Wish::Unpair => {
                 let _ = st.remove(BOND_FILE);
-                self.off(p);
+                self.off(p, st);
                 true
             }
             Wish::Visible(on) => {
@@ -219,8 +239,22 @@ impl Session {
                 true
             }
             Wish::Answer(accept) => {
-                p.bt_file_answer(accept);
-                s.offer = None;
+                match &mut s.incoming {
+                    Some(Incoming { stage: stage @ Stage::Asked, .. }) => {
+                        p.bt_file_answer(accept);
+                        if accept {
+                            *stage = Stage::Moving(0);
+                            return Ok(());
+                        }
+                    }
+                    Some(Incoming { stage: Stage::Moving(_), .. }) if accept => return Ok(()),
+                    Some(Incoming { stage: Stage::Moving(_), .. }) => {
+                        self.dropped = true;
+                        self.discard(st);
+                    }
+                    _ => {}
+                }
+                self.state.incoming = None;
                 true
             }
         };
@@ -229,9 +263,11 @@ impl Session {
 
     /// Move everything on a little. At most one event a call: call again soon.
     pub fn step<S: Storage, P: Platform>(&mut self, p: &mut P, st: &mut S) -> Option<Event> {
-        if self.missed.is_some() {
-            return self.missed.take();
-        }
+        self.missed.take().or_else(|| self.advance(p, st))
+    }
+
+    /// `step` without what was kept for the shell.
+    pub(crate) fn advance<S: Storage, P: Platform>(&mut self, p: &mut P, st: &mut S) -> Option<Event> {
         if self.state.status.is_none() {
             self.state.status = p.bt_status();
             if self.state.status.is_some() {
@@ -265,17 +301,23 @@ impl Session {
     /// `step` for while an app runs: the shell learns about it afterwards.
     pub fn step_under_app<S: Storage, P: Platform>(&mut self, p: &mut P, st: &mut S) {
         let now = p.millis();
-        let moving = self.state.sending.is_some() || self.file.get().is_some();
+        let moving = self.state.sending.is_some() || matches!(self.state.incoming, Some(Incoming { stage: Stage::Moving(_), .. }));
         // A headset sends no files, and the platform keeps its sound going by itself.
         if !moving && (!self.state.paired() || now.wrapping_sub(self.looked) < LOOK_MS || p.bt_indicator() == Some(true)) {
             return;
         }
         self.looked = now;
-        let missed = self.missed.take();
-        self.missed = match self.step(p, st) {
-            None | Some(Event::Changed | Event::Offer) if missed.is_some() => missed,
-            new => new,
-        };
+        if let Some(event) = self.advance(p, st) {
+            self.keep(event);
+        }
+    }
+
+    /// Keep what happened for the shell. A received file stays: the shell has to look for new pictures.
+    pub(crate) fn keep(&mut self, event: Event) {
+        let small = matches!(event, Event::Changed | Event::Offer | Event::NotReceived(_));
+        if self.missed.is_none() || !small && self.missed != Some(Event::Received) {
+            self.missed = Some(event);
+        }
     }
 
     /// `Wish::Send` from the running app.
@@ -346,7 +388,9 @@ impl Session {
         Err(Refusal::Failed)
     }
 
-    fn off<P: Platform>(&mut self, p: &mut P) {
+    fn off<S: Storage, P: Platform>(&mut self, p: &mut P, st: &mut S) {
+        self.discard(st);
+        self.state.incoming = None;
         let s = &mut self.state;
         s.want = false;
         p.bt_off();
@@ -372,6 +416,15 @@ impl Session {
             (_, BtPair::Failed(_)) => Event::NotPaired(NotPaired::Failed),
             _ => return Some(Event::Changed),
         };
+        if event != Event::Paired {
+            // the controller was switched off, and forgot the file
+            self.discard(st);
+            self.state.incoming = self.state.incoming.and_then(|i| match i.stage {
+                Stage::Asked => None,
+                Stage::Moving(_) => Some(Incoming { stage: Stage::NotReceived(NotReceived::Interrupted), ..i }),
+                _ => Some(i),
+            });
+        }
         self.state.visible = None;
         self.state.status = p.bt_status();
         Some(event)
@@ -379,13 +432,16 @@ impl Session {
 
     fn receive<S: Storage, P: Platform>(&mut self, p: &mut P, st: &mut S) -> Option<Event> {
         let offer = p.bt_file_offer().map(|(name, size)| Offer { name: Name::new(name), size });
-        if self.state.offer != offer {
-            self.state.offer = offer;
+        let asked = self.state.incoming.filter(|i| i.stage == Stage::Asked).map(|i| i.offer);
+        if asked != offer {
+            self.state.incoming = offer.map(|offer| Incoming { offer, stage: Stage::Asked });
+            self.dropped = false;
             return Some(Event::Offer);
         }
         let part = p.bt_file()?;
         let (data, end) = (part.data, part.end);
-        let stored = end != Some(false)
+        let stored = !self.dropped
+            && end != Some(false)
             && if part.first {
                 self.stored = 0;
                 self.file = Name::EMPTY;
@@ -395,21 +451,33 @@ impl Session {
             };
         self.stored += data.len() as u32;
         if !stored {
-            // do not leave half a file
-            if let Some(f) = self.file.get() {
-                let _ = st.remove(f);
-            }
+            self.discard(st);
         }
         p.bt_file_done(stored);
-        if stored && end.is_none() {
+        if self.dropped {
             return None;
         }
+        let (stage, event) = match end {
+            None if stored => (Stage::Moving(self.stored), None),
+            Some(false) => (Stage::NotReceived(NotReceived::Interrupted), Some(Event::NotReceived(NotReceived::Interrupted))),
+            _ if stored => (Stage::Received, Some(Event::Received)),
+            _ => (Stage::NotReceived(NotReceived::NotStored), Some(Event::NotReceived(NotReceived::NotStored))),
+        };
+        if event.is_some() {
+            self.file = Name::EMPTY;
+        }
+        if let Some(i) = &mut self.state.incoming {
+            i.stage = stage;
+        }
+        event
+    }
+
+    /// Do not leave half a file.
+    fn discard<S: Storage>(&mut self, st: &mut S) {
+        if let Some(f) = self.file.get() {
+            let _ = st.remove(f);
+        }
         self.file = Name::EMPTY;
-        Some(match end {
-            Some(false) => Event::NotReceived(NotReceived::Interrupted),
-            _ if stored => Event::Received,
-            _ => Event::NotReceived(NotReceived::NotStored),
-        })
     }
 
     fn save_bond<S: Storage, P: Platform>(&self, p: &mut P, st: &mut S) {

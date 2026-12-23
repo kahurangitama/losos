@@ -22,7 +22,7 @@ fn way(from: Screen, to: Screen, back: bool) -> (i32, i32, i32) {
         (_, Control | Lock) => (0, -300, 0),
         (Control | Lock, _) => (0, 300, 0),
         // questions and calls come up from the soft keys
-        (_, Call | MenuOptions | MessageMenu | DeleteContact | DeleteMessage | Reset | BtOffer) if !back => (0, 300, STEP_MS),
+        (_, Call | MenuOptions | MessageMenu | DeleteContact | DeleteMessage | Reset) if !back => (0, 300, STEP_MS),
         // Widgets, Home and Menu lie in a row
         (Home, Widgets) => (-240, 0, STEP_MS),
         (Widgets, Home) => (240, 0, STEP_MS),

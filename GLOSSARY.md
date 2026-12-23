@@ -7,3 +7,5 @@ Words this project uses with one meaning.
 **Bond**: the address, link key and name of the device paired last, kept in `/BTBOND.BIN` so that it reconnects without a code. The link key is a secret.
 
 **Offer**: a file the paired device wants to send, before the user has answered. _Avoid_: request.
+
+**Incoming file**: an offer and what became of it: asked, moving, received or not received. It lasts until the user has seen the end, in one window over the shell or the running app, which stands still meanwhile.
