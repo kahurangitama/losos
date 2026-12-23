@@ -4,9 +4,6 @@ use crate::file::*;
 use crate::sound::Stretch;
 use sc_sdk::Sys;
 
-/// The loudspeaker steps of the music player. Always starts at the first: the speaker is loud and easily damaged.
-pub const GAINS: [u8; 17] = [0, 4, 6, 9, 13, 18, 25, 34, 46, 62, 82, 106, 134, 166, 200, 228, 255];
-pub const FIRST_VOLUME: usize = 0;
 /// In 1/256.
 pub const SPEEDS: [(u32, &str); 5] = [(256, "1,0×"), (320, "1,25×"), (384, "1,5×"), (512, "2,0×"), (192, "0,75×")];
 const FADE_MS: u32 = 120;
@@ -19,7 +16,6 @@ pub struct Player {
     pub path: Txt,
     size: u32,
     pub playing: bool,
-    pub volume: usize,
     pub speed: usize,
     /// Where to go on, while stopped.
     at: u32,
@@ -48,7 +44,6 @@ impl Player {
             path: Txt::EMPTY,
             size: 0,
             playing: false,
-            volume: FIRST_VOLUME,
             speed: 0,
             at: 0,
             dec: None,
@@ -96,12 +91,9 @@ impl Player {
         if self.at + 200 >= self.info.ms {
             self.at = 0;
         }
-        // before the output opens: whatever was set earlier may be louder
-        sys.audio_volume(GAINS[self.volume]);
         if !sys.audio_open(self.rate()) {
             return false;
         }
-        sys.audio_volume(GAINS[self.volume]);
         self.queue = sys.audio_space();
         let q = self.info.quality;
         self.dec = if q.wav() { None } else { Decoder::open() };
@@ -139,10 +131,6 @@ impl Player {
     pub fn next_speed(&mut self) {
         self.speed = (self.speed + 1) % SPEEDS.len();
         self.stretch.speed = SPEEDS[self.speed].0;
-    }
-    pub fn set_volume(&mut self, sys: &Sys, up: bool) {
-        self.volume = if up { (self.volume + 1).min(GAINS.len() - 1) } else { self.volume.saturating_sub(1) };
-        sys.audio_volume(GAINS[self.volume]);
     }
 
     /// Keep the output busy. True: the end was reached.

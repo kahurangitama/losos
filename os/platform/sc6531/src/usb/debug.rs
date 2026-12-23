@@ -230,6 +230,12 @@ impl Console {
             11 => self.value = arg,
             #[cfg(feature = "ram-trial")]
             12 if crate::fm::is_register(arg) => wr(arg as usize, self.value),
+            // Word `arg` of what the JPEG encoder made last.
+            #[cfg(feature = "ram-trial")]
+            14 => match crate::jpeg::made(arg as usize) {
+                Some(v) => reply[8..12].copy_from_slice(&v.to_le_bytes()),
+                None => reply[5] = 1,
+            },
             #[cfg(feature = "ram-trial")]
             13 if arg & 3 == 0 && matches!(arg, 0x8200_1400..=0x8200_15ff) => reply[8..12].copy_from_slice(&adi_read(arg).to_le_bytes()),
             #[cfg(feature = "ram-trial")]
@@ -249,6 +255,20 @@ impl Console {
                 for (out, v) in reply[8..20].chunks_exact_mut(4).zip(crate::audio::fm::record::seen()) {
                     out.copy_from_slice(&v.to_le_bytes());
                 }
+            }
+            // Nothing runs for `arg` ms, as while flash is erased: how the radio stands it.
+            #[cfg(feature = "ram-trial")]
+            16 if arg <= 1000 => crate::irq::masked(|| {
+                let t = crate::hw::millis();
+                while crate::hw::millis().wrapping_sub(t) < arg {}
+            }),
+            // The same as a save does it; answers whether it was the time for it.
+            #[cfg(feature = "ram-trial")]
+            17 if arg <= 1000 => {
+                reply[8] = crate::dsp::service::quiet(|| crate::irq::masked(|| {
+                    let t = crate::hw::millis();
+                    while crate::hw::millis().wrapping_sub(t) < arg {}
+                })).is_some() as u8;
             }
             #[cfg(any(feature = "ram-resident", feature = "ram-trial"))]
             7 => {

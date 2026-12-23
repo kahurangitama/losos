@@ -41,7 +41,7 @@ pub fn hash(parts: &[&[u8]]) -> u32 {
 }
 
 impl Store {
-    /// All zero, so a `static` of it lives in the zero-filled part of the app image (no bytes in the .sexy file).
+    /// All zero, so a `static` of it lives in the zero-filled part of the app image (no bytes in the .cvr file).
     pub const fn zeroed() -> Store {
         Store { settings: Settings { view: 0, sort: 0, slide: 0, info: false }, fav: [0; MAX_FAV], nfav: 0, recent: [0; MAX_RECENT], nrecent: 0 }
     }

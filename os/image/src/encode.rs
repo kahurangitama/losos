@@ -213,15 +213,18 @@ fn expand(p: u16) -> (i32, i32, i32) {
     ((r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2))
 }
 
-/// Encode `w` x `h` RGB565 pixels (`w` and `h` multiples of 16) as a JPEG into `out`; returns its length, or None if the
-/// size is not supported or `out` is too small. `quality` 1..100.
-pub fn encode_rgb565(px: &[u16], w: usize, h: usize, quality: u32, out: &mut [u8]) -> Option<usize> {
-    if w == 0 || h == 0 || w % 16 != 0 || h % 16 != 0 || w > 65528 || h > 65528 || px.len() < w * h {
+/// `sampling` of [`header`]: chroma halved both ways (the software's), or only across (the hardware's).
+pub const S420: u8 = 0x22;
+pub const S422: u8 = 0x21;
+
+/// Everything before the coded data, and the quantisation tables (luma, chroma) it names. The data starts where
+/// `(address of out + n) % align == 0`.
+pub fn header(w: usize, h: usize, quality: u32, sampling: u8, align: usize, out: &mut [u8]) -> Option<(usize, [[u8; 64]; 2])> {
+    if w == 0 || h == 0 || w % 16 != 0 || h % 16 != 0 || w > 65528 || h > 65528 {
         return None;
     }
     let (ql, qc) = (scaled(&Q_LUMA, quality), scaled(&Q_CHROMA, quality));
-    let (dcl, dcc) = (Huff::new(&DC_LUMA_BITS, &DC_VALS), Huff::new(&DC_CHROMA_BITS, &DC_VALS));
-    let (acl, acc) = (Huff::new(&AC_LUMA_BITS, &AC_LUMA_VALS), Huff::new(&AC_CHROMA_BITS, &AC_CHROMA_VALS));
+    let start = out.as_ptr() as usize;
     let mut o = Out { buf: out, n: 0, acc: 0, bits: 0, ok: true };
 
     o.word(0xffd8);
@@ -245,7 +248,7 @@ pub fn encode_rgb565(px: &[u16], w: usize, h: usize, quality: u32, out: &mut [u8
     o.word(h as u16);
     o.word(w as u16);
     o.byte(3);
-    for (id, samp, tq) in [(1u8, 0x22u8, 0u8), (2, 0x11, 1), (3, 0x11, 1)] {
+    for (id, samp, tq) in [(1u8, sampling, 0u8), (2, 0x11, 1), (3, 0x11, 1)] {
         o.byte(id);
         o.byte(samp);
         o.byte(tq);
@@ -254,6 +257,14 @@ pub fn encode_rgb565(px: &[u16], w: usize, h: usize, quality: u32, out: &mut [u8
     o.marker_table(0x10, &AC_LUMA_BITS, &AC_LUMA_VALS);
     o.marker_table(0x01, &DC_CHROMA_BITS, &DC_VALS);
     o.marker_table(0x11, &AC_CHROMA_BITS, &AC_CHROMA_VALS);
+    // a comment as filling: 14 bytes follow
+    let over = (start + o.n + 14) % align;
+    if over != 0 {
+        let fill = align - over + if align - over < 4 { align } else { 0 };
+        o.word(0xfffe);
+        o.word(fill as u16 - 2);
+        (4..fill).for_each(|_| o.byte(b' '));
+    }
     o.word(0xffda);
     o.word(12);
     o.byte(3);
@@ -264,6 +275,19 @@ pub fn encode_rgb565(px: &[u16], w: usize, h: usize, quality: u32, out: &mut [u8
     o.byte(0);
     o.byte(63);
     o.byte(0);
+    o.ok.then_some((o.n, [ql, qc]))
+}
+
+/// Encode `w` x `h` RGB565 pixels (`w` and `h` multiples of 16) as a JPEG into `out`; returns its length, or None if the
+/// size is not supported or `out` is too small. `quality` 1..100.
+pub fn encode_rgb565(px: &[u16], w: usize, h: usize, quality: u32, out: &mut [u8]) -> Option<usize> {
+    let (n, [ql, qc]) = header(w, h, quality, S420, 1, out)?;
+    if px.len() < w * h {
+        return None;
+    }
+    let (dcl, dcc) = (Huff::new(&DC_LUMA_BITS, &DC_VALS), Huff::new(&DC_CHROMA_BITS, &DC_VALS));
+    let (acl, acc) = (Huff::new(&AC_LUMA_BITS, &AC_LUMA_VALS), Huff::new(&AC_CHROMA_BITS, &AC_CHROMA_VALS));
+    let mut o = Out { buf: out, n, acc: 0, bits: 0, ok: true };
 
     let (mut dy, mut dcb, mut dcr) = (0i32, 0i32, 0i32);
     let mut blk = [0i32; 64];
@@ -302,6 +326,20 @@ pub fn encode_rgb565(px: &[u16], w: usize, h: usize, quality: u32, out: &mut [u8
     o.flush();
     o.word(0xffd9);
     o.ok.then_some(o.n)
+}
+
+/// Rows of `w` pixels as luma and, for every second pixel of every row, Cb, Cr pairs (4:2:2).
+pub fn to_planes(px: &[u16], luma: &mut [u8], chroma: &mut [u8]) {
+    for (two, (y, c)) in px.chunks_exact(2).zip(luma.chunks_exact_mut(2).zip(chroma.chunks_exact_mut(2))) {
+        let (mut r, mut g, mut b) = (0, 0, 0);
+        for (p, y) in two.iter().zip(y) {
+            let (pr, pg, pb) = expand(*p);
+            *y = ((77 * pr + 150 * pg + 29 * pb) >> 8) as u8;
+            (r, g, b) = (r + pr, g + pg, b + pb);
+        }
+        c[0] = (((-43 * r - 85 * g + 128 * b) >> 9) + 128) as u8;
+        c[1] = (((128 * r - 107 * g - 21 * b) >> 9) + 128) as u8;
+    }
 }
 
 #[cfg(test)]
@@ -383,6 +421,35 @@ mod tests {
             assert!(decode_to(&mut src, Mode::Contain, w, h, &mut back, &mut scratch), "decoder rejects {w}x{h}");
             let p = psnr(&px, &back);
             assert!(p > min_psnr, "{w}x{h} q{q}: PSNR {p:.1} dB");
+        }
+    }
+
+    #[test]
+    fn header_ends_where_the_hardware_can_start() {
+        let mut b = vec![0u8; 4096];
+        let (n, q) = header(320, 240, 85, S420, 256, &mut b).unwrap();
+        assert_eq!((b.as_ptr() as usize + n) % 256, 0);
+        assert_eq!(&b[n - 14..n - 12], &[0xff, 0xda]);
+        assert_eq!((q[0][0], q[1][0]), (5, 5));
+        assert!(header(320, 240, 85, S420, 256, &mut b[..600]).is_none());
+        // and the filling does not disturb a reader
+        let px = scene(320, 240);
+        let mut whole = vec![0u8; 100_000];
+        let plain = encode_rgb565(&px, 320, 240, 85, &mut whole).unwrap();
+        let at = header(320, 240, 85, S420, 1, &mut vec![0; 4096]).unwrap().0;
+        let mut file = b[..n].to_vec();
+        file.extend(&whole[at..plain]);
+        let mut back = vec![0u16; 320 * 240];
+        assert!(decode_to(&mut &file[..], Mode::Contain, 320, 240, &mut back, &mut Box::new(Scratch::new())));
+        assert!(psnr(&px, &back) > 29.0);
+    }
+
+    #[test]
+    fn planes_of_plain_colours() {
+        for (p, want) in [(0xffff, (255, 128, 128)), (0, (0, 128, 128)), (0xf800, (76, 85, 255)), (0x001f, (28, 255, 107))] {
+            let (mut y, mut c) = ([0u8; 32 * 16], [0u8; 32 * 16]);
+            to_planes(&[p; 32 * 16], &mut y, &mut c);
+            assert!(y.iter().all(|&v| v.abs_diff(want.0) < 2) && c.chunks(2).all(|c| c[0].abs_diff(want.1) < 2 && c[1].abs_diff(want.2) < 2), "{p:x} {} {:?}", y[0], &c[..2]);
         }
     }
 

@@ -199,6 +199,17 @@ pub struct SysApi {
     /// screen, or with `sideways` != 0 turned clockwise for a phone held on its side. The rows around it turn black, the backlight stays
     /// on. `work`: any 64 KiB. Returns 0, or <0 if the app has to decode the frame itself.
     pub film_frame: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize, offset: u32, size: u32, y: u32, h: u32, sideways: u32, work: *mut u8, work_len: usize) -> i32,
+
+    // ---- appended; check `size` first ----
+    /// The volume of the phone, one for all apps, 0 (silent) to `VOLUME_MAX`: moved by `change` steps (0: only read) and returned. The
+    /// OS remembers it. `audio_volume` and `radio_volume` are relative to it.
+    pub system_volume: extern "C" fn(ctx: *mut c_void, change: i32) -> i32,
+
+    // ---- appended; check `size` first ----
+    /// `camera_frame` that also gives the whole 240x320 picture as a JPEG file at `out` (starts on a multiple of 256; 16 KiB to 1 MiB, the
+    /// last 8 KiB are used for work), made in hardware at `quality` 1 to 100. `dst` null with `w`, `h` 0: no picture for the screen. The
+    /// backlight stays on. Returns the size, 0 = no picture this time, <0 = no camera, or the OS cannot do it.
+    pub camera_film: extern "C" fn(ctx: *mut c_void, dst: *mut u16, w: u16, h: u16, quality: u32, out: *mut u8, out_len: usize) -> i32,
 }
 
 /// Text entry: `SysApi::input_*`.
@@ -236,6 +247,8 @@ pub mod bt_send {
 }
 
 pub const RADIO_VOLUME_MAX: u8 = 10;
+/// `system_volume`.
+pub const VOLUME_MAX: u8 = 8;
 
 /// What `radio_status` tells.
 #[repr(C)]

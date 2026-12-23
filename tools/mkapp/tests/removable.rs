@@ -21,7 +21,7 @@ impl BlockDevice for Card {
 
 fn make() -> Card {
     MAKES.fetch_add(1, SeqCst);
-    Card(if CARD_IN.load(SeqCst) { IMAGE.get_or_init(|| mkapp::fatimg::build(&[("t.sexy", b"hi")]).unwrap()).clone() } else { Vec::new() })
+    Card(if CARD_IN.load(SeqCst) { IMAGE.get_or_init(|| mkapp::fatimg::build(&[("t.cvr", b"hi")]).unwrap()).clone() } else { Vec::new() })
 }
 fn clock() -> u32 {
     NOW.load(SeqCst)
@@ -38,7 +38,7 @@ fn works_without_a_card_and_picks_it_up_later() {
     assert_eq!(MAKES.load(SeqCst), 1);
     // every operation fails like a missing folder, nothing panics
     assert_eq!(st.list("/", &mut |_, _| {}), Err(Error::NotFound));
-    assert_eq!(st.read("/apps/T.SEX", 0, &mut [0; 4]), Err(Error::NotFound));
+    assert_eq!(st.read("/apps/T.CVR", 0, &mut [0; 4]), Err(Error::NotFound));
     assert_eq!(st.write_file("/x", b"1"), Err(Error::NotFound));
     assert!(st.space("/").is_none() && st.raw_device().is_none());
     // looking for a card takes long, so it is not tried again at once, even if one is there now
@@ -50,7 +50,7 @@ fn works_without_a_card_and_picks_it_up_later() {
     assert!(st.retry_mount(), "the card is found after the gap");
     assert!(!st.card_missing());
     let mut buf = [0u8; 2];
-    assert_eq!(st.read("/apps/T.SEX", 0, &mut buf), Ok(2));
+    assert_eq!(st.read("/apps/T.CVR", 0, &mut buf), Ok(2));
     assert_eq!(&buf, b"hi");
     // a mounted card is never probed again
     NOW.store(100_000, SeqCst);

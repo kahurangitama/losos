@@ -20,7 +20,7 @@
 <tr>
 <td width="33%" valign="top"><h3>🪶 Tiny</h3>The whole OS is about 1 MB, fonts and icons included, on a chip with 4 MB of RAM and 4 MB of flash.</td>
 <td width="33%" valign="top"><h3>⌨️ Made for buttons</h3>Its own interface for keys and a small screen, T9 typing, language packs. No touch leftovers.</td>
-<td width="33%" valign="top"><h3>📦 One file, one app</h3>Copy a <code>.sexy</code> file to the memory card and run it.</td>
+<td width="33%" valign="top"><h3>📦 One file, one app</h3>Copy a <code>.cvr</code> file to the memory card and run it.</td>
 </tr>
 <tr>
 <td valign="top"><h3>🔩 Down to the metal</h3>Its own drivers for the camera, FM radio and hardware JPEG, its own GSM stack, and music in Bluetooth headphones.</td>
@@ -68,7 +68,7 @@
 | 🧪 | **Camera** | preview and JPEG photos, no video recording ([camera](docs/CAMERA.md)) |
 | 🧪 | **GSM registration, SMS in and out** | SIM slot 1; slot 2 is untested ([GSM](docs/GSM.md)) |
 | 🧪 | **Phone calls** | incoming calls with voice both ways, vibration only, no ringtone; outgoing calls are untested ([GSM](docs/GSM.md)) |
-| 🚧 | **GPRS** | begun, no data connection yet; the chip has no EDGE |
+| 🚧 | **GPRS** | attaches to the network; a data connection opened in 2 of 4 tries, not reliable yet; the chip has no EDGE |
 
 English is built in, other languages are packs on the card, Ukrainian included ([languages](docs/LANGUAGES.md)).
 
@@ -82,7 +82,7 @@ English is built in, other languages are packs on the card, Ukrainian included (
 | `files` | file browser with hex viewer, read-only |
 | `music` | MP3, AAC and WAV, tags, album art, M3U playlists ([docs](docs/MUSIC.md)) |
 | `radio`, `recorder` | FM radio; voice recorder |
-| `video` | Motion-JPEG AVI films, picture only |
+| `video` | Motion-JPEG AVI films with PCM sound |
 | `nes`, `gb` | emulators, see below |
 | `racer`, `demo3d` | 3D game and test scene ([racer](docs/RACER.md), [demo](docs/DEMO3D.md)) |
 | `counter`, `keys` | small examples and tests |
@@ -115,7 +115,7 @@ mid-instruction memory timing (Blargg `mem_timing` fails), no save states or pau
 
 </details>
 
-**Write your own:** the [System API](docs/APP_API.md) covers events, drawing, widgets, files and audio; the [`.sexy` format](docs/SEXY.md) describes the package.
+**Write your own:** the [System API](docs/APP_API.md) covers events, drawing, widgets, files and audio; the [`.cvr` format](docs/CAVIAR.md) describes the package.
 
 ---
 
@@ -127,7 +127,7 @@ mid-instruction memory timing (Blargg `mem_timing` fails), no save states or pau
 | **Memory** | 4 MB PSRAM, 4 MB NOR flash |
 | **Screen** | 240x320 RGB565, one 150 KB framebuffer |
 | **Code** | Rust `no_std`, no heap; ARM assembly for the hot memory routines, boot and interrupts |
-| **Apps** | position-independent ELF packed as `.sexy`, one at a time in a 1 MiB arena |
+| **Apps** | position-independent ELF packed as `.cvr`, one at a time in a 1 MiB arena |
 | **Protocols** | GSM and Bluetooth code without hardware access, tested on the host |
 | **Tests without a phone** | host tests, simulator, emulator |
 
@@ -149,7 +149,7 @@ make plan         # which flash sectors change vs your stock dump (flashes nothi
 <details>
 <summary><b>What <code>make emu</code> builds, and the emulator keys</b></summary>
 
-What `make emu` builds: `build/e281.bin` (the OS, about 1 MB with fonts and icons), `build/apps/*.sexy`, `build/sd.img`
+What `make emu` builds: `build/e281.bin` (the OS, about 1 MB with fonts and icons), `build/apps/*.cvr`, `build/sd.img`
 (FAT32 with `/apps`), and `build/flash_e281.bin` = your stock dump with our firmware at flash
 0x100000 and the vendor's final `b 0x564` at 0x90c14 (C runtime/RTOS start) redirected to it. The
 vendor `ps` still does its hardware init first (clock, PSRAM controller, ADI); then our OS takes over. **This overwrites the
@@ -165,7 +165,7 @@ on the phone End is the power key, read through the analog-die EIC).
 ## Layout
 
 ```
-apps/        .sexy apps (each: lib = logic + device-only bin); apps/nes/core, apps/gb/core = the emulator cores
+apps/        .cvr apps (each: lib = logic + device-only bin); apps/nes/core, apps/gb/core = the emulator cores
 os/          the OS, generic over the HAL traits
   abi sdk    app<->OS contract and the app-side wrapper
   hal        traits only: Display, Keypad, Storage, BlockDevice, LcdBus, Platform
@@ -177,7 +177,7 @@ os/          the OS, generic over the HAL traits
 vendor/      one firmware per phone: <maker>/<model> (Cargo.toml deps = drivers linked, memory.x, main.rs = wiring + keymap)
   ergo/e281        Ergo E281 (bins: e281, bringup, audiolab); src/pinmap.rs is generated from your dump
   ergo/e281-hook   vendor-firmware audio hook experiment
-tools/       mkapp (elf->.sexy, FAT32 image, flash patcher, pinmap, plan), sim (host simulator), python helpers
+tools/       mkapp (elf->.cvr, FAT32 image, flash patcher, pinmap, plan), sim (host simulator), python helpers
 lang/        interface languages and text entry tables
 docs/        notes and research
 build/       everything generated (git-ignored): target/ (cargo), images, apps, sdcard, emulator shots
@@ -215,7 +215,7 @@ Settings > USB storage hands the SD card to a computer. `os/usb-msc` is the prot
 ## Known limits / not done
 
 - FAT32 only, 512-byte sectors, first partition. Long names are read; new files get 8.3 names.
-- One app at a time, cooperative: an app that ignores `EV_QUIT` hangs the phone unless the watchdog is on (Settings > Tests).
+- One app at a time, cooperative: an app that ignores `EV_QUIT` hangs the phone unless the watchdog is on (service menu (dial `#*56767*#`)).
 - The System API has no calls, SMS or network access, no notifications and no background apps (`docs/APP_API.md`, section 11).
 - GSM: networks that need A5/4 or 3G/4G are out of reach of the chip; weak cells often fail to register.
 - What nobody has checked by hand on the phone yet: [human-check-needed.md](human-check-needed.md). Open items: [docs/TODO.md](docs/TODO.md).
@@ -225,13 +225,13 @@ Settings > USB storage hands the SD card to a computer. `os/usb-msc` is the prot
 | Topic | Read |
 |---|---|
 | Start here | [Tools](docs/TOOLS.md) · [Bring-up](docs/BRINGUP.md) · [USB lab console](docs/DEBUG.md) · [Decisions](docs/DECISIONS.md) |
-| Apps and interface | [System API](docs/APP_API.md) · [Package format](docs/SEXY.md) · [Native UI](docs/NATIVE_UI.md) · [UX](docs/UX.md) |
+| Apps and interface | [System API](docs/APP_API.md) · [Package format](docs/CAVIAR.md) · [Native UI](docs/NATIVE_UI.md) · [UX](docs/UX.md) |
 | Boot and updates | [RAM bootloader](docs/RAM_BOOT.md) · [BootROM](docs/BOOTROM.md) · [Update design](docs/OS_UPDATE.md) |
 | Hardware | [Research](docs/HARDWARE_RESEARCH.md) · [Audio](docs/AUDIO.md) · [Camera](docs/CAMERA.md) · [GSM](docs/GSM.md) · [Bluetooth](docs/BLUETOOTH.md) |
 | Speed and size | [Performance](docs/OS_PERF.md) · [RAM](docs/RAM.md) · [Firmware size](docs/FIRMWARE_SIZE.md) |
 
 ## Contributing
 
-Useful help: Rust or ARM assembly for the kernel and drivers, new `.sexy` apps, ports to other SC6531E phones (`vendor/<maker>/<model>`),
+Useful help: Rust or ARM assembly for the kernel and drivers, new `.cvr` apps, ports to other SC6531E phones (`vendor/<maker>/<model>`),
 and tests on a real Ergo E281. Start with an [issue](https://github.com/kahurangitama/losos/issues). Never attach firmware dumps: they hold
 the vendor's code and your phone's IMEI.

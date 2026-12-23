@@ -1,10 +1,10 @@
 # Writing apps for the OS: the System API
 
-For app authors. An app is a native ARM program, packaged as a `.sexy` file, that the OS loads from the SD card (`/apps`).
+For app authors. An app is a native ARM program, packaged as a `.cvr` file, that the OS loads from the SD card (`/apps`).
 Apps are written in Rust against the `sc-sdk` crate (`os/sdk`). They never touch hardware, the kernel or a driver:
 everything goes through the **System API**, a table of C functions the OS hands to the app's entry point.
 
-Related documents: [SEXY.md](SEXY.md) (package format), [AUDIO.md](AUDIO.md) (sound in depth), [UX.md](UX.md) (look and feel).
+Related documents: [CAVIAR.md](CAVIAR.md) (package format), [AUDIO.md](AUDIO.md) (sound in depth), [UX.md](UX.md) (look and feel).
 
 - [1. Quick start](#1-quick-start)
 - [2. Program model](#2-program-model)
@@ -49,7 +49,7 @@ apps/hello/
   Cargo.toml        depends on sc-sdk only; [features] device = []; a [[bin]] "hello" needing that feature
   build.rs          link args: -pie --no-dynamic-linker -N -z norelro -e app_main   (copy from apps/counter)
   metadata.json     { "id": "com.example.hello", "name": "Hello", "vendor": "me", "icons": "icons" }
-  icons/            optional: 24.png 32.png 48.png 64.png 128.png, exact sizes, RGBA with the shape of the icon (transparent outside it; the launcher never scales or clips)
+  icons/            optional: 24.png and 48.png, exact sizes, RGBA with the shape of the icon (transparent outside it; the launcher never scales or clips)
   src/lib.rs        app_main and the app logic (an rlib, so the simulator and host tests can use it)
   src/bin/hello.rs  #![no_std] #![no_main] extern crate app_hello;   (the device entry, nothing else)
 ```
@@ -61,8 +61,8 @@ Unknown keys in `metadata.json` are errors.
 
 1. Add `apps/hello` to the workspace `members` in `Cargo.toml`.
 2. Add `hello` to `APPS` in the `Makefile` (`FAST_APPS` for ARM-mode, optimised builds such as emulators and decoders).
-3. `make apps` builds `build/apps/hello.sexy`. `make sdimg` makes an SD image containing it. `make emu` runs the OS with that card.
-4. On a phone: copy `hello.sexy` to `/apps` on the card. The file name becomes an 8.3 alias (`HELLO.SEX`); both extensions are accepted.
+3. `make apps` builds `build/apps/hello.cvr`. `make sdimg` makes an SD image containing it. `make emu` runs the OS with that card.
+4. On a phone: copy `hello.cvr` to `/apps` on the card. The file name becomes an 8.3 alias (`HELLO.SEX`); both extensions are accepted.
    Nothing needs flashing for an app change.
 
 `make sim` and `make test` run apps natively on the host with the simulator device (`tools/sim`), which is the quickest loop for logic and layout.
@@ -152,7 +152,7 @@ let ok = unsafe {
 if !ok { /* not allowed, or no such call: draw into your own buffer and sys.blit() it */ }
 ```
 
-The user is asked once (see [SEXY.md](SEXY.md)); a denied app still runs, so keep the `blit` fallback. Saves one copy of the
+The user is asked once (see [CAVIAR.md](CAVIAR.md)); a denied app still runs, so keep the `blit` fallback. Saves one copy of the
 picture per frame (about 2-3 ms for a full-width 216-row picture).
 
 ## 5. Widget toolkit (`Ui`)
@@ -274,7 +274,8 @@ Mono, signed 16-bit PCM, one stream at a time, push model, nothing blocks. Full 
 
 ```rust
 let audio = sys.audio_open(22_050);   // false: no hardware or unsupported rate; run silently
-sys.audio_volume(200);                // 0 mute .. 255 full
+sys.system_volume(1);                 // the phone's volume one step up: Some(0..=8), one for all apps and remembered; 0 only reads it
+sys.audio_volume(200);                // relative to it: 0 mute .. 255 (the start value). For fades, not for volume keys
 let accepted = sys.audio_write(&pcm); // never blocks: the rest of the samples is yours to retry or drop
 let free = sys.audio_space();         // samples that fit right now
 sys.audio_close();                    // also done for you when the app returns
@@ -293,6 +294,13 @@ sys.mic_close();                        // also done when the app ends
 ```
 
 Read at least every quarter of a second. `None` means that it is not recording (another app call closed it).
+
+### Films (needs the `camera` permission)
+
+`sys.camera_film(view, quality, &mut out) -> Option<usize>` takes one picture as `camera_frame` does and also compresses the sensor's
+own 240x320 picture in hardware: `out[..n]` is a JPEG file. `Some(0)`: no picture this time; `None`: no camera, or `out` does not fit
+the rules: it starts at a multiple of 256 and has 16 KiB to 1 MiB, the last 8 KiB of which are only used while working. `view: None`
+saves the time of the conversion for the screen. How to write a film from it: `apps/camera/src/film.rs`.
 
 ## 8. Time
 
@@ -346,9 +354,9 @@ These do not exist in the System API today; do not plan an app around them witho
 - Phone calls, SMS, contacts, mobile data, any network access.
 - Vibration, a choice between speaker and headphones, Bluetooth other than sending files.
 - Timer or alarm events, notifications, running in the background, more than one app at once.
-- Launching another app (`intent_open`) and resources inside the `.sexy` (`resource_read`). The `launch_uri` argument exists but the OS passes `""` for now (intents are specified in [SEXY.md](SEXY.md) section 7 but not implemented).
+- Launching another app (`intent_open`) and resources inside the `.cvr` (`resource_read`). The `launch_uri` argument exists but the OS passes `""` for now (intents are specified in [CAVIAR.md](CAVIAR.md) section 7 but not implemented).
 - Internal storage for app data other than the SD card.
-- Setting the clock, battery level, backlight or volume of the system.
+- Setting the clock, battery level or backlight of the system.
 - Dynamic memory, threads, files bigger than what you can stream in chunks.
 
 ## 12. Calling the raw ABI
@@ -365,4 +373,4 @@ typedef int (*AppEntry)(const SysApi *api, const char *launch_uri);
 - Return values: `>= 0` success (often a count), `< 0` failure.
 - Pointers you pass are used only for the duration of the call, except `UiApi::image` (the pixels must outlive the object).
 - All calls come from the app's single thread, and none may be made after `app_main` returns.
-- The packaging is described in [SEXY.md](SEXY.md): ARMv5TE, AAPCS, soft float, Thumb-1 allowed, PIE with only `R_ARM_RELATIVE` relocations, no libc.
+- The packaging is described in [CAVIAR.md](CAVIAR.md): ARMv5TE, AAPCS, soft float, Thumb-1 allowed, PIE with only `R_ARM_RELATIVE` relocations, no libc.

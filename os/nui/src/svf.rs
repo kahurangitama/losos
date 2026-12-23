@@ -13,10 +13,10 @@ const EM: i32 = {
 const SIDE: usize = 64;
 const CELLS: usize = 64 * 52;
 /// Sizes the cache tells apart (`Font::slot`).
-const SLOTS: usize = 6;
+const SLOTS: usize = 14;
 const MAX_GLYPHS: usize = 320;
-const POOL: usize = 12 * 1024;
-const ENTRIES: usize = 200;
+const POOL: usize = 16 * 1024;
+const ENTRIES: usize = 250;
 /// Area of a fully covered pixel: 64 rows of 64 columns, doubled.
 const FULL: i32 = 2 * 64 * 64;
 

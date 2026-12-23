@@ -6,7 +6,7 @@ use crate::{Action, Host, Screen, Shell};
 use core::fmt::Write;
 use sc_abi::key;
 use sc_kernel::input::{self, Used};
-use sc_nui::{sym, Align, Font, Obj, Ui};
+use sc_nui::{icons, sym, Align, Font, Obj, Ui};
 
 pub(crate) struct Sms {
     /// The messages in the order of the list.
@@ -48,7 +48,7 @@ fn is_number(who: &str) -> bool {
 }
 
 /// "22.12 20:05", or nothing if the time is not known.
-fn when(t: [u8; 5]) -> Text {
+pub(crate) fn when(t: [u8; 5]) -> Text {
     let mut s = Text::new();
     if t[1] != 0 {
         let _ = write!(s, "{:02}.{:02} {:02}:{:02}", t[2], t[1], t[3], t[4]);
@@ -68,7 +68,7 @@ impl Shell {
             let r = l.rect(2, i as i32 * 46 + 1, 219, 43);
             self.rows[i] = Some(r);
             if i == 0 {
-                r.label(12, 13, 200, Font::S14, TEXT, Align::Left, tr("+  New message"));
+                r.label(12, 13, 200, Font::S14, ink(), Align::Left, tr("+  New message"));
                 continue;
             }
             let id = self.sms.ids[i - 1];
@@ -76,16 +76,16 @@ impl Shell {
             let new = all.is_new(id);
             let mut who = Text::new();
             let _ = write!(who, "{}{}", if m.received() { "" } else { "> " }, name_of(host.contacts(), m.who).unwrap_or(m.who));
-            r.label(12, 4, 128, Font::S14, if new { accent() } else { TEXT }, Align::Left, who.as_str()).ellipsis(17);
-            r.label(136, 6, 76, Font::S12, SUB, Align::Right, when(m.time).as_str());
+            r.label(12, 4, 128, Font::S14, if new { accent() } else { ink() }, Align::Left, who.as_str()).ellipsis(17);
+            r.label(136, 6, 76, Font::S12, ink2(), Align::Right, when(m.time).as_str());
             let mut line = Text::new();
             for c in m.text.chars().take(40) {
                 let _ = line.write_char(if c < ' ' { ' ' } else { c });
             }
-            r.label(12, 24, 200, Font::S12, if new { TEXT } else { SUB }, Align::Left, line.as_str()).ellipsis(15);
+            r.label(12, 24, 200, Font::S12, if new { ink() } else { ink2() }, Align::Left, line.as_str()).ellipsis(15);
         }
         if n == 0 {
-            root.label(0, 160, 240, Font::S14, SUB, Align::Center, tr("No messages"));
+            root.label(0, 160, 240, Font::S14, ink2(), Align::Center, tr("No messages"));
         }
         softkeys(root, "Select", "Back");
     }
@@ -102,12 +102,12 @@ impl Shell {
             State::Failed => "Not sent",
         };
         let _ = write!(t, "{}  {}", when(m.time).as_str(), if state.is_empty() { "" } else { tr(state) });
-        root.label(0, 50, 240, Font::S12, SUB, Align::Center, t.as_str());
+        root.label(0, 50, 240, Font::S12, ink2(), Align::Center, t.as_str());
         let l = root.rect(8, 70, 224, 216).fill(card(), 10).scrollable();
         // the text of a message can have 255 parts; what is longer than this is cut on the screen only
         let mut text = Line::<4000>::new();
         all.text(self.sms.open, &mut |s| s.chars().for_each(|c| text.push(c)));
-        let h = l.label(10, 8, 204, Font::S14, TEXT, Align::Left, text.as_str()).wrap();
+        let h = l.label(10, 8, 204, Font::S14, ink(), Align::Left, text.as_str()).wrap();
         // gives the box its full scroll height
         l.rect(0, h + 15, 1, 1);
         self.sms.end = (h + 16 - 216).max(0);
@@ -120,11 +120,8 @@ impl Shell {
     pub(crate) fn message_menu_screen<H: Host>(&mut self, root: Obj, host: &H) {
         title(root, "Options");
         let failed = host.messages().and_then(|a| a.first(self.sms.open)).is_some_and(|m| !m.received());
-        for (i, (ic, t)) in [(sym::EDIT, if failed { "Write again" } else { "Reply" }), (sym::TRASH, "Delete")].into_iter().enumerate() {
-            let r = root.rect(8, 60 + i as i32 * 39, 224, 36);
-            icon(r, Icon::Sym(ic), 14, 7, TEXT);
-            r.label(50, 10, 170, Font::S14, TEXT, Align::Left, tr(t));
-            self.rows[i] = Some(r);
+        for (i, (ic, t)) in [(&icons::EDIT_14, if failed { "Write again" } else { "Reply" }), (&icons::TRASH_14, "Delete")].into_iter().enumerate() {
+            self.rows[i] = Some(row(root, 42 + i as i32 * ROW, Some(ic), tr(t)));
         }
         self.count = 2;
         softkeys(root, "Select", "Back");
@@ -132,42 +129,43 @@ impl Shell {
 
     pub(crate) fn delete_message_screen(&mut self, root: Obj) {
         title(root, "Messages");
-        root.label(10, 130, 220, Font::S14, TEXT, Align::Center, tr("Delete this message?"));
+        root.label(10, 130, 220, Font::S14, ink(), Align::Center, tr("Delete this message?"));
         softkeys(root, "Delete", "Back");
     }
 
     pub(crate) fn write_screen<H: Host>(&mut self, root: Obj, host: &H) {
         title(root, "New message");
         let s = &self.sms;
-        let label = |y, on, t| root.label(16, y, 120, Font::S12, if on { accent() } else { SUB }, Align::Left, tr(t));
+        let label = |y, on, t| root.label(16, y, 120, Font::S12, if on { accent() } else { ink2() }, Align::Left, tr(t));
         label(50, !s.on_text, "To");
         if let Some(name) = name_of(host.contacts(), s.to.as_str()) {
-            root.label(100, 50, 124, Font::S12, SUB, Align::Right, name).ellipsis(15);
+            root.label(100, 50, 124, Font::S12, ink2(), Align::Right, name).ellipsis(15);
         }
         let mut t = Text::new();
         let _ = write!(t, "{}{}", s.to.as_str(), if s.on_text { "" } else { "|" });
-        root.rect(10, 67, 220, 34).fill(card(), 10).border(accent(), !s.on_text as i32).label(12, 9, 200, Font::S14, TEXT, Align::Left, t.as_str());
+        root.rect(10, 67, 220, 34).fill(card(), 10).border(accent(), !s.on_text as i32).label(12, 9, 200, Font::S14, ink(), Align::Left, t.as_str());
         label(107, s.on_text, "Text");
         let mut left = Text::new();
         let _ = match sc_gsm::tpdu::plan(s.text.as_str()) {
             Some(p) if p.parts == 1 => write!(left, "{}", p.left),
-            _ => left.write_str(tr("Too long")),
+            Some(p) => write!(left, "{} / {}", p.left, p.parts),
+            None => left.write_str(tr("Too long")),
         };
-        root.label(120, 107, 104, Font::S12, SUB, Align::Right, left.as_str());
+        root.label(120, 107, 104, Font::S12, ink2(), Align::Right, left.as_str());
         let b = root.rect(10, 124, 220, 112).fill(card(), 10).border(accent(), s.on_text as i32).scrollable();
         let mut text = Line::<{ LONG + 1 }>::new();
         text.set(s.text.as_str());
         if s.on_text {
             text.push('|');
         }
-        let h = b.label(10, 8, 198, Font::S14, TEXT, Align::Left, text.as_str()).wrap();
+        let h = b.label(10, 8, 198, Font::S14, ink(), Align::Left, text.as_str()).wrap();
         b.rect(0, h + 15, 1, 1);
         b.scroll_to((h + 16 - 110).max(0), false);
         if s.on_text {
             crate::editor::input_line(root, 243, s.no_word);
         } else {
-            root.label(0, 246, 240, Font::S12, SUB, Align::Center, tr("Press * twice for +"));
-            root.label(0, 266, 240, Font::S12, SUB, Align::Center, tr("Up and Down change field"));
+            root.label(0, 246, 240, Font::S12, ink2(), Align::Center, tr("Press * twice for +"));
+            root.label(0, 266, 240, Font::S12, ink2(), Align::Center, tr("Up and Down change field"));
         }
         let empty = if s.on_text { s.text.len == 0 } else { s.to.len == 0 };
         softkeys(root, "Send", if empty { "Cancel" } else { "Delete" });
@@ -254,11 +252,11 @@ impl Shell {
         match k {
             key::SOFT_L | key::CALL => {
                 input::get().accept();
-                let one = sc_gsm::tpdu::plan(s.text.as_str()).is_some_and(|p| p.parts == 1);
+                let fits = sc_gsm::tpdu::plan(s.text.as_str()).is_some();
                 let wrong = match () {
                     _ if !is_number(s.to.as_str()) => Some("Enter the number"),
                     _ if s.text.len == 0 => Some("The message is empty"),
-                    _ if !one => Some("Too long for one message"),
+                    _ if !fits => Some("Too long"),
                     _ => None,
                 };
                 let Some(wrong) = wrong else { return Action::SendMessage };

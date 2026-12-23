@@ -18,9 +18,11 @@ mod charge;
 mod powerbank;
 pub use powerbank::{may_start as power_bank_may_start, must_stop as power_bank_must_stop};
 mod pictures;
+mod ringer;
 mod runner;
 mod settings;
 mod sweep;
+mod calls;
 mod messages;
 mod sms;
 pub mod tests;
@@ -28,6 +30,7 @@ mod testrun;
 mod wallpaper;
 
 pub use contacts::Contacts;
+pub use calls::Calls;
 pub use messages::Messages;
 
 pub use runner::{run, Hooks};
@@ -36,7 +39,7 @@ use core::fmt::Write;
 use draw::*;
 use sc_abi::key;
 use sc_kernel::input::{self, Used};
-use sc_nui::{sym, Align, Font, Obj, Ui};
+use sc_nui::{icons, sym, Align, Font, Obj, Ui};
 
 /// What the shell needs from the outside world.
 pub trait Host {
@@ -50,6 +53,9 @@ pub trait Host {
     fn messages(&self) -> Option<&Messages> {
         None
     }
+    fn calls(&self) -> Option<&Calls> {
+        None
+    }
     /// Pictures that can be used as a wallpaper.
     fn picture_count(&self) -> usize {
         0
@@ -61,7 +67,7 @@ pub trait Host {
     fn type_key(&self, k: u16, text: &mut [u8], len: &mut usize, now: u32) -> Used {
         input::get().key(&mut input::NoCard, k, text, len, now)
     }
-    /// Read the icon of app `index` whose side is `side` (24, 32, 48, 64 or 128) into `out`, which is exactly
+    /// Read the icon of app `index` whose side is `side` (24 or 48) into `out`, which is exactly
     /// `sc_abi::icon_bytes(side)` bytes: `side * side` RGB565 pixels (little-endian), then `side * side` alpha bytes. False if the app ships no icons; its tile is then a letter.
     fn app_icon(&self, _index: usize, _side: usize, _out: &mut [u8]) -> bool {
         false
@@ -77,12 +83,10 @@ pub struct Info {
 
 const BACKLIGHT_TIMES: [(u32, &str); 5] = [(15, "15 seconds"), (30, "30 seconds"), (60, "1 minute"), (300, "5 minutes"), (0, "Never")];
 const LOCK_TIMES: [(u32, &str); 4] = [(0, "Off"), (30, "30 seconds"), (60, "1 minute"), (300, "5 minutes")];
-/// Bars on the volume screen -> gain.
-const VOLUMES: [u8; 9] = [0, 12, 24, 40, 64, 96, 140, 190, 255];
 /// Name and initial number of volume bars.
-const PROFILES: [(&str, usize); 3] = [("General", 8), ("Quiet", 3), ("Silent", 0)];
+const PROFILES: [(&str, usize); 3] = [("General", 4), ("Quiet", 3), ("Silent", 0)];
 const FONT_SIZES: [&str; 2] = ["Normal", "Large"];
-const MENU_LAYOUTS: [&str; 4] = ["Grid 3x3", "List", "Large icon", "Grid 4x4"];
+const MENU_LAYOUTS: [&str; 2] = ["Grid 3x4", "List"];
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
@@ -108,6 +112,8 @@ pub enum Action {
     /// Call the number [`Shell::dialled`] returns.
     Dial,
     Call(sc_hal::dsp::Order),
+    /// The list of calls was opened.
+    CallsSeen,
     /// Switch the mobile network on or off.
     Network,
     /// Add the contacts from the vCard files that are not in the book yet.
@@ -153,6 +159,7 @@ pub enum Screen {
     Contact,
     EditContact,
     DeleteContact,
+    Calls,
     Messages,
     Message,
     MessageMenu,
@@ -183,7 +190,7 @@ pub enum Screen {
     AppInfo,
     Usb,
     AudioTune,
-    /// Settings > Tests
+    /// The service menu (`tests::CODE`)
     Tests,
     /// The result of one test
     Table,
@@ -307,7 +314,7 @@ pub struct Shell {
     pub(crate) input_method: input::Code,
     lock_time: usize,
     font_size: usize,
-    /// Index into `MENU_LAYOUTS`: 0 = grid 3x3, 1 = list, 2 = large icon, 3 = grid 4x4
+    /// Index into `MENU_LAYOUTS`: 0 = grid 3x4, 1 = list
     menu_layout: usize,
     /// Launcher tiles in display order. An id below `BUILTIN.len()` is a built-in entry, above it an app of the host's list.
     tiles: [u8; MAX_TILES],
@@ -357,17 +364,17 @@ pub struct Shell {
     list: Option<Obj>,
     /// Menu title, which shows the name of the selected tile.
     menu_title: Option<Obj>,
-    /// The selection box of the launcher grid; it glides under the tiles from one to the next.
+    /// The key of the selected tile, at the right end of the title bar.
+    menu_note: Option<Obj>,
+    /// The focus of the launcher grid, under the tiles.
     menu_box: Option<Obj>,
+    /// The keys on the tiles of the page shown.
+    key_labels: [Option<Obj>; launcher::PAGE],
     row_h: i32,
     list_h: i32,
     scroll: i32,
     toast: Option<Obj>,
     toast_until: u32,
-    /// Where the next screen slides in from (pixels, sign = side), set by a key press; 0 = no transition.
-    slide: i32,
-    /// the next transition is vertical (the control panel dropping down)
-    slide_vertical: bool,
     notices: [Option<home::Notice>; home::NOTICES],
     notice_sel: Option<usize>,
     /// launched apps, most recent first
@@ -387,6 +394,10 @@ pub struct Shell {
     pub(crate) sms_to: ([u8; 15], usize),
     sms: sms::Sms,
     call: sc_hal::dsp::PhoneCall,
+    talked: bool,
+    declined: bool,
+    /// The call that is over, for the list.
+    ended: Option<(calls::Kind, sc_hal::dsp::PhoneCall)>,
     /// Where its screen leads back to.
     call_back: (Screen, usize),
     /// When `*` was last typed: twice in a row is a `+`.
@@ -400,8 +411,6 @@ pub struct Shell {
 }
 
 /// Screen transition and selection highlight animations.
-const SLIDE_PX: i32 = 28;
-const SLIDE_MS: u32 = 150;
 const FADE_MS: u32 = 110;
 /// Entries every phone has. Anything that depends on hardware (a camera, a radio) is an app.
 /// The launcher entries that are part of the OS; every app on the SD card gets a tile of its own after them.
@@ -491,14 +500,14 @@ impl Shell {
             recycle: true,
             list: None,
             menu_title: None,
+            menu_note: None,
+            key_labels: [None; launcher::PAGE],
             menu_box: None,
             row_h: 0,
             list_h: 0,
             scroll: 0,
             toast: None,
             toast_until: 0,
-            slide: 0,
-            slide_vertical: false,
             notices: [None; home::NOTICES],
             notice_sel: None,
             recent: [0; home::RECENT],
@@ -513,6 +522,9 @@ impl Shell {
             sms_to: ([0; 15], 0),
             sms: sms::Sms::new(),
             call: Default::default(),
+            talked: false,
+            declined: false,
+            ended: None,
             call_back: (Screen::Home, 0),
             star_at: 0,
             net_line: "Off",
@@ -578,14 +590,16 @@ impl Shell {
         draw::Signs { headset: self.headset_plugged(), bluetooth: self.hardware.bt_sign, alarm: self.alarm_on, silent: self.volume() == 0, signal: self.signal }
     }
 
+    /// 0..=`VOLUME_MAX`, of the profile in use.
     pub fn volume(&self) -> u8 {
-        VOLUMES[self.volumes[self.profile]]
+        self.volumes[self.profile] as u8
+    }
+
+    pub fn set_volume(&mut self, volume: u8) {
+        self.volumes[self.profile] = volume as usize;
     }
 
     pub fn show<H: Host>(&mut self, ui: &mut Ui, host: &H, screen: Screen, sel: usize) {
-        let slide = core::mem::take(&mut self.slide);
-        let vertical = core::mem::take(&mut self.slide_vertical);
-        let changed = screen != self.screen;
         self.screen = screen;
         self.sel = sel;
         self.rows = [None; MAX_ROWS];
@@ -596,11 +610,13 @@ impl Shell {
         self.list = None;
         self.menu_title = None;
         self.menu_box = None;
+        self.menu_note = None;
+        self.key_labels = [None; launcher::PAGE];
         self.scroll = 0;
         self.toast = None;
         draw::forget_battery_fill();
         let root = ui.clear();
-        root.fill(bg(), 0).gradient(bg_bottom());
+        root.fill(bg(), 0);
         match screen {
             Screen::Home => self.home(root),
             Screen::Menu => self.menu(root, host),
@@ -611,6 +627,7 @@ impl Shell {
             Screen::Contact => self.contact_screen(root, host),
             Screen::EditContact => self.edit_contact_screen(root),
             Screen::DeleteContact => self.delete_contact_screen(root, host),
+            Screen::Calls => self.calls_screen(root, host),
             Screen::Messages => self.messages_screen(root, host),
             Screen::Message => self.message_screen(root, host),
             Screen::MessageMenu => self.message_menu_screen(root, host),
@@ -652,13 +669,6 @@ impl Shell {
             self.style_row(i);
         }
         self.reveal(false);
-        if self.animate && changed && slide != 0 {
-            if vertical {
-                root.slide_children_in_y(content, slide, SLIDE_MS);
-            } else {
-                root.slide_children_in(content, slide, SLIDE_MS);
-            }
-        }
     }
 
     /// The widget showing item `i`, if it is on screen.
@@ -674,14 +684,10 @@ impl Shell {
         }
         let Some(r) = self.rows[slot] else { return };
         let on = i == self.sel;
-        if self.screen == Screen::Menu && self.grid_cols() != 0 {
-            r.fill_opa(sel(), if on { 70 } else { 0 }, 16).border(accent(), if on { 2 } else { 0 });
-        } else if self.screen == Screen::Menu && self.menu_layout == 1 {
-            // the launcher list has one highlight that glides under the rows
-            r.fill_opa(sel(), 0, 11).border(accent(), 0);
-        } else {
-            r.fill_opa(sel(), if on { 255 } else { 0 }, 8).gradient(sel_bottom()).border(accent(), if on { 1 } else { 0 });
-        }
+        focus(r, on, 6);
+        // the value of the row
+        let (from, to) = if on { (ink2(), sel_sub()) } else { (sel_sub(), ink2()) };
+        r.recolor(from, to);
     }
 
     /// Scroll the list so that the selected row is fully visible.
@@ -705,21 +711,10 @@ impl Shell {
         self.style_row(old);
         self.populate(host);
         self.style_row(i);
-        if self.screen == Screen::Menu && self.menu_layout != 2 {
-            self.move_box(old, i);
-        } else if self.animate && old != i {
-            // the highlight fades from the old row to the new one
-            if let Some(r) = self.row_obj(old) {
-                r.fade_fill(255, 0, FADE_MS);
-            }
-            if let Some(r) = self.row_obj(i) {
-                r.fade_fill(0, 255, FADE_MS);
-            }
+        if self.screen == Screen::Menu {
+            self.focus_tile(host, old, i);
         }
-        if let Some(t) = self.menu_title {
-            t.set_text(tr(self.tile_name(host, self.tiles[i.min(self.tile_count.saturating_sub(1))])));
-        }
-        self.reveal(self.animate);
+        self.reveal(false);
     }
 
     /// Point the recycled rows of a long list at the items around the selection.
@@ -752,17 +747,19 @@ impl Shell {
         let t = match self.toast {
             Some(t) => t,
             None => {
-                let b = ui.screen().rect(20, 246, 200, 36).fill(0x22313f, 10).border(accent(), 1);
-                let l = b.label(0, 10, 198, Font::S12, TEXT, Align::Center, "");
-                self.toast = Some(l);
-                if self.animate {
-                    b.slide_in_y(36, 160);
-                }
-                l
+                // above the soft keys, as wide as its text (29:199)
+                let w = (sc_nui::text_width(Font::Small, tr(text).as_bytes()) + 24).min(224);
+                let b = ui.screen().rect((240 - w) / 2, 264, w, 22).fill(raised(), 11).border(line(), 1);
+                self.toast = Some(b);
+                b
             }
         };
-        t.set_text(tr(text));
-        self.toast_until = self.now.wrapping_add(1800);
+        t.clear();
+        let w = (sc_nui::text_width(Font::Small, tr(text).as_bytes()) + 24).min(224);
+        t.set_pos((240 - w) / 2, 264);
+        t.resize(w, 22);
+        t.label(4, 3, w - 8, Font::Small, ink(), Align::Center, tr(text)).ellipsis(16);
+        self.toast_until = self.now.wrapping_add(2000);
     }
 
     /// Call regularly: expires the toast and keeps the clock current.
@@ -796,18 +793,33 @@ impl Shell {
         action
     }
 
-    /// Open the control panel: it drops down from the top.
-    pub fn open_control<H: Host>(&mut self, ui: &mut Ui, host: &H) {
-        if self.animate {
-            self.slide = -40;
-            self.slide_vertical = true;
+    /// Open what the selected tile of the launcher stands for.
+    fn open_tile<H: Host>(&mut self, ui: &mut Ui, host: &H) -> Action {
+        self.menu_sel = self.sel;
+        let id = self.tiles[self.sel.min(self.tile_count.saturating_sub(1))] as usize;
+        if id >= BUILTIN.len() {
+            return Action::Launch(id - BUILTIN.len());
         }
+        match BUILTIN[id] {
+            "Phone" => {
+                self.number_len = 0;
+                self.dial_from_home = false;
+                self.show(ui, host, Screen::Dial, 0)
+            }
+            "Contacts" => self.open_contacts(ui, host),
+            "Messages" => self.show(ui, host, Screen::Messages, 0),
+            _ => self.show(ui, host, Screen::Settings, 0),
+        }
+        Action::None
+    }
+
+    /// Open the control panel: it is above Home.
+    pub fn open_control<H: Host>(&mut self, ui: &mut Ui, host: &H) {
         self.show(ui, host, Screen::Control, 0);
     }
 
     /// Open the recent apps.
     pub fn open_recents<H: Host>(&mut self, ui: &mut Ui, host: &H) {
-        self.slide = if self.animate { SLIDE_PX } else { 0 };
         self.show(ui, host, Screen::Recents, 0);
     }
 
@@ -816,22 +828,12 @@ impl Shell {
         let ok = k == key::OK || k == key::SOFT_L || k == key::CALL;
         let power_off_armed = core::mem::take(&mut self.power_off_armed);
         let back = k == key::SOFT_R;
-        // Any screen this key opens slides in: from the right going deeper, from the left going back.
-        self.slide = if matches!(k, key::UP | key::DOWN | key::LEFT | key::RIGHT) {
-            0
-        } else if back && !matches!(self.screen, Home | Lock) {
-            -SLIDE_PX
-        } else {
-            SLIDE_PX
-        };
         match self.screen {
             Home => match k {
                 key::LEFT => {
-                    self.slide = -SLIDE_PX;
                     self.show(ui, host, Widgets, 0)
                 }
                 key::RIGHT => {
-                    self.slide = SLIDE_PX;
                     self.show(ui, host, Menu, self.menu_start(host))
                 }
                 key::UP => {
@@ -844,10 +846,13 @@ impl Shell {
                 }
                 key::OK if self.notice_target().is_some() => match self.notice_target() {
                     Some(home::NoticeKind::LowBattery) => {
-                        self.enter_group(menus::GROUPS.len() - 1, 0);
-                        self.show(ui, host, Hardware, 0)
+                        self.show(ui, host, Control, 0)
                     }
                     Some(home::NoticeKind::Messages) => self.show(ui, host, Messages, 1),
+                    Some(home::NoticeKind::Calls) => {
+                        (self.number_len, self.dial_from_home) = (0, true);
+                        return self.open_calls(ui, host);
+                    }
                     Some(home::NoticeKind::Alarm) => {
                         self.drop_notice(home::NoticeKind::Alarm);
                         self.show(ui, host, Home, 0)
@@ -875,7 +880,6 @@ impl Shell {
             },
             Widgets => match k {
                 key::RIGHT | key::SOFT_R | key::OK => {
-                    self.slide = SLIDE_PX;
                     self.show(ui, host, Home, 0)
                 }
                 _ => {}
@@ -895,7 +899,6 @@ impl Shell {
                     self.toast(ui, "Press OK again")
                 }
                 _ if back => {
-                    self.slide = 0;
                     self.show(ui, host, Home, 0)
                 }
                 _ => {}
@@ -904,7 +907,6 @@ impl Shell {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
                 _ if back => {
-                    self.slide = -SLIDE_PX;
                     self.show(ui, host, Home, 0)
                 }
                 _ if ok && self.count > 0 => return Action::Launch(self.recent[self.sel]),
@@ -931,7 +933,12 @@ impl Shell {
                     self.star_at = self.now;
                     self.number[self.number_len] = c;
                     self.number_len += 1;
-                    self.show(ui, host, Dial, 0)
+                    if self.dialled() == tests::CODE {
+                        self.number_len = 0;
+                        self.show(ui, host, Tests, 0)
+                    } else {
+                        self.show(ui, host, Dial, 0)
+                    }
                 }
                 Some(_) => {}
                 None if back && self.number_len > 0 => {
@@ -940,11 +947,12 @@ impl Shell {
                 }
                 None if back && self.dial_from_home => self.show(ui, host, Home, 0),
                 None if back => self.show(ui, host, Menu, self.menu_sel),
+                None if ok && self.number_len == 0 => return self.open_calls(ui, host),
                 None if ok => return self.place_call(ui),
                 None => {}
             },
             Menu if self.moving => {
-                // grids move a whole row at a time with Up/Down; the list and the large icon one place
+                // the grid moves a whole row at a time with Up/Down, the list one place
                 let step = self.grid_cols().max(1);
                 let to = match k {
                     key::LEFT => self.sel.checked_sub(1),
@@ -972,25 +980,14 @@ impl Shell {
             Menu => match k {
                 key::LEFT | key::RIGHT | key::UP | key::DOWN => self.menu_move(ui, host, k),
                 _ if back => self.show(ui, host, Home, 0),
-                _ if ok => {
-                    self.menu_sel = self.sel;
-                    let id = self.tiles[self.sel.min(self.tile_count.saturating_sub(1))] as usize;
-                    if id >= BUILTIN.len() {
-                        return Action::Launch(id - BUILTIN.len());
-                    }
-                    match BUILTIN[id] {
-                        "Phone" => {
-                            self.number_len = 0;
-                            self.dial_from_home = false;
-                            self.show(ui, host, Dial, 0)
-                        }
-                        "Contacts" => self.open_contacts(ui, host),
-                        "Messages" => self.show(ui, host, Messages, 0),
-                        "Settings" => self.show(ui, host, Settings, 0),
-                        _ => self.toast(ui, "Not available yet"),
+                key::SOFT_L => self.open_options(ui, host),
+                _ if ok => return self.open_tile(ui, host),
+                _ => {
+                    if let Some(i) = self.menu_key(k) {
+                        self.sel = i;
+                        return self.open_tile(ui, host);
                     }
                 }
-                _ => {}
             },
             Contacts => match k {
                 key::UP => self.step(host, -1),
@@ -1061,6 +1058,7 @@ impl Shell {
                 editor::Outcome::Cancel if self.editor.contact().is_some() => self.show(ui, host, Contact, 2),
                 editor::Outcome::Cancel => self.show(ui, host, Contacts, 0),
             },
+            Calls => return self.calls_key(ui, host, k),
             Messages | Message | MessageMenu | DeleteMessage | WriteMessage => return self.messages_key(ui, host, k),
             MenuOptions => match k {
                 key::UP => self.step(host, -1),
@@ -1120,7 +1118,6 @@ impl Shell {
             Wallpapers | WallpaperPreview | Theme | FontSize | Profiles | DateTime | Reset | Language => {
                 return self.personal_key(ui, host, k);
             }
-            About if k == key::SOFT_L || k == key::OK => self.show(ui, host, Hardware, 0),
             Hardware => {
                 if k == key::SOFT_L {
                     return Action::BtStart;
@@ -1131,7 +1128,7 @@ impl Shell {
                 if k == key::RIGHT {
                     self.show(ui, host, Bluetooth, 0)
                 } else if back {
-                    self.show(ui, host, About, 0)
+                    self.show(ui, host, Tests, self.tests_sel)
                 }
             }
             BtSettings => return self.bt_settings_key(ui, host, k),
@@ -1180,7 +1177,6 @@ impl Shell {
                     }
                 }
                 if back || k == key::LEFT {
-                    self.slide = -SLIDE_PX;
                     self.show(ui, host, Hardware, 0)
                 }
             }
@@ -1203,9 +1199,9 @@ impl Shell {
         root.image(240, 320, self.wallpaper);
         self.clock_face(root);
         let card = root.rect(14, 222, 212, 62).fill_opa(0x0c1626, 185, 10);
-        card.label(0, 13, 212, Font::S14, TEXT, Align::Center, tr("Keypad locked"));
+        card.label(0, 13, 212, Font::S14, ink(), Align::Center, tr("Keypad locked"));
         let hint = if self.unlocking { "Now press *" } else { "Press Unlock, then *" };
-        card.label(0, 35, 212, Font::S12, if self.unlocking { accent() } else { SUB }, Align::Center, tr(hint));
+        card.label(0, 35, 212, Font::S12, if self.unlocking { accent() } else { ink2() }, Align::Center, tr(hint));
         softkeys(root, "Unlock", "");
     }
 
@@ -1220,16 +1216,16 @@ impl Shell {
         };
         let card = root.rect(8, 66, 224, 64).fill_opa(card(), 140, 10);
         if text.is_empty() {
-            card.label(0, 24, 224, Font::S14, SUB, Align::Center, tr("Enter a number"));
+            card.label(0, 24, 224, Font::S14, ink2(), Align::Center, tr("Enter a number"));
         } else {
-            card.label(4, if font == Font::S28 { 17 } else { 23 }, 216, font, TEXT, Align::Center, text);
+            card.label(4, if font == Font::S28 { 17 } else { 23 }, 216, font, ink(), Align::Center, text);
         }
         if let Some(i) = host.contacts().find_number(typed) {
             avatar(root, 100, 156, 40, 0x4f7be0);
             root.label(8, 205, 224, Font::S16, accent(), Align::Center, host.contacts().name(i)).ellipsis(20);
-            root.label(0, 230, 240, Font::S12, SUB, Align::Center, host.contacts().number(i));
+            root.label(0, 230, 240, Font::S12, ink2(), Align::Center, host.contacts().number(i));
         }
-        softkeys(root, "Call", if text.is_empty() { "Back" } else { "Delete" });
+        softkeys(root, if text.is_empty() { "Calls" } else { "Call" }, if text.is_empty() { "Back" } else { "Delete" });
     }
 
     fn home(&mut self, root: Obj) {
@@ -1240,7 +1236,7 @@ impl Shell {
     }
 
     fn make_list(&mut self, root: Obj, y: i32, h: i32, row_h: i32) -> Obj {
-        let l = root.rect(6, y, 228, h).scrollable();
+        let l = root.rect(0, y, 240, h).scrollable();
         self.list = Some(l);
         self.row_h = row_h;
         self.list_h = h;
@@ -1264,17 +1260,17 @@ impl Shell {
         }
         self.sel = self.sel.min(self.count.saturating_sub(1));
         let s = root.rect(12, 53, 216, 30).fill(card(), 8);
-        icon(s, Icon::Search, 8, 5, SUB);
+        icon(s, &icons::SEARCH_14, 6, 3, ink2());
         match core::str::from_utf8(query) {
-            Ok(q) if !q.is_empty() => s.label(34, 7, 170, Font::S14, TEXT, Align::Left, q),
-            _ => s.label(34, 8, 170, Font::S12, SUB, Align::Left, tr("Type to search")),
+            Ok(q) if !q.is_empty() => s.label(34, 7, 170, Font::S14, ink(), Align::Left, q),
+            _ => s.label(34, 8, 170, Font::S12, ink2(), Align::Left, tr("Type to search")),
         };
         if all.is_empty() {
-            root.label(0, 180, 240, Font::S14, SUB, Align::Center, tr("No contacts"));
-            root.label(0, 204, 240, Font::S12, SUB, Align::Center, tr("Add one, or put .vcf files in the"));
-            root.label(0, 220, 240, Font::S12, SUB, Align::Center, tr("vCard folder on the memory card"));
+            root.label(0, 180, 240, Font::S14, ink2(), Align::Center, tr("No contacts"));
+            root.label(0, 204, 240, Font::S12, ink2(), Align::Center, tr("Add one, or put .vcf files in the"));
+            root.label(0, 220, 240, Font::S12, ink2(), Align::Center, tr("vCard folder on the memory card"));
         } else if self.count == 0 {
-            root.label(0, 150, 240, Font::S14, SUB, Align::Center, tr("No matches"));
+            root.label(0, 150, 240, Font::S14, ink2(), Align::Center, tr("No matches"));
         }
         softkeys(root, if self.count > 0 { "Open" } else { "" }, if query.is_empty() { "Back" } else { "Delete" });
         let l = self.make_list(root, 89, 200, 40);
@@ -1287,9 +1283,9 @@ impl Shell {
         let first = self.sel.saturating_sub(rows / 2).min(self.count - rows);
         for i in first..first + rows {
             let slot = i % self.pool;
-            let r = l.rect(2, i as i32 * 40 + 1, 219, 37);
+            let r = l.rect(4, i as i32 * 40 + 1, 232, 38);
             avatar(r, 8, 3, 30, 0x3a4858);
-            let t = r.label(50, 10, 165, Font::S14, TEXT, Align::Left, contact_label(host, self.found[i])).ellipsis(17);
+            let t = r.label(50, 10, 165, Font::S14, ink(), Align::Left, contact_label(host, self.found[i])).ellipsis(17);
             self.rows[slot] = Some(r);
             self.shown[slot] = i;
             if slot < POOL {
@@ -1305,19 +1301,19 @@ impl Shell {
             return; // no such contact (the "New contact" entry, or an empty book)
         }
         avatar(root, 90, 30, 60, 0x4f7be0);
-        root.label(8, 98, 224, Font::S18, TEXT, Align::Center, all.name(i)).ellipsis(22);
+        root.label(8, 98, 224, Font::S18, ink(), Align::Center, all.name(i)).ellipsis(22);
         let number = if all.number(i).is_empty() { tr("No number") } else { all.number(i) };
-        root.label(0, 124, 240, Font::S14, TEXT, Align::Center, number);
+        root.label(0, 124, 240, Font::S14, ink(), Align::Center, number);
         let items = [
-            (Icon::Sym(sym::CALL), "Call"),
-            (Icon::Sym(sym::ENVELOPE), "Send message"),
-            (Icon::Sym(sym::EDIT), "Edit"),
-            (Icon::Sym(sym::TRASH), "Delete"),
+            (&icons::PHONE_14, "Call"),
+            (&icons::MESSAGE_14, "Send message"),
+            (&icons::EDIT_14, "Edit"),
+            (&icons::TRASH_14, "Delete"),
         ];
         for (i, (ic, t)) in items.into_iter().enumerate() {
             let r = root.rect(8, 155 + i as i32 * 34, 224, 33);
-            icon(r, ic, 14, 7, TEXT);
-            r.label(50, 8, 170, Font::S14, TEXT, Align::Left, tr(t));
+            icon(r, ic, 14, 7, ink());
+            r.label(50, 8, 170, Font::S14, ink(), Align::Left, tr(t));
             self.rows[i] = Some(r);
         }
         self.count = 4;
@@ -1326,13 +1322,13 @@ impl Shell {
 
     fn brightness_screen(&mut self, root: Obj) {
         title(root, "Brightness");
-        sun(root, 94, 72, 52, TEXT);
+        root.icon(104, 82, &icons::BRIGHTNESS_32, accent());
         for b in 0..8 {
             root.rect(21 + b * 25, 160, 22, 22).fill(if (b as u32) < self.brightness { accent() } else { off() }, 5);
         }
         for (x, s) in [(32, sym::MINUS), (148, sym::PLUS)] {
             let b = root.rect(x, 206, 60, 34).fill(card(), 10);
-            b.label(0, 9, 60, Font::S16, TEXT, Align::Center, s);
+            b.label(0, 9, 60, Font::S16, ink(), Align::Center, s);
         }
         softkeys(root, "OK", "Back");
     }
@@ -1340,17 +1336,17 @@ impl Shell {
     fn volume_screen(&mut self, root: Obj) {
         title(root, "Volume");
         let volume = self.volumes[self.profile];
-        root.label(0, 126, 240, Font::S12, SUB, Align::Center, tr(PROFILES[self.profile].0));
-        icon(root, Icon::Sym(sym::VOLUME), 108, 86, TEXT);
+        root.label(0, 126, 240, Font::S12, ink2(), Align::Center, tr(PROFILES[self.profile].0));
+        root.icon(104, 82, &icons::VOLUME_32, accent());
         for b in 0..8 {
             root.rect(21 + b * 25, 160, 22, 22).fill(if (b as usize) < volume { accent() } else { off() }, 5);
         }
         for (x, s) in [(32, sym::MINUS), (148, sym::PLUS)] {
             let b = root.rect(x, 206, 60, 34).fill(card(), 10);
-            b.label(0, 9, 60, Font::S16, TEXT, Align::Center, s);
+            b.label(0, 9, 60, Font::S16, ink(), Align::Center, s);
         }
         if volume == 0 {
-            root.label(0, 260, 240, Font::S12, SUB, Align::Center, tr("Muted"));
+            root.label(0, 260, 240, Font::S12, ink2(), Align::Center, tr("Muted"));
         }
         softkeys(root, "OK", "Back");
     }
@@ -1392,17 +1388,17 @@ impl Shell {
         ];
         let mut version = Text::new();
         version.say("Version {}", &[&self.version]);
-        root.label(0, 128, 240, Font::S14, SUB, Align::Center, version.as_str());
+        root.label(0, 128, 240, Font::S14, ink2(), Align::Center, version.as_str());
         let card = root.rect(8, 151, 224, 6 * 22 + 4).fill_opa(card(), 140, 10);
         for (i, (k, v)) in items.into_iter().enumerate() {
             let y = 2 + i as i32 * 22;
-            card.label(10, y + 3, 110, Font::S12, SUB, Align::Left, tr(k));
-            card.label(84, y + 3, 130, Font::S12, TEXT, Align::Right, v);
+            card.label(10, y + 3, 110, Font::S12, ink2(), Align::Left, tr(k));
+            card.label(84, y + 3, 130, Font::S12, ink(), Align::Right, v);
             if i + 1 < items.len() {
                 card.rect(10, y + 21, 204, 1).fill(line(), 0);
             }
         }
-        softkeys(root, "Hardware", "Back");
+        softkeys(root, "", "Back");
     }
 
     fn hardware_screen(&mut self, root: Obj) {
@@ -1465,8 +1461,8 @@ impl Shell {
         let card = root.rect(8, 54, 224, 10 * 23).fill_opa(card(), 140, 10);
         for (i, (k, v)) in rows.iter().enumerate() {
             let y = i as i32 * 23;
-            card.label(10, y + 5, 100, Font::S12, TEXT, Align::Left, tr(k));
-            card.label(84, y + 5, 130, Font::S12, TEXT, Align::Right, v.as_str());
+            card.label(10, y + 5, 100, Font::S12, ink(), Align::Left, tr(k));
+            card.label(84, y + 5, 130, Font::S12, ink(), Align::Right, v.as_str());
             if i + 1 < rows.len() {
                 card.rect(10, y + 22, 204, 1).fill(line(), 0);
             }
@@ -1478,13 +1474,13 @@ impl Shell {
         title(root, "Bluetooth");
         let st = self.hardware.bt_status;
         let busy = self.hardware.bt_busy;
-        let mut rs = BtRows { rows: core::array::from_fn(|_| ("", Text::new(), TEXT)), n: 0 };
+        let mut rs = BtRows { rows: core::array::from_fn(|_| ("", Text::new(), ink())), n: 0 };
         let Some(st) = st else {
-            let _ = rs.row("Controller", TEXT).write_str("not on this build");
+            let _ = rs.row("Controller", ink()).write_str("not on this build");
             return self.bt_rows(root, &rs.rows[..rs.n], "Step");
         };
         let stage = st.stage;
-        let ctl = rs.row("Controller", if st.error != 0 { BAD } else { TEXT });
+        let ctl = rs.row("Controller", if st.error != 0 { BAD } else { ink() });
         let _ = match (st.error, stage, st.controller) {
             (e @ 1.., _, _) => write!(ctl, "error {e:x} (press Step)"),
             (_, 0, _) => ctl.write_str("off (press Step x12)"),
@@ -1494,8 +1490,8 @@ impl Shell {
             _ => ctl.write_str("HCI no answer"),
         };
         if let Some(c) = st.controller.filter(|c| c.reset) {
-            let _ = write!(rs.row("Version", TEXT), "HCI {} LMP {}, ACL {}x{}", c.hci_version, c.lmp_version, c.acl_bytes, c.acl_packets);
-            let t = rs.row("Features", TEXT);
+            let _ = write!(rs.row("Version", ink()), "HCI {} LMP {}, ACL {}x{}", c.hci_version, c.lmp_version, c.acl_bytes, c.acl_packets);
+            let t = rs.row("Features", ink());
             if let Some(f) = c.features {
                 let _ = write!(t, "{}{}{}", if f[4] & 32 == 0 { "BR/EDR " } else { "" }, if f[6] & 8 != 0 { "SSP " } else { "" }, if f[6] & 1 != 0 { "EIR " } else { "" });
             }
@@ -1505,7 +1501,7 @@ impl Shell {
         match self.hardware.bt_pair {
             Some(BtPair::Confirm(code)) => {
                 let _ = write!(rs.row("Passkey", GOOD), "{code:06}");
-                let _ = rs.row("", TEXT).write_str("Compare with the Mac's code");
+                let _ = rs.row("", ink()).write_str("Compare with the Mac's code");
                 return self.bt_rows(root, &rs.rows[..rs.n], "Match");
             }
             Some(BtPair::Paired) => {
@@ -1514,7 +1510,7 @@ impl Shell {
             }
             Some(BtPair::Connecting) => {
                 let _ = rs.row("Pairing", accent()).write_str("Connecting...");
-                let _ = rs.row("", TEXT).write_str("Check the Mac for a prompt");
+                let _ = rs.row("", ink()).write_str("Check the Mac for a prompt");
                 return self.bt_rows(root, &rs.rows[..rs.n], "Stop");
             }
             Some(BtPair::Failed(status)) => {
@@ -1530,7 +1526,7 @@ impl Shell {
         match self.hardware.bt_visible {
             Some(Ok(_)) => {
                 let _ = rs.row("Visible", GOOD).write_str("LosOS BT (60 s)");
-                let _ = rs.row("", TEXT).write_str("Select LosOS BT on the Mac");
+                let _ = rs.row("", ink()).write_str("Select LosOS BT on the Mac");
                 return self.bt_rows(root, &rs.rows[..rs.n], "Stop");
             }
             Some(Err(op)) => {
@@ -1561,15 +1557,15 @@ impl Shell {
                 let _ = rs.row("Wait", accent()).write_str("10 s, keys do not work");
             }
             (false, None) if stage >= 12 => {
-                let _ = rs.row("Scan", TEXT).write_str("not run (press Scan)");
+                let _ = rs.row("Scan", ink()).write_str("not run (press Scan)");
             }
             (false, None) => {}
             (false, Some(sc)) => {
                 let mode = match sc.mode { 0 => "standard", 1 => "rssi", _ => "extended" };
-                let _ = write!(rs.row("Scan", TEXT), "#{} {} {}.{} s", sc.runs, mode, sc.ms / 1000, sc.ms / 100 % 10);
+                let _ = write!(rs.row("Scan", ink()), "#{} {} {}.{} s", sc.runs, mode, sc.ms / 1000, sc.ms / 100 % 10);
                 let (text, color) = match sc.status {
                     0x11 if sc.device_count == 0 => ("done, nobody answered", BAD),
-                    0x11 => ("done", TEXT),
+                    0x11 => ("done", ink()),
                     0x12 => ("done, earbuds found", GOOD),
                     0x13 => ("done, name seen twice", BAD),
                     0xe6 => ("not ready (no addr)", BAD),
@@ -1585,7 +1581,7 @@ impl Shell {
                 if sc.status == 0xea {
                     let _ = write!(r, " {:02x}", sc.hci_status);
                 }
-                let _ = write!(rs.row("Events", TEXT), "{} in, {} answers, {} bad", sc.frames, sc.results, sc.ignored + sc.stray);
+                let _ = write!(rs.row("Events", ink()), "{} in, {} answers, {} bad", sc.frames, sc.results, sc.ignored + sc.stray);
                 let target = sc.devices[..sc.device_count as usize].iter().find(|d| d.target);
                 match target {
                     Some(d) => {
@@ -1614,7 +1610,7 @@ impl Shell {
                         *o = if (0x20..0x7f).contains(&b) { b } else { b'?' };
                     }
                     let name = if len == 0 { "(no name)" } else { core::str::from_utf8(&name[..len]).unwrap_or("?") };
-                    let t = rs.row("", if d.target { GOOD } else { TEXT });
+                    let t = rs.row("", if d.target { GOOD } else { ink() });
                     let _ = write!(t, "{name} {} ..{:02X}{:02X}", class_name(d.class), d.addr[1], d.addr[0]);
                     if let Some(r) = d.rssi {
                         let _ = write!(t, " {r}");
@@ -1622,7 +1618,7 @@ impl Shell {
                 }
                 let more = sc.dropped as usize + sc.device_count as usize - shown;
                 if more != 0 && rs.n < 10 {
-                    let _ = write!(rs.row("", SUB), "+{more} more devices");
+                    let _ = write!(rs.row("", ink2()), "+{more} more devices");
                 }
             }
         }
@@ -1633,7 +1629,7 @@ impl Shell {
                 _ if st.controller.is_some_and(|c| c.address_ok) => "OK = pair from Mac",
                 _ => "",
             };
-            let _ = rs.row("Next", SUB).write_str(hint);
+            let _ = rs.row("Next", ink2()).write_str(hint);
         }
         let soft = if stage >= 12 { "Scan" } else { "Step" };
         self.bt_rows(root, &rs.rows[..rs.n], soft)
@@ -1655,7 +1651,7 @@ impl Shell {
             if k.is_empty() {
                 card.label(10, y + 4, 204, Font::S12, *color, Align::Left, v.as_str());
             } else {
-                card.label(10, y + 4, 70, Font::S12, SUB, Align::Left, k);
+                card.label(10, y + 4, 70, Font::S12, ink2(), Align::Left, k);
                 card.label(72, y + 4, 142, Font::S12, *color, Align::Right, v.as_str());
             }
             if i + 1 < rows.len() {
@@ -1676,14 +1672,14 @@ impl Shell {
         for (r, (name, ms)) in b.rows.iter().enumerate() {
             let y = 52 + r as i32 * 26;
             let card = root.rect(6, y, 228, 23).fill_opa(card(), 140, 8);
-            card.label(8, 5, 130, Font::S12, TEXT, Align::Left, tr(name));
+            card.label(8, 5, 130, Font::S12, ink(), Align::Left, tr(name));
             let mut t = Text::new();
             t.say("{} ms", &[&ms]);
             card.label(130, 5, 90, Font::S12, accent(), Align::Right, t.as_str());
         }
         // what the registers say, in words; the raw values stay on the last line
         for (i, t) in cpuinfo::lines(b.cpu, b.ram_ok).iter().enumerate() {
-            root.label(0, 214 + i as i32 * 15, 240, Font::S12, if i == 4 { SUB } else { TEXT }, Align::Center, t.as_str());
+            root.label(0, 214 + i as i32 * 15, 240, Font::S12, if i == 4 { ink2() } else { ink() }, Align::Center, t.as_str());
         }
         softkeys(root, "OK", "Back");
     }

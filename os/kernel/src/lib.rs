@@ -7,7 +7,7 @@ mod shims;
 
 pub use loader::LoadError;
 
-use sc_abi::{key, Event, EV_KEY_DOWN, EV_KEY_UP, EV_QUIT};
+use sc_abi::{key, Event, EV_KEY_DOWN, EV_KEY_UP, EV_QUIT, RADIO_VOLUME_MAX, VOLUME_MAX};
 use sc_hal::{Display, Keypad, Platform, Rows, Storage};
 use sc_image::Planar;
 
@@ -16,6 +16,8 @@ pub const MAX_URI: usize = 256;
 
 /// Keypad scan period while waiting for events.
 const POLL_MS: u32 = 4;
+/// Between two looks whether somebody calls while an app runs.
+const CALL_MS: u32 = 500;
 
 /// A widget toolkit the firmware offers to apps through `SysApi::ui`.
 #[derive(Clone, Copy)]
@@ -27,6 +29,16 @@ pub struct UiProvider {
     pub pump: fn(&mut dyn Display, u32),
     /// Delete the app's screen and restore the OS one. Must be harmless if the app never opened one.
     pub end: fn(),
+}
+
+/// System volume -> gain of the PCM output.
+const GAINS: [u8; VOLUME_MAX as usize + 1] = [0, 12, 24, 40, 64, 96, 140, 190, 255];
+
+/// What the receiver gets when the app asks for `app` of `RADIO_VOLUME_MAX`. Only silence is silent.
+fn radio_level(app: u8, volume: u8) -> u8 {
+    let max = VOLUME_MAX as u32;
+    let level = (app.min(RADIO_VOLUME_MAX) as u32 * volume as u32 + max / 2) / max;
+    level.max((app != 0 && volume != 0) as u32) as u8
 }
 
 /// How long the screen takes to fade out, and the level in percent it fades to before the light goes off.
@@ -126,9 +138,11 @@ pub(crate) const BT_PATH_MAX: usize = 512;
 pub struct System<D, K, S, P> {
     pub ui: Option<UiProvider>,
     backlight: Backlight,
-    /// System volume, applied on top of whatever volume the running app asks for.
+    /// System volume, 0..=`VOLUME_MAX`, applied on top of whatever volume the running app asks for.
     volume: u8,
     app_volume: u8,
+    /// What the running app asked for with `radio_volume`.
+    app_radio: u8,
     /// `perm::*` bits the shell lets the next app use (it asks the user); cleared when the app ends.
     grants: u32,
     /// What the running app may use: what it asked for in its metadata and was granted.
@@ -143,6 +157,8 @@ pub struct System<D, K, S, P> {
     arena: &'static mut [u32],
     /// Where the running app's memory ends in `arena`, in words; the whole length when none runs.
     pub(crate) app_end: usize,
+    /// When an app was last told to make way for a phone call, or that was looked at.
+    call_at: u32,
     /// The screen shows the second frame at the end of `arena`, not the display's own.
     second: bool,
 }
@@ -152,7 +168,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
     pub fn new(display: D, keypad: K, storage: S, platform: P, arena: &'static mut [u32]) -> Self {
         let backlight = Backlight { set: None, percent: 100, timeout_ms: 0, last_key_ms: 0, level: 100, off: false, held: [0; 4], swallowed: 0 };
         let app_end = arena.len();
-        Self { app_end, second: false, ui: None, backlight, volume: 255, app_volume: 255, grants: 0, app_perms: 0, bt_path: [0; BT_PATH_MAX], bt_len: 0, display, keypad, storage, platform, arena }
+        Self { app_end, call_at: 0, second: false, ui: None, backlight, volume: VOLUME_MAX, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, bt_path: [0; BT_PATH_MAX], bt_len: 0, display, keypad, storage, platform, arena }
     }
 
     /// Allow the next app launched to use these `perm::*` bits, if it asks for them. Only for one launch.
@@ -193,14 +209,26 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         self.platform.millis().wrapping_sub(self.backlight.last_key_ms)
     }
 
-    /// Set the system volume (255 = no attenuation).
+    /// Set the system volume, 0..=`VOLUME_MAX`.
     pub fn set_volume(&mut self, volume: u8) {
-        self.volume = volume;
+        self.volume = volume.min(VOLUME_MAX);
         self.apply_volume();
+        if self.app_radio != 0 {
+            self.apply_radio_volume();
+        }
+    }
+
+    /// An app may have changed it.
+    pub fn volume(&self) -> u8 {
+        self.volume
+    }
+
+    fn apply_radio_volume(&mut self) -> bool {
+        self.platform.radio_volume(radio_level(self.app_radio, self.volume))
     }
 
     fn apply_volume(&mut self) {
-        self.platform.audio_set_volume((self.app_volume as u32 * self.volume as u32 / 255) as u8);
+        self.platform.audio_set_volume((self.app_volume as u32 * GAINS[self.volume as usize] as u32 / 255) as u8);
     }
 
     pub fn arena_bytes(&self) -> usize {
@@ -316,6 +344,14 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             }
             self.backlight.tick(self.platform.millis());
             let now = self.platform.millis();
+            if self.app_end < self.arena_bytes() / 4 && now.wrapping_sub(self.call_at) >= CALL_MS {
+                self.call_at = now;
+                if self.platform.gsm_net().call.state == sc_hal::dsp::CallState::Incoming {
+                    // the shell answers it: the app ends as with the End key
+                    self.wake_screen();
+                    return Some(Event { kind: EV_QUIT, key: key::END, arg: 0 });
+                }
+            }
             if let Some(k) = self.display.debug_poll().or_else(|| self.keypad.poll()).filter(|k| self.backlight.key(k.key, k.pressed, now)) {
                 return Some(if k.pressed && k.key == key::END {
                     Event { kind: EV_QUIT, key: k.key, arg: 0 }
@@ -343,7 +379,14 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Backlight, FADE_END, FADE_MS};
+    use super::{radio_level, Backlight, FADE_END, FADE_MS};
+
+    #[test]
+    fn the_radio_follows_the_system_volume() {
+        let levels: [u8; 9] = core::array::from_fn(|v| radio_level(10, v as u8));
+        assert_eq!(levels, [0, 1, 3, 4, 5, 6, 8, 9, 10]);
+        assert_eq!((radio_level(0, 8), radio_level(1, 1), radio_level(1, 8)), (0, 1, 1));
+    }
 
     fn lit(_: u32) {}
 

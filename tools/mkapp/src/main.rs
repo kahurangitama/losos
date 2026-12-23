@@ -1,9 +1,9 @@
 use std::{env, fs, process::exit};
 
 const USAGE: &str = "usage:
-  mkapp sim   --meta apps/X/metadata.json --index I -o out.sexy
-  mkapp elf   --meta apps/X/metadata.json app.elf -o out.sexy
-  mkapp image -o sd.img  a.sexy b.sexy ... [--rom f.nes[=NAME.NES]]  (FAT32 image with /apps/* and /roms/*)
+  mkapp sim   --meta apps/X/metadata.json --index I -o out.cvr
+  mkapp elf   --meta apps/X/metadata.json app.elf -o out.cvr
+  mkapp image -o sd.img  a.cvr b.cvr ... [--rom f.nes[=NAME.NES]]  (FAT32 image with /apps/* and /roms/*)
   mkapp lang  lang/uk.txt -o uk.lng   (interface language, docs/LANGUAGES.md)
   mkapp input lang/input/uk.txt [-w words.txt] -o uk.inp   (text entry and T9, docs/LANGUAGES.md)
   mkapp pinmap --orig flash.bin -o pinmap.rs

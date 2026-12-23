@@ -1,0 +1,887 @@
+//! Packet data in one slot: asks the cell for a packet channel, sends and receives blocks there, and attaches to the packet
+//! network. **Transmits.** Records, data and commands are the stock firmware's (docs/GSM.md, E-107, E-108, E-111 on).
+use super::attach::{Found, TIMING, common_blocks, feed_watchdog, known};
+use super::*;
+use sc_gsm::channel::{Channels, Sequence, dsp_number};
+use sc_gsm::gmm::{self, Event};
+use sc_gsm::gprs::{self, Assignment, Flow};
+use sc_gsm::mm::Phone;
+use sc_gsm::rlc::{self, Control, Down, Receiver, To, Up};
+use sc_gsm::slot::{self, Handed};
+use sc_gsm::{ip, llc, sm, tcp, uplink::Packet as Do};
+use sc_hal::dsp::{Data, Way};
+
+type Card = sc_gsm::sim::Sim<crate::sim::Controller>;
+
+/// Whose turn it is, for each slot; the DSP compares. Stock 0x36ad2.
+const TURNS: usize = 0x3f8 / 2;
+/// Received packet block, and the event that tells what went out. Stock 0x57388, 0x64c1e.
+const PACKET: u16 = 10;
+const WENT_OUT: u16 = 0x1d;
+/// Requests in one try to attach.
+const ASK_CAP: u8 = 20;
+/// Frames: longest stay on a packet channel, and without a good block there.
+const LONGEST: u32 = 3000;
+const SILENCE: u32 = 700;
+/// Frames after which a channel where nobody calls us is given up (T3164, 5 s).
+const UNNOTICED: u32 = 1083;
+/// Frames to wait for the network's next message.
+const PATIENCE: u32 = 1500;
+/// Rounds of sending and receiving in one try.
+const ROUNDS: u8 = 14;
+/// The longest frame to send.
+const OUT: usize = 540;
+/// Slots at once, as the network is told.
+const CLASS: u8 = 1;
+
+/// What the test of the internet may use: connections since the phone started, bytes of IP packets in each, milliseconds.
+const OPENS: u8 = 5;
+const MOST_BYTES: u32 = 20_000;
+const MOST_TIME: u32 = 120_000;
+const ACCESS_POINT: &str = "internet";
+/// A file to measure the speed with: a public one for that, only its beginning. The server closes a request without a User-Agent unanswered.
+const NAME: &str = "fsn1-speed.hetzner.com";
+const REQUEST: &[u8] = b"GET /100MB.bin HTTP/1.1\r\nHost: fsn1-speed.hetzner.com\r\nUser-Agent: phone\r\nRange: bytes=0-10239\r\nConnection: close\r\n\r\n";
+/// The most of the answer that is taken, with its head.
+const FILE: u32 = 11_000;
+
+static mut RECEIVER: Receiver = Receiver::new(0);
+static mut INBOX: Inbox = Inbox { bytes: [0; 7_000], used: 0, list: [(0, 0, 0); 32], len: 0 };
+static mut JOINER: sm::Joiner = sm::Joiner::new();
+static mut OPENED: u8 = 0;
+
+/// No more connections until the phone starts again.
+pub(super) fn spent() -> bool {
+    // SAFETY: one byte, only ever counted up
+    unsafe { core::ptr::read_volatile(&raw const OPENED) >= OPENS }
+}
+
+/// Frames of the network that came in one stay, whole.
+struct Inbox {
+    bytes: [u8; 7_000],
+    used: usize,
+    /// Where each is, its length and when it came.
+    list: [(u16, u16, u32); 32],
+    len: usize,
+}
+impl Inbox {
+    fn clear(&mut self) {
+        (self.used, self.len) = (0, 0);
+    }
+    fn put(&mut self, f: &[u8]) {
+        if let (Some(to), Some(l)) = (self.bytes.get_mut(self.used..self.used + f.len()), self.list.get_mut(self.len)) {
+            to.copy_from_slice(f);
+            *l = (self.used as u16, f.len() as u16, millis());
+            self.used += f.len();
+            self.len += 1;
+        }
+    }
+    fn frames(&self) -> impl Iterator<Item = (&[u8], u32)> {
+        self.list[..self.len].iter().map(|&(at, n, t)| (&self.bytes[at as usize..][..n as usize], t))
+    }
+}
+
+/// What a stay on a packet channel came to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum End {
+    Done,
+    /// The network gave the channel to another phone, or took it back.
+    Lost,
+    Failed,
+}
+
+struct Session<'a> {
+    p: &'a mut DspProbe,
+    cell: &'a mut Found,
+    number: &'a mut u32,
+    si: gprs::Packet,
+    level: u8,
+    me: gmm::Packet,
+    /// The number of the next LLC frame.
+    next: u16,
+    /// Frames to send, the first one first, and their lengths; the number of the next one with user data.
+    out: [[u8; OUT]; 3],
+    len: [usize; 3],
+    next_data: u16,
+    d: Data,
+    /// The record for sending, as stock has it without a flow down.
+    alone: bool,
+}
+
+/// Try to get into the packet network, once. The phone must be in its network and the cell readable.
+pub(super) fn attach(p: &mut DspProbe, sim: &mut Card, phone: &Phone, cell: &mut Found, number: &mut u32, access: Access, si: &[u8; 23], tried: u8, internet: bool) -> Data {
+    let mut d = Data { tries: tried + 1, ..Data::default() };
+    let Some(si) = gprs::Packet::from_type13(si) else { return d };
+    // SAFETY: in the job
+    unsafe { ASKED = 0 };
+    let mut me = gmm::Packet::new(phone.imsi, CLASS, millis().wrapping_mul(0x9e37_79b1) ^ *number);
+    (me.imei, me.imei_version) = (phone.imei, phone.imei_version);
+    d.stage = 1;
+    let mut s = Session { p, cell, number, si, level: service::net().level, me, next: 0, out: [[0; OUT]; 3], len: [0; 3], next_data: 0, d, alone: tried & 1 == 1 };
+    let first = s.me.attach();
+    s.say(&first);
+    s.run(sim, access);
+    if s.d.attached && s.settle(access) && internet {
+        s.internet(access);
+    }
+    s.d
+}
+
+impl Session<'_> {
+    /// Say this and nothing else.
+    fn say(&mut self, m: &gmm::Message) {
+        self.len = [0; 3];
+        self.add(m);
+    }
+    fn add(&mut self, m: &gmm::Message) {
+        let number = self.next;
+        if self.queue(|out| llc::write(llc::SIGNALLING, number, m.bytes(), out)) {
+            self.next = (self.next + 1) & 0x1ff;
+        }
+    }
+    /// One more frame to send, if there is room.
+    fn queue(&mut self, write: impl FnOnce(&mut [u8]) -> Option<usize>) -> bool {
+        let Some(at) = self.len.iter().position(|&n| n == 0) else { return false };
+        self.len[at] = write(&mut self.out[at]).unwrap_or(0);
+        self.len[at] > 0
+    }
+
+    /// Send the first frame that waits, or wait for the network; what came is in the inbox. `None` = no channel, or
+    /// one that is of no use.
+    fn round(&mut self, access: Access) -> Option<End> {
+        // SAFETY: in the job, no reference is kept over a round
+        let came = unsafe { &mut *(&raw mut INBOX) };
+        came.clear();
+        let sends = self.len[0] > 0;
+        let Some(a) = self.channel(access, sends) else {
+            self.d.end = if sends { 1 } else { 2 };
+            return None;
+        };
+        self.d.channel = (a.channel.slot, a.channel.advance, a.gamma, matches!(a.channel.hop, Hop::Hopping { .. }));
+        let end = match a.flow {
+            Flow::Up { flow, turn, four, coding, .. } => {
+                self.d.flow = (flow, turn, coding, four);
+                self.d.stage = self.d.stage.max(2);
+                let (data, name) = (self.out[0], self.me.name(self.here()));
+                let mut up = Up::new(&data[..self.len[0]], flow, name, self.si.countdown)?;
+                let end = self.stay(&a, Some(&mut up), |f| came.put(f));
+                if end == End::Done {
+                    self.out.copy_within(1.., 0);
+                    self.len = [self.len[1], self.len[2], 0];
+                    self.d.stage = self.d.stage.max(3);
+                }
+                end
+            }
+            Flow::Down { .. } => {
+                self.d.stage = self.d.stage.max(4);
+                self.stay(&a, None, |f| came.put(f))
+            }
+            // two steps: not known yet
+            Flow::Single => {
+                self.d.end = 3;
+                return None;
+            }
+        };
+        self.d.last = end as u8 + 1;
+        self.d.stays[3].end = self.d.last;
+        self.d.halt[0] = (queued() as u8, get(MESSAGE), get(MESSAGE + 1));
+        // what was not sent is not wanted any more; the other index is the DSP's
+        put_sure(SEND_IN, get(SEND_OUT));
+        Some(end)
+    }
+
+    fn run(&mut self, sim: &mut Card, access: Access) {
+        for _ in 0..ROUNDS {
+            if service::stopping() {
+                return;
+            }
+            if self.round(access).is_none() {
+                return;
+            }
+            // in, once the network knows that we know
+            if self.d.stage == 6 && self.len[0] == 0 {
+                self.d.attached = true;
+                return;
+            }
+            let mut came = [0u8; 160];
+            // SAFETY: in the job, nothing puts anything there now
+            let Some(n) = unsafe { &*(&raw const INBOX) }.frames().filter_map(|(f, _)| signalling(f, &mut came)).last() else { continue };
+            self.d.heard.rotate_left(1);
+            self.d.heard[3] = came[1];
+            let (answer, event) = self.me.receive(&came[..n]);
+            if let Some(m) = &answer {
+                self.say(m);
+            }
+            match event {
+                Event::Authenticate { key, random } => {
+                    let number = &mut *self.number;
+                    // the card's driver works a while before it first calls: a DSP without frames for so long takes no more
+                    (0..4).for_each(|_| idle(number));
+                    let Ok((sres, _)) = crate::sim::authenticate(sim, &random, &mut || idle(number)) else {
+                        self.d.end = 4;
+                        return;
+                    };
+                    self.d.stage = 5;
+                    self.d.halt[1] = (queued() as u8, get(MESSAGE), get(MESSAGE + 1));
+                    let m = self.me.authenticated(key, sres);
+                    self.say(&m);
+                }
+                Event::Attached => {
+                    self.d.stage = 6;
+                    if answer.is_none() {
+                        self.d.attached = true;
+                        return;
+                    }
+                }
+                Event::Refused(cause) => {
+                    (self.d.end, self.d.cause) = (5, cause);
+                    return;
+                }
+                Event::Detached { .. } => {
+                    self.d.end = 6;
+                    return;
+                }
+                Event::Ciphered => self.d.end = 7,
+                Event::Nothing => {}
+            }
+        }
+        self.d.end = 8;
+    }
+
+    /// What the network said after the attach.
+    fn note_word(&mut self, m: &[u8]) {
+        let open = m.len() > 1 && (m[0] & 15 != 8 || matches!(m[1], 4 | 5 | 0x14 | 0x20));
+        self.d.words.rotate_left(1);
+        self.d.words[3] = core::array::from_fn(|i| if i < 2 || open { m.get(i).copied().unwrap_or(0) } else { 0 });
+    }
+
+    /// After the attach: hear what else the network wants and answer it, until it is quiet. Whether we are still in.
+    fn settle(&mut self, access: Access) -> bool {
+        // SAFETY: in the job
+        unsafe { ASKED = 0 };
+        let mut quiet = 0;
+        for _ in 0..8 {
+            if service::stopping() || quiet >= 2 {
+                break;
+            }
+            self.round(access);
+            let mut heard = false;
+            // SAFETY: in the job; only `round` changes the inbox
+            for (f, _) in unsafe { &*(&raw const INBOX) }.frames() {
+                let mut reply = [0; 160];
+                if let Some(n) = llc::agree(f, &mut reply) {
+                    heard = true;
+                    self.queue(|out| out.get_mut(..n).map(|o| o.copy_from_slice(&reply[..n])).map(|_| n));
+                    continue;
+                }
+                let Some(n) = signalling(f, &mut reply) else { continue };
+                heard = true;
+                self.note_word(&reply[..n]);
+                let (answer, event) = self.me.receive(&reply[..n]);
+                if let Some(m) = &answer {
+                    self.add(m);
+                }
+                if let Event::Refused(_) | Event::Detached { .. } = event {
+                    self.d.attached = false;
+                }
+            }
+            quiet = if heard || self.len[0] > 0 { 0 } else { quiet + 1 };
+        }
+        self.d.attached
+    }
+
+    /// A packet of user data to the network.
+    fn send_packet(&mut self, packet: &[u8]) {
+        let number = self.next_data;
+        let mut part = [0; 500];
+        let n = sm::cut(packet, number, 0, &mut part);
+        // one frame is enough for all we send
+        if n == packet.len() + 4 && self.queue(|out| llc::write(llc::DATA, number & 0x1ff, &part[..n], out)) {
+            self.next_data = (number + 1) & 0xfff;
+            self.d.way.sent += packet.len() as u32;
+        }
+    }
+
+    /// Open a connection, ask for a name, wait for echoes, load a little file, close. **May cost money.**
+    fn internet(&mut self, access: Access) {
+        // SAFETY: in the job
+        unsafe {
+            if spent() {
+                return;
+            }
+            OPENED += 1;
+            ASKED = 0;
+        }
+        self.d.way = Way { step: 1, ..Way::default() };
+        self.len = [0; 3];
+        if let Some(m) = sm::open(ACCESS_POINT) {
+            self.add(&m);
+        }
+        let began = millis();
+        let id = (began as u16) ^ (*self.number as u16) | 1;
+        let (mut us, mut server, mut far) = ([0; 4], [8, 8, 8, 8], None);
+        // what is asked now: 0 to open, 1 the name, 2 and 3 echoes, 4 the file, 5 to close
+        let (mut what, mut tries, mut asked, mut quiet, mut fails) = (0u8, 0u8, began, 0u8, 0u8);
+        let mut open = false;
+        let mut file = tcp::Fetch::new(us, server, 0, 0, REQUEST, FILE);
+        // when the file was asked for
+        let mut wanted = began;
+        loop {
+            if service::stopping() {
+                return;
+            }
+            let round = self.round(access);
+            if round.is_none() && self.d.end != 2 {
+                fails += 1;
+                if fails >= 3 {
+                    self.d.way.end = 5;
+                    return;
+                }
+            }
+            let mut news = false;
+            // of the file in this round: when the first packet came, bytes after it, when the last one came
+            let mut flow: Option<(u32, u32, u32)> = None;
+            let mut more = false;
+            // SAFETY: in the job; only `round` changes the inbox
+            for (f, at) in unsafe { &*(&raw const INBOX) }.frames() {
+                let mut reply = [0; 160];
+                if let Some(n) = llc::agree(f, &mut reply) {
+                    self.d.way.agreed += 1;
+                    self.queue(|out| out.get_mut(..n).map(|o| o.copy_from_slice(&reply[..n])).map(|_| n));
+                    continue;
+                }
+                // a network with nothing to say fills the channel with these, without a check
+                if f.starts_with(&[0x43, 0xc0, 0x01, 0x2b]) {
+                    self.d.way.other.1 += 1;
+                    continue;
+                }
+                let whole = f;
+                let Some(f) = llc::read(f).filter(|f| !f.ciphered) else {
+                    self.d.way.other.0 += 1;
+                    self.d.way.odd.swap(0, 1);
+                    self.d.way.odd[1] = (core::array::from_fn(|i| whole.get(i).copied().unwrap_or(0)), whole.len() as u16);
+                    continue;
+                };
+                if f.to == llc::SIGNALLING {
+                    self.note_word(f.data);
+                    let (answer, event) = self.me.receive(f.data);
+                    if let Some(m) = &answer {
+                        self.add(m);
+                    }
+                    if matches!(event, Event::Refused(_) | Event::Detached { .. }) {
+                        (self.d.way.end, self.d.attached) = (8, false);
+                        // the network waits for our word on it
+                        if answer.is_some() {
+                            let _ = self.round(access);
+                        }
+                        return;
+                    }
+                    let (answer, event) = sm::receive(f.data);
+                    if let Some(m) = &answer {
+                        self.add(m);
+                    }
+                    match event {
+                        sm::Event::Open { address, names } if what == 0 => {
+                            (us, open, news) = (address, true, true);
+                            self.d.way.names = names[0] != [0; 4];
+                            if self.d.way.names {
+                                server = names[0];
+                            }
+                            (self.d.way.step, self.d.way.ms[0]) = (2, at.wrapping_sub(asked));
+                        }
+                        sm::Event::Refused(cause) => {
+                            (self.d.way.end, self.d.way.cause) = (3, cause);
+                            return;
+                        }
+                        sm::Event::Closed(cause) => {
+                            if what == 5 {
+                                (self.d.way.step, self.d.way.end) = (6, self.d.way.end.max(1));
+                                return;
+                            }
+                            // our answer still has to go out
+                            (self.d.way.end, self.d.way.cause) = (4, cause);
+                            let _ = self.round(access);
+                            return;
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                // SAFETY: as above, nobody else uses it
+                let Some(packet) = unsafe { &mut *(&raw mut JOINER) }.take(f.data).filter(|_| f.to == llc::DATA) else {
+                    *(if f.data.first() == Some(&0x2b) { &mut self.d.way.other.1 } else { &mut self.d.way.other.2 }) += 1;
+                    continue;
+                };
+                self.d.way.got += packet.len() as u32;
+                if what == 4 {
+                    if let Some(n) = file.take(packet) {
+                        more = true;
+                        flow = Some(flow.map_or((at, 0, at), |(first, all, _)| (first, all + n as u32, at)));
+                        (self.d.way.status, self.d.way.file) = (file.status, (file.got, at.wrapping_sub(wanted)));
+                        continue;
+                    }
+                }
+                match ip::read(packet, us) {
+                    Some(ip::Came::Name { id: i, address, result }) if i == id && what == 1 => {
+                        (self.d.way.name, far, news) = ((result, address.is_some()), address, true);
+                        self.d.way.ms[1] = at.wrapping_sub(asked);
+                        self.d.way.step = 3;
+                    }
+                    Some(ip::Came::Echo { id: i, number, .. }) if i == id && number == what as u16 => {
+                        self.d.way.ms[what as usize] = at.wrapping_sub(asked);
+                        (self.d.way.step, news) = (4, true);
+                    }
+                    Some(ip::Came::Failed(kind, code)) => self.d.way.failed = (kind, code),
+                    _ => self.d.way.other.2 += 1,
+                }
+            }
+            if let Some((first, bytes, last)) = flow.filter(|f| f.1 > 0) {
+                self.d.way.flow.0 += bytes;
+                self.d.way.flow.1 += last.wrapping_sub(first);
+            }
+            if self.len[0] > 0 {
+                continue;
+            }
+            // too much or too long: only close, and that not for ever
+            let late = millis().wrapping_sub(began);
+            let much = self.d.way.sent + self.d.way.got > MOST_BYTES;
+            if what < 5 && (much || late > MOST_TIME) {
+                self.d.way.end = if much { 6 } else { 7 };
+                if !open {
+                    return;
+                }
+                (what, news) = (4, true);
+            }
+            if what == 4 && file.over() {
+                (news, self.d.way.step) = (true, 5);
+            }
+            if what == 4 && more && !news {
+                // the next word to the server at once
+                (quiet, tries) = (0, 0);
+                let mut packet = [0; 200];
+                let n = file.say(&mut packet);
+                self.send_packet(&packet[..n]);
+                continue;
+            }
+            quiet = if news { 0 } else { quiet + 1 };
+            // the network has up to 30 s to open (T3380); the rest is asked for again
+            let patient = if what == 0 { 6 } else if what == 4 { 1 } else { 2 };
+            if !news && quiet < patient {
+                continue;
+            }
+            tries = if news { 0 } else { tries + 1 };
+            quiet = 0;
+            if !news && tries >= if what == 4 { 4 } else { 2 } {
+                match what {
+                    0 | 5 => {
+                        self.d.way.end = 2;
+                        return;
+                    }
+                    _ => (what, tries) = (what + 1, 0),
+                }
+            } else if news {
+                if what == 4 && file.connected() {
+                    let mut packet = [0; 60];
+                    let n = file.stop(&mut packet);
+                    self.send_packet(&packet[..n]);
+                }
+                what += 1;
+            }
+            asked = millis();
+            if what == 4 && tries == 0 {
+                wanted = asked;
+                match far {
+                    Some(them) => file = tcp::Fetch::new(us, them, 0xc000 | id >> 2, asked ^ (id as u32) << 16, REQUEST, FILE),
+                    None => what = 5,
+                }
+            }
+            if what == 0 {
+                // the same request once more: the network takes it for the first one
+                if let Some(m) = sm::open(ACCESS_POINT) {
+                    self.add(&m);
+                }
+                continue;
+            }
+            let mut packet = [0; 496];
+            let n = match what {
+                1 => ip::ask(us, server, 0xc000 | id >> 2, id, NAME, &mut packet),
+                4 => file.say(&mut packet),
+                // the second one is long
+                2 | 3 => ip::ping(us, far.unwrap_or(server), id, what as u16, if what == 3 { 460 } else { 32 }, &mut packet),
+                _ => 0,
+            };
+            if n > 0 {
+                self.send_packet(&packet[..n]);
+            } else {
+                // closing must not fail for want of requests
+                // SAFETY: in the job
+                unsafe { ASKED = 0 };
+                self.add(&sm::close());
+            }
+        }
+    }
+
+    /// The routing area we are in.
+    fn here(&self) -> Option<[u8; 6]> {
+        let mut a = [0; 6];
+        a[..5].copy_from_slice(&self.p.system[2][5..10]);
+        a[5] = self.si.routing_area;
+        Some(a)
+    }
+
+    /// Wait for a packet channel, asking for one if there is something to send. Once more when the DSP was silent.
+    fn channel(&mut self, access: Access, sends: bool) -> Option<Assignment> {
+        self.listen(access, sends).or_else(|| {
+            let (_, good, bad, ..) = self.d.last_ask;
+            (good + bad == 0 && !service::stopping()).then(|| self.listen(access, sends))?
+        })
+    }
+
+    /// Whether the DSP takes frames: more than its queue holds.
+    fn alive(&mut self) -> bool {
+        for _ in 0..8 {
+            if !until(100, || queued() < 4) {
+                return false;
+            }
+            queue(IDLE, *self.number, 0);
+            *self.number += 1;
+            while event().inspect(|&e| service::heard(e)).is_some() || burst::<9>().is_some() {}
+        }
+        true
+    }
+
+    fn listen(&mut self, access: Access, sends: bool) -> Option<Assignment> {
+        if !self.alive() {
+            // the DSP takes nothing any more: load it again and find the cell's frames
+            self.d.restarts += 1;
+            if !restart(self.p) {
+                return None;
+            }
+            *self.number = self.p.frame_next;
+            let sync = look_as(self.p, self.number, self.cell.radio, 2, 0)?;
+            (self.cell.sync, self.cell.offset) = (sync, network_offset(&sync));
+        }
+        let name = self.me.name(self.here());
+        let (radio, sync) = (self.cell.radio & 0x3ff, self.cell.sync);
+        self.p.asked = Default::default();
+        let requests = core::cell::RefCell::new(Requests::new(access, [5, 0, 0, 0, 0], Why::Data, ASK_CAP));
+        let mut given = None;
+        let shown = &mut self.d.down;
+        self.d.ring = (get(SEND_IN), get(SEND_OUT), queued() as u16);
+        let frames = if sends { ASK_EVERY * (access.tries.min(ASK_LIMIT) as u32 + 1) } else { PATIENCE };
+        let others = &mut self.d.others;
+        common_blocks(self.p, self.cell, self.number, frames, |p, b, _| {
+            let q = requests.borrow();
+            let sent = &q.sent[..p.asked.sent as usize];
+            // the DSP may count the frame differently than we think
+            let ours = sent.iter().flat_map(|&(byte, frame)| [0, 1, -1, 2, -2, 3, -3].map(|off| rr::reference(byte, (frame + HYPERFRAME).wrapping_add_signed(off) % HYPERFRAME)));
+            given = ours.map(Some).chain([None]).find_map(|o| gprs::assignment(b, o)).filter(|a| !matches!(a.flow, Flow::Down { name: n, .. } if n != name));
+            if matches!(given, Some(Assignment { flow: Flow::Down { .. }, .. })) {
+                let rest = 12 + b[11] as usize;
+                let at = |i: usize| b.get(rest + i).copied().unwrap_or(0);
+                // the name ends in the middle of a byte
+                *shown = ([b[3], b[4], b[5], b[6], b[10], b[11], at(4) & 15, at(5), at(6), at(7)], [[0; 4]; 12], 0);
+            }
+            if given.is_none() {
+                q.answer(p, b);
+            }
+            // how many packet channels go to others: tells that we would see ours
+            if given.is_none() && b[1] == 6 && b[2] == 0x3f && b[3] & 0x10 != 0 {
+                *others = others.saturating_add(1);
+            }
+            given.is_some() || p.asked.answered != 0
+        }, |p, ours, frame| {
+            let mut q = requests.borrow_mut();
+            sends && frame % 51 == 20 && ours >= q.next && p.asked.sent < access.tries && q.send(p, ours, frame, radio, &sync)
+        });
+        self.d.asked += self.p.asked.sent as u8;
+        self.d.wait = self.p.asked.wait;
+        self.d.last_ask = (self.p.asked.sent as u8, self.p.stay.0 as u16, self.p.stay.1 as u16, get(SEND_IN), get(SEND_OUT), queued() as u16);
+        self.p.stay = (0, 0);
+        given
+    }
+
+    /// Stay on the packet channel until the flow is over.
+    fn stay(&mut self, a: &Assignment, mut up: Option<&mut Up>, mut frame_down: impl FnMut(&[u8])) -> End {
+        let c = &a.channel;
+        let Some(sequence) = Channels::from_type1(&self.p.system[0]).or(Channels::parse(&[0; 16])).and_then(|all| Sequence::new(&c.hop, &all)).filter(|s| known(s, c)) else { return End::Failed };
+        let name = self.me.name(self.here());
+        let (flow, turn, four, asked) = match a.flow {
+            Flow::Up { flow, turn, four, asked, .. } => (flow, turn as u16, Some(four), asked),
+            Flow::Down { flow, asked, .. } => (flow, 0xff, None, asked),
+            Flow::Single => return End::Failed,
+        };
+        // SAFETY: in the job, nobody else uses it
+        let receiver = unsafe { &mut *(&raw mut RECEIVER) };
+        *receiver = Receiver::new(flow);
+        let mut down = up.is_none().then_some(flow);
+        let mut sent_all = up.is_none();
+        (0..8).for_each(|i| put(TURNS + i, turn));
+        put_sure(TIMING, c.advance as u16);
+        for w in uplink::packet_power(&self.si, self.level, a.alpha.unwrap_or(self.si.alpha), c.slot, a.gamma) {
+            self.d.trouble += !send(w) as u8;
+        }
+        let offset = self.cell.offset;
+        let net = |ours: u32| (ours + offset) % HYPERFRAME;
+        let gain = (self.cell.radio >> 10) as u8;
+        let began = *self.number;
+        self.d.stays.rotate_left(1);
+        self.d.stays[3] = sc_hal::dsp::Stay { up: up.is_some(), slot: c.slot, flow, channel: (if let Hop::Fixed(a) = c.hop { a } else { 0xffff }, c.training, a.gamma, c.advance), ..Default::default() };
+        // both start on a block
+        let mut start = began + a.start.map_or(0, |s| slot::start(net(began), s).wrapping_sub(net(began)));
+        while slot::part(net(start)) != Some(0) {
+            start += 1;
+        }
+        let mut handed = Handed::default();
+        // an answer that is due: its first frame in the network's count and what to say; None = four access bursts
+        let received = |block: bool| block.then(|| rlc::control_ack(name));
+        let mut due = asked.then(|| (net(start), received(self.si.block_ack)));
+        let (bsic, long) = ((self.cell.sync[9] >> 10) as u8 & 63, self.si.long_access);
+        let mut heard = start;
+        // when the network last let us send or said something to us
+        let mut noticed = start;
+        let mut over: Option<u32> = None;
+        let mut result = End::Done;
+        // what the block being queued does; the timing and the start are told once
+        let (mut what, mut fresh, mut last_answer) = (Do::Listen, true, 0);
+        let mut moved = millis();
+        let linger = self.si.linger_ms as u32 * 13 / 60;
+        loop {
+            feed_watchdog();
+            if let Some(e) = event() {
+                service::heard(e);
+                note(self.p, e);
+                if let Some(k) = self.d.events.iter_mut().find(|k| k.0 == 0 || k.0 == e[0]) {
+                    *k = (e[0], e[1]);
+                }
+                if e[0] & 0xff == WENT_OUT {
+                    let frame = e[2] as u32 | (e[3] as u32 & 0xff) << 16;
+                    let sent = (e[1] as i8) > 0;
+                    self.d.told.0 = self.d.told.0.saturating_add(1);
+                    self.d.told.1 = self.d.told.1.saturating_add(sent as u16);
+                    self.d.report = [e[1], (*self.number as u16).wrapping_sub(e[2]), e[4]];
+                    self.d.matched = self.d.matched.saturating_add(handed.report(frame, sent) as u16);
+                }
+            }
+            if let Some(w) = burst::<36>() {
+                let ours = w[2] as u32 | (w[3] as u32 & 0xff) << 16;
+                if w[0] == PACKET {
+                    let good = w[1] == 0;
+                    *(if good { &mut self.d.blocks.0 } else { &mut self.d.blocks.1 }) += 1;
+                    *(if good { &mut self.d.stays[3].good } else { &mut self.d.stays[3].bad }) += 1;
+                    let at = slot::part(net(ours));
+                    self.d.place = (at.unwrap_or(4), w[4] as u8, w[8] as u8);
+                    if let (true, Flow::Down { .. }) = (good, a.flow) {
+                        let ([b0, b1], [b2, _]) = (w[9].to_be_bytes(), w[10].to_be_bytes());
+                        let (_, list, n) = &mut self.d.down;
+                        // which of the phones may send next is of no interest
+                        let new = [(self.d.stays[3].good + self.d.stays[3].bad) as u8, b0 & 0xf8, b1, b2];
+                        if *n == 0 || list.get(*n as usize - 1).is_some_and(|l| l[1..] != new[1..]) {
+                            if let Some(to) = list.get_mut(*n as usize) {
+                                *to = new;
+                                *n += 1;
+                            }
+                        }
+                    }
+                    if good {
+                        heard = *self.number;
+                        let bytes: [u8; 54] = core::array::from_fn(|i| w[9 + i / 2].to_be_bytes()[i % 2]);
+                        let b = &bytes[..[23, 34, 40, 54][(w[4] & 3) as usize]];
+                        let first = net(ours) - at.unwrap_or(4) as u32;
+                        let head = rlc::header(b);
+                        self.d.turns = self.d.turns.saturating_add((up.is_some() && head.turn as u16 == turn) as u16);
+                        let (mut for_us, mut data, mut as_block) = (false, false, self.si.block_ack);
+                        if up.is_some() && head.turn as u16 == turn {
+                            noticed = *self.number;
+                        }
+                        // the turn told in one block is for the next: no other word comes of what went out
+                        if let (true, Some(at)) = (up.is_some() && head.turn as u16 == turn, at) {
+                            let next = if first % 13 == 8 { 5 } else { 4 };
+                            handed.report(ours.wrapping_sub(at as u32) + next, true);
+                        }
+                        match rlc::read(b) {
+                            Some(block @ Down::Data { flow: f, .. }) if down == Some(f) => {
+                                (for_us, data) = (true, true);
+                                self.d.data = self.d.data.saturating_add(1);
+                                self.d.way.codings[(w[4] & 3) as usize] += 1;
+                                receiver.take(&block, &mut frame_down);
+                            }
+                            Some(Down::Control(k)) => {
+                                let kind = match k {
+                                    Control::Acks { .. } => 9,
+                                    Control::Release { .. } => 8,
+                                    Control::Receive(_) => 2,
+                                    Control::Poll { .. } => 4,
+                                    Control::Other(k) => k,
+                                };
+                                if self.d.kinds[3] != kind {
+                                    self.d.kinds.rotate_left(1);
+                                    self.d.kinds[3] = kind;
+                                }
+                                match (k, up.as_deref_mut()) {
+                                    (Control::Acks { flow: f, acks, name }, Some(up)) if f == flow => {
+                                        for_us = true;
+                                        self.d.acks = self.d.acks.saturating_add(1);
+                                        if !up.acks(&acks, name) {
+                                            return End::Lost;
+                                        }
+                                        if (up.done() || acks.done) && !sent_all {
+                                            sent_all = true;
+                                            let len = self.len[0] as u16;
+                                            if len >= self.d.way.up.0 {
+                                                self.d.way.up = (len, (*self.number - began) as u16);
+                                            }
+                                            (0..8).for_each(|i| put(TURNS + i, 0xff));
+                                        }
+                                    }
+                                    (Control::Release { flow: f }, _) if f == flow => {
+                                        for_us = true;
+                                        result = End::Lost;
+                                        over.get_or_insert(*self.number);
+                                    }
+                                    (Control::Poll { to, block }, up) if to == To::Name(name) || up.is_some() && to == To::Up(flow) || down.is_some_and(|d| to == To::Down(d)) => {
+                                        (for_us, as_block) = (true, block);
+                                    }
+                                    (Control::Receive(o), up) if o.to == To::Name(name) || up.is_some() && o.to == To::Up(flow) || down.is_some_and(|d| o.to == To::Down(d)) => {
+                                        for_us = true;
+                                        self.d.orders.0 = self.d.orders.0.saturating_add(1);
+                                        (self.d.orders.1, self.d.order) = (o.slots, o.rest);
+                                        match o.flow {
+                                            Some(f) if o.fixed.is_none_or(|(t, a)| t == c.training && c.hop == Hop::Fixed(a)) && o.slots & 0x80 >> c.slot != 0 => {
+                                                if down != Some(f) || receiver.done() {
+                                                    *receiver = Receiver::new(f);
+                                                    down = Some(f);
+                                                    over = None;
+                                                }
+                                            }
+                                            // another slot or frequency: not followed yet
+                                            _ => self.d.orders.2 = self.d.orders.2.saturating_add(1),
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            Some(Down::Data { flow: f, .. }) => {
+                                let s = &mut self.d.stays[3];
+                                (s.others, s.other) = (s.others.saturating_add(1), f);
+                            }
+                            _ => {}
+                        }
+                        if for_us {
+                            noticed = *self.number;
+                            let s = &mut self.d.stays[3];
+                            let when = (*self.number - began) as u16;
+                            s.when = (if s.ours == 0 { when } else { s.when.0 }, when);
+                            s.ours += 1;
+                        }
+                        if let Some(after) = head.answer.filter(|_| for_us) {
+                            let say = match down.filter(|_| data) {
+                                Some(f) => Some(rlc::down_ack(f, &receiver.acks(), None)),
+                                None => received(as_block),
+                            };
+                            due = Some((slot::answer(first, after) % HYPERFRAME, say));
+                            self.d.stays[3].asked += 1;
+                            self.d.polls = self.d.polls.saturating_add(1);
+                        }
+                        if sent_all && (down.is_none() || receiver.done()) {
+                            over.get_or_insert(*self.number);
+                        }
+                    }
+                }
+            }
+            if queued() >= 4 {
+                if millis().wrapping_sub(moved) > 1000 {
+                    self.d.stopped = true;
+                    return End::Failed;
+                }
+                rest();
+                continue;
+            }
+            moved = millis();
+            let number = *self.number;
+            let frame = net(number);
+            let part = slot::part(frame);
+            self.d.stays[3].frames = (number - began) as u16;
+            if part == Some(0) {
+                what = Do::Listen;
+                // the last answer is out; the network may still say something for a moment after a flow down
+                let wait = if down.is_none() { 0 } else { linger };
+                let ended = over.is_some_and(|o| due.is_none() && number >= last_answer + 4 && number > o + wait);
+                if ended || number > heard + SILENCE || number > noticed + UNNOTICED || number > began + LONGEST || service::stopping() {
+                    until(60, || queued() == 0);
+                    return if ended { result } else if up.is_some() && self.d.acks > 0 { End::Lost } else { End::Failed };
+                }
+                handed.tick(number - queued() as u32);
+                if let Some((at, say)) = due {
+                    // missed, unless it is still to come within a second
+                    let ahead = (at + HYPERFRAME - frame) % HYPERFRAME;
+                    if ahead == 0 && number >= start {
+                        let entry = match &say {
+                            Some(b) => uplink::packet(number, c.slot, true, b),
+                            None => uplink::packet_bursts(number, c.slot, bsic, long),
+                        };
+                        if hand_over(&entry) {
+                            (what, last_answer) = (Do::Both, number);
+                            self.d.stays[3].answered += 1;
+                            self.d.answers = self.d.answers.saturating_add(1);
+                        }
+                        due = None;
+                    } else if ahead > 3000 {
+                        self.d.late = self.d.late.saturating_add(1);
+                        due = None;
+                    }
+                }
+                if let Some(up) = up.as_deref_mut().filter(|_| what == Do::Listen && number >= start && !sent_all && over.is_none() && !handed.full()) {
+                    if let Some(b) = core::iter::from_fn(|| handed.again()).find(|b| up.open(b)).or_else(|| up.next()) {
+                        if hand_over(&uplink::packet(number, c.slot, false, &b)) {
+                            what = if self.alone { Do::Send } else { Do::Both };
+                            self.d.given = self.d.given.saturating_add(1);
+                        } else {
+                            self.d.trouble = self.d.trouble.saturating_add(1);
+                            put(SEND_IN, 0);
+                            put(SEND_OUT, 0);
+                        }
+                        handed.add(number, b);
+                    }
+                }
+            }
+            match part.filter(|_| number >= start) {
+                Some(part) => {
+                    let radio = dsp_number(sequence.channel(&c.hop, frame)).unwrap_or(0);
+                    let mut r = uplink::packet_record(what, number, frame, part, c.slot, c.training, radio, gain, four);
+                    if core::mem::take(&mut fresh) {
+                        // timing place 0, and that a flow begins
+                        r[5] |= 0x40 | (four.is_some() as u16) << 15;
+                    }
+                    push(&r, &[0xffff; 3]);
+                }
+                None => {
+                    queue(IDLE, number, 0);
+                }
+            }
+            *self.number += 1;
+        }
+    }
+}
+
+/// The message in a frame of the signalling, if it is one.
+fn signalling(f: &[u8], to: &mut [u8; 160]) -> Option<usize> {
+    let f = llc::read(f).filter(|f| f.to == llc::SIGNALLING && !f.ciphered && f.data.len() <= to.len())?;
+    to[..f.data.len()].copy_from_slice(f.data);
+    Some(f.data.len())
+}
+
+/// Nothing to do: keep the DSP's frames going. It stops for good when nobody takes what it tells.
+fn idle(number: &mut u32) {
+    feed_watchdog();
+    if let Some(e) = event() {
+        service::heard(e);
+    }
+    let _ = burst::<9>();
+    if queued() < 4 {
+        queue(IDLE, *number, 0);
+        *number += 1;
+    } else {
+        rest();
+    }
+}

@@ -2,7 +2,7 @@
 
 **Result (found in the stock firmware, confirmed on the phone 2026-12-22): the torch LED is GPIO 1 (bank 0, bit 1 of the GPIO block
 at `0x8A00_0000`), active high.** Our OS drives it with `Platform::set_torch` (`os/platform/sc6531/src/board.rs::gpio_out`).
-Test it from Settings > Tests > **Torch** (a switch; off at boot).
+Test it from service menu (dial `#*56767*#`) > **Torch** (a switch; off at boot).
 
 ## Evidence (stock `flash.bin`/`backup_phone.bin`, Ghidra export `~/gigos/out/ergo_e281_v5_merged.c`, `user.bin` runs at `0x08000000`)
 
@@ -30,6 +30,6 @@ action is. It does not matter for our OS: the shell decides what a long OK does.
 
 ## First phone test
 
-Flash the image, open Settings > Tests > Torch, press OK. Expected: the torch LED lights, `Off` becomes `On`; OK again turns it off.
+Flash the image, open service menu (dial `#*56767*#`) > Torch, press OK. Expected: the torch LED lights, `Off` becomes `On`; OK again turns it off.
 If nothing lights: the pad function of GPIO 1 may need setting (E-7), or the LED is behind another id. Next experiment then: the
 `adcfind` hook style snapshot (`board::Snapshot`) while the stock firmware has the torch on, and diff the GPIO/pad registers.

@@ -3,7 +3,7 @@ use crate::clock;
 use crate::draw::*;
 use crate::{Action, Host, Screen, Shell, BACKLIGHT_TIMES, FONT_SIZES, LOCK_TIMES, MENU_LAYOUTS, PROFILES};
 use sc_abi::key;
-use sc_nui::{sym, Align, Font, Obj, Ui};
+use sc_nui::{icons, Align, Font, Obj, Ui};
 
 pub struct Group {
     icon: Icon,
@@ -15,56 +15,51 @@ pub struct Group {
 pub const CONNECTIONS: usize = 4;
 pub const TIME: usize = 5;
 
-pub const GROUPS: [Group; 9] = [
-    Group { icon: Icon::Person, name: "Profiles", items: &[] },
+pub static GROUPS: [Group; 9] = [
+    Group { icon: &icons::PERSON_14, name: "Profiles", items: &[] },
     Group {
-        icon: Icon::Sun,
+        icon: &icons::BRIGHTNESS_14,
         name: "Display",
         items: &[
-            (Icon::Sun, "Brightness"),
-            (Icon::Sym(sym::EYE), "Backlight time"),
-            (Icon::Sym(sym::EYE_CLOSE), "Auto-lock"),
-            (Icon::Sym(sym::IMAGE), "Colour mode"),
+            (&icons::BRIGHTNESS_14, "Brightness"),
+            (&icons::CLOCK_14, "Backlight time"),
+            (&icons::LOCK_14, "Auto-lock"),
+            (&icons::CONTRAST_14, "Colour mode"),
         ],
     },
     Group {
-        icon: Icon::Sym(sym::IMAGE),
+        icon: &icons::PALETTE_14,
         name: "Appearance",
         items: &[
-            (Icon::Sym(sym::IMAGE), "Wallpaper"),
-            (Icon::Sym(sym::TINT), "Theme"),
-            (Icon::Sym(sym::EDIT), "Font size"),
-            (Icon::Grid, "Menu layout"),
+            (&icons::IMAGE_14, "Wallpaper"),
+            (&icons::MOON_14, "Theme"),
+            (&icons::LANGUAGE_14, "Font size"),
+            (&icons::GRID_14, "Menu layout"),
         ],
     },
-    Group { icon: Icon::Sym(sym::VOLUME), name: "Sound", items: &[(Icon::Sym(sym::AUDIO), "Volume"), (Icon::Sym(sym::VOLUME), "Speaker")] },
+    Group { icon: &icons::VOLUME_14, name: "Sound", items: &[(&icons::VOLUME_14, "Volume"), (&icons::EQUALIZER_14, "Speaker")] },
     Group {
-        icon: Icon::Sym(sym::BLUETOOTH),
+        icon: &icons::TRANSFER_14,
         name: "Connections",
-        items: &[(Icon::Sym(sym::BLUETOOTH), "Bluetooth"), (Icon::Sym(sym::SD_CARD), "USB storage"), (Icon::Sym(sym::CALL), "Mobile network")],
+        items: &[(&icons::BLUETOOTH_14, "Bluetooth"), (&icons::STORAGE_14, "USB storage"), (&icons::DATA_14, "Mobile network")],
     },
-    Group { icon: Icon::Clock, name: "Date & time", items: &[(Icon::Clock, "Set the clock"), (Icon::Sym(sym::AUDIO), "Alarm")] },
-    Group { icon: Icon::Sym(sym::EDIT), name: "Language & input", items: &[(Icon::Sym(sym::LIST), "Language")] },
+    Group { icon: &icons::CLOCK_14, name: "Date & time", items: &[(&icons::CLOCK_14, "Set the clock"), (&icons::ALARM_14, "Alarm")] },
+    Group { icon: &icons::LANGUAGE_14, name: "Language & input", items: &[(&icons::LANGUAGE_14, "Language")] },
     Group {
-        icon: Icon::Sym(sym::SETTINGS),
+        icon: &icons::SETTINGS_14,
         name: "System",
-        items: &[(Icon::People, "Import contacts"), (Icon::Sym(sym::LOOP), "Tests"), (Icon::Sym(sym::TRASH), "Reset settings")],
+        items: &[(&icons::USERS_14, "Import contacts"), (&icons::REFRESH_14, "Reset settings")],
     },
-    Group { icon: Icon::Info, name: "About phone", items: &[] },
+    Group { icon: &icons::INFO_14, name: "About phone", items: &[] },
 ];
 
 impl Shell {
     pub(crate) fn settings(&mut self, root: Obj) {
         title(root, "Settings");
-        let l = self.make_list(root, 54, 234, 39);
+        let l = self.make_list(root, 42, 252, ROW);
         for (i, g) in GROUPS.iter().enumerate() {
-            let r = l.rect(2, i as i32 * 39 + 1, 219, 36);
-            icon(r, g.icon, 10, 7, TEXT);
-            r.label(44, 10, 150, Font::S14, TEXT, Align::Left, tr(g.name));
-            r.label(192, 11, 18, Font::S12, TEXT, Align::Right, sym::RIGHT);
-            if i + 1 < GROUPS.len() {
-                l.rect(14, i as i32 * 39 + 38, 196, 1).fill(line(), 0);
-            }
+            let r = row(l, i as i32 * ROW, Some(g.icon), tr(g.name));
+            row_opens(r, false);
             self.rows[i] = Some(r);
         }
         self.count = GROUPS.len();
@@ -75,10 +70,7 @@ impl Shell {
         let g = &GROUPS[self.settings_sel];
         title(root, g.name);
         for (i, &(ic, name)) in g.items.iter().enumerate() {
-            let y = 54 + i as i32 * 39;
-            let r = root.rect(8, y, 224, 36);
-            icon(r, ic, 10, 7, TEXT);
-            r.label(44, 10, 150, Font::S14, TEXT, Align::Left, tr(name));
+            let r = row(root, 42 + i as i32 * ROW, Some(ic), tr(name));
             let bars = match name {
                 "Brightness" => Some(self.brightness as usize),
                 "Volume" => Some(self.volumes[self.profile]),
@@ -87,28 +79,25 @@ impl Shell {
             let value = match name {
                 "Wallpaper" if self.wallpaper_source.is_file() => self.wallpaper_name.as_str(),
                 "Wallpaper" => tr(self.wallpaper_name.as_str()),
-                "Theme" => tr(THEMES[theme_index()].name),
+                "Theme" => tr(THEMES[theme_index()]),
                 "Backlight time" => tr(BACKLIGHT_TIMES[self.backlight_time].1),
                 "Font size" => tr(FONT_SIZES[self.font_size]),
                 "Auto-lock" => tr(LOCK_TIMES[self.lock_time].1),
                 "Colour mode" => self.color_mode.name(),
                 "Menu layout" => tr(MENU_LAYOUTS[self.menu_layout]),
                 "Mobile network" => tr(self.net_line),
-                "Speaker" => tr(if self.speaker_off { "Off" } else { "On" }),
                 "Language" => self.languages.name(self.languages.index(self.language)),
                 _ => "",
             };
+            let opens = !matches!(name, "Backlight time" | "Auto-lock" | "Menu layout" | "Colour mode" | "Speaker");
             if let Some(n) = bars {
-                for b in 0..8 {
-                    r.rect(142 + b * 9, 13, 7, 10).fill(if (b as usize) < n { accent() } else { off() }, 2);
-                }
-            } else if value.is_empty() {
-                r.label(192, 11, 18, Font::S12, TEXT, Align::Right, sym::RIGHT);
+                let mut t = Text::new();
+                t.say("{} of {}", &[&n, &8]);
+                row_value(r, t.as_str(), true);
+            } else if name == "Speaker" {
+                row_switch(r, !self.speaker_off);
             } else {
-                r.label(134, 11, 80, Font::S12, SUB, Align::Right, value).ellipsis(15);
-            }
-            if i + 1 < g.items.len() {
-                root.rect(18, y + 37, 206, 1).fill(line(), 0);
+                row_value(r, value, opens);
             }
             self.rows[i] = Some(r);
         }
@@ -116,7 +105,7 @@ impl Shell {
         if g.name == "Sound" {
             let mut t = Text::new();
             t.say("Profile: {}", &[&tr(PROFILES[self.profile].0)]);
-            root.label(12, 146, 216, Font::S12, SUB, Align::Center, t.as_str());
+            root.label(12, 110, 216, Font::Caption, ink2(), Align::Center, t.as_str());
         }
         softkeys(root, "Select", "Back");
     }
@@ -165,7 +154,6 @@ impl Shell {
                     }
                     "Language" => self.show(ui, host, Language, self.languages.index(self.language)),
                     "Import contacts" => return Action::ImportContacts,
-                    "Tests" => self.show(ui, host, Tests, 0),
                     "Reset settings" => self.show(ui, host, Reset, 0),
                     // the rest change in place
                     name => {
@@ -181,7 +169,6 @@ impl Shell {
                                 }
                             }
                         }
-                        self.slide = 0;
                         self.show(ui, host, Group, self.sel)
                     }
                 }

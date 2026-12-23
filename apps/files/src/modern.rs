@@ -125,7 +125,7 @@ fn look(name: &str, is_dir: bool) -> (&'static str, u32, u32) {
         (SYM_VIDEO, 0x8b55e6, 0x5b2fb0)
     } else if is(&["txt", "md", "m3u", "m3u8", "json", "log", "ini"]) {
         (SYM_LIST, 0x2fb457, 0x157a35)
-    } else if is(&["sexy", "nes", "bin"]) {
+    } else if is(&["cvr", "nes", "bin"]) {
         (SYM_SETTINGS, 0x66717e, 0x3d4650)
     } else {
         (SYM_FILE, 0x5a6573, 0x343c46)

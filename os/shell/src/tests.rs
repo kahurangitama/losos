@@ -1,4 +1,4 @@
-//! Settings > Tests: every test the OS has, with the values it measured under different conditions.
+//! The service menu: dial `#*56767*#`. Every test the OS has, with the values it measured under different conditions.
 //!
 //! The list (`Screen::Tests`) starts a test with `Action::RunTest(index)`; the host runs it (`testrun.rs`), fills [`Table`] and the
 //! shell shows it (`Screen::Table`). Rows of the list that are switches show their state on the right (`Shell::set_test_value`).
@@ -9,7 +9,7 @@ use sc_abi::key;
 use sc_nui::{Align, Font, Obj, Ui};
 
 /// What a row of the list does. The order is the order on screen.
-pub const TESTS: [(&str, Kind); 32] = [
+pub const TESTS: [(&str, Kind); 33] = [
     ("SD card speed", Kind::Table),
     ("Colour depth", Kind::Table),
     ("Display speed", Kind::Table),
@@ -34,6 +34,7 @@ pub const TESTS: [(&str, Kind); 32] = [
     ("Keypad light", Kind::Switch),
     ("JPEG decoder", Kind::Table),
     ("Screen layers", Kind::Table),
+    ("Internet", Kind::Table),
     ("Network", Kind::Table),
     ("Network off", Kind::Table),
     ("Own network", Kind::Table),
@@ -55,6 +56,9 @@ pub enum Kind {
     /// Another screen of the shell.
     Screen,
 }
+
+/// Dialled, it opens the list. No other way leads there.
+pub(crate) const CODE: &str = "#*56767*#";
 
 pub const COLS: usize = 3;
 pub const ROWS: usize = 9;
@@ -111,13 +115,13 @@ impl Shell {
         let l = self.make_list(root, 54, 234, 39);
         for (i, (name, kind)) in TESTS.into_iter().enumerate() {
             let r = l.rect(2, i as i32 * 39 + 1, 219, 36);
-            r.label(10, 10, 120, Font::S14, TEXT, Align::Left, tr(name));
+            r.label(10, 10, 120, Font::S14, ink(), Align::Left, tr(name));
             match kind {
                 Kind::Switch => {
                     r.label(110, 11, 100, Font::S12, accent(), Align::Right, tr(self.test_values[i].as_str()));
                 }
                 _ => {
-                    r.label(192, 11, 18, Font::S12, TEXT, Align::Right, sc_nui::sym::RIGHT);
+                    r.label(192, 11, 18, Font::S12, ink(), Align::Right, sc_nui::sym::RIGHT);
                 }
             }
             if i + 1 < TESTS.len() {
@@ -140,23 +144,23 @@ impl Shell {
         let columns = if single { 1 } else { COLS };
         let col = |i: usize| if single { 230 } else { 84 + (i as i32 + 1) * 50 };
         for (i, h) in t.heads.iter().take(columns).enumerate() {
-            root.label(col(i) - width, 52, width, Font::S12, SUB, Align::Right, tr(h));
+            root.label(col(i) - width, 52, width, Font::S12, ink2(), Align::Right, tr(h));
         }
         let (rh, off) = if t.len > 6 { (21, 4) } else { (26, 7) };
         let card = root.rect(4, 70, 232, rh * t.len.max(1) as i32).fill_opa(card(), 140, 8);
         for i in 0..t.len {
             let (label, vals) = &t.rows[i];
             let y = i as i32 * rh;
-            card.label(6, y + off, 84, Font::S12, TEXT, Align::Left, tr(label.as_str()));
+            card.label(6, y + off, 84, Font::S12, ink(), Align::Left, tr(label.as_str()));
             for (c, v) in vals.iter().take(columns).enumerate() {
-                card.label(col(c) - width - 4, y + off, width, Font::S12, if c == COLS - 1 { accent() } else { TEXT }, Align::Right, tr(v.as_str()));
+                card.label(col(c) - width - 4, y + off, width, Font::S12, if c == COLS - 1 { accent() } else { ink() }, Align::Right, tr(v.as_str()));
             }
             if i + 1 < t.len {
                 card.rect(6, y + rh - 1, 220, 1).fill(line(), 0);
             }
         }
         for (i, n) in t.note.iter().enumerate() {
-            root.label(8, 74 + rh * t.len as i32 + i as i32 * 15, 224, Font::S12, SUB, Align::Left, tr(n.as_str()));
+            root.label(8, 74 + rh * t.len as i32 + i as i32 * 15, 224, Font::S12, ink2(), Align::Left, tr(n.as_str()));
         }
         softkeys(root, "Again", "Back");
     }
@@ -188,7 +192,7 @@ impl Shell {
         match (self.screen, k) {
             (Screen::Tests, key::UP) => self.step(host, -1),
             (Screen::Tests, key::DOWN) => self.step(host, 1),
-            (Screen::Tests, key::SOFT_R) => self.show_group(ui, host),
+            (Screen::Tests, key::SOFT_R) => self.show(ui, host, Screen::Home, 0),
             (Screen::Tests, _) if ok => {
                 self.tests_sel = self.sel;
                 let (_, kind) = TESTS[self.sel];

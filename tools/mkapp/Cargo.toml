@@ -2,7 +2,7 @@
 name = "mkapp"
 version.workspace = true
 edition.workspace = true
-description = "Host tool: package an app into a .sexy file"
+description = "Host tool: package an app into a .cvr file"
 
 [dependencies]
 png = "0.17"

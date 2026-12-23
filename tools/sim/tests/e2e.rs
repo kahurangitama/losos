@@ -1,5 +1,5 @@
 use sc_appmgr::AppManager;
-use sim::{parse_script, run, SimStorage, W};
+use sim::{parse_script, run, run_blind, run_called, SimStorage, W};
 use std::{fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
 
 /// Fresh, uniquely named fake SD card under the OS temp dir (never reuses or deletes anything).
@@ -40,10 +40,10 @@ fn scan(sd: &PathBuf) -> (AppManager, sc_appmgr::ScanReport) {
 #[test]
 fn discovers_only_valid_app_files() {
     let sd = sdcard("scan");
-    add_app(&sd, "b.sexy", "Beta");
-    add_app(&sd, "a.SEXY", "Alpha");
+    add_app(&sd, "b.cvr", "Beta");
+    add_app(&sd, "a.CVR", "Alpha");
     fs::write(sd.join("apps/readme.txt"), b"not an app").unwrap();
-    fs::write(sd.join("apps/broken.sexy"), vec![0xAAu8; 200]).unwrap();
+    fs::write(sd.join("apps/broken.cvr"), vec![0xAAu8; 200]).unwrap();
     let (m, r) = scan(&sd);
     // The broken package was seen and refused; the text file was ignored silently.
     assert_eq!((r.registered, r.rejected), (2, 1));
@@ -54,12 +54,12 @@ fn discovers_only_valid_app_files() {
 #[test]
 fn duplicate_ids_first_file_wins_and_corrupt_packages_are_refused() {
     let sd = sdcard("dup");
-    add_app_id(&sd, "a.sexy", "com.test.same", "First");
-    add_app_id(&sd, "b.sexy", "com.test.same", "Second");
+    add_app_id(&sd, "a.cvr", "com.test.same", "First");
+    add_app_id(&sd, "b.cvr", "com.test.same", "Second");
     // Truncated package: total_size no longer equals the file size.
-    let mut p = fs::read(sd.join("apps/a.sexy")).unwrap();
+    let mut p = fs::read(sd.join("apps/a.cvr")).unwrap();
     p.truncate(p.len() - 1);
-    fs::write(sd.join("apps/c.sexy"), p).unwrap();
+    fs::write(sd.join("apps/c.cvr"), p).unwrap();
     let (m, r) = scan(&sd);
     assert!(r.rejected >= 1);
     assert_eq!(m.apps().len(), 1, "only one app registered");
@@ -69,15 +69,34 @@ fn duplicate_ids_first_file_wins_and_corrupt_packages_are_refused() {
 #[test]
 fn launch_app_and_return_to_menu_on_end() {
     let sd = sdcard("launch");
-    add_app(&sd, "counter.sexy", "Counter");
-    // Home -> OK opens the menu -> OK starts the only app -> End leaves it again
-    let s = run(sd, parse_script("wait500,snap,ok,wait500,snap,ok,wait500,snap,end,wait500,snap").unwrap());
+    add_app(&sd, "counter.cvr", "Counter");
+    // Home -> OK opens the menu on Contacts -> Down: the only app, after the four of the system -> OK starts it -> End leaves it again
+    let s = run(sd, parse_script("wait500,snap,ok,wait500,down,snap,ok,wait500,snap,end,wait500,snap").unwrap());
     let sh = s.sh.borrow();
     let shots = &sh.snapshots;
     assert_ne!(shots[0], shots[1], "OK opens the menu");
     assert_ne!(shots[1], shots[2], "OK starts the app");
     assert_eq!(shots[1], shots[3], "End leaves the app and shows the menu again");
     assert_eq!(px(&shots[2], 200, 150), 0, "inside the app: black background");
+}
+
+#[test]
+fn a_call_ends_the_app_and_is_listed_as_missed() {
+    let sd = sdcard("called");
+    add_app(&sd, "counter.cvr", "Counter");
+    // the app runs when the phone rings; nobody answers; Back leaves the call, End the menu
+    let steps = "wait500,ok,wait500,down,ok,wait500,snap,wait5500,snap,wait4000,snap,softr,wait300,end,wait500,snap,down,wait300,ok,wait500,snap";
+    let s = run_called(sd.clone(), parse_script(steps).unwrap(), 7000..10000);
+    let sh = s.sh.borrow();
+    for (i, f) in sh.snapshots.iter().enumerate() {
+        if let Ok(d) = std::env::var("SHOTS") {
+            sim::write_png(&PathBuf::from(d).join(format!("call{i}.png")), f);
+        }
+    }
+    assert_eq!(px(&sh.snapshots[0], 200, 150), 0, "inside the app");
+    assert_ne!(sh.snapshots[0], sh.snapshots[1], "the call takes its place");
+    let file = fs::read(sd.join("CALLS.BIN")).expect("the list is on the card");
+    assert_eq!((file.len(), file[8], &file[10..13]), (8 + 28, 3, &b"555"[..]), "one call, missed and seen");
 }
 
 #[test]
@@ -103,8 +122,8 @@ fn package_icons_are_found_when_present_and_absent_otherwise() {
             v
         })
         .collect();
-    add_app_spec(&sd, "a.sexy", &spec("com.test.alpha", "Alpha", Some(own)));
-    add_app(&sd, "b.sexy", "Beta"); // no icon
+    add_app_spec(&sd, "a.cvr", &spec("com.test.alpha", "Alpha", Some(own)));
+    add_app(&sd, "b.cvr", "Beta"); // no icon
     let (m, _) = scan(&sd);
     let mut st = SimStorage(sd);
     let side = sc_abi::ICON_SIDES[0];
@@ -118,7 +137,7 @@ fn package_icons_are_found_when_present_and_absent_otherwise() {
 
 #[test]
 fn bad_icon_size_is_rejected_by_the_packer() {
-    assert!(mkapp::sim_app(&spec("com.test.x", "X", Some(vec![vec![0; 10]; 5])), 0).is_err());
+    assert!(mkapp::sim_app(&spec("com.test.x", "X", Some(vec![vec![0; 10]; 2])), 0).is_err());
 }
 
 fn add_native(sd: &PathBuf, file: &str, id: &str, name: &str, index: u32) {
@@ -128,9 +147,9 @@ fn add_native(sd: &PathBuf, file: &str, id: &str, name: &str, index: u32) {
 #[test]
 fn audio_api_streams_pcm_and_the_os_closes_it_when_the_app_returns() {
     let sd = sdcard("audio");
-    add_native(&sd, "tone.sexy", "com.test.tone", "Tone", 1);
-    // Home -> OK opens the menu -> OK starts the only app
-    let s = run(sd, parse_script("wait500,ok,wait500,ok,wait800").unwrap());
+    add_native(&sd, "tone.cvr", "com.test.tone", "Tone", 1);
+    // Home -> OK opens the menu -> key 5 starts the only app
+    let s = run(sd, parse_script("wait500,ok,wait500,5,wait800").unwrap());
     let a = s.audio.borrow();
     assert_eq!((a.opens, a.rate), (1, 8000));
     // The whole second reached the "DAC", in order, unmodified.
@@ -145,9 +164,9 @@ fn audio_api_streams_pcm_and_the_os_closes_it_when_the_app_returns() {
 fn files_send(tag: &str, keys: &str) -> Vec<String> {
     let sd = sdcard(tag);
     let s = mkapp::AppSpec { permissions: sc_abi::perm::BLUETOOTH, ..spec("com.test.files", "Files", None) };
-    fs::write(sd.join("apps/files.sexy"), mkapp::sim_app(&s, 3).unwrap()).unwrap();
+    fs::write(sd.join("apps/files.cvr"), mkapp::sim_app(&s, 3).unwrap()).unwrap();
     fs::write(sd.join("a note.txt"), vec![1u8; 50_000]).unwrap();
-    let r = run(sd, parse_script(&format!("wait500,ok,wait500,ok,wait100,{keys}")).unwrap());
+    let r = run(sd, parse_script(&format!("wait500,ok,wait500,4,wait100,{keys}")).unwrap());
     let log = r.log.borrow().iter().filter(|l| l.starts_with("bt ")).cloned().collect();
     log
 }
@@ -164,8 +183,8 @@ fn files_sends_a_file_by_bluetooth_when_allowed() {
 fn record(tag: &str, key: &str) -> (Vec<String>, PathBuf) {
     let sd = sdcard(tag);
     let s = mkapp::AppSpec { permissions: sc_abi::perm::MICROPHONE, ..spec("com.test.mic", "Mic", None) };
-    fs::write(sd.join("apps/mic.sexy"), mkapp::sim_app(&s, 4).unwrap()).unwrap();
-    let r = run(sd.clone(), parse_script(&format!("wait500,ok,wait500,ok,wait100,{key},wait300")).unwrap());
+    fs::write(sd.join("apps/mic.cvr"), mkapp::sim_app(&s, 4).unwrap()).unwrap();
+    let r = run(sd.clone(), parse_script(&format!("wait500,ok,wait500,5,wait100,{key},wait300")).unwrap());
     let log = r.log.borrow().iter().filter(|l| l.starts_with("mic")).cloned().collect();
     (log, sd)
 }
@@ -184,9 +203,9 @@ fn recording_needs_the_permission_and_ends_with_the_app() {
 fn recorder(tag: &str, keys: &str) -> (PathBuf, sim::Sim) {
     let sd = sdcard(tag);
     let s = mkapp::AppSpec { permissions: sc_abi::perm::MICROPHONE | sc_abi::perm::BLUETOOTH, ..spec("com.sc6531e.recorder", "Recorder", None) };
-    fs::write(sd.join("apps/recorder.sexy"), mkapp::sim_app(&s, 5).unwrap()).unwrap();
+    fs::write(sd.join("apps/recorder.cvr"), mkapp::sim_app(&s, 5).unwrap()).unwrap();
     fs::create_dir_all(sd.join("input")).unwrap();
-    let r = run(sd.clone(), parse_script(&format!("wait500,ok,wait500,ok,wait300,ok,wait1500,{keys},wait300,end,wait500")).unwrap());
+    let r = run(sd.clone(), parse_script(&format!("wait500,ok,wait500,5,wait300,ok,wait1500,{keys},wait300,end,wait500")).unwrap());
     (sd, r)
 }
 
@@ -202,7 +221,7 @@ fn recorder_keeps_what_was_said_and_plays_it_quietly() {
     assert_eq!(a.rate, 48_000);
     assert!((a.played.len() as f32 / 48_000.0 - sound).abs() < 0.2, "{} played", a.played.len());
     assert!(a.played.iter().any(|s| s.abs() > 1000) && a.played[..480].iter().all(|s| s.abs() < 600), "fades in");
-    assert_eq!(a.loudest, 6, "the second step");
+    assert_eq!(a.loudest, 96, "the system volume: from the middle one step up");
 }
 
 #[test]
@@ -212,4 +231,79 @@ fn recorder_finishes_when_the_app_is_closed() {
     assert!(f.len() > 1024 + 28_000 && f[1024] == 0xff);
     let (sd, _) = recorder("rec-cancel", "ok,wait1500,ok,softl,wait100,softl,wait300");
     assert_eq!(fs::read_dir(sd.join("Recordings")).unwrap().count(), 0);
+}
+
+/// 30 s of film at 10 frames a second. Sample n of its sound, 8000 a second, is n / 16.
+fn film() -> Vec<u8> {
+    let words = |w: &[u32]| w.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+    let chunk = |id: &[u8], d: &[u8]| [id, &words(&[d.len() as u32]), d].concat();
+    let strh = |kind: &[u8], rate, n| chunk(b"strh", &[kind, &words(&[0, 0, 0, 1, rate, 0, n, 0, 0, 0, 0, 0])].concat());
+    let hdrl = [
+        &b"hdrl"[..],
+        &chunk(b"avih", &words(&[100_000, 0, 0, 0, 300, 0, 2, 0, 160, 120, 0, 0, 0, 0])),
+        &chunk(b"LIST", &[&b"strl"[..], &strh(b"vidsMJPG", 10, 300), &chunk(b"strf", &[&words(&[40, 160, 120, 0x18_0001])[..], b"MJPG", &[0; 20]].concat())].concat()),
+        &chunk(b"LIST", &[&b"strl"[..], &strh(b"auds\0\0\0\0", 8000, 240_000), &chunk(b"strf", &words(&[0x1_0001, 8000, 16000, 0x10_0002]))].concat()),
+    ]
+    .concat();
+    let mut movi = b"movi".to_vec();
+    for f in 0..300 {
+        movi.extend(chunk(b"00dc", b"no picture"));
+        movi.extend(chunk(b"01wb", &(f * 800..(f + 1) * 800).flat_map(|n: i32| ((n / 16) as i16).to_le_bytes()).collect::<Vec<u8>>()));
+    }
+    chunk(b"RIFF", &[&b"AVI "[..], &chunk(b"LIST", &hdrl), &chunk(b"LIST", &movi)].concat())
+}
+
+#[test]
+fn film_is_heard_stops_and_jumps() {
+    let sd = sdcard("film");
+    add_native(&sd, "video.cvr", "com.sc6531e.video", "Video", 6);
+    fs::write(sd.join("Film.avi"), film()).unwrap();
+    // watch, louder once, a pause, on, ten seconds ahead, to the list
+    let r = run(sd, parse_script("wait500,ok,wait500,5,wait300,ok,wait400,up,wait400,ok,wait400,ok,wait400,right,wait800,softr,wait100,end,wait200").unwrap());
+    let a = r.audio.borrow();
+    assert!(!a.open && a.rate == 8000 && a.opens == 3, "{} opened", a.opens);
+    assert_eq!(a.loudest, 96, "the system volume: from the middle one step up");
+    let p = &a.played;
+    let starts: Vec<_> = (1..p.len()).filter(|&i| (p[i] - p[i - 1]).abs() > 40).collect();
+    // 200 ms after a start the fade is over: which moment of the film is heard then?
+    let ms = |i: usize| p[i + 1600] as i32 * 2 - 200;
+    let [on, ahead] = starts[..] else { panic!("{starts:?}") };
+    assert!((ms(0)).abs() < 5 && p[..80].iter().all(|x| *x < 20));
+    assert!((ms(on) - on as i32 / 8).abs() < 150, "goes on where it stopped: {} {}", ms(on), on / 8);
+    let was = ms(on) + (ahead - on) as i32 / 8;
+    assert!((ms(ahead) - was - 10_000).abs() < 150, "{was} -> {}", ms(ahead));
+    assert!(a.underruns <= 1);
+}
+
+#[test]
+fn a_camera_without_pictures_can_be_left() {
+    let sd = sdcard("camera-blind");
+    let s = mkapp::AppSpec { permissions: sc_abi::perm::CAMERA | sc_abi::perm::DISPLAY_DIRECT, ..spec("com.sc6531e.camera", "Camera", None) };
+    fs::write(sd.join("apps/camera.cvr"), mkapp::sim_app(&s, 7).unwrap()).unwrap();
+    let r = run_blind(sd, parse_script("wait500,ok,wait500,snap,4,wait300,ok,wait500,ok,wait10,snap,end,wait500,snap").unwrap());
+    let shots = &r.sh.borrow().snapshots;
+    // the third tile, whichever of the others is marked
+    let tile = |i: usize| (48..96).flat_map(|y| shots[i][y * W as usize + 176..][..48].to_vec()).collect::<Vec<u16>>();
+    assert!(tile(0) != tile(1), "the viewfinder is open");
+    assert!(tile(0) == tile(2), "End leaves it");
+}
+
+#[test]
+fn camera_films_with_sound() {
+    let sd = sdcard("camera-film");
+    let s = mkapp::AppSpec { permissions: sc_abi::perm::CAMERA | sc_abi::perm::MICROPHONE | sc_abi::perm::DISPLAY_DIRECT, ..spec("com.sc6531e.camera", "Camera", None) };
+    fs::write(sd.join("apps/camera.cvr"), mkapp::sim_app(&s, 7).unwrap()).unwrap();
+    let r = run(sd.clone(), parse_script("wait500,ok,wait500,4,wait300,ok,wait500,snap,down,wait200,ok,wait500,snap,ok,wait3000,snap,ok,wait600,snap,softl,wait300,snap,end,wait200,end,wait300").unwrap());
+    if let Ok(dir) = std::env::var("SHOTS") {
+        for (i, f) in r.sh.borrow().snapshots.iter().enumerate() {
+            let rgb: Vec<u8> = f.iter().flat_map(|p| [(p >> 11 << 3) as u8, (p >> 5 << 2) as u8, (p << 3) as u8]).collect();
+            fs::write(format!("{dir}/cam{i}.ppm"), [b"P6 240 320 255\n".as_slice(), &rgb].concat()).unwrap();
+        }
+    }
+    let f = fs::read(sd.join("DCIM/VID_0001.AVI")).unwrap();
+    let word = |at: usize| u32::from_le_bytes(f[at..at + 4].try_into().unwrap());
+    assert_eq!(word(4) as usize + 8, f.len(), "the final head is written");
+    let (frames, samples) = (word(48), word(264));
+    assert!(frames > 30 && (samples / 1000).abs_diff(frames * 16 / 15) <= 3, "{frames} pictures, {samples} samples");
+    assert!(f[..2048].windows(4).any(|w| w == b"MJPG") && f.windows(4).any(|w| w == b"idx1"));
 }

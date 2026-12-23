@@ -3,7 +3,7 @@
 //! Order of writes keeps the volume readable if power is lost midway: data first, then the directory entry, then the old
 //! chain is freed. Both FAT copies are updated. The free count in FSInfo is
 //! kept by `space`; the other hint is left alone.
-use crate::{to_83, u16le, u32le, Fat};
+use crate::{to_83, u16le, u32le, Fat, Tail};
 use sc_hal::{BlockDevice, Error};
 
 /// A directory entry found by a search, with where it lives.
@@ -43,15 +43,33 @@ impl<B: BlockDevice> Fat<B> {
         Ok(())
     }
 
+    /// Write consecutive whole sectors.
+    fn put_sectors(&mut self, lba: u32, data: &[u8]) -> Result<(), Error> {
+        if self.cache_lba.wrapping_sub(lba) < (data.len() / 512) as u32 {
+            self.cache_ok = false;
+        }
+        self.cursor.path_len = 0;
+        self.dev.write_blocks(lba, data)
+    }
+
     fn set_fat(&mut self, c: u32, v: u32) -> Result<(), Error> {
-        self.free_changed(c, v)?;
+        self.set_fats(&[(c, v)])
+    }
+
+    /// Set entries that lie in one sector of the FAT.
+    fn set_fats(&mut self, entries: &[(u32, u32)]) -> Result<(), Error> {
+        for &(c, v) in entries {
+            self.free_changed(c, v)?;
+        }
         for copy in 0..self.nfats {
-            let lba = self.fat_lba + copy * self.fat_sz + c / 128;
+            let lba = self.fat_lba + copy * self.fat_sz + entries[0].0 / 128;
             let mut s = [0u8; 512];
             self.dev.read_block(lba, &mut s)?;
-            let o = (c % 128) as usize * 4;
-            let old = u32le(&s, o);
-            s[o..o + 4].copy_from_slice(&((old & 0xf000_0000) | (v & 0x0fff_ffff)).to_le_bytes());
+            for &(c, v) in entries {
+                let o = (c % 128) as usize * 4;
+                let old = u32le(&s, o);
+                s[o..o + 4].copy_from_slice(&((old & 0xf000_0000) | (v & 0x0fff_ffff)).to_le_bytes());
+            }
             self.put_sector(lba, &s)?;
         }
         Ok(())
@@ -73,11 +91,24 @@ impl<B: BlockDevice> Fat<B> {
 
     /// Allocate a free cluster and mark it end-of-chain.
     fn alloc(&mut self) -> Result<u32, Error> {
+        self.alloc_after(0)
+    }
+
+    /// The same, and `prev` (if not 0), the end of a chain, now leads to it.
+    fn alloc_after(&mut self, prev: u32) -> Result<u32, Error> {
         let total = self.clusters;
         for i in 0..total {
             let c = 2 + (self.next_free - 2 + i) % total;
             if self.next_cluster(c)? == 0 {
-                self.set_fat(c, 0x0fff_ffff)?;
+                const END: u32 = 0x0fff_ffff;
+                if prev != 0 && prev / 128 == c / 128 {
+                    self.set_fats(&[(c, END), (prev, c)])?;
+                } else {
+                    self.set_fat(c, END)?;
+                    if prev != 0 {
+                        self.set_fat(prev, c)?;
+                    }
+                }
                 self.next_free = c + 1;
                 if self.next_free >= total + 2 {
                     self.next_free = 2;
@@ -89,6 +120,7 @@ impl<B: BlockDevice> Fat<B> {
     }
 
     fn free_chain(&mut self, mut c: u32) -> Result<(), Error> {
+        self.tail = Tail::default();
         let mut guard = 0;
         while self.valid(c) {
             let next = self.next_cluster(c)?;
@@ -250,7 +282,7 @@ impl<B: BlockDevice> Fat<B> {
         let mut first = 0;
         let mut prev = 0;
         for i in 0..need {
-            let c = match self.alloc() {
+            let c = match self.alloc_after(prev) {
                 Ok(c) => c,
                 Err(e) => {
                     self.free_chain(first)?;
@@ -259,18 +291,27 @@ impl<B: BlockDevice> Fat<B> {
             };
             if i == 0 {
                 first = c;
-            } else {
-                self.set_fat(prev, c)?;
             }
             prev = c;
-            for s in 0..self.spc as usize {
-                let mut b = [0u8; 512];
+            let mut s = 0;
+            while s < self.spc as usize {
                 let at = i * cbytes + s * 512;
+                // whole sectors of the body
+                if let Some(rest) = at.checked_sub(head.len()).and_then(|from| data.get(from..)) {
+                    let run = rest.len().min(cbytes - s * 512) / 512;
+                    if run > 0 {
+                        self.put_sectors(self.cluster_lba(c) + s as u32, &rest[..run * 512])?;
+                        s += run;
+                        continue;
+                    }
+                }
+                let mut b = [0u8; 512];
                 for (k, o) in b.iter_mut().enumerate() {
                     let p = at + k;
                     *o = if p < head.len() { head[p] } else { data.get(p - head.len()).copied().unwrap_or(0) };
                 }
                 self.put_sector(self.cluster_lba(c) + s as u32, &b)?;
+                s += 1;
             }
         }
         self.put_entry(slot, &name, 0x20, first, total as u32)?;
@@ -293,9 +334,14 @@ impl<B: BlockDevice> Fat<B> {
         let mut first = e.cluster;
         let mut c = 0; // the cluster being filled; 0 = none yet
         if size > 0 {
-            c = first;
-            for _ in 0..(size - 1) / cbytes {
-                c = self.next_cluster(c)?;
+            let known = Tail { entry: (e.lba, e.off), first, size, cluster: self.tail.cluster };
+            if known.cluster != 0 && known == self.tail {
+                c = known.cluster;
+            } else {
+                c = first;
+                for _ in 0..(size - 1) / cbytes {
+                    c = self.next_cluster(c)?;
+                }
             }
             if !self.valid(c) {
                 return Err(Error::Io);
@@ -304,16 +350,21 @@ impl<B: BlockDevice> Fat<B> {
         let (mut pos, mut done) = (size, 0);
         while done < data.len() {
             if pos % cbytes == 0 {
-                let n = self.alloc()?;
+                let new = self.alloc_after(c)?;
                 if c == 0 {
-                    first = n;
-                } else {
-                    self.set_fat(c, n)?;
+                    first = new;
                 }
-                c = n;
+                c = new;
             }
             let lba = self.cluster_lba(c) + pos % cbytes / 512;
             let at = (pos % 512) as usize;
+            let run = (data.len() - done).min((cbytes - pos % cbytes) as usize) / 512 * 512;
+            if at == 0 && run > 0 {
+                self.put_sectors(lba, &data[done..done + run])?;
+                pos += run as u32;
+                done += run;
+                continue;
+            }
             let n = (512 - at).min(data.len() - done);
             let mut b = [0u8; 512];
             if at > 0 {
@@ -328,7 +379,9 @@ impl<B: BlockDevice> Fat<B> {
         d[20..22].copy_from_slice(&((first >> 16) as u16).to_le_bytes());
         d[26..28].copy_from_slice(&(first as u16).to_le_bytes());
         d[28..32].copy_from_slice(&end.to_le_bytes());
-        self.put_sector(e.lba, &entry)
+        self.put_sector(e.lba, &entry)?;
+        self.tail = Tail { entry: (e.lba, e.off), first, size: end, cluster: c };
+        Ok(())
     }
 
     /// Overwrite part of an existing file. It does not grow.
@@ -700,5 +753,33 @@ mod tests {
         assert_eq!(f.write_file("/A rather long name.txt", b"x"), Err(Error::Unsupported));
         assert_eq!(f.write_file("/NOPE/A.TXT", b"x"), Err(Error::NotFound));
         assert_eq!(f.remove("/MISSING.TXT"), Err(Error::NotFound));
+    }
+
+    #[test]
+    fn appending_goes_on_from_the_end_it_knows() {
+        let mut f = empty(120);
+        f.write_file("/A.AVI", b"").unwrap();
+        f.write_file("/B.TXT", b"b").unwrap();
+        let mut want = Vec::new();
+        for i in 0..12usize {
+            let part: Vec<u8> = (0..[512, 1024, 700, 324][i % 4]).map(|k| (k * 7 + i) as u8).collect();
+            f.append("/A.AVI", &part).unwrap();
+            want.extend(part);
+            if i == 5 {
+                // another file grows in between, and one goes away
+                f.append("/B.TXT", &[3; 600]).unwrap();
+                f.remove("/B.TXT").unwrap();
+            }
+        }
+        assert_eq!(read_all(&mut f, "/A.AVI"), want);
+        assert!(fats_agree(&f));
+        // the file is replaced by one of the same size: nothing remembered of the old one may be used
+        let new = vec![9u8; want.len()];
+        f.write_file("/A.AVI", &new).unwrap();
+        f.append("/A.AVI", &[1; 512]).unwrap();
+        assert_eq!(read_all(&mut f, "/A.AVI"), [new, vec![1; 512]].concat());
+        let free = free_clusters(&mut f);
+        f.remove("/A.AVI").unwrap();
+        assert_eq!(free_clusters(&mut f), free + (want.len() + 512).div_ceil(512) as u32);
     }
 }

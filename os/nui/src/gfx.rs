@@ -396,6 +396,57 @@ pub unsafe fn round_rect(cv: &Canvas, clip: &Rect, r: &Rect, radius: i32, c0: u1
     }
 }
 
+/// Sine of `i` hundredths of a turn, in 1/256, for the first quarter.
+const SINE: [i32; 26] = [0, 16, 32, 48, 64, 79, 94, 109, 123, 137, 150, 163, 175, 187, 197, 207, 216, 224, 232, 238, 243, 248, 251, 254, 255, 256];
+
+fn sine(i: i32) -> i32 {
+    let i = i.rem_euclid(100);
+    match i {
+        0..=25 => SINE[i as usize],
+        26..=50 => SINE[50 - i as usize],
+        _ => -sine(i - 50),
+    }
+}
+
+/// The colours of a [`ring`]: the arc, the rest of the ring and the disc inside it.
+pub struct RingInk {
+    pub arc: u16,
+    pub track: u16,
+    pub disc: u16,
+}
+
+/// A ring of width `bw` along the edge of the square `r`, `percent` of it as an arc clockwise from the top, and a disc
+/// of 7/10 of its diameter in the middle.
+pub unsafe fn ring(cv: &Canvas, clip: &Rect, r: &Rect, bw: i32, percent: i32, ink: &RingInk) {
+    let vis = clip.intersect(r);
+    let side = r.w();
+    // all lengths in 1/16 pixel
+    let (outer, inner, disc) = (side * 8, side * 8 - bw * 16, side * 28 / 5);
+    let (ex, ey) = (sine(percent), -sine(percent + 25));
+    for y in vis.y0..vis.y1 {
+        let py = ((y - r.y0) * 2 + 1 - side) * 8;
+        for x in vis.x0..vis.x1 {
+            let qx = ((x - r.x0) * 2 + 1 - side) * 8;
+            let d = isqrt((qx * qx + py * py) as u32) as i32;
+            let within = |radius: i32| (radius + 8 - d).clamp(0, 16);
+            let cover = within(outer) - within(inner);
+            if cover > 0 {
+                let past_start = (qx + 8).clamp(0, 16);
+                let before_end = ((ey * qx - ex * py) / 256 + 8).clamp(0, 16);
+                let on = match percent {
+                    ..=0 => 0,
+                    1..=50 => past_start.min(before_end),
+                    51..=99 => past_start.max(before_end),
+                    _ => 16,
+                };
+                px(cv, x, y, &vis, lerp565(ink.track, ink.arc, on * 255 / 16), (cover * 255 / 16) as u32);
+            } else if d < disc + 8 {
+                px(cv, x, y, &vis, ink.disc, (within(disc) * 255 / 16) as u32);
+            }
+        }
+    }
+}
+
 /// A border of width `bw` drawn inside `r`.
 pub unsafe fn border(cv: &Canvas, clip: &Rect, r: &Rect, radius: i32, bw: i32, c: u16, opa: u8, cc: &mut Corners) {
     let vis = clip.intersect(r);
@@ -489,6 +540,11 @@ unsafe fn glyph(cv: &Canvas, clip: &Rect, bm: *const u8, w: i32, h: i32, gx: i32
             x += 1;
         }
     }
+}
+
+/// Draw a square 4-bit opacity mask in one colour.
+pub unsafe fn mask(cv: &Canvas, clip: &Rect, x: i32, y: i32, side: i32, c: u16, px: *const u8) {
+    glyph(cv, clip, px, side, side, x, y, c, spread(c));
 }
 
 /// Draw one line of text whose top-left corner is (`x`, `y`).

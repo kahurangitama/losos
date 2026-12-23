@@ -1,6 +1,6 @@
 # 3D Demo (apps/demo3d)
 
-A test scene for the CPU (now built on the `sc-3d` engine, see ENGINE3D.md): a fixed-point software 3D renderer (no FPU, no GPU) in a `.sexy` app with the `display.direct`
+A test scene for the CPU (now built on the `sc-3d` engine, see ENGINE3D.md): a fixed-point software 3D renderer (no FPU, no GPU) in a `.cvr` app with the `display.direct`
 permission. It draws a checkered floor, a spinning cube, a bobbing ball, a torus and four crates (about 560 triangles
 after culling), lit by one directional light with distance fog and a sky gradient.
 

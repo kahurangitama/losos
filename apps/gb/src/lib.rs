@@ -647,7 +647,6 @@ fn pause(sys: &Sys, ui: Ui, gb: &mut Gb, spath: &str, cfg: &mut Cfg, toast: &mut
             Pick::Open(3) => {
                 menus::settings(sys, ui, cfg, &mut |c| {
                     gb.set_dmg_palette(menus::palette565(c.palette));
-                    sys.audio_volume(cfg::VOLUMES[c.volume as usize & 3]);
                 });
                 store_cfg(sys, cfg);
             }
@@ -661,7 +660,6 @@ fn play(sys: &Sys, ui: Option<Ui>, gb: &mut Gb, spath: &str, cfg: &mut Cfg) -> S
     let audio = cfg.sound && sys.audio_open(AUDIO_RATE);
     if audio {
         gb.audio_start(AUDIO_RATE);
-        sys.audio_volume(cfg::VOLUMES[cfg.volume as usize & 3]);
     }
     if let Some(u) = ui {
         menus::black(u);
@@ -1312,6 +1310,14 @@ mod tests {
         -1
     }
 
+    extern "C" fn system_volume(_: *mut c_void, _: i32) -> i32 {
+        4
+    }
+
+    extern "C" fn camera_film(_: *mut c_void, _: *mut u16, _: u16, _: u16, _: u32, _: *mut u8, _: usize) -> i32 {
+        -1
+    }
+
     fn api() -> &'static SysApi {
         Box::leak(Box::new(SysApi {
             abi_version: sc_abi::ABI_VERSION,
@@ -1366,6 +1372,8 @@ mod tests {
             card_space,
             picture_load,
             film_frame,
+            system_volume,
+            camera_film,
         }))
     }
 

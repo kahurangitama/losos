@@ -5,8 +5,12 @@
 mod font;
 mod fontdata;
 mod gfx;
+mod icon;
+#[allow(dead_code)]
+pub mod icons;
 mod svf;
 pub mod sym;
+pub use icon::Icon;
 
 /// Whether every text size (12 to 18 px) has a glyph for `c`.
 pub fn font_has(c: char) -> bool {
@@ -17,7 +21,8 @@ mod tree;
 
 use core::ffi::c_void;
 use sc_hal::Display;
-use tree::{tree, Prop, BOX, ICON, IMAGE};
+use gfx::rgb565;
+use tree::{tree, Prop, BOX, ICON, IMAGE, MASK, RING};
 
 pub const W: u16 = 240;
 pub const H: u16 = 320;
@@ -33,6 +38,11 @@ pub fn last_frame() -> Option<*const u16> {
 /// Draw labels created from now on with larger text, the OS's and apps' alike.
 pub fn set_large_text(on: bool) {
     tree().large = on;
+}
+
+/// The colours of all scroll bars: the track and the thumb.
+pub fn set_scroll_bar(track: u32, thumb: u32) {
+    tree().bar = (rgb565(track), rgb565(thumb));
 }
 
 /// The time passed to the current or most recent [`Ui::run`], in milliseconds.
@@ -53,6 +63,37 @@ pub enum Font {
     S18,
     S28,
     S48,
+    /// The type scale of the design system (`L/...` styles): size / line height in pixels.
+    /// The SIM number in the status bar, 8/10.
+    Digit,
+    /// Keys and badges of the menu, 9/11.
+    Badge,
+    /// 10/12
+    Micro,
+    /// 11/12
+    Time,
+    /// 11/14
+    Caption,
+    /// 12/14
+    Pill,
+    /// 12/16
+    Small,
+    /// 13/16
+    SoftKey,
+    /// 13/17
+    Body,
+    /// 14/18
+    Large,
+    /// 15/18
+    Title,
+    /// 16/20
+    Headline,
+    /// 22/26
+    DisplayTitle,
+    /// 28/32
+    Splash,
+    /// 40/44
+    Clock,
 }
 
 /// Width in pixels of the one line `s`.
@@ -150,12 +191,31 @@ impl Obj {
         t.invalidate(id);
         Obj(id)
     }
+    /// A ring of width `width` in a square of `side`, with an arc of `percent` clockwise from the top; `colors` are the
+    /// arc, the rest of the ring and the disc inside it.
+    pub fn ring(self, x: i32, y: i32, side: i32, width: i32, percent: i32, colors: [u32; 3]) -> Obj {
+        let t = tree();
+        let id = t.alloc(self.0, RING);
+        t.set_ring(id, width, percent, colors.map(rgb565));
+        t.node(id).set_geom(x, y, side, side);
+        t.invalidate(id);
+        Obj(id)
+    }
     pub fn fill(self, rgb: u32, radius: i32) -> Obj {
         self.fill_opa(rgb, 255, radius)
     }
     pub fn fill_opa(self, rgb: u32, opa: u8, radius: i32) -> Obj {
         tree().set_fill(self.0, rgb, opa, radius);
         self
+    }
+    /// The colour of a label or an interface icon.
+    pub fn color(self, rgb: u32) -> Obj {
+        tree().set_color(self.0, rgb);
+        self
+    }
+    /// Give the direct children that have the colour `from` the colour `to`.
+    pub fn recolor(self, from: u32, to: u32) {
+        tree().recolor(self.0, from, to);
     }
     /// Vertical gradient from the fill colour to `rgb`.
     pub fn gradient(self, rgb: u32) -> Obj {
@@ -188,6 +248,13 @@ impl Obj {
     pub fn icon_image(self, w: u16, h: u16, px: &'static [u8]) -> Obj {
         assert!(px.len() == w as usize * h as usize * 3);
         self.picture(ICON, w, h, px)
+    }
+    /// An interface icon at (`x`, `y`) in colour `rgb`.
+    pub fn icon(self, x: i32, y: i32, icon: &'static Icon, rgb: u32) -> Obj {
+        let o = self.picture(MASK, icon.side as u16, icon.side as u16, icon.px);
+        o.set_pos(x, y);
+        tree().set_color(o.0, rgb);
+        o
     }
     fn picture(self, kind: u8, w: u16, h: u16, px: &'static [u8]) -> Obj {
         let t = tree();

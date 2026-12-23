@@ -11,7 +11,7 @@ use app_paint::sin;
 use core::cmp::Reverse;
 use core::ptr::addr_of_mut;
 use file::*;
-use play::{Player, GAINS};
+use play::Player;
 use rec::{Fault, Rec};
 use sc_sdk::ui::{Ui, WallTime};
 use sc_sdk::{bt_send, key, text_entry, Sys, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_QUIT};
@@ -282,7 +282,6 @@ impl App<'_> {
     fn beep(&self) {
         const RATE: u32 = 16_000;
         const LEN: i32 = 2400;
-        self.sys.audio_volume(GAINS[play::FIRST_VOLUME]);
         if !self.sys.audio_open(RATE) {
             return;
         }
@@ -580,7 +579,9 @@ impl App<'_> {
                 self.play.path = Txt::EMPTY;
                 self.back();
             }
-            (Page::Play, key::UP | key::DOWN) => self.play.set_volume(&self.sys, k == key::UP),
+            (Page::Play, key::UP | key::DOWN) => {
+                self.sys.system_volume(if k == key::UP { 1 } else { -1 });
+            }
             (Page::Play, key::STAR) => self.play.next_speed(),
             (Page::Play | Page::Marks, key::POUND) => self.mark_here(),
             (Page::Play, key::LEFT | key::RIGHT) => self.jump(k == key::RIGHT),
@@ -782,7 +783,7 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
     let Some(ui) = sys.ui() else { return 1 };
     // SAFETY: see `SCREEN`.
     let (screen, rec, play, list) = unsafe { (&mut *addr_of_mut!(SCREEN), &mut *addr_of_mut!(REC), &mut *addr_of_mut!(PLAY), &mut *addr_of_mut!(LIST)) };
-    (rec.on, play.playing, play.path, play.volume) = (false, false, Txt::EMPTY, play::FIRST_VOLUME);
+    (rec.on, play.playing, play.path) = (false, false, Txt::EMPTY);
     let mut b = [0; 11];
     let set = sys.read_file(CONFIG, 0, &mut b).and_then(|n| Settings::decode(&b[..n]));
     let mut app = App {
@@ -824,6 +825,5 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
         app.end(None);
     }
     app.quiet();
-    app.sys.audio_volume(255);
     0
 }

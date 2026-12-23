@@ -5,9 +5,7 @@ use sc_hal::{Display, Keypad, Platform, Storage};
 use sc_kernel::{LoadError, System};
 
 pub const APPS_DIR: &str = "/apps";
-pub const APP_EXT: &str = ".sexy";
-/// The FAT reader only sees 8.3 aliases, under which `name.sexy` is `NAME.SEX`.
-pub const APP_EXT_SHORT: &str = ".sex";
+pub const APP_EXT: &str = ".cvr";
 const NAME_LEN: usize = STR_MAX;
 pub const MAX_APPS: usize = 32;
 const MAX_FILE: usize = 32;
@@ -128,7 +126,7 @@ fn read_info<S: Storage>(st: &mut S, f: &FileName, file_size: u32) -> Option<App
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScanReport {
     pub registered: usize,
-    /// `.sexy` files with unreadable/incompatible headers.
+    /// `.cvr` files with unreadable/incompatible headers.
     pub rejected: usize,
     /// Files beyond `MAX_APPS`, or with names too long.
     pub dropped: usize,
@@ -157,7 +155,7 @@ impl AppManager {
         let mut files = [(FileName::EMPTY, 0u32); MAX_APPS];
         let mut n = 0;
         let _ = st.list(APPS_DIR, &mut |name, size| {
-            if !ends_with_ci(name, APP_EXT) && !ends_with_ci(name, APP_EXT_SHORT) {
+            if !ends_with_ci(name, APP_EXT) {
                 return;
             }
             match FileName::new(name) {

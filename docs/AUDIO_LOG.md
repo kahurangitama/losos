@@ -19,7 +19,7 @@ Mono, signed 16-bit PCM, one stream at a time. Rates every backend must accept: 
 | `audio_volume(ctx, 0..=255)` | Output level. |
 | `audio_close(ctx)` | Stop and drop the queue. The loader also calls it when an app returns, so a crashed/finished app never leaves the speaker running. |
 
-Design choice: *push with a bounded queue*, not an app callback. The app keeps its own loop (see `docs/SEXY.md` section 5), the OS
+Design choice: *push with a bounded queue*, not an app callback. The app keeps its own loop (see `docs/CAVIAR.md` section 5), the OS
 drains the queue by DMA/interrupt, and a slow app simply underruns instead of being re-entered at interrupt time.
 `sc_sdk::Sys` wraps the calls (`audio_open`, `audio_write`, ...) and degrades to silence on an OS without the table entries
 (`has_audio()` checks `SysApi::size`).

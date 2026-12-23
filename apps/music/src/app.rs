@@ -26,7 +26,6 @@ const LIST_Y: u16 = 24;
 const VOLUME_TOAST: &str = "Volume";
 /// Left / Right held this long in the player winds through the song instead of changing it.
 const HOLD_MS: u32 = 450;
-const GAINS: [u8; 17] = [0, 4, 6, 9, 13, 18, 25, 34, 46, 62, 82, 106, 134, 166, 200, 228, 255];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
@@ -68,7 +67,6 @@ struct State {
     at: usize,
     shuffle: bool,
     repeat: Repeat,
-    volume: usize,
     rng: u32,
     // current track
     loaded: bool,
@@ -112,7 +110,7 @@ static mut ART: cover::Image = [0; SIZE * SIZE];
 static mut ST: State = State {
     screen: Screen::Songs, back: Screen::Songs, sel: [0; 6], top: [0; 6], artists: [0; MAX_TRACKS], artist_count: 0, view_from: Screen::Playlists,
     view: [0; MAX_TRACKS], view_len: 0, queue: [0; MAX_TRACKS], qlen: 0, order: [0; MAX_TRACKS], at: 0,
-    shuffle: false, repeat: Repeat::Off, volume: 10, rng: 1,
+    shuffle: false, repeat: Repeat::Off, rng: 1,
     loaded: false, paused: false, path: [0; 512], path_len: 0, size: 0, tags: Tags::new(), has_cover: false,
     error: "", failures: 0, ended: None, pcm: [0; FRAME_MAX], pcm_at: 0, pcm_len: 0,
     dirty: true, shown_second: 0, toast: "", toast_until: 0,
@@ -135,6 +133,11 @@ fn clipped(s: &str, chars: usize) -> &str {
 }
 
 impl App<'_> {
+    /// Of the phone, not our own.
+    pub(crate) fn volume(&self) -> u8 {
+        self.sys.system_volume(0).unwrap_or(sc_sdk::VOLUME_MAX)
+    }
+
     fn toast(&mut self, msg: &'static str) {
         self.st.toast = msg;
         self.st.toast_until = self.sys.millis().wrapping_add(1800);
@@ -204,7 +207,6 @@ impl App<'_> {
         match opened {
             Ok(info) => {
                 if self.sys.audio_open(info.rate) {
-                    self.sys.audio_volume(GAINS[self.st.volume]);
                     self.st.loaded = true;
                 } else {
                     self.st.error = "No audio output";
@@ -518,8 +520,9 @@ impl App<'_> {
         }
         self.sys.fill_rect(16, 284, 8, 8, BG);
         self.text(16, 284, "vol", DIM, BG);
-        for i in 0..16u16 {
-            self.sys.fill_rect(48 + i * 11, 284, 9, 8, if (i as usize) < self.st.volume { ACCENT } else { TRACK_BG });
+        let volume = self.volume() as u16;
+        for i in 0..8u16 {
+            self.sys.fill_rect(48 + i * 22, 284, 20, 8, if i < volume { ACCENT } else { TRACK_BG });
         }
         self.footer("OK pause  4/6 seek  * #");
         self.st.shown_second = u32::MAX;
@@ -648,8 +651,7 @@ impl App<'_> {
                     }
                 }
                 key::UP | key::DOWN => {
-                    self.st.volume = if k == key::UP { (self.st.volume + 1).min(16) } else { self.st.volume.saturating_sub(1) };
-                    self.sys.audio_volume(GAINS[self.st.volume]);
+                    self.sys.system_volume(if k == key::UP { 1 } else { -1 });
                     if self.ui.is_some() {
                         self.toast(VOLUME_TOAST);
                     }
@@ -876,7 +878,6 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
             }
         }
     }
-    sys.audio_volume(255);
     sys.audio_close();
     0
 }

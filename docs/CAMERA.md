@@ -72,8 +72,19 @@ dial, exposure slider, flash list, timer list, review (View / Delete work; Edit 
 
 Keys in the viewfinder: OK or the camera side key = shutter, Up/Down = zoom, Left/Right = exposure, `*` = grid, `#` = timer,
 Call = settings, soft left = Options, soft right = Mode. Pictures go to `/DCIM/IMG_nnnn.JPG` (the Gallery finds them); settings
-are kept in `/CAMERA.CFG`. Zoom and exposure are digital (nearest-neighbour crop, gain). HDR, video, panorama, night, time-lapse,
+are kept in `/CAMERA.CFG`. Zoom and exposure are digital (nearest-neighbour crop, gain). HDR, panorama, night, time-lapse,
 white balance and ISO are shown but not available. The flash setting is stored and shown, but the torch is not fired yet.
+
+Video (landing or Mode): OK or the camera side key starts and ends a film, `/DCIM/VID_nnnn.AVI` in the kind of file chosen in
+Settings → Video format. So far AVI: Motion-JPEG 240x320, 15 pictures a second, 16 kHz mono sound (`apps/camera/src/film.rs`). The sound
+is the clock: late pictures leave the one before standing. Whole 32 KB blocks are appended while filming, the index and the final head
+come at the end; a film that was cut off plays without them. Zoom and exposure do not act on films. A new format is one more entry in
+`FORMATS`, with its own writer.
+
+MP4/3GP would need an encoder in software. The datasheet lists MPEG-4 and H.263 under decoding only. The stock encoder (`mpeg4_enc`,
+one frame: `user.bin` 0x0807baf8, P frames 0x0807e08c) goes through the macroblocks on the CPU with helpers in internal RAM, and no
+codec register (0x202xxxxx) was found in the functions it reaches, eight calls deep. Limit: calls through pointers and the code at
+0x1000xxxx itself are not covered by that search, so this is inferred, not proven.
 
 RAM: about 866 KB of the 1 MiB app arena (preview 86 KB, photo 600 KB, JPEG 112 KB).
 
@@ -107,7 +118,7 @@ RAM: about 866 KB of the 1 MiB app arena (preview 86 KB, photo 600 KB, JPEG 112 
   No stack high-water or cycle measurements. Fast ARM app package uses 866116 bytes of arena.
   ELF SHA-256 `ff2fcae5aa0a152f2142c97111a5c84efaaed3cace499ebd15534e005030e781`.
   Package SHA-256 `72137d50903afd09fc0d1ef4f3a3cf37648c94ecacca777e3e03028b3759521a`.
-- [x] Emulator with only camera.sexy on the card and emu-end firmware, keys 8,6,8,8,8 at 60..68 s in 2 s steps
+- [x] Emulator with only camera.cvr on the card and emu-end firmware, keys 8,6,8,8,8 at 60..68 s in 2 s steps
   (150 ms presses). Observed TEST IMAGE. Open failure uses this fallback. Loss after open closes the sensor
   and inhibits capture until returning to the landing page. App exit also releases the session in the kernel.
 - [ ] E-004 unknown on hardware. Before any device deployment verify board revision, backup, image layout, recovery

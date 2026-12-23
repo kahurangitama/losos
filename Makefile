@@ -1,8 +1,8 @@
 # Targets
 #   make test            host tests (ABI, FAT, packaging, end-to-end in the host simulator)
 #   make sim             host simulator (PNG frames in build/sim)
-#   make apps            build all apps for the device -> build/apps/*.sexy
-#   make sdimg           FAT32 SD card image with /apps/*.sexy -> build/sd.img
+#   make apps            build all apps for the device -> build/apps/*.cvr
+#   make sdimg           FAT32 SD card image with /apps/*.cvr -> build/sd.img
 #   make pinmap          pin-mux table from YOUR stock dump -> vendor/ergo/e281/src/pinmap.rs (gitignored)
 #   make fw              e281 firmware -> build/e281.bin (+ size)
 #   make fw-debug       same plus the USB debug console (feature usb-debug) -> build/e281-debug.bin; NEVER ship this one
@@ -36,10 +36,10 @@ test:
 
 sim:
 	mkdir -p build/sim build/sdcard/apps
-	$(CARGO) run -q -p mkapp -- sim --meta apps/counter/metadata.json --index 0 -o build/sdcard/apps/counter.sexy
+	$(CARGO) run -q -p mkapp -- sim --meta apps/counter/metadata.json --index 0 -o build/sdcard/apps/counter.cvr
 	$(CARGO) run -q -p dev-sim -- --sdcard build/sdcard --keys "snap,ok,up,up,snap,end,snap" --out build/sim
 
-# Apps are position independent (-pie, relocation-model=pic); mkapp turns the ELF into a .sexy package (docs/SEXY.md).
+# Apps are position independent (-pie, relocation-model=pic); mkapp turns the ELF into a .cvr package (docs/CAVIAR.md).
 apps:
 	mkdir -p build/apps
 	for a in $(APPS); do \
@@ -55,7 +55,7 @@ apps:
 	  cp build/target/app/$(TARGET)/release/$$a build/apps/$$a.elf; \
 	done
 	for a in $(APPS) $(FAST_APPS); do \
-	  $(CARGO) run -q -p mkapp -- elf --meta apps/$$a/metadata.json build/apps/$$a.elf -o build/apps/$$a.sexy || exit 1; \
+	  $(CARGO) run -q -p mkapp -- elf --meta apps/$$a/metadata.json build/apps/$$a.elf -o build/apps/$$a.cvr || exit 1; \
 	done
 
 # Interface languages: every lang/*.txt becomes a pack for /lang on the card (docs/LANGUAGES.md).
@@ -72,7 +72,7 @@ input:
 	  $(CARGO) run -q -p mkapp -- input lang/input/$$l.txt -w $$w -o build/input/$$l.inp || exit 1; done
 
 sdimg: apps lang input
-	$(CARGO) run -q -p mkapp -- image -o build/sd.img $(foreach l,$(LANGS),--pic build/lang/$(l).lng=LANG/$(l).lng) $(foreach l,$(INPUTS),--pic build/input/$(l).inp=INPUT/$(l).inp) $(foreach a,$(APPS) $(FAST_APPS),build/apps/$(a).sexy) $(foreach r,$(ROMS),--rom $(r))
+	$(CARGO) run -q -p mkapp -- image -o build/sd.img $(foreach l,$(LANGS),--pic build/lang/$(l).lng=LANG/$(l).lng) $(foreach l,$(INPUTS),--pic build/input/$(l).inp=INPUT/$(l).inp) $(foreach a,$(APPS) $(FAST_APPS),build/apps/$(a).cvr) $(foreach r,$(ROMS),--rom $(r))
 
 pinmap: vendor/ergo/e281/src/pinmap.rs
 vendor/ergo/e281/src/pinmap.rs:

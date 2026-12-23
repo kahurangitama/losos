@@ -68,6 +68,8 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             card_space: card_space::<D, K, S, P>,
             picture_load: picture_load::<D, K, S, P>,
             film_frame: film_frame::<D, K, S, P>,
+            system_volume: system_volume::<D, K, S, P>,
+            camera_film: camera_film::<D, K, S, P>,
         }
     }
 }
@@ -409,6 +411,29 @@ extern "C" fn camera_frame<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: 
     s.platform.camera_frame(buf, w as usize, h as usize)
 }
 
+extern "C" fn camera_film<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, dst: *mut u16, w: u16, h: u16, quality: u32, out: *mut u8, out_len: usize) -> i32 {
+    /// Two strips of 8 rows, and the room to align them.
+    const WORK: usize = 8 * 1024;
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let pixels = w as usize * h as usize;
+    if s.app_perms & sc_abi::perm::CAMERA == 0 || !dst.is_aligned() || dst.is_null() != (pixels == 0) || w % 2 != 0 || h % 2 != 0 {
+        return -1;
+    }
+    if out.is_null() || out as usize % 256 != 0 || !(2 * WORK..=1 << 20).contains(&out_len) {
+        return -1;
+    }
+    let preview = (pixels != 0).then(|| (unsafe { core::slice::from_raw_parts_mut(dst, pixels) }, w as usize, h as usize));
+    let (out, work) = unsafe { core::slice::from_raw_parts_mut(out, out_len) }.split_at_mut(out_len - WORK);
+    use sc_hal::camera::{SRC_H, SRC_W};
+    let Some((head, quant)) = sc_image::encode::header(SRC_W, SRC_H, quality.clamp(1, 100), sc_image::encode::S422, 256, out) else { return -1 };
+    s.touch();
+    match s.platform.camera_film(preview, &quant, work, &mut out[head..]) {
+        Some(0) => 0,
+        Some(n) => (head + n) as i32,
+        None => -1,
+    }
+}
+
 extern "C" fn camera_close<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) {
     let s = unsafe { sys::<D, K, S, P>(ctx) };
     if s.app_perms & sc_abi::perm::CAMERA != 0 {
@@ -442,7 +467,17 @@ extern "C" fn radio_close<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *
 }
 
 extern "C" fn radio_volume<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, level: u32) -> i32 {
-    unsafe { sys::<D, K, S, P>(ctx) }.platform.radio_volume(level.min(sc_abi::RADIO_VOLUME_MAX as u32) as u8) as i32
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    s.app_radio = level.min(sc_abi::RADIO_VOLUME_MAX as u32) as u8;
+    s.apply_radio_volume() as i32
+}
+
+extern "C" fn system_volume<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, change: i32) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if change != 0 {
+        s.set_volume((s.volume as i32).saturating_add(change).clamp(0, sc_abi::VOLUME_MAX as i32) as u8);
+    }
+    s.volume as i32
 }
 
 extern "C" fn bt_send<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, path: *const u8, plen: usize, size: u32) -> i32 {

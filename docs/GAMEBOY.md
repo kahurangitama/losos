@@ -1,7 +1,7 @@
 # Game Boy / Game Boy Color app
 
 `apps/gb` (the app: menus, settings, pause menu) on `apps/gb/core` (`sc-gb`: the emulator, no heap, no OS dependencies).
-Needs a `.sexy` card with games in `/roms/*.gb` / `*.gbc`. Menus use the OS widget toolkit; without it (classic firmware) the
+Needs a `.cvr` card with games in `/roms/*.gb` / `*.gbc`. Menus use the OS widget toolkit; without it (classic firmware) the
 app falls back to a plain list and `*` leaves the game.
 
 ## Screens
@@ -13,7 +13,7 @@ app falls back to a plain list and `*` leaves the game.
 | Game info | System, mapper, ROM and RAM size, battery, number of save states |
 | Pause menu (`*` in a game) | Resume, Save State, Load State, Settings, Reset Game, Exit to Library |
 | Save / Load state | Slot 1..4 (plus Auto when loading), time stamp and a small picture of the selected slot |
-| Settings | Scaling (1.5x smooth / 1x), Palette (7 monochrome palettes), HUD, Frameskip, Sound, Volume, Turbo A, Turbo B |
+| Settings | Scaling (1.5x smooth / 1x), Palette (7 monochrome palettes), HUD, Frameskip, Sound, Volume (of the phone), Turbo A, Turbo B |
 
 Keys in a game: arrows or 2/4/6/8 = d-pad, OK/5/3 = A, 0/1 = B, Soft-left/9 = Start, Soft-right/7 = Select, `#` = scaling, `*` = pause menu.
 Turbo A/B releases the button every other pair of frames while it is held (about 15 presses a second).

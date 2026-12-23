@@ -89,6 +89,11 @@ pub fn set_speaker_allowed(on: bool) {
     }
 }
 
+pub fn speaker_allowed() -> bool {
+    // SAFETY: single-threaded.
+    unsafe { SPEAKER_OK }
+}
+
 /// Loudspeaker mixer bits of `B+0x20` (stock's full speaker state `0x1ba4` minus the headphone and third mixers).
 const SPEAKER_MIX: u32 = 1 << 5 | 1 << 11 | 1 << 12;
 

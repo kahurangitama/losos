@@ -3,8 +3,10 @@ use crate::pictures::{self, Pictures};
 use crate::sweep::{self, sine, Sweep};
 use crate::{contacts::ENCODED_MAX as BOOK_MAX, draw, settings, wallpaper, Action, Bench, Contacts, Host, Info, Saving, Screen, Shell};
 use crate::home::NoticeKind;
+use crate::calls::Calls;
 use crate::messages::{Messages, State};
-use sc_hal::dsp::{CallState, NetState, Order, Sending};
+use crate::ringer::{self, Ringer, Tune};
+use sc_hal::dsp::{CallState, NetState, Sending};
 use sc_hal::records as store;
 use sc_hal::sim::SimState;
 use sc_abi::{key, EV_KEY_DOWN, EV_KEY_UP, EV_QUIT};
@@ -54,6 +56,10 @@ impl<S: Storage> Host for Board<'_, S> {
     fn contacts(&self) -> &Contacts {
         self.contacts
     }
+    fn calls(&self) -> Option<&Calls> {
+        // SAFETY: as below
+        Some(unsafe { &*core::ptr::addr_of!(CALLS) })
+    }
     fn messages(&self) -> Option<&Messages> {
         // SAFETY: single-threaded; only the shell loop changes them, while no `Board` is in use.
         Some(unsafe { &*core::ptr::addr_of!(MESSAGES) })
@@ -80,6 +86,7 @@ impl<S: Storage> Host for Board<'_, S> {
 
 static mut CONTACTS: Contacts = Contacts::new();
 static mut MESSAGES: Messages = Messages::new();
+static mut CALLS: Calls = Calls::new();
 static mut PICTURES: Pictures = Pictures::new();
 /// The wallpaper in use, unless it is the one in flash.
 static mut WALLPAPER: Frame = [0; W * H];
@@ -167,6 +174,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     let mut bt_send_path = [0u8; pictures::PATH];
     let mut bt_send_len = 0;
     let mut post = Post::default();
+    let mut ringer = Ringer::default();
     loop {
         if shell.color_mode() != applied_mode {
             applied_mode = shell.color_mode();
@@ -209,6 +217,12 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         if let Some(t) = post.say.take() {
             shell.toast(&ui, t);
         }
+        match post.sound.take() {
+            Some(Some((tune, again))) => ringer.start(sys, tune, again),
+            Some(None) => ringer.stop(sys),
+            None => {}
+        }
+        ringer.tick(sys);
         if matches!(shell.screen(), Screen::Bluetooth | Screen::BtSettings) && shell.hardware.bt_status.is_none() {
             shell.hardware.bt_status = sys.platform.bt_status();
             if shell.hardware.bt_status.is_some() {
@@ -388,12 +402,16 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         let ev = sys.next_event(if ui.animating() || held.is_some() || shell.bt.sending { 4 } else { 30 });
         let now = sys.platform.millis();
         let mut pressed = None;
+        // any key silences the phone, and whatever it opens finds the audio output free
+        if ev.is_some_and(|e| e.kind != EV_KEY_UP) {
+            ringer.stop(sys);
+        }
         match ev {
             Some(e) if e.kind == EV_QUIT => {
                 held = None;
                 long = None;
                 if shell.call_alive() {
-                    sys.platform.gsm_call(Order::HangUp);
+                    sys.platform.gsm_call(shell.hang_up());
                     continue;
                 }
                 let host = Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage));
@@ -525,7 +543,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             Action::None | Action::RunTest(_) => {}
             Action::Launch(i) => {
                 held = None;
-                saver.flush(sys, &mut shell);
+                saver.flush(sys, &mut shell, false);
                 let wanted = mgr.apps().get(i).map_or(0, |a| a.permissions());
                 if wanted != 0 {
                     let granted = permission_check(sys, &mut ui, mgr.apps()[i].id(), mgr.apps()[i].name(), wanted);
@@ -536,6 +554,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 if mgr.launch(sys, i).is_err() {
                     sys.log("launch failed");
                 }
+                shell.set_volume(sys.volume());
                 // the app may have drawn into either frame
                 sys.display.flush();
                 sys.display.wait_idle();
@@ -665,6 +684,11 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 held = None;
                 sys.platform.gsm_call(order);
             }
+            Action::CallsSeen => {
+                held = None;
+                calls().seen();
+                shell.drop_notice(NoticeKind::Calls);
+            }
             Action::Network => {
                 held = None;
                 post.switch(sys, &shell);
@@ -726,7 +750,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 }
             }
             Action::PowerOff => {
-                saver.flush(sys, &mut shell);
+                saver.flush(sys, &mut shell, true);
                 sys.display.flush();
                 (hooks.backlight)(0);
                 sys.platform.power_off();
@@ -893,7 +917,21 @@ fn saving_after(result: Result<(), Error>) -> Saving {
         Ok(()) => Saving::Ready,
         Err(Error::Unsupported | Error::NotFound) => Saving::Unavailable,
         Err(Error::TooLarge) => Saving::Damaged,
-        Err(Error::Io) => Saving::Failed,
+        Err(Error::Io | Error::Busy) => Saving::Failed,
+    }
+}
+
+/// Save now, even if a contact with the network has to end first.
+fn save_sure<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, slot: usize, data: &[u8]) -> Result<(), Error> {
+    let t = sys.platform.millis();
+    loop {
+        match sys.platform.save_record(slot, data) {
+            Err(Error::Busy) if sys.platform.millis().wrapping_sub(t) < 10_000 => {
+                sys.platform.watchdog_feed();
+                sys.platform.idle(10);
+            }
+            r => return r,
+        }
     }
 }
 
@@ -902,7 +940,7 @@ fn failure_message(saving: Saving) -> Option<&'static str> {
         Saving::Ready => None,
         Saving::Unavailable => Some("Not saved: no storage"),
         Saving::Damaged => Some("Not saved: bad data"),
-        Saving::Failed => Some("Not saved: see Hardware page"),
+        Saving::Failed => Some("Settings not saved"),
     }
 }
 
@@ -910,7 +948,7 @@ fn failure_message(saving: Saving) -> Option<&'static str> {
 fn save_book<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell) -> Option<&'static str> {
     let buf = book_buffer(sys);
     let n = book_ref().encode(buf);
-    shell.hardware.saving = saving_after(sys.platform.save_record(store::CONTACTS, &buf[..n]));
+    shell.hardware.saving = saving_after(save_sure(sys, store::CONTACTS, &buf[..n]));
     failure_message(shell.hardware.saving)
 }
 
@@ -941,7 +979,7 @@ impl Saver {
             (self.seen, self.changed_at) = (current, now);
         }
         if self.seen != self.saved && now.wrapping_sub(self.changed_at) >= SAVE_DELAY_MS {
-            self.flush(sys, shell);
+            self.flush(sys, shell, false);
             let message = failure_message(shell.hardware.saving);
             // once is enough: every further change would fail the same way
             if message.is_some() && !core::mem::replace(&mut self.warned, true) {
@@ -951,12 +989,20 @@ impl Saver {
         None
     }
 
-    fn flush<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, shell: &mut Shell) {
+    fn flush<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, shell: &mut Shell, sure: bool) {
         let current = Self::encode(shell);
         if current == self.saved {
             return;
         }
-        shell.hardware.saving = saving_after(sys.platform.save_record(store::SETTINGS, &current.0[..current.1]));
+        let data = &current.0[..current.1];
+        let result = match sure {
+            true => save_sure(sys, store::SETTINGS, data),
+            false => sys.platform.save_record(store::SETTINGS, data),
+        };
+        if !sure && matches!(result, Err(Error::Busy)) {
+            return; // the next tick tries again
+        }
+        shell.hardware.saving = saving_after(result);
         // a failed save is not retried until something changes again
         (self.saved, self.seen) = (current, current);
     }
@@ -1624,6 +1670,12 @@ fn bt_restore_bond<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Sys
     }
 }
 
+/// The last calls, in the same way.
+fn calls() -> &'static mut Calls {
+    // SAFETY: as below
+    unsafe { &mut *core::ptr::addr_of_mut!(CALLS) }
+}
+
 /// The short messages. The reference must not outlive the statement it is used in.
 fn messages() -> &'static mut Messages {
     // SAFETY: single-threaded; no `Board` is alive where the shell loop calls this.
@@ -1641,9 +1693,13 @@ struct Post {
     buzz_at: u32,
     /// For the user, after the screen is drawn.
     say: Option<&'static str>,
+    /// For the loudspeaker: a tune and whether it repeats, or silence.
+    sound: Option<Option<(Tune, bool)>>,
 }
 
 const POST_MS: u32 = 500;
+/// Bytes of messages the phone's own memory holds while there is no card.
+const KEPT: usize = store::capacity(store::MESSAGES);
 const CALL_MS: u32 = 100;
 /// From one pulse of the motor to the next while somebody calls.
 const BUZZ_MS: u32 = 2000;
@@ -1661,7 +1717,15 @@ impl Post {
         assert!(arena.len() * 4 >= Messages::FILE);
         // SAFETY: large enough, any contents are valid bytes, and no app is running while the OS uses it.
         let buf = unsafe { core::slice::from_raw_parts_mut(arena.as_mut_ptr() as *mut u8, Messages::FILE) };
+        if first {
+            let n = sys.platform.load_record(store::MESSAGES, &mut buf[..KEPT]).unwrap_or(0);
+            messages().restore(&buf[..n]);
+        }
         messages().load(&mut sys.storage, buf);
+        calls().load(&mut sys.storage);
+        if calls().needs_saving() && !shell.call_alive() && calls().save(&mut sys.storage).is_err() {
+            sys.log("calls not saved");
+        }
         let mut redraw = first;
         let mut came = false;
         // what finds no room stays with the network
@@ -1672,11 +1736,15 @@ impl Post {
         }
         if came || first {
             self.notice(shell);
+            self.missed(shell);
             redraw = true;
         }
         if came {
             sys.wake_screen();
             self.say = Some("New message");
+            if !shell.call_alive() {
+                self.sound = Some(Some((ringer::MESSAGE, false)));
+            }
         }
         let n = sys.platform.gsm_net();
         if let Some(id) = self.sending {
@@ -1722,11 +1790,23 @@ impl Post {
             match messages().save(&mut sys.storage) {
                 Ok(()) => (self.tried_at, self.warned) = (None, false),
                 Err(_) => {
-                    self.tried_at = Some(now);
-                    if !core::mem::replace(&mut self.warned, true) {
-                        self.say = Some("Messages are not on the card");
+                    let kept = messages().to_keep(KEPT).map(|m| sys.platform.save_record(store::MESSAGES, m));
+                    // the next tick tries again
+                    self.tried_at = (!matches!(kept, Some(Err(Error::Busy)))).then_some(now);
+                    let kept = kept.filter(|r| !matches!(r, Err(Error::Busy))).map(|r| r.is_ok());
+                    if kept == Some(true) {
+                        messages().kept();
+                    }
+                    if kept.is_some() && !core::mem::replace(&mut self.warned, true) {
+                        self.say = Some(if kept == Some(true) { "Messages are kept in the phone" } else { "Messages are not on the card" });
                     }
                 }
+            }
+        }
+        if messages().is_kept_twice() {
+            // a copy that stays does no harm, it is only read again
+            if !matches!(sys.platform.save_record(store::MESSAGES, &[]), Err(Error::Busy)) {
+                messages().forgotten();
             }
         }
         redraw
@@ -1745,12 +1825,26 @@ impl Post {
             sys.platform.vibrate(700);
         }
         let state = shell.call_state();
+        if (call.state == CallState::Incoming) != (state == CallState::Incoming) {
+            self.sound = Some((call.state == CallState::Incoming).then_some((ringer::CALL, true)));
+        }
         let changed = shell.follow_call(call);
+        if let Some((kind, call)) = shell.ended.take() {
+            calls().add(kind, &call, crate::clock::get(now));
+            self.missed(shell);
+        }
         // no dark screen in a call: the first key would only light it
         if call.alive() || call.state != state && call.state != CallState::None {
             sys.wake_screen();
         }
         changed
+    }
+
+    fn missed(&self, shell: &mut Shell) {
+        match crate::calls::missed_calls(calls()) {
+            Some(t) => shell.post_notice(NoticeKind::Calls, t.as_str()),
+            None => shell.drop_notice(NoticeKind::Calls),
+        }
     }
 
     fn notice(&self, shell: &mut Shell) {

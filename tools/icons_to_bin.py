@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 """Pack the icons of the OS's own launcher tiles (Phone, Contacts, Messages, Settings) into raw files the shell embeds.
 
-Usage: tools/icons_to_bin.py <icon-pack-dir> [outdir]    (default outdir os/shell/assets/icons)
+Usage: tools/icons_to_bin.py    (after tools/icons.swift, which draws os/shell/assets/icons/<tile>_{24,48}.png)
 
-Same layout as the icons of a .sexy (docs/SEXY.md): side*side RGB565 little-endian, then side*side alpha bytes.
-Only 32, 48 and 64 are embedded (flash is tight); the 128 px tile is made from the 64 px one at run time.
+Same layout as the icons of a .cvr (docs/CAVIAR.md): side*side RGB565 little-endian, then side*side alpha bytes.
 Standard library only.
 """
-import os, struct, sys, zlib
+import os, struct, zlib
 
-TILES = {"phone": "call_log", "contacts": "contacts", "messages": "messages", "settings": "settings"}
-SIDES = (32, 48, 64)
+TILES = ("phone", "contacts", "messages", "settings")
+SIDES = (24, 48)
 
 
 def read_rgba(path):
@@ -58,12 +57,9 @@ def pack(path):
 
 
 if __name__ == "__main__":
-    src = sys.argv[1]
-    out = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(__file__), "..", "os", "shell", "assets", "icons")
-    os.makedirs(out, exist_ok=True)
-    for name, pack_dir in TILES.items():
+    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "os", "shell", "assets", "icons")
+    for name in TILES:
         for s in SIDES:
-            data = pack(os.path.join(src, pack_dir, f"{s}x{s}.png"))
+            data = pack(os.path.join(out, f"{name}_{s}.png"))
             assert len(data) == s * s * 3
             open(os.path.join(out, f"{name}_{s}.bin"), "wb").write(data)
-    print("wrote", len(TILES) * len(SIDES), "files to", out)

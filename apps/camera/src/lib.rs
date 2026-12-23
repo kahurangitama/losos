@@ -6,8 +6,10 @@
 //! bars: status bar and pills 0..52, controls 238..290, soft keys 292.
 #![cfg_attr(not(test), no_std)]
 
+mod film;
 mod scene;
 
+use film::{Film, FORMATS};
 use sc_3d::font::{self as pf, Txt};
 use sc_image::encode::encode_rgb565;
 use sc_sdk::ui::{align, font, Obj, Ui};
@@ -54,6 +56,8 @@ const SHADE: u8 = 110;
 const PHOTO_MAX: usize = 640 * 480;
 const JPEG_MAX: usize = 112 * 1024;
 const DCIM: &str = "/DCIM";
+/// The middle of the amplifier's range.
+const MIC_GAIN: u8 = 144;
 const CFG_PATH: &str = "/CAMERA.CFG";
 
 // ---------------------------------------------------------------------------------------------------- settings
@@ -74,6 +78,8 @@ pub struct Config {
     /// 0 Low, 1 Normal, 2 High.
     pub quality: u8,
     pub stamp: bool,
+    /// Index into [`FORMATS`]: the kind of file for films.
+    pub format: u8,
 }
 
 pub const TIMERS: [u8; 4] = [0, 3, 5, 10];
@@ -81,11 +87,11 @@ const FLASH: [&str; 4] = ["Auto", "On", "Off", "Fill"];
 
 impl Config {
     pub const fn new() -> Config {
-        Config { flash: 0, timer: 0, ev: 0, zoom: 10, grid: false, size: 0, quality: 1, stamp: false }
+        Config { flash: 0, timer: 0, ev: 0, zoom: 10, grid: false, size: 0, quality: 1, stamp: false, format: 0 }
     }
 
-    pub fn encode(&self) -> [u8; 9] {
-        [b'C', self.flash, self.timer, self.ev as u8, self.zoom, self.grid as u8, self.size, self.quality, self.stamp as u8]
+    pub fn encode(&self) -> [u8; 10] {
+        [b'C', self.flash, self.timer, self.ev as u8, self.zoom, self.grid as u8, self.size, self.quality, self.stamp as u8, self.format]
     }
 
     pub fn decode(b: &[u8]) -> Config {
@@ -99,6 +105,8 @@ impl Config {
             c.size = b[6].min(1);
             c.quality = b[7].min(2);
             c.stamp = b[8] != 0;
+            // files of older versions end here
+            c.format = b.get(9).map_or(0, |f| if (*f as usize) < FORMATS.len() { *f } else { 0 });
         }
         c
     }
@@ -176,9 +184,9 @@ pub fn next_number(max_seen: u32) -> u32 {
     (max_seen + 1).min(9999)
 }
 
-/// Number in `IMG_nnnn.JPG` (any case), if the name has that shape.
-pub fn parse_name(name: &[u8]) -> Option<u32> {
-    if name.len() != 12 || !name[..4].eq_ignore_ascii_case(b"IMG_") || !name[8..].eq_ignore_ascii_case(b".JPG") {
+/// Number in `IMG_nnnn.JPG` or `VID_nnnn.AVI` (any case), if the name has that shape.
+pub fn parse_name(name: &[u8], start: &[u8; 4], extension: &[u8; 3]) -> Option<u32> {
+    if name.len() != 12 || !name[..4].eq_ignore_ascii_case(start) || name[8] != b'.' || !name[9..].eq_ignore_ascii_case(extension) {
         return None;
     }
     let mut n = 0;
@@ -197,6 +205,8 @@ pub fn parse_name(name: &[u8]) -> Option<u32> {
 enum Screen {
     Landing,
     Finder,
+    /// A film is being taken.
+    Film,
     Modes,
     Quick,
     Zoom,
@@ -254,6 +264,8 @@ struct App<'a> {
     sel: usize,
     last: Option<LastShot>,
     have_thumb: bool,
+    /// The viewfinder takes films instead of pictures.
+    video: bool,
     countdown_end: Option<u32>,
     /// The live picture's UI image on the viewfinder page (touched after every frame so the OS redraws it).
     view: Option<Obj>,
@@ -341,8 +353,13 @@ impl App<'_> {
                 for _ in 0..if photo { 20 } else { 1 } {
                     match self.sys.camera_frame(dst, w as u16, h as u16) {
                         Some(true) => return true,
+                        // the live view leaves the keys to `run`
+                        Some(false) if !photo => return false,
                         Some(false) => {
-                            let _ = self.sys.poll_event(20);
+                            if matches!(self.sys.poll_event(20), Some(e) if e.kind == EV_QUIT) {
+                                self.quit = true;
+                                return false;
+                            }
                         }
                         None => {
                             self.sys.camera_close();
@@ -371,12 +388,12 @@ impl App<'_> {
         let root = self.page("Camera", sym::IMAGE, "Select", "Exit");
         root.label(0, CY + 6, 240, font::S14, SUB, align::CENTER, "Capture your world");
         let photo = "Take a picture";
-        let rows = [("Photo", sym::IMAGE, photo, 0x6d5af2), ("Video", sym::VIDEO, "Coming soon", DIM), ("Scan", sym::EYE, "Coming soon", DIM), ("Settings", sym::SETTINGS, "Size, quality, grid", 0x4a74e8)];
+        let rows = [("Photo", sym::IMAGE, photo, 0x6d5af2), ("Video", sym::VIDEO, "Record with sound", 0xc2477f), ("Scan", sym::EYE, "Coming soon", DIM), ("Settings", sym::SETTINGS, "Size, quality, grid", 0x4a74e8)];
         for (i, (name, icon, sub, tile)) in rows.into_iter().enumerate() {
             let c = self.card(root, 8, CY + 34 + i as i32 * 50, 224, 44, i == self.sel);
             let t = c.rect(8, 6, 32, 32).fill(tile, 9);
             t.label(0, 7, 32, font::S16, TEXT, align::CENTER, icon);
-            let on = i == 0 || i == 3;
+            let on = i != 2;
             c.label(50, 4, 170, font::S16, if on { TEXT } else { SUB }, align::LEFT, name);
             c.label(50, 25, 170, font::S12, SUB, align::LEFT, sub);
         }
@@ -393,6 +410,9 @@ impl App<'_> {
         self.view = Some(root.image(0, 0, VW as i32, VH as i32, &self.m.preview));
         root.rect(0, 0, 240, 52).fill_opa(0, SHADE, 0);
         root.status_bar();
+        if self.video {
+            return self.video_finder(root);
+        }
         let c = self.cfg;
         let t = Txt::new().s("F:").s(FLASH[c.flash as usize]);
         self.pill(root, 6, 58, t.as_str(), c.flash != 2);
@@ -419,6 +439,22 @@ impl App<'_> {
         self.draw_view();
     }
 
+    /// The bars of the viewfinder for films.
+    fn video_finder(&mut self, root: Obj) {
+        self.pill(root, 6, 58, "VIDEO", true);
+        self.pill(root, 68, 72, FORMATS[self.cfg.format as usize].name(), false);
+        self.pill(root, 144, 90, "240x320", false);
+        root.rect(0, 238, 240, 54).fill_opa(0, SHADE, 0);
+        root.rect(8, 247, 44, 34).fill(CARD, 6);
+        if self.have_thumb {
+            root.image(10, 249, 40, 30, &self.m.thumb);
+        }
+        root.rect(96, 242, 48, 48).fill(0xe5484d, 24).border(0xffffff, 3);
+        root.rect(192, 248, 40, 36).fill(CARD, 18).label(0, 8, 40, font::S16, TEXT, align::CENTER, sym::IMAGE);
+        self.softkeys(root, "Settings", "Mode");
+        self.draw_view();
+    }
+
     /// Have the OS redraw the live picture (and the bars over it) from `preview`.
     fn show_view(&mut self) {
         // only while the viewfinder page (which owns the image) is up
@@ -432,7 +468,8 @@ impl App<'_> {
         if !self.grab(VW, VH, false) {
             return;
         }
-        let c = self.cfg;
+        // films are made from the sensor's own picture
+        let c = if self.video { Config { zoom: 10, ev: 0, ..self.cfg } } else { self.cfg };
         zoom_in_place(&mut self.m.preview, VW, VH, c.zoom as u32);
         apply_ev(&mut self.m.preview, c.ev);
         let white = rgb565(0xf1f5f9);
@@ -479,6 +516,20 @@ impl App<'_> {
             if matches!(k, key::SOFT_R | key::END | key::OK) {
                 self.countdown_end = None;
                 self.notice = Some((Txt::new().s("CANCELLED"), self.sys.millis().wrapping_add(900)));
+            }
+            return;
+        }
+        if self.video {
+            match k {
+                key::OK | key::EXT_B => self.record(),
+                key::STAR => self.cfg.grid ^= true,
+                key::SOFT_L | key::CALL => {
+                    self.sel = 6;
+                    self.settings();
+                }
+                key::SOFT_R => self.modes(),
+                key::END => self.landing(),
+                _ => {}
             }
             return;
         }
@@ -552,16 +603,7 @@ impl App<'_> {
             self.notice = Some((Txt::new().s("TOO BIG"), self.sys.millis().wrapping_add(1500)));
             return;
         };
-        let mut max = 0;
-        self.sys.dir_each(DCIM, |name, _, dir| {
-            if !dir {
-                if let Some(v) = parse_name(name) {
-                    max = max.max(v);
-                }
-            }
-        });
-        let num = next_number(max);
-        self.sys.make_dir(DCIM);
+        let num = self.new_number(b"IMG_", b"JPG");
         let mut buf = [0u8; 24];
         let path = path_for(num, &mut buf);
         if !self.sys.write_file(path, &self.m.jpeg[..n]) {
@@ -572,6 +614,129 @@ impl App<'_> {
         self.have_thumb = true;
         self.last = Some(LastShot { number: num, size: n as u32, w: w as u16, h: h as u16 });
         self.review();
+    }
+
+    /// The next free number for a file in `DCIM`, which is made if it is missing.
+    fn new_number(&self, start: &[u8; 4], extension: &[u8; 3]) -> u32 {
+        let mut max = 0;
+        self.sys.dir_each(DCIM, |name, _, dir| {
+            if !dir {
+                if let Some(v) = parse_name(name, start, extension) {
+                    max = max.max(v);
+                }
+            }
+        });
+        self.sys.make_dir(DCIM);
+        next_number(max)
+    }
+
+    // ---- films
+
+    /// Take a film until a key is pressed. Sound, if there is a microphone, tells the time.
+    fn record(&mut self) {
+        let extension = FORMATS[self.cfg.format as usize].extension();
+        let mut name = *b"/DCIM/VID_0000.AVI";
+        name[15..].copy_from_slice(extension);
+        let n = self.new_number(b"VID_", extension);
+        digits(&mut name[10..14], n);
+        let path = core::str::from_utf8(&name).unwrap_or("");
+        let quality = self.cfg.jpeg_quality();
+
+        self.screen = Screen::Film;
+        let root = self.ui.screen();
+        root.clear();
+        root.fill(0, 0);
+        let view = root.image(0, 0, VW as i32, VH as i32, &self.m.preview);
+        self.view = None;
+
+        let sys = &self.sys;
+        let Mem { preview, photo, jpeg, thumb } = &mut *self.m;
+        // SAFETY: any bits are a u8 and an i16, and nobody else has `photo` while the film lasts
+        let (buf, rest) = photo.split_at_mut(film::BUFFER / 2 + 16);
+        let buf = unsafe { buf.align_to_mut::<Aligned>().1.align_to_mut::<u8>().1 };
+        let (pcm, parts) = rest.split_at_mut(film::PIECE);
+        let pcm = unsafe { pcm.align_to_mut::<i16>().1 };
+        let lead = jpeg.as_ptr().align_offset(256);
+        let jpeg = &mut jpeg[lead..];
+        let len = jpeg.len() & !255;
+        let jpeg = &mut jpeg[..len];
+
+        let sound = sys.mic_open(film::RATE, MIC_GAIN);
+        let mut film = Film::new(buf, parts, pcm, sound);
+        let mut head = [0; film::HEAD];
+        film.head(0, &mut head);
+        let mut card = Card { sys, path };
+        let mut ok = sys.write_file(path, &head);
+        let begin = sys.millis();
+        let (mut heard, mut lost, mut turn) = ([0i16; 512], false, 0u32);
+        let mut last_picture = begin;
+        while ok && !film.full() && !lost && !self.quit {
+            while let (true, true) = (sound, ok) {
+                match sys.mic_read(&mut heard) {
+                    Some(0) => break,
+                    Some(n) => ok = film.sound(&heard[..n], &mut card),
+                    None => {
+                        lost = true;
+                        break;
+                    }
+                }
+            }
+            let now = sys.millis().wrapping_sub(begin);
+            // every second picture is enough for the screen
+            let shown = turn % 2 == 0;
+            turn += 1;
+            let n = match self.source {
+                Source::Sensor => match sys.camera_film(shown.then_some((&mut preview[..], VW as u16, VH as u16)), quality, jpeg) {
+                    Some(n) => n,
+                    None => {
+                        lost = true;
+                        0
+                    }
+                },
+                _ => {
+                    scene::render(preview, VW, VH, now);
+                    encode_rgb565(preview, VW, VH, quality, jpeg).unwrap_or(0)
+                }
+            };
+            let moment = film.moment().unwrap_or((now as u64 * film::FPS as u64 / 1000) as u32);
+            ok = ok && film.picture(&jpeg[..n], moment, &mut card);
+            if n != 0 {
+                last_picture = sys.millis();
+            }
+            lost |= sys.millis().wrapping_sub(last_picture) > 3000;
+            if shown {
+                let s = now / 1000;
+                let t = Txt::new().n_pad(s / 60, 2).s(":").n_pad(s % 60, 2);
+                pf::draw(preview, VW, VH, 28, 10, t.as_str(), 3, rgb565(TEXT));
+                if s % 2 == 0 {
+                    for y in 13..25 {
+                        preview[y * VW + 8..][..12].fill(rgb565(0xe5484d));
+                    }
+                }
+                view.set_pos(0, 0);
+            }
+            // the sensor sets the pace itself
+            let pause = if self.source == Source::Sensor { 0 } else { 1000 / film::FPS };
+            match sys.poll_event(pause) {
+                Some(e) if e.kind == EV_QUIT => self.quit = true,
+                Some(e) if e.kind == EV_KEY_DOWN && matches!(e.key, key::OK | key::EXT_B | key::SOFT_L | key::SOFT_R | key::END) => break,
+                _ => {}
+            }
+        }
+        if sound {
+            sys.mic_close();
+        }
+        // after a failed write nothing more can be added; the film plays up to there
+        let moment = film.moment().unwrap_or(film.frames);
+        ok = ok && film.finish(moment, &mut card);
+        shrink_4_3(preview, VW, VH, thumb, 40, 30);
+        self.have_thumb = true;
+        if self.quit {
+            return;
+        }
+        let t = if !ok { "CARD FULL OR LOST" } else if lost { "STOPPED" } else { "SAVED" };
+        self.notice = Some((Txt::new().s(t), self.sys.millis().wrapping_add(1500)));
+        self.finder();
     }
 
     // ---- review
@@ -693,7 +858,7 @@ impl App<'_> {
     fn list(&mut self, which: Screen) {
         self.screen = which;
         let (title, rows): (&str, [(&str, &str, bool); 5]) = match which {
-            Screen::Modes => ("Capture mode", [("Photo", "Still pictures", true), ("Video", "Coming soon", false), ("Panorama", "Coming soon", false), ("Night", "Coming soon", false), ("Time-lapse", "Coming soon", false)]),
+            Screen::Modes => ("Capture mode", [("Photo", "Still pictures", true), ("Video", "Films with sound", true), ("Panorama", "Coming soon", false), ("Night", "Coming soon", false), ("Time-lapse", "Coming soon", false)]),
             Screen::Flash => ("Flash", [("Auto", "", true), ("On", "", true), ("Off", "", true), ("Fill", "", true), ("", "", false)]),
             _ => ("Timer", [("Off", "", true), ("3 s", "", true), ("5 s", "", true), ("10 s", "", true), ("", "", false)]),
         };
@@ -718,6 +883,7 @@ impl App<'_> {
         match which {
             Screen::Flash => self.cfg.flash as usize,
             Screen::Timer => self.cfg.timer as usize,
+            Screen::Modes => self.video as usize,
             _ => 0,
         }
     }
@@ -731,8 +897,8 @@ impl App<'_> {
                 match self.screen {
                     Screen::Flash => self.cfg.flash = self.sel as u8,
                     Screen::Timer => self.cfg.timer = self.sel as u8,
-                    _ if self.sel != 0 => return,
-                    _ => {}
+                    _ if self.sel > 1 => return,
+                    _ => self.video = self.sel == 1,
                 }
                 return self.finder();
             }
@@ -755,7 +921,7 @@ impl App<'_> {
     }
 
     fn modes(&mut self) {
-        self.sel = 0;
+        self.sel = self.video as usize;
         self.list(Screen::Modes);
     }
 
@@ -822,25 +988,26 @@ impl App<'_> {
         self.screen = Screen::Settings;
         let root = self.page("Camera settings", sym::SETTINGS, "Change", "Back");
         let c = self.cfg;
-        let rows: [(&str, &str); 6] = [
+        let rows: [(&str, &str); 7] = [
             ("Max size", if c.size == 0 { "640x480" } else { "320x240" }),
             ("Aspect ratio", "4:3"),
             ("Image quality", ["Low", "Normal", "High"][c.quality as usize]),
             ("Save location", "/DCIM"),
             ("Grid lines", if c.grid { "On" } else { "Off" }),
             ("Timestamp", if c.stamp { "On" } else { "Off" }),
+            ("Video format", FORMATS[c.format as usize].name()),
         ];
         for (i, (name, val)) in rows.into_iter().enumerate() {
-            let card = self.card(root, 8, CY + 4 + i as i32 * 38, 224, 34, i == self.sel);
-            card.label(10, 8, 120, font::S14, TEXT, align::LEFT, name);
-            card.label(120, 8, 96, font::S14, if i == 1 || i == 3 { DIM } else { SUB }, align::RIGHT, val);
+            let card = self.card(root, 8, CY + 3 + i as i32 * 33, 224, 31, i == self.sel);
+            card.label(10, 7, 120, font::S14, TEXT, align::LEFT, name);
+            card.label(120, 7, 96, font::S14, if i == 1 || i == 3 { DIM } else { SUB }, align::RIGHT, val);
         }
     }
 
     fn settings_key(&mut self, k: u16) {
         match k {
-            key::UP => self.sel = (self.sel + 5) % 6,
-            key::DOWN => self.sel = (self.sel + 1) % 6,
+            key::UP => self.sel = (self.sel + 6) % 7,
+            key::DOWN => self.sel = (self.sel + 1) % 7,
             key::OK | key::SOFT_L | key::LEFT | key::RIGHT => {
                 let c = &mut self.cfg;
                 match self.sel {
@@ -848,6 +1015,7 @@ impl App<'_> {
                     2 => c.quality = (c.quality + if k == key::LEFT { 2 } else { 1 }) % 3,
                     4 => c.grid ^= true,
                     5 => c.stamp ^= true,
+                    6 => c.format = (c.format + 1) % FORMATS.len() as u8,
                     _ => {}
                 }
             }
@@ -871,7 +1039,8 @@ impl App<'_> {
             Screen::Landing => match k {
                 key::UP => self.sel = (self.sel + 3) % 4,
                 key::DOWN => self.sel = (self.sel + 1) % 4,
-                key::OK | key::SOFT_L | key::RIGHT if self.sel == 0 => {
+                key::OK | key::SOFT_L | key::RIGHT if self.sel < 2 => {
+                    self.video = self.sel == 1;
                     self.open_source();
                     return self.finder();
                 }
@@ -889,6 +1058,8 @@ impl App<'_> {
             Screen::Exposure => return self.exposure_key(k),
             Screen::Review => return self.review_key(k),
             Screen::Full => return self.review(),
+            // `record` reads its keys itself
+            Screen::Film => return,
             Screen::Settings => return self.settings_key(k),
         }
         if !self.quit {
@@ -932,18 +1103,39 @@ impl App<'_> {
     }
 }
 
+fn digits(out: &mut [u8], mut n: u32) {
+    for d in out.iter_mut().rev() {
+        *d = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+}
+
+/// As the card's DMA wants its data.
+#[repr(align(32))]
+struct Aligned(#[allow(dead_code)] [u8; 32]);
+
+struct Card<'a> {
+    sys: &'a Sys<'a>,
+    path: &'a str,
+}
+
+impl film::File for Card<'_> {
+    fn append(&mut self, data: &[u8]) -> bool {
+        self.sys.append_file(self.path, data)
+    }
+    fn patch(&mut self, at: u32, data: &[u8]) -> bool {
+        self.sys.patch_file(self.path, at, data)
+    }
+}
+
 fn path_for(n: u32, buf: &mut [u8; 24]) -> &str {
     let s = b"/DCIM/IMG_0000.JPG";
     buf[..s.len()].copy_from_slice(s);
-    let mut v = n;
-    for i in (0..4).rev() {
-        buf[10 + i] = b'0' + (v % 10) as u8;
-        v /= 10;
-    }
+    digits(&mut buf[10..14], n);
     core::str::from_utf8(&buf[..s.len()]).unwrap_or("")
 }
 
-#[no_mangle]
+#[cfg_attr(target_os = "none", no_mangle)]
 pub extern "C" fn app_main(api: *const SysApi) -> i32 {
     let Some(sys) = (unsafe { Sys::from_raw(api) }) else { return -1 };
     let Some(ui) = sys.ui() else {
@@ -965,6 +1157,7 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
         sel: 0,
         last: None,
         have_thumb: false,
+        video: false,
         countdown_end: None,
         view: None,
         notice: None,

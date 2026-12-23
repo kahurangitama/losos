@@ -104,6 +104,8 @@ pub enum Why {
     Call,
     /// To say that the phone is being switched off.
     Leave,
+    /// To send packet data.
+    Data,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -121,6 +123,7 @@ pub fn request_byte(why: Why, fine: bool, random: u8) -> u8 {
         Why::Register if fine => random & 0x0f,
         Why::Register => random & 0x1f,
         Why::Paged => 0x80 | random & 0x1f,
+        Why::Data => crate::gprs::request(random),
         Why::Short | Why::Leave if fine => 0x10 | random & 0x0f,
         // for a call this asks for a full rate channel, whatever the cell tells apart
         Why::Short | Why::Leave | Why::Call => 0xe0 | random & 0x1f,

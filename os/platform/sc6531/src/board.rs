@@ -10,7 +10,7 @@ pub const GPIO_BANKS: usize = 5;
 pub const GPIO_OFFSETS: [usize; 3] = [0x00, 0x04, 0x08];
 pub const GPIO_COUNT: usize = GPIO_BANKS * 3;
 
-/// Where the capture is kept in flash: the sector after the saved records.
+/// Where the capture is kept in flash: a sector of the messages record, which such a build does without.
 pub const CAPTURE_AT: usize = 0x39_c000;
 pub const MAGIC: u32 = u32::from_le_bytes(*b"ADC1");
 pub const BYTES: usize = 4 + ANALOG_COUNT * 2 + GPIO_COUNT * 4;

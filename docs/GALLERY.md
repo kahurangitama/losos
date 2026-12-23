@@ -24,7 +24,7 @@ Favourites, recents and settings are saved in `/GALLERY.DAT` (hash of the path, 
   decoded one at a time between key events, nearest to the selection first; the grid shows a placeholder until its picture is there.
 * Only a window of 24 cells exists as widgets; it moves with the selection (the same trick as the old list).
 * Memory (static, zero-filled): 512 pictures (44-byte names, 40 albums), thumbnails 210 KB, covers 100 KB, one 150 KB frame for the
-  viewer. The .sexy is 142 KB.
+  viewer. The .cvr is 142 KB.
 
 ## Not done (from the mock-up)
 

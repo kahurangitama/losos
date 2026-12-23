@@ -18,8 +18,6 @@ pub struct Cfg {
     /// 0 = skip frames when late, 1 = never skip (the game slows down instead).
     pub frameskip: u8,
     pub sound: bool,
-    /// 0..=3, see `VOLUMES`.
-    pub volume: u8,
     pub turbo_a: bool,
     pub turbo_b: bool,
     fav: [[u8; NAME_MAX]; FAVS],
@@ -27,8 +25,6 @@ pub struct Cfg {
     rec: [[u8; NAME_MAX]; RECENTS],
     rec_len: [u8; RECENTS],
 }
-
-pub const VOLUMES: [u8; 4] = [60, 120, 190, 255];
 
 impl Cfg {
     pub const fn new() -> Cfg {
@@ -38,7 +34,6 @@ impl Cfg {
             hud: 1,
             frameskip: 0,
             sound: true,
-            volume: 3,
             turbo_a: false,
             turbo_b: false,
             fav: [[0; NAME_MAX]; FAVS],
@@ -61,7 +56,7 @@ impl Cfg {
         c.hud = pick(s[2], 3, 1);
         c.frameskip = pick(s[3], 1, 0);
         c.sound = s[4] != 0;
-        c.volume = pick(s[5], 3, 3);
+        // s[5] was a volume of our own
         c.turbo_a = s[6] != 0;
         c.turbo_b = s[7] != 0;
         let mut p = 4 + SETTINGS;
@@ -92,7 +87,7 @@ impl Cfg {
             self.hud,
             self.frameskip,
             self.sound as u8,
-            self.volume,
+            3,
             self.turbo_a as u8,
             self.turbo_b as u8,
         ]);
@@ -176,7 +171,7 @@ mod tests {
         let mut b = [0u8; FILE_BYTES];
         c.to_bytes(&mut b);
         let d = Cfg::from_bytes(&b);
-        assert_eq!((d.palette, d.hud, d.turbo_b, d.sound, d.volume), (3, 2, true, true, 3));
+        assert_eq!((d.palette, d.hud, d.turbo_b, d.sound), (3, 2, true, true));
         assert!(d.is_fav("Tetris.gb") && d.is_fav("Zelda.gbc") && !d.is_fav("Other.gb"));
         assert_eq!((d.recents(), d.recent(0), d.recent(1)), (2, "B.gb", "A.gb"));
     }
@@ -187,7 +182,7 @@ mod tests {
         let mut b = [0xffu8; FILE_BYTES];
         b[..4].copy_from_slice(MAGIC);
         let d = Cfg::from_bytes(&b);
-        assert_eq!((d.scale, d.palette, d.hud, d.volume), (0, 0, 1, 3));
+        assert_eq!((d.scale, d.palette, d.hud), (0, 0, 1));
     }
 
     #[test]

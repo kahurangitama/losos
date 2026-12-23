@@ -1,31 +1,46 @@
 //! Palette and the shared pieces of the reference design: status bar, title, soft keys, icons.
 pub use crate::lang::tr;
 use core::fmt::Write;
-use sc_nui::{Align, Font, Obj};
+use sc_nui::{icons, Align, Font, Obj};
 
-pub const TEXT: u32 = 0xf1f5f9;
-pub const SUB: u32 = 0x93a4b5;
-
-/// The colours that change with the theme.
+/// The colour roles of the design system. Screens name roles, never colours.
 pub struct Palette {
-    pub name: &'static str,
     pub bg: u32,
-    pub bg_bottom: u32,
-    pub accent: u32,
-    pub sel: u32,
-    pub sel_bottom: u32,
-    pub card: u32,
+    pub deep: u32,
+    pub bar: u32,
+    pub surface1: u32,
+    pub surface2: u32,
+    pub surface3: u32,
     pub line: u32,
-    pub off: u32,
+    pub ink: u32,
+    pub ink2: u32,
+    pub ink3: u32,
+    pub accent: u32,
+    pub fill: u32,
+    pub accent2: u32,
+    pub info: u32,
+    pub good: u32,
+    pub warn: u32,
+    pub bad: u32,
+    pub focus: u32,
+    pub focus_line: u32,
+    pub focus_sub: u32,
+    pub pressed: u32,
+    pub pill: u32,
 }
 
-pub const THEMES: [Palette; 5] = [
-    Palette { name: "Teal", bg: 0x0b1724, bg_bottom: 0x060d16, accent: 0x2dd4bf, sel: 0x109590, sel_bottom: 0x0b6e70, card: 0x1a2938, line: 0x1d2d3d, off: 0x3b4857 },
-    Palette { name: "Blue", bg: 0x0b1228, bg_bottom: 0x060a18, accent: 0x60a5fa, sel: 0x2563c9, sel_bottom: 0x1c4796, card: 0x1a2440, line: 0x1e2a48, off: 0x3b4560 },
-    Palette { name: "Violet", bg: 0x150f28, bg_bottom: 0x0b0717, accent: 0xa78bfa, sel: 0x7048d6, sel_bottom: 0x50309f, card: 0x261d40, line: 0x2c2249, off: 0x483e60 },
-    Palette { name: "Amber", bg: 0x1d140b, bg_bottom: 0x100a05, accent: 0xfbbf24, sel: 0xb86e0b, sel_bottom: 0x8a4f06, card: 0x33261a, line: 0x3a2c1d, off: 0x57493a },
-    Palette { name: "Graphite", bg: 0x101113, bg_bottom: 0x050506, accent: 0xcbd5e1, sel: 0x4b5563, sel_bottom: 0x374151, card: 0x202328, line: 0x272a30, off: 0x41464e },
-];
+static NIGHT: Palette = Palette {
+    bg: 0x080820, deep: 0x201051, bar: 0x100c28, surface1: 0x181438, surface2: 0x201c49, surface3: 0x302461, line: 0x382c69,
+    ink: 0xf7f3ff, ink2: 0xaea2d7, ink3: 0x71699e, accent: 0x9e5dff, fill: 0x7941ef, accent2: 0xff51be, info: 0x00d7ff,
+    good: 0x38db86, warn: 0xffcb49, bad: 0xff3c30, focus: 0x38288e, focus_line: 0xa679ff, focus_sub: 0xd7cff7, pressed: 0x593cc7, pill: 0x49389e,
+};
+static DAY: Palette = Palette {
+    bg: 0xf7f3f7, deep: 0xdfdbff, bar: 0xe7e3f7, surface1: 0xffffff, surface2: 0xe7e3f7, surface3: 0xdfd3f7, line: 0xc7bee7,
+    ink: 0x181030, ink2: 0x514971, ink3: 0x8679a6, accent: 0x6930df, fill: 0x6930df, accent2: 0xc71c86, info: 0x00799e,
+    good: 0x107d41, warn: 0x9e6100, bad: 0xcf2018, focus: 0xdfcfff, focus_line: 0x6930df, focus_sub: 0x412c86, pressed: 0xbea6ff, pill: 0xcfbeff,
+};
+
+pub const THEMES: [&str; 3] = ["Night", "Day", "Automatic"];
 
 // UI runs on one thread; the target has no atomics.
 static mut THEME: u8 = 0;
@@ -36,42 +51,72 @@ pub fn set_theme(index: usize) {
 pub fn theme_index() -> usize {
     unsafe { THEME as usize }
 }
+/// Whether the light colours are in use. The automatic theme takes them from 7:00 to 20:00.
+pub fn is_day() -> bool {
+    match theme_index() {
+        0 => false,
+        1 => true,
+        _ => crate::clock::get(sc_nui::now_ms()).is_some_and(|t| (7..20).contains(&t.hour)),
+    }
+}
 fn palette() -> &'static Palette {
-    &THEMES[theme_index()]
-}
-pub fn bg() -> u32 {
-    palette().bg
-}
-pub fn bg_bottom() -> u32 {
-    palette().bg_bottom
-}
-pub fn accent() -> u32 {
-    palette().accent
-}
-pub fn sel() -> u32 {
-    palette().sel
-}
-pub fn sel_bottom() -> u32 {
-    palette().sel_bottom
-}
-pub fn card() -> u32 {
-    palette().card
-}
-pub fn line() -> u32 {
-    palette().line
-}
-pub fn off() -> u32 {
-    palette().off
+    if is_day() { &DAY } else { &NIGHT }
 }
 
-/// Apps have the default theme's colours compiled in. Given one of those, returns its counterpart in the current theme.
+macro_rules! roles {
+    ($($(#[$doc:meta])* $name:ident = $field:ident;)*) => {
+        $($(#[$doc])* pub fn $name() -> u32 { palette().$field })*
+    };
+}
+roles! {
+    /// bg/base
+    bg = bg;
+    /// bg/deep: the upper end of the gradient of Home and Lock
+    deep = deep;
+    /// bg/bar: the soft keys
+    bar = bar;
+    /// surface/1: cards, menus and dialogs
+    card = surface1;
+    /// surface/2: a focused field, a chip
+    raised = surface2;
+    /// surface/3: tracks and switched off controls
+    off = surface3;
+    line = line;
+    /// text/primary, text/secondary and text/tertiary (inactive only)
+    ink = ink;
+    ink2 = ink2;
+    ink3 = ink3;
+    accent = accent;
+    /// accent/fill: under white text
+    fill = fill;
+    accent2 = accent2;
+    info = info;
+    good = good;
+    warn = warn;
+    bad = bad;
+    /// focus/fill, focus/border and focus/text-sub: the row or tile the keys act on
+    sel = focus;
+    sel_line = focus_line;
+    sel_sub = focus_sub;
+    pressed = pressed;
+    pill = pill;
+}
+/// text/on-accent
+pub const WHITE: u32 = 0xffffff;
+
+/// Apps have the colours of an earlier look compiled in. Given one of those, returns the role it stands for today.
 pub fn themed(rgb: u32) -> u32 {
-    let (from, to) = (&THEMES[0], palette());
-    let pairs = [
-        (from.bg, to.bg), (from.bg_bottom, to.bg_bottom), (from.accent, to.accent), (from.sel, to.sel),
-        (from.sel_bottom, to.sel_bottom), (from.card, to.card), (from.line, to.line), (from.off, to.off),
-    ];
-    pairs.into_iter().find(|p| p.0 == rgb).map_or(rgb, |p| p.1)
+    match rgb {
+        0x0b1724 | 0x060d16 => bg(),
+        0x2dd4bf => accent(),
+        0x109590 | 0x0b6e70 => sel(),
+        0x1a2938 => card(),
+        0x1d2d3d => line(),
+        0x3b4857 => off(),
+        0xf1f5f9 => ink(),
+        0x93a4b5 => ink2(),
+        _ => rgb,
+    }
 }
 
 // UI runs on one thread; the target has no atomics.
@@ -86,7 +131,7 @@ pub fn forget_battery_fill() {
     unsafe { FILL = None };
 }
 
-/// Charging animation: the fill climbs from the current level to full in four steps, then starts again.
+/// Charging animation: the bars climb from the current level to full, then starts again.
 pub fn charge_animation(now_ms: u32) {
     // SAFETY: UI runs on one thread.
     unsafe {
@@ -96,14 +141,13 @@ pub fn charge_animation(now_ms: u32) {
             return;
         }
         FILL_STEP = step;
-        fill.resize(charging_width(percent.unwrap_or(0), step), 7);
+        fill.resize(battery_clip((percent.unwrap_or(0) / 25 + step as u8).min(4)), 18);
     }
 }
 
-fn charging_width(percent: u8, step: u32) -> i32 {
-    let percent = percent as u32;
-    let level = percent + (100 - percent) * step / 4;
-    ((level * 15 + 50) / 100).max(1) as i32
+/// How much of the battery's four bars shows, in pixels of the 18 px icon.
+fn battery_clip(bars: u8) -> i32 {
+    [0, 5, 7, 9, 18][bars.min(4) as usize]
 }
 
 /// The small signs next to the charge in the status bar.
@@ -124,211 +168,235 @@ pub fn set_signs(signs: Signs) {
     unsafe { SIGNS = signs };
 }
 
-fn headphones(p: Obj, x: i32, c: u32) {
-    let b = p.rect(x, 5, 13, 13);
-    b.rect(1, 0, 11, 14).fill_opa(c, 0, 5).border(c, 1);
-    // Only the upper half of the ring is the band.
-    b.rect(0, 6, 4, 6).fill(c, 1);
-    b.rect(9, 6, 4, 6).fill(c, 1);
-}
-
-fn bell(p: Obj, x: i32, c: u32) {
-    let b = p.rect(x, 5, 13, 13);
-    b.rect(5, 0, 3, 3).fill(c, 1);
-    b.rect(3, 1, 7, 9).fill(c, 3);
-    b.rect(3, 6, 7, 4).fill(c, 0);
-    b.rect(1, 9, 11, 2).fill(c, 1);
-    b.rect(5, 11, 3, 2).fill(c, 1);
-}
-
-/// A crossed-out bell would need a slanted line: a speaker with a small cross.
-fn silent(p: Obj, x: i32, c: u32) {
-    let b = p.rect(x, 5, 13, 13);
-    b.rect(0, 4, 3, 5).fill(c, 0);
-    for i in 0..4 {
-        b.rect(3 + i, 3 - i, 1, 7 + 2 * i).fill(c, 0);
-    }
-    for i in 0..5 {
-        b.rect(8 + i, 4 + i, 1, 1).fill(c, 0);
-        b.rect(12 - i, 4 + i, 1, 1).fill(c, 0);
-    }
-}
-
 /// What the status bar shows: charge in percent (`None` = no battery in the phone) and whether power is connected. Returns whether it changed.
 pub fn set_battery(value: Option<(Option<u8>, bool)>) -> bool {
     unsafe { core::mem::replace(&mut *core::ptr::addr_of_mut!(BATTERY), value) != value }
 }
 
-/// Time and mobile network on the left, battery on the right.
+/// Network on the left, the time in the middle, the charge and up to four signs on the right (26:68).
 pub fn status_bar(root: Obj) {
-    let mut time = [0; 5];
-    if let Some(t) = crate::clock::get(sc_nui::now_ms()) {
-        root.label(12, 4, 52, Font::S12, TEXT, Align::Left, t.time(&mut time));
-    }
     let signs = unsafe { SIGNS };
     if let Some(bars) = signs.signal {
-        for i in 0..4 {
-            let h = 4 + i * 2;
-            root.rect(58 + i * 4, 17 - h, 3, h).fill_opa(TEXT, if i < bars as i32 { 255 } else { 70 }, 0);
-        }
+        root.rect(4, 2, 12, 12).icon(0, 0, &icons::SIGNAL_12, line());
+        root.rect(4, 2, [0, 3, 6, 8, 12][bars.min(4) as usize], 12).icon(0, 0, &icons::SIGNAL_12, ink());
     }
-    let mut x = 153;
-    let mut place = || {
-        x -= 17;
-        x
-    };
-    // From the charge to the left. What belongs to a connected Bluetooth headset is in the accent colour.
-    if let Some(connected) = signs.bluetooth {
-        let c = if connected { accent() } else { TEXT };
-        root.label(place(), 4, 13, Font::S12, c, Align::Center, sc_nui::sym::BLUETOOTH);
-        if connected {
-            headphones(root, place(), c);
-        }
+    let mut time = [0; 5];
+    if let Some(t) = crate::clock::get(sc_nui::now_ms()) {
+        root.label(90, 2, 60, Font::Time, ink(), Align::Center, t.time(&mut time));
     }
-    if signs.headset {
-        headphones(root, place(), TEXT);
-    }
-    if signs.alarm {
-        bell(root, place(), TEXT);
-    }
-    if signs.silent {
-        silent(root, place(), TEXT);
+    // from the charge to the middle
+    let shown = [
+        (signs.alarm, &icons::ALARM_10, ink2()),
+        (signs.bluetooth.is_some(), &icons::BLUETOOTH_10, if signs.bluetooth == Some(true) { info() } else { ink2() }),
+        (signs.silent, &icons::SILENT_10, ink2()),
+        (signs.headset || signs.bluetooth == Some(true), &icons::HEADPHONES_10, ink2()),
+    ];
+    for (i, (_, sign, c)) in shown.into_iter().filter(|s| s.0).enumerate() {
+        root.icon(205 - 13 * i as i32, 3, sign, c);
     }
     let Some((percent, charging)) = (unsafe { BATTERY }) else { return };
-    if let Some(percent) = percent {
-        let mut t = Text::new();
-        let _ = write!(t, "{percent}%");
-        root.label(150, 4, 54, Font::S12, TEXT, Align::Right, t.as_str());
-    }
+    root.icon(219, -1, &icons::BATTERY_BODY_18, ink());
     let percent = percent.unwrap_or(0);
-    let b = root.rect(209, 6, 19, 11).fill_opa(TEXT, 0, 3).border(TEXT, 1);
     let color = match (charging, percent) {
-        (true, _) => 0x35d07f,
-        (false, 0..=15) => 0xff5a5a,
-        _ => TEXT,
+        (true, _) => good(),
+        (false, 0..=15) => bad(),
+        _ => ink(),
     };
     // A redraw goes on with the animation where it was.
     let step = unsafe { FILL_STEP };
-    let w = if charging && step < 5 { charging_width(percent, step) } else { (percent as i32 * 15 + 50) / 100 };
-    if w > 0 || charging {
-        let fill = b.rect(1, 1, w.max(1), 7).fill(color, 1);
-        // SAFETY: UI runs on one thread.
-        unsafe { FILL = charging.then_some(fill) };
-    }
-    root.rect(228, 9, 2, 5).fill(TEXT, 1);
+    let bars = if charging { (percent / 25 + step.min(4) as u8).min(4) } else { ((percent as u32 * 4 + 50) / 100).max((percent > 0) as u32) as u8 };
+    let bar = root.rect(219, -1, battery_clip(bars), 18);
+    bar.icon(0, 0, &icons::BATTERY_BARS_18, color);
+    // SAFETY: UI runs on one thread.
+    unsafe { FILL = charging.then_some(bar) };
 }
 
+/// The title bar (26:117).
 pub fn title(root: Obj, text: &str) -> Obj {
     title_text(root, tr(text))
 }
 
 /// As [`title`], for a text that is not the shell's own.
 pub fn title_text(root: Obj, text: &str) -> Obj {
-    root.label(0, 27, 240, Font::S16, TEXT, Align::Center, text)
+    root.label(8, 21, 224, Font::Title, ink(), Align::Left, text).ellipsis(18)
 }
 
-pub fn softkeys(root: Obj, left: &str, right: &str) {
-    softkeys_text(root, tr(left), tr(right))
+/// The small text at the right end of the title bar.
+pub fn title_note(root: Obj, text: &str) -> Obj {
+    root.label(142, 23, 90, Font::Caption, ink2(), Align::Right, text)
+}
+
+/// The soft keys of a page whose left key and OK do the same: its name stands in the middle.
+pub fn softkeys(root: Obj, action: &str, right: &str) {
+    keys(root, "", action, right)
+}
+
+/// The soft keys (26:154): the names of the left key, OK and the right key. A key without a name does nothing.
+pub fn keys(root: Obj, left: &str, ok: &str, right: &str) {
+    keys_text(root, tr(left), tr(ok), tr(right), pill(), ink())
+}
+
+/// As [`keys`], where OK finishes the work: send, save.
+pub fn keys_action(root: Obj, left: &str, ok: &str, right: &str) {
+    keys_text(root, tr(left), tr(ok), tr(right), fill(), WHITE)
+}
+
+/// As [`keys`], in the confirmation of something that cannot be undone.
+pub fn keys_danger(root: Obj, left: &str, ok: &str, right: &str) {
+    keys_text(root, tr(left), tr(ok), tr(right), bad(), if is_day() { WHITE } else { bg() })
 }
 
 /// As [`softkeys`], for texts that are not the shell's own.
 pub fn softkeys_text(root: Obj, left: &str, right: &str) {
-    root.rect(0, 292, 240, 28).fill_opa(bg_bottom(), 210, 0);
-    root.rect(0, 292, 240, 1).fill(line(), 0);
-    root.label(14, 298, 110, Font::S14, TEXT, Align::Left, left);
-    root.label(116, 298, 110, Font::S14, TEXT, Align::Right, right);
+    keys_text(root, left, "", right, pill(), ink())
 }
 
-#[derive(Clone, Copy)]
-pub enum Icon {
-    Sym(&'static str),
-    Person,
-    People,
-    Grid,
-    Sun,
-    Info,
-    Search,
-    Clock,
+fn keys_text(root: Obj, left: &str, ok: &str, right: &str, under: u32, on: u32) {
+    root.rect(0, 294, 240, 26).fill(bar(), 0);
+    root.rect(0, 294, 240, 1).fill(line(), 0);
+    // the sides give way to a long name in the middle
+    let wide = if ok.is_empty() { 0 } else { sc_nui::text_width(Font::Pill, ok.as_bytes()).min(140) + 20 };
+    let side = if ok.is_empty() { 110 } else { ((240 - wide) / 2 - 12).max(20) };
+    if !left.is_empty() {
+        root.label(8, 300, side, Font::SoftKey, ink(), Align::Left, left).ellipsis(16);
+    }
+    if !ok.is_empty() {
+        let p = root.rect((240 - wide) / 2, 299, wide, 18).fill(under, 9);
+        p.label(8, 2, wide - 16, Font::Pill, on, Align::Center, ok).ellipsis(14);
+    }
+    if !right.is_empty() {
+        root.label(232 - side, 300, side, Font::SoftKey, ink(), Align::Right, right).ellipsis(16);
+    }
 }
 
-/// Draw an icon in a ~24x24 box at (x, y). Icons the built-in symbol font lacks are made of rounded rectangles.
+/// An interface icon, see `sc_nui::icons`.
+pub type Icon = &'static sc_nui::Icon;
+
+/// Draw an icon in the middle of a 24x24 box at (x, y).
 pub fn icon(p: Obj, i: Icon, x: i32, y: i32, c: u32) {
-    let b = p.rect(x, y, 24, 24);
-    match i {
-        Icon::Sym(s) => {
-            b.label(0, 3, 24, Font::S18, c, Align::Center, s);
-        }
-        Icon::Clock => {
-            let o = b.rect(1, 1, 22, 22).fill_opa(c, 0, 11).border(c, 2);
-            o.rect(8, 3, 2, 7).fill(c, 1);
-            o.rect(8, 8, 6, 2).fill(c, 1);
-        }
-        Icon::Person => {
-            b.rect(7, 1, 10, 10).fill(c, 5);
-            b.rect(3, 13, 18, 10).fill(c, 6);
-        }
-        Icon::People => {
-            b.rect(4, 2, 9, 9).fill(c, 5);
-            b.rect(0, 13, 17, 9).fill(c, 5);
-            b.rect(15, 4, 7, 7).fill(c, 4);
-            b.rect(19, 13, 5, 9).fill(c, 3);
-        }
-        Icon::Grid => {
-            for k in 0..4 {
-                b.rect(2 + (k % 2) * 11, 2 + (k / 2) * 11, 9, 9).fill(c, 3);
-            }
-        }
-        Icon::Sun => sun(p, x, y, 24, c),
-        Icon::Info => {
-            let o = b.rect(2, 2, 20, 20).fill_opa(c, 0, 10).border(c, 2);
-            o.rect(7, 3, 2, 2).fill(c, 1);
-            o.rect(7, 7, 2, 6).fill(c, 1);
-        }
-        Icon::Search => {
-            b.rect(3, 3, 13, 13).fill_opa(c, 0, 7).border(c, 2);
-            b.rect(14, 14, 3, 3).fill(c, 1);
-            b.rect(16, 16, 3, 3).fill(c, 1);
+    let d = (24 - i.side as i32) / 2;
+    p.icon(x + d, y + d, i, c);
+}
+
+/// Height of a list row of one line (28:60) and of two (28:138).
+pub const ROW: i32 = 28;
+pub const ROW2: i32 = 36;
+
+/// Row `y` pixels down in `p`, which is as wide as the screen: an optional icon and a name. The focus is drawn by the caller.
+pub fn row(p: Obj, y: i32, ic: Option<Icon>, name: &str) -> Obj {
+    let r = p.rect(4, y + 1, 232, ROW - 2);
+    let mut x = 6;
+    if let Some(ic) = ic {
+        icon(r, ic, 1, 1, ink2());
+        x = 28;
+    }
+    r.label(x, 5, 211 - x, Font::Body, ink(), Align::Left, name).ellipsis(17);
+    r
+}
+
+/// The arrow at the end of a row that opens a page.
+pub fn row_opens(r: Obj, two_lines: bool) {
+    r.icon(217, if two_lines { 13 } else { 9 }, &icons::CHEV_R_9, ink2());
+}
+
+/// The value at the end of a row, before its arrow if it has one. Takes the space from the name.
+pub fn row_value(r: Obj, text: &str, opens: bool) {
+    let end = if opens { 211 } else { 226 };
+    let wide = sc_nui::text_width(Font::Small, text.as_bytes()).min(120) + 1;
+    r.label(end - wide, 5, wide, Font::Small, ink2(), Align::Right, text).ellipsis(16);
+    if opens {
+        row_opens(r, false);
+    }
+}
+
+/// The switch at the end of a row (27:34).
+pub fn row_switch(r: Obj, on: bool) {
+    let s = r.rect(202, 6, 24, 14).fill(if on { fill() } else { off() }, 7);
+    s.rect(if on { 12 } else { 2 }, 2, 10, 10).fill(if on { WHITE } else { ink2() }, 5);
+}
+
+/// The mark of the chosen row among several (27:58).
+pub fn row_radio(r: Obj, on: bool) {
+    let c = r.rect(212, 6, 14, 14).fill_opa(0, 0, 7).border(if on { accent() } else { ink2() }, 1);
+    if on {
+        c.rect(3, 3, 8, 8).fill(accent(), 4);
+    }
+}
+
+/// A row of two lines: a tile of 24 px at its left is up to the caller, `x` is where the text starts.
+pub fn row2(p: Obj, y: i32, x: i32, name: &str, sub: &str) -> Obj {
+    let r = p.rect(4, y + 1, 232, ROW2 - 2);
+    r.label(x - 4, 1, 217 - x, Font::Body, ink(), Align::Left, name).ellipsis(17);
+    r.label(x - 4, 18, 217 - x, Font::Caption, ink2(), Align::Left, sub).ellipsis(14);
+    r
+}
+
+/// The heading of a group of rows (27:89).
+pub fn heading(p: Obj, y: i32, text: &str) {
+    p.label(10, y, 220, Font::Caption, info(), Align::Left, tr(text));
+}
+
+/// A tile like that of an app: a white glyph on a gradient.
+pub fn tile(p: Obj, x: i32, y: i32, glyph: Icon, colors: (u32, u32)) {
+    let t = p.rect(x, y, 24, 24).fill(colors.0, 6).gradient(colors.1);
+    icon(t, glyph, 0, 0, WHITE);
+}
+
+/// The mark of the focused row or tile: `on` or not.
+pub fn focus(o: Obj, on: bool, radius: i32) {
+    // The border stays, in the colour of the ground: what is in the row is placed inside it.
+    o.fill(if on { sel() } else { bg() }, radius).border(if on { sel_line() } else { bg() }, 1);
+}
+
+/// Dots under pages: the current one is lit (67:901).
+pub fn page_dots(root: Obj, y: i32, pages: usize, page: usize) {
+    let n = pages as i32;
+    // 6 px for the current page, 4 px for the others, 5 px between them (67:901)
+    let mut x = (245 - (4 * n + 2 + 5 * (n - 1))) / 2;
+    for p in 0..pages {
+        if p == page {
+            root.rect(x, y, 6, 6).fill(accent(), 3);
+            x += 11;
+        } else {
+            root.rect(x, y + 1, 4, 4).fill(line(), 2);
+            x += 9;
         }
     }
 }
 
-pub fn sun(p: Obj, x: i32, y: i32, size: i32, c: u32) {
-    let b = p.rect(x, y, size, size);
-    let core = size * 5 / 12;
-    let t = (size / 16).max(2);
-    b.rect((size - core) / 2, (size - core) / 2, core, core).fill_opa(c, 0, core / 2).border(c, t);
-    let (m, len) = ((size - t) / 2, size / 6);
-    b.rect(m, 0, t, len).fill(c, t / 2);
-    b.rect(m, size - len, t, len).fill(c, t / 2);
-    b.rect(0, m, len, t).fill(c, t / 2);
-    b.rect(size - len, m, len, t).fill(c, t / 2);
-    let d = size * 3 / 16;
-    for (dx, dy) in [(d, d), (size - d - t, d), (d, size - d - t), (size - d - t, size - d - t)] {
-        b.rect(dx, dy, t + 1, t + 1).fill(c, t);
+/// A count on a pink ground (27:80); nothing for zero.
+pub fn badge(p: Obj, x: i32, y: i32, count: usize) {
+    use core::fmt::Write;
+    if count == 0 {
+        return;
     }
+    let mut t = Text::new();
+    let _ = if count > 9 { t.write_str("9+") } else { write!(t, "{count}") };
+    let w = (sc_nui::text_width(Font::Badge, t.as_str().as_bytes()) + 6).max(12);
+    p.rect(x, y, w, 12).fill(accent2(), 6).label(0, 1, w, Font::Badge, WHITE, Align::Center, t.as_str());
 }
 
 /// Round contact picture placeholder.
 pub fn avatar(p: Obj, x: i32, y: i32, size: i32, bg: u32) {
     let a = p.rect(x, y, size, size).fill(bg, size / 2);
     let head = size * 3 / 10;
-    a.rect((size - head) / 2, size / 5, head, head).fill(TEXT, head / 2);
+    a.rect((size - head) / 2, size / 5, head, head).fill(WHITE, head / 2);
     let bw = size * 11 / 20;
-    a.rect((size - bw) / 2, size * 11 / 20, bw, size / 4).fill(TEXT, size / 8);
+    a.rect((size - bw) / 2, size * 11 / 20, bw, size / 4).fill(WHITE, size / 8);
 }
 
 /// The question whether app `name` may do what the bits of `wanted` stand for.
 pub fn permission_page(ui: &mut sc_nui::Ui, name: &str, wanted: u32) {
     let root = ui.clear();
-    root.fill(bg(), 0).gradient(bg_bottom());
+    root.fill(bg(), 0);
     title(root, "Permission request");
     let c = root.rect(8, 66, 224, 190).fill_opa(card(), 140, 10);
-    c.label(10, 14, 204, Font::S18, TEXT, Align::Center, tr(name)).ellipsis(24);
-    c.label(10, 46, 204, Font::S12, SUB, Align::Center, tr("wants to:"));
+    c.label(10, 14, 204, Font::S18, ink(), Align::Center, tr(name)).ellipsis(24);
+    c.label(10, 46, 204, Font::S12, ink2(), Align::Center, tr("wants to:"));
     let mut y = 76;
     for bit in 0..32 {
         if let Some(t) = sc_abi::perm::describe(wanted & (1 << bit)) {
-            c.label(10, y, 204, Font::S14, TEXT, Align::Center, tr(t));
+            c.label(10, y, 204, Font::S14, ink(), Align::Center, tr(t));
             y += 24;
         }
     }

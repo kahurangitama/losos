@@ -16,6 +16,10 @@ pub const BOX: u8 = 1;
 pub const LABEL: u8 = 2;
 pub const IMAGE: u8 = 3;
 pub const ICON: u8 = 4;
+/// An interface icon: a 4-bit opacity mask drawn in the node's colour.
+pub const MASK: u8 = 5;
+/// A ring with an arc: `color` is the arc, `grad` the rest, `fill` the disc inside, `radius` the width, `align` the percent.
+pub const RING: u8 = 6;
 
 const F_SCROLL: u8 = 1;
 const F_FIXED_H: u8 = 2;
@@ -92,6 +96,8 @@ pub struct Tree {
     dirty: [Rect; DIRTY],
     ndirty: usize,
     pub large: bool,
+    /// Colours of the scroll bars: the track and the thumb.
+    pub bar: (u16, u16),
     pub now: u32,
     last_run: u32,
     pub app: bool,
@@ -111,6 +117,7 @@ static mut TREE: Tree = Tree {
     dirty: [Rect::EMPTY; DIRTY],
     ndirty: 0,
     large: false,
+    bar: (0, 0),
     now: 0,
     last_run: 0,
     app: false,
@@ -126,7 +133,11 @@ pub fn tree() -> &'static mut Tree {
     unsafe { &mut *addr_of_mut!(TREE) }
 }
 
-pub static FONTS: [&Font; 6] = [&crate::fontdata::F12, &crate::fontdata::F14, &crate::fontdata::F16, &crate::fontdata::F18, &crate::fontdata::F28, &crate::fontdata::F48];
+pub static FONTS: [&Font; 21] = [&crate::fontdata::F12, &crate::fontdata::F14, &crate::fontdata::F16, &crate::fontdata::F18, &crate::fontdata::F28, &crate::fontdata::F48,
+    &font::F8, &font::F9, &font::F10, &font::F11_TIME, &font::F11, &font::F12_PILL, &font::F12_BODY, &font::F13_KEY, &font::F13, &font::F14_BODY, &font::F15,
+    &font::F16_HEAD, &font::F22, &font::F28_BIG, &font::F40];
+/// What the large text setting puts in place of each size.
+const LARGER: [u8; 21] = [0, 2, 3, 3, 4, 5, 6, 7, 8, 9, 12, 11, 15, 13, 15, 17, 17, 17, 18, 19, 20];
 
 // ------------------------------------------------------------------------------------------------ text layout
 
@@ -417,6 +428,12 @@ impl Tree {
         self.invalidate(id);
     }
 
+    pub fn set_ring(&mut self, id: u16, width: i32, percent: i32, [arc, track, disc]: [u16; 3]) {
+        let n = self.node(id);
+        (n.color, n.grad, n.fill) = (arc, track, disc);
+        (n.radius, n.align) = (width as u8, percent.clamp(0, 100) as u8);
+    }
+
     pub fn node(&mut self, id: u16) -> &mut Node {
         &mut self.nodes[id as usize]
     }
@@ -491,7 +508,7 @@ impl Tree {
         if id == 0 {
             return 0;
         }
-        let font = if self.large && (font == 1 || font == 2) { font + 1 } else { font };
+        let font = if self.large { LARGER[font as usize] } else { font };
         let n = &mut self.nodes[id as usize];
         n.x = x as i16;
         n.y = y as i16;
@@ -552,6 +569,20 @@ impl Tree {
             n.grad = rgb565(rgb);
             n.flags |= F_GRAD;
         });
+    }
+
+    pub fn set_color(&mut self, id: u16, rgb: u32) {
+        self.change(id, |n| n.color = rgb565(rgb));
+    }
+
+    pub fn recolor(&mut self, id: u16, from: u32, to: u32) {
+        let mut c = self.nodes[id as usize].first;
+        while c != 0 {
+            if self.nodes[c as usize].color == rgb565(from) {
+                self.set_color(c, to);
+            }
+            c = self.nodes[c as usize].next;
+        }
     }
 
     pub fn set_border(&mut self, id: u16, rgb: u32, width: i32) {
@@ -722,6 +753,8 @@ impl Tree {
                 LABEL => self.draw_label(cv, &n, &r, &vis),
                 IMAGE => gfx::image(cv, &vis, r.x0, r.y0, n.w as i32, n.h as i32, n.src),
                 ICON => gfx::icon(cv, clip, r.x0, r.y0, n.w as i32, n.h as i32, n.src),
+                MASK => gfx::mask(cv, &vis, r.x0, r.y0, n.w as i32, n.color, n.src),
+                RING => gfx::ring(cv, clip, &r, n.radius as i32, n.align as i32, &gfx::RingInk { arc: n.color, track: n.grad, disc: n.fill }),
                 _ => {}
             }
         }
@@ -768,9 +801,11 @@ impl Tree {
         let content = h + max;
         let sb = (h * h / content).max(10);
         let top = r.y0 + n.bw as i32 + (n.scroll as i32 * (h - sb)) / max;
-        let x1 = r.x1 - n.bw as i32 - 1;
-        let sr = Rect { x0: x1 - 3, y0: top, x1, y1: top + sb };
-        gfx::round_rect(cv, vis, &sr, 2, rgb565(0x7d8b99), None, 180, &mut self.corners);
+        let x1 = r.x1 - n.bw as i32 - 2;
+        let track = Rect { x0: x1 - 2, y0: r.y0 + n.bw as i32, x1, y1: r.y1 - n.bw as i32 };
+        gfx::round_rect(cv, vis, &track, 1, self.bar.0, None, 255, &mut self.corners);
+        let thumb = Rect { y0: top, y1: top + sb, ..track };
+        gfx::round_rect(cv, vis, &thumb, 1, self.bar.1, None, 255, &mut self.corners);
     }
 
     unsafe fn paint(&mut self, cv: &Canvas, clip: &Rect) {
@@ -837,6 +872,9 @@ impl Node {
         self.y = y as i16;
         self.w = w as i16;
         self.h = h as i16;
+    }
+    pub fn set_color(&mut self, rgb: u32) {
+        self.color = rgb565(rgb);
     }
     pub fn set_src(&mut self, p: *const u8) {
         self.src = p;

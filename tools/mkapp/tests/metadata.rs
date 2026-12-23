@@ -78,9 +78,9 @@ fn icons_keep_their_alpha_and_must_be_exact() {
 }
 
 #[test]
-fn sexy_files_get_short_sex_names_on_the_sd_image() {
-    assert_eq!(&mkapp::fatimg::to_83("calc.sexy").unwrap(), b"CALC    SEX");
-    assert_eq!(&mkapp::fatimg::to_83("calculator.sexy").unwrap(), b"CALCULATSEX");
+fn app_files_get_8_3_names_on_the_sd_image() {
+    assert_eq!(&mkapp::fatimg::to_83("calc.cvr").unwrap(), b"CALC    CVR");
+    assert_eq!(&mkapp::fatimg::to_83("calculator.cvr").unwrap(), b"CALCULATCVR");
     assert!(mkapp::fatimg::to_83("bad.name1").is_err());
 }
 

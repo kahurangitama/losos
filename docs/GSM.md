@@ -1,6 +1,6 @@
 # GSM: SIM card, SMS, calls
 
-State 2026-12-23. **The phone registers in the card's own network, stays there in the background, and sends and receives SMS (E-066 to E-076, E-080, E-081).** **Incoming calls work with voice both ways (E-110, 1 call).** Outgoing calls are written, not tried on the air. Packet data (GPRS) is begun: block and frame formats, host-tested only.
+State 2026-12-23. **The phone registers in the card's own network, stays there in the background, and sends and receives SMS (E-066 to E-076, E-080, E-081).** **Incoming calls work with voice both ways (E-110, 1 call).** Outgoing calls are written, not tried on the air. The phone attaches to packet data (GPRS) in one slot (E-116); a data connection opened in 2 of 4 attempts and carried a few hundred bytes each time, not reliably yet (E-117, E-120).
 
 | Step | Part | State |
 |---|---|---|
@@ -141,6 +141,19 @@ The DSP runs from its own ROM plus a patch the ARM loads. `tools/dsp_extract.py`
 | E-108 | Frame records of packet channels, four per block: kind 0xe receive only, 0xf send only or changing over, 0x10 both, 0x16 and 6 with word 1 bits 7:6 set for the timing channel. Word 3 low byte = slots as a bit mask (bit 7 = slot 0), bits 10:8 first slot; word 4 bits 11:8 training; words 6 and 7 the channel. The meanings of 0xe-0x10 and of the mask for sending need checking | inferred | stock 0x5c6a0, 0x5c7ce, 0x5cc2e, 0x5cf8a, 0x5d134, 0x5d3f8, 0x5d508 |
 | E-109 | The chip has GPRS with CS-1 to CS-4 and GMSK only, so no EDGE. The multislot class is not named in the datasheet | documented | SC6531E datasheet 1.2.2 |
 | E-110 | **Voice in a call works.** Eleventh real call, the first with the exchange of E-103 and microphone gain 5: the user heard the voice perfectly and reported everything working. 42.2 s, answered at 6.8 s, not cut; main channel 30 good and 0 bad, slow 86 and 1; channel 32, slot 3, full rate, A5/1. 3268 voice events, largest swing in 20 ms 2175 from the microphone and 7094 from the far side | observed, 1 call | user's report; page `20261223-032720-9f0fe3bc`, build 20261223-031231-b1e9abe5 |
+| E-111 | Power on a packet channel is worked out by the DSP: command 0x15 `[f(T_AVG_W), level, -2 Pb, 0]`, 0x16 `[N_AVG_I, f(T_AVG_T), 0, 0]`, 0x17 `[alpha, 0, 0, 0]`, 0x19 gamma of each slot (0xff none), 0x1a when there is none; f(k) = 2^(k/2) | observed in code | stock 0x63d3e; `sc_gsm::uplink::packet_power` |
+| E-112 | Sending: a block goes into the send ring as `[frame low, 8..11 (CS-1 to 4), 1 for a poll answer, slot, data]` with command `[4, 6, n, 0, 0]`; the flags whose turn it is (USF) are 8 words at 0x300003f8, compared by the DSP itself | observed in code; works on the air | stock 0x36ad2; `dsp/packet.rs` |
+| E-113 | The frame number of a received packet block is that of its last frame. No event says that a block went out: on packet channels only events 1, 2, 3 and 0x27 came. What was sent is worked out from the USF of the block before | observed on the phone | RAM builds of 2026-12-23 |
+| E-114 | About half the blocks on the packet channels are bad while the good ones are clean. Probably EDGE blocks for other phones, which this chip cannot read | observed; the cause inferred | as E-113 |
+| E-115 | The DSP sometimes takes no more frame records after the SIM's key check: 4 stay queued, message words unchanged (5, 0x102), so not the stop of E-027. Filling the record queue before the card is called does not cure it: it still stopped in 1 of 3 runs. Loading the DSP again before asking for a channel gets it going (2 of 2). Cause unknown | observed on the phone | builds 20261223-041520-3232ba8c, 20261223-042116-983c8a74, 20261223-042606-1e8c01f7 |
+| E-116 | **The phone attaches to GPRS.** Request, answer to the key check and Attach Complete each acknowledged by the network, in 3 runs of 3; twice at the first try, once at the second. 3 channel requests per successful try, one slot, CS-1, channel 92, slots 2, 3 and 6. No data connection (PDP context) tried yet | observed, 3 runs | build 20261223-042606-1e8c01f7, Network page |
+| E-117 | **A connection to the internet opened** (activation in 4.0 s), a name was looked up and a server answered three echoes (2.8, 3.6 and 5.9 s). 662 bytes out, 637 in. The network did not answer our closing request. Two further attempts moved no data | observed on the phone, 1 of 3 attempts | RAM builds of 2026-12-23, Internet page |
+| E-118 | Before it uses a flow down, the network asks with a Packet Polling Request (type 4) for a Packet Control Acknowledgement as four access bursts, 13 frames on. Unanswered, no data came; with the answer data blocks 0, 1, 2 followed | request and blocks observed; that the answer is the cause inferred; 2 runs of 2 | builds 20261223-053618-e8d05223, 20261223-054215-6115e2b5, Network page |
+| E-119 | Such an answer is a send entry of kind 0 with `[mode, bsic, low 3 bits, high 8 bits]`: 8-bit bursts `[0, bsic, 0, 0x7f]`, 11-bit `[1, bsic, 7, 0xfc]` | observed | stock 0x58036, called by 0x7b7dc |
+| E-120 | **The fourth connection worked end to end**: opened in 840 ms, echoes in 763 and 2,383 ms, 838 bytes out and 844 in, the network confirmed the closing request. The test file came back empty | observed on the phone, 1 run | RAM build of 2026-12-23, Internet page |
+| E-121 | The empty file is the server's answer to a request without a `User-Agent` line; the same request from the Mac with one gets 10,240 bytes. The driver sends one now, not yet tried on the air. The speed has not been measured | cause inferred from the Mac's test | `REQUEST` in `os/platform/sc6531/src/dsp/packet.rs` |
+| E-122 | **Interrupts masked for 60 ms, eight times 1.5 s apart (about what a flash sector erase does), while the phone was in the network: the state went to NoNetwork and was still that about 35 s later**; it was Home again when looked at minutes later. One run on the phone (build 20261223-081250-4c66500d), without a control run. |
+| E-123 | The same 60 ms with the DSP held in reset first (`service::quiet`): each wait took 0.09 to 0.10 s, and after four of them 6 s apart the phone showed Home (build 20261223-081701-7b99d40d). A real flash write in this way has not been tried: RAM test builds do not write flash. |
 
 Phone, 2026-12-22, builds run from RAM, Tests → "Modem DSP": 26 blocks loaded in 9 ms, 49 of 49 ROM fixes confirmed (four runs), 14 of 14 NV tables confirmed (one run), command 16 taken from the queue, no other event in 1 s, no error message. NV is only read, and nothing from it is shown. That test then receives only (E-020 to E-034): the DSP gets no transmit or sound command, and the test leaves it in reset.
 
@@ -169,8 +182,19 @@ On failure the two lines at the bottom matter: the answer to reset, and the regi
 ## Limits of calls
 - No handover to another cell, no half rate, no AMR; emergency numbers are refused; codes (`*...#`) are not sent.
 - An SMS during a call is ignored. While music plays the phone does not answer the network's calls.
-- An incoming call shows only in the system's own screens, not over a running app. It vibrates, there is no ringtone.
+- An incoming call ends a running app, as the End key does (`System::next_event`, looked at every 500 ms), and then shows, vibrates and rings. The app is not opened again afterwards. Checked in the simulator only.
+- Loudspeaker: the left soft key in a call. It uses the amplifier and mixer that music uses, begins at the quietest of the nine gains each time and only 300 ms after the DSP was told so; the earpiece keeps its own loudness. The DSP keeps the parameter table of "Handset", so an echo for the other side is possible. Not heard yet.
+- List of calls (`os/shell/src/calls.rs`): the last 30, in `/CALLS.BIN` on the card; without a card until the next restart. Opened with the Call key or OK on the empty Phone screen, or from the notice of missed calls. Two missed calls in a row from one number while an app does not close count as one.
 
 ## Rules for the radio work
 - Never write NV: it holds the calibration and the IMEI.
 - Receive first. No transmitting before calibration, timing and power control are understood and checked.
+
+## Messages: long ones, sound, storage (2026-12-23)
+
+Host tests pass; on the phone only the pause of the radio is checked (E-123).
+
+- **Long messages.** A text that does not fit is sent in parts, each in its own connection, with one shared reference. The next part goes only after the network confirmed the one before. If a later part fails, the result is "unsure", because earlier parts are already out; nothing is repeated automatically. Known gap: switching the network off in the middle reports "not sent" although a part may be out. No long message has been sent on the air.
+- **Sound.** `os/shell/src/ringer.rs`: a chime for a new message and a repeating tune for an incoming call. Both follow the system volume and are silent at 0. Any key stops the tune.
+- **Without a card** messages are kept in flash, record slot `MESSAGES` (0x39c000 to 0x39ffff, 4 sectors), and go to the card when there is one. The stock firmware's unused resources in these sectors are overwritten at the first such save.
+- **Flash writes with the network on** go through `service::quiet`: the job stops between two connections, holds the DSP in reset, the record is written, then the job loads the DSP again and finds the same cell. During a call or another connection `save_record` answers `Busy`; settings and messages try again at the next tick, contacts and power off wait up to 10 s.

@@ -1,6 +1,6 @@
 //! The screens, in the style of an old valve radio. Shapes, titles and big digits go into a picture; plain text is OS labels on it.
 use crate::paint::*;
-use crate::{stations::*, App, Job, Menu, Page, FIELD_ICON, FIELD_KEY, FIELD_NAME, ROWS, VOLUME_MAX};
+use crate::{stations::*, App, Job, Menu, Page, FIELD_ICON, FIELD_KEY, FIELD_NAME, ROWS};
 use core::fmt::Write;
 use sc_sdk::ui::{align, font, Obj};
 use sc_sdk::RadioStatus;
@@ -211,9 +211,9 @@ fn signal(a: &App) -> i32 {
 
 /// One bar per step, the lit ones up to the volume.
 fn volume(c: &mut Canvas, x: i32, base: i32, level: u8) {
-    for i in 0..VOLUME_MAX as i32 {
-        let h = 3 + i;
-        c.rect(x + i * 5, base - h, 3, h, if i < level as i32 { AMBER } else { 0x4a3820 }, 256);
+    for i in 0..sc_sdk::VOLUME_MAX as i32 {
+        let h = 3 + i * 5 / 4;
+        c.rect(x + i * 6, base - h, 4, h, if i < level as i32 { AMBER } else { 0x4a3820 }, 256);
     }
 }
 
@@ -314,7 +314,7 @@ fn dial(a: &App, c: &mut Canvas, l: Obj) {
     l.label(134, 260, 64, font::S12, SUB, align::RIGHT, "частота");
     c.icon(&ICONS16, '(', 174, 283, DIM);
     c.icon(&ICONS16, ')', 190, 283, DIM);
-    knob(c, 24, 274, 13, a.heard() as i32 * 260 - 1300);
+    knob(c, 24, 274, 13, a.heard() as i32 * 325 - 1300);
     l.label(42, 260, 60, font::S12, SUB, align::LEFT, "гучність");
     volume(c, 43, 290, a.heard());
     bar(c, l, "Опції", sound_key(a), "Назад");

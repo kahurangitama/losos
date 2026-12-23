@@ -63,6 +63,14 @@ pub struct Messages {
     changed: bool,
     /// The card has been read.
     loaded: bool,
+    /// Differs from what the phone's own memory was given last.
+    loose: bool,
+    /// The phone's own memory holds some.
+    kept: bool,
+}
+
+pub(crate) fn stamp(t: &DateTime) -> [u8; 5] {
+    [(t.year - 2000) as u8, t.month, t.day, t.hour, t.minute]
 }
 
 /// The record at the start of `b`, and its length.
@@ -88,7 +96,7 @@ fn records(b: &[u8]) -> impl Iterator<Item = Record<'_>> {
 
 impl Messages {
     pub const fn new() -> Self {
-        Messages { data: [0; CAP], len: 0, counter: 0, changed: false, loaded: false }
+        Messages { data: [0; CAP], len: 0, counter: 0, changed: false, loaded: false, loose: false, kept: false }
     }
 
     fn all(&self) -> impl Iterator<Item = Record<'_>> {
@@ -113,7 +121,7 @@ impl Messages {
         r[FIXED..FIXED + who.len()].copy_from_slice(who.as_bytes());
         r[FIXED + who.len()..].copy_from_slice(text.as_bytes());
         self.len += n;
-        self.changed = true;
+        (self.changed, self.loose) = (true, true);
     }
 
     fn new_group(&self) -> u16 {
@@ -161,7 +169,7 @@ impl Messages {
 
     /// Keep a message that is being sent.
     pub fn sending(&mut self, to: &str, text: &str, now: Option<DateTime>) -> Option<u16> {
-        let time = now.map_or([0; 5], |t| [(t.year - 2000) as u8, t.month, t.day, t.hour, t.minute]);
+        let time = now.map_or([0; 5], |t| stamp(&t));
         self.add(State::Leaving, time, Concat { reference: 0, part: 1, parts: 1 }, to, text)
     }
 
@@ -206,7 +214,7 @@ impl Messages {
             let (mine, old) = (r.group == id, r.state);
             if mine && old != state {
                 self.data[at + 2] = state as u8;
-                self.changed = true;
+                (self.changed, self.loose) = (true, true);
             }
             at += n;
         }
@@ -218,7 +226,7 @@ impl Messages {
             if r.group == id {
                 self.data.copy_within(at + n..self.len, at);
                 self.len -= n;
-                self.changed = true;
+                (self.changed, self.loose) = (true, true);
             } else {
                 at += n;
             }
@@ -250,10 +258,51 @@ impl Messages {
         self.data[..mine].iter_mut().zip(&mut buf[HEAD..HEAD + CAP]).for_each(|(a, b)| core::mem::swap(a, b));
         self.data[mine..len.max(mine)].copy_from_slice(&buf[HEAD + mine..HEAD + len.max(mine)]);
         (self.len, self.counter, self.changed) = (len, counter, false);
-        for r in records(&buf[HEAD..HEAD + mine]) {
-            let _ = self.add(r.state, r.time, r.concat, r.who, r.text);
+        self.merge(&buf[HEAD..HEAD + mine]);
+        self.none_leaves();
+    }
+
+    /// Add records that may be here already.
+    fn merge(&mut self, from: &[u8]) {
+        for r in records(from) {
+            let known = |o: Record| o.received() == r.received() && (o.time, o.who, o.text, o.concat.part) == (r.time, r.who, r.text, r.concat.part);
+            if !self.all().any(known) {
+                let _ = self.add(r.state, r.time, r.concat, r.who, r.text);
+            }
         }
-        // a restart ended the sending
+    }
+
+    /// Take what the phone's own memory held while there was no card.
+    pub fn restore(&mut self, held: &[u8]) {
+        self.merge(held);
+        self.none_leaves();
+        (self.kept, self.loose) = (!held.is_empty(), false);
+    }
+
+    /// The newest records for the phone's own memory, `max` bytes at most, if it does not hold them yet.
+    pub fn to_keep(&self, max: usize) -> Option<&[u8]> {
+        let mut at = 0;
+        while self.len - at > max {
+            at += record(&self.data[at..self.len])?.1;
+        }
+        self.loose.then_some(&self.data[at..self.len])
+    }
+
+    pub fn kept(&mut self) {
+        (self.kept, self.loose) = (true, false);
+    }
+
+    /// The card has everything, and the phone's own memory still holds a copy.
+    pub fn is_kept_twice(&self) -> bool {
+        self.kept && self.loaded && !self.changed
+    }
+
+    pub fn forgotten(&mut self) {
+        self.kept = false;
+    }
+
+    /// A restart ended the sending.
+    fn none_leaves(&mut self) {
         let mut at = 0;
         while let Some((r, n)) = record(&self.data[at..self.len]) {
             if r.state == State::Leaving {
@@ -278,7 +327,8 @@ impl Messages {
         let crc = crc32(crc32(0, &head[4..12]), &self.data[..self.len]);
         head[12..].copy_from_slice(&crc.to_le_bytes());
         card.write_file_parts(FILES[counter as usize % 2], &head, &self.data[..self.len])?;
-        (self.counter, self.changed) = (counter, false);
+        // whatever the phone's own memory holds is out of date
+        (self.counter, self.changed, self.loose) = (counter, false, true);
         Ok(())
     }
 }
@@ -425,6 +475,39 @@ mod tests {
         let mut k = Messages::new();
         k.load(&mut card, &mut buf);
         assert_eq!(ids(&k), v);
+    }
+
+    #[test]
+    fn the_phone_keeps_them_until_there_is_a_card() {
+        let (mut card, mut buf) = (Card::default(), vec![0; Messages::FILE]);
+        let one = Concat { reference: 0, part: 1, parts: 1 };
+        let mut m = Messages::new();
+        m.restore(&[]);
+        assert!(m.to_keep(1000).is_none() && !m.is_kept_twice());
+        m.add(State::New, T, one, "+380", "first").unwrap();
+        m.sending("123", "hello", None).unwrap();
+        let held = m.to_keep(1000).unwrap().to_vec();
+        m.kept();
+        assert!(m.to_keep(1000).is_none() && m.needs_saving());
+        // only whole records, the newest ones
+        m.add(State::New, T, one, "+380", "second").unwrap();
+        let newest: Vec<_> = records(m.to_keep(held.len() + 1).unwrap()).map(|r| String::from(r.text)).collect();
+        assert_eq!(newest, ["hello", "second"]);
+
+        let mut n = Messages::new();
+        n.restore(&held);
+        assert_eq!((ids(&n).len(), n.count_new(), n.first(ids(&n)[0]).unwrap().state), (2, 1, State::Unsure));
+        assert!(n.needs_saving() && !n.is_kept_twice());
+        n.load(&mut card, &mut buf);
+        n.save(&mut card).unwrap();
+        assert!(n.is_kept_twice());
+        // the power went before the phone's copy was removed
+        let mut k = Messages::new();
+        k.restore(&held);
+        k.load(&mut card, &mut buf);
+        assert!(ids(&k).len() == 2 && !k.needs_saving() && k.is_kept_twice());
+        k.forgotten();
+        assert!(!k.is_kept_twice());
     }
 
     #[test]

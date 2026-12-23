@@ -71,7 +71,7 @@ pub struct Phone {
 }
 
 /// An identity with its length in front. Digits: type 1 = IMSI, 2 = IMEI, 3 = IMEI with version.
-fn identity(digits: &Digits, kind: u8) -> ([u8; 10], usize) {
+pub(crate) fn identity(digits: &Digits, kind: u8) -> ([u8; 10], usize) {
     let mut b = [0xff; 10];
     let mut packed = [0xff; 10];
     let s = digits.as_str().as_bytes();

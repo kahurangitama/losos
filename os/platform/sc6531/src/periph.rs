@@ -35,6 +35,16 @@ static mut USB: crate::usb::UsbMsc = crate::usb::UsbMsc::new();
 static mut USB_OPEN: bool = false;
 #[cfg(feature = "usb-debug")]
 static mut USB_SESSION_AT: u32 = 0;
+impl Sc6531ePlatform {
+    /// Open the camera again after a stop that restarting the DCAM did not cure. The caller has had its answer "no picture yet".
+    fn revive_camera(&mut self) {
+        if self.preview.as_ref().is_some_and(|p| p.stopped) {
+            self.preview = None; // switches the sensor off first
+            self.preview = crate::camera::Preview::open();
+        }
+    }
+}
+
 impl Platform for Sc6531ePlatform {
     fn millis(&self) -> u32 {
         millis()
@@ -55,9 +65,6 @@ impl Platform for Sc6531ePlatform {
         crate::vibra::service();
     }
     fn set_vibrator(&mut self, on: bool) -> bool {
-        if !SOUND {
-            return false;
-        }
         crate::vibra::set(on);
         true
     }
@@ -65,9 +72,6 @@ impl Platform for Sc6531ePlatform {
         crate::vibra::is_on()
     }
     fn vibrate(&mut self, ms: u32) -> bool {
-        if !SOUND {
-            return false;
-        }
         crate::vibra::pulse(ms);
         true
     }
@@ -124,13 +128,23 @@ impl Platform for Sc6531ePlatform {
         Some(CameraInfo::named(SRC_W as u16, SRC_H as u16, "BF30A2", false))
     }
     fn camera_frame(&mut self, dst: &mut [u16], w: usize, h: usize) -> i32 {
-        self.preview.as_mut().map_or(-1, |p| p.frame(dst, w, h))
+        let r = self.preview.as_mut().map_or(-1, |p| p.frame(dst, w, h));
+        self.revive_camera();
+        r
+    }
+    fn camera_film(&mut self, preview: Option<(&mut [u16], usize, usize)>, quant: &[[u8; 64]; 2], work: &mut [u8], out: &mut [u8]) -> Option<usize> {
+        let r = self.preview.as_mut()?.film(preview, quant, work, out);
+        self.revive_camera();
+        r
     }
     fn camera_close(&mut self) {
         self.preview = None;
     }
     fn irq_test(&mut self) -> Option<[u32; 6]> {
         crate::irq::self_test()
+    }
+    fn jpeg_encode(&mut self, width: usize, height: usize, quant: &[[u8; 64]; 2], work: &mut [u8], rows: &mut sc_hal::jpeg::Rows, out: &mut [u8]) -> Result<usize, u32> {
+        crate::jpeg::encode(width, height, quant, work, rows, out)
     }
     fn jpeg_decode(&mut self, job: &sc_hal::jpeg::Job, shrink: u8, work: &mut [u8], source: &mut sc_hal::jpeg::Source, sink: &mut sc_hal::jpeg::Sink) -> Result<(), u32> {
         // the decoder writes through the camera's memory interface
@@ -145,15 +159,11 @@ impl Platform for Sc6531ePlatform {
     }
     fn dsp_probe(&mut self, ask: bool) -> sc_hal::dsp::DspProbe {
         if crate::task::running() {
-            return if SOUND && !ask { crate::dsp::service::rehearse() } else { Default::default() };
+            return if !ask { crate::dsp::service::rehearse() } else { Default::default() };
         }
-        if SOUND {
-            crate::audio::voice::follow(true);
-        }
+        crate::audio::voice::follow(true, false);
         let p = crate::dsp::probe(ask);
-        if SOUND {
-            crate::audio::voice::follow(false);
-        }
+        crate::audio::voice::follow(false, false);
         p
     }
     fn gsm_attach(&mut self, slot: u8, pin: &str, job: sc_hal::dsp::Job) -> sc_hal::dsp::Attach {
@@ -163,7 +173,7 @@ impl Platform for Sc6531ePlatform {
         crate::dsp::attach::attach(slot as usize, pin, job)
     }
     fn gsm_on(&mut self, slot: u8, pin: &str) -> bool {
-        if SOUND && !crate::task::running() {
+        if !crate::task::running() {
             crate::audio::voice::prepare();
         }
         crate::dsp::service::on(slot, pin)
@@ -171,13 +181,14 @@ impl Platform for Sc6531ePlatform {
     fn gsm_off(&mut self) {
         crate::dsp::service::off()
     }
+    fn gsm_internet(&mut self) -> bool {
+        crate::dsp::service::internet()
+    }
     fn gsm_net(&self) -> sc_hal::dsp::Net {
         let mut net = crate::dsp::service::net();
         // asked for all the time: the place where the codec follows the call
-        if SOUND {
-            crate::audio::voice::follow(net.call.alive() && net.call.state != sc_hal::dsp::CallState::Incoming);
-            (net.sound, net.heard) = crate::audio::voice::seen();
-        }
+        crate::audio::voice::follow(net.call.alive() && net.call.state != sc_hal::dsp::CallState::Incoming, net.call.speaker);
+        (net.sound, net.heard) = crate::audio::voice::seen();
         net
     }
     fn gsm_send(&mut self, to: &str, text: &str) -> bool {
@@ -187,7 +198,10 @@ impl Platform for Sc6531ePlatform {
         crate::dsp::service::dial(to)
     }
     fn gsm_call(&mut self, order: sc_hal::dsp::Order) {
-        crate::dsp::service::command(order)
+        // switched off in the settings
+        if order != sc_hal::dsp::Order::Speaker(true) || crate::audio::speaker_allowed() {
+            crate::dsp::service::command(order)
+        }
     }
     fn gsm_message(&mut self) -> Option<sc_hal::dsp::Tpdu> {
         crate::dsp::service::message()
@@ -224,7 +238,7 @@ impl Platform for Sc6531ePlatform {
     }
     #[cfg(not(feature = "ram-trial"))]
     fn save_record(&mut self, slot: usize, data: &[u8]) -> Result<(), Error> {
-        sc_hal::records::save(&mut crate::nor::Records, slot, data)
+        crate::dsp::service::quiet(|| sc_hal::records::save(&mut crate::nor::Records, slot, data)).unwrap_or(Err(Error::Busy))
     }
     #[cfg(not(feature = "ram-trial"))]
     fn probe_flash(&mut self) -> Option<sc_hal::FlashProbe> {
@@ -421,9 +435,6 @@ impl Platform for Sc6531ePlatform {
         crate::cpu::sync_code(start, len)
     }
     fn radio_open(&mut self) -> bool {
-        if !SOUND {
-            return false;
-        }
         crate::fm::open()
     }
     fn radio_start(&mut self, khz: u32, seek: i32) -> bool {
@@ -452,9 +463,6 @@ impl Platform for Sc6531ePlatform {
         crate::audio::mic::close()
     }
     fn audio_open(&mut self, rate_hz: u32) -> bool {
-        if !SOUND {
-            return false;
-        }
         crate::audio::mic::close();
         #[cfg(feature = "bt-trial")]
         if crate::bt::sound::open(rate_hz) {
@@ -500,9 +508,6 @@ impl Platform for Sc6531ePlatform {
         crate::audio::set_speaker_allowed(on)
     }
 }
-
-/// Trial builds run unattended with injected keys: they stay silent (no audio, radio or vibration) unless built with E281_SOUND set.
-pub(crate) const SOUND: bool = !cfg!(feature = "ram-trial") || option_env!("E281_SOUND").is_some();
 
 // ---------------------------------------------------------------- keypad
 
@@ -649,6 +654,7 @@ pub struct SdCard {
     csd_blocks: u32,
     /// CMD18 works (cleared after the first failure)
     multi_ok: bool,
+    multi_write: bool,
     /// diagnostics: [CMD18 failures, INT status at the last read failure, CMD12 status, 0]
     dbg: [u32; 4],
     /// How the card is run now (see `set_bus_mode`). `init` always starts in the plain mode.
@@ -714,7 +720,7 @@ impl SdCard {
         wr(SD_INT_EN, t & !(1 << 20));
         wr(SD_CTRL2, (rd(SD_CTRL2) & !(15 << 16)) | 14 << 16); // data timeout
         wr(SD_INT_EN, t);
-        SdCard { ready: false, sdhc: false, rca: 0, csd_blocks: 0, multi_ok: true, dbg: [0; 4], mode: sc_hal::BusMode { four_bit: false, dma: false, high_speed: false }, preferred: sc_hal::BusMode { four_bit: true, dma: true, high_speed: true } }
+        SdCard { ready: false, sdhc: false, rca: 0, csd_blocks: 0, multi_ok: true, multi_write: true, dbg: [0; 4], mode: sc_hal::BusMode { four_bit: false, dma: false, high_speed: false }, preferred: sc_hal::BusMode { four_bit: true, dma: true, high_speed: true } }
     }
 
     /// Run one command. Returns (interrupt status, response word 0).
@@ -909,6 +915,16 @@ impl SdCard {
         let direct = Self::direct_ok(buf.as_ptr(), blocks);
         let target = if direct { buf.as_mut_ptr() } else { core::ptr::addr_of_mut!(BOUNCE) as *mut u8 };
         crate::cpu::flush_inval_dcache(target, len);
+        self.dma(lba, target, cmd, trmode, blocks)?;
+        crate::cpu::flush_inval_dcache(target, len); // nothing of it may be served from the cache
+        if !direct {
+            buf[..len].copy_from_slice(unsafe { core::slice::from_raw_parts(target, len) });
+        }
+        Ok(())
+    }
+
+    /// One data command through the controller's SDMA; the cache is the caller's.
+    fn dma(&mut self, lba: u32, target: *const u8, cmd: u32, trmode: u32, blocks: usize) -> Result<(), Error> {
         wr(SD, target as u32); // SDMA system address
         wr(SD_BLK, (blocks as u32) << 16 | 7 << 12 | 512);
         let arg = if self.sdhc { lba } else { lba * 512 };
@@ -934,16 +950,47 @@ impl SdCard {
         set(SD_CTRL2, 3 << 25);
         spin_until(|| rd(SD_CTRL2) & (3 << 25) == 0);
         clr(SD_CTRL2, 4);
-        if res.is_ok() {
-            crate::cpu::flush_inval_dcache(target, len); // nothing of it may be served from the cache
-            if !direct {
-                buf[..len].copy_from_slice(unsafe { core::slice::from_raw_parts(target, len) });
-            }
-        } else {
+        if res.is_err() {
             self.dbg[1] = rd(SD_INT) | 0x8000_0000;
             self.ready = false;
         }
         res
+    }
+
+    /// CMD25 for `data` through DMA, then CMD12, and wait until the card has it. After an error the card is identified again.
+    fn write_multi_dma(&mut self, lba: u32, data: &[u8]) -> Result<(), Error> {
+        let blocks = data.len() / 512;
+        let mut target = data.as_ptr();
+        if !Self::direct_ok(target, blocks) {
+            let bounce = core::ptr::addr_of_mut!(BOUNCE) as *mut u8;
+            // SAFETY: the caller sends at most 8 blocks this way; single-threaded.
+            unsafe { core::slice::from_raw_parts_mut(bounce, data.len()) }.copy_from_slice(data);
+            target = bounce;
+        }
+        crate::cpu::clean_dcache(target, data.len());
+        self.dma(lba, target, 25, 1 << 5 | 1 << 1, blocks)?;
+        let stopped = Self::ok(Self::cmd(12, 0, R_48_BUSY, 0)).map(|_| ());
+        let res = stopped.and_then(|_| self.wait_programmed());
+        self.ready = res.is_ok();
+        res
+    }
+
+    /// The card is busy programming: poll CMD13 until it is back in the transfer state. Err too if it reports a failed write.
+    fn wait_programmed(&mut self) -> Result<(), Error> {
+        let t = millis();
+        loop {
+            if let Ok(r) = Self::ok(Self::cmd(13, self.rca << 16, R_48, 0)) {
+                if r & 0xe438_0000 != 0 {
+                    return Err(Error::Io);
+                }
+                if (r >> 9) & 15 == 4 && r & 0x100 != 0 {
+                    return Ok(());
+                }
+            }
+            if millis().wrapping_sub(t) > 1000 {
+                return Err(Error::Io);
+            }
+        }
     }
 
     /// CMD6 (switch function, group 1): 64 bytes of status come back by PIO. True if the card now runs `function`
@@ -1094,7 +1141,8 @@ impl BlockDevice for SdCard {
         self.mode
     }
     fn set_bus_mode(&mut self, want: sc_hal::BusMode) -> bool {
-        self.multi_ok = true; // every mode tries the multi-block read again
+        self.multi_ok = true; // every mode tries the multi-block commands again
+        self.multi_write = true;
         if !self.ready && self.init().is_err() {
             return false;
         }
@@ -1181,24 +1229,32 @@ impl BlockDevice for SdCard {
         spin_until(|| rd(SD_CTRL2) & (3 << 25) == 0);
         clr(SD_CTRL2, 4);
         if res.is_ok() {
-            // the card is busy programming; poll CMD13 until it is back in the transfer state
-            let t = millis();
-            loop {
-                if let Ok(r) = Self::ok(Self::cmd(13, self.rca << 16, R_48, 0)) {
-                    if (r >> 9) & 15 == 4 && r & 0x100 != 0 {
-                        break;
-                    }
-                }
-                if millis().wrapping_sub(t) > 1000 {
-                    res = Err(Error::Io);
-                    break;
-                }
-            }
+            res = self.wait_programmed();
         }
         if res.is_err() {
             self.ready = false;
         }
         res
+    }
+
+    fn write_blocks(&mut self, lba: u32, data: &[u8]) -> Result<(), Error> {
+        self.ensure_ready()?;
+        let n = data.len() / 512;
+        let mut done = 0;
+        while n - done >= 2 && self.multi_write && self.mode.dma {
+            let rest = n - done;
+            let part = &data[done * 512..];
+            let take = if Self::direct_ok(part.as_ptr(), rest) { rest } else { rest.min(8) };
+            if self.write_multi_dma(lba + done as u32, &part[..take * 512]).is_err() {
+                self.multi_write = false; // the same blocks again, one by one
+                break;
+            }
+            done += take;
+        }
+        for (i, b) in data[done * 512..].chunks_exact(512).enumerate() {
+            self.write_block(lba + (done + i) as u32, b.try_into().map_err(|_| Error::Io)?)?;
+        }
+        Ok(())
     }
 
     /// Highest readable block + 1, found by bisection (the CSD is not parsed: its layout on this host is unconfirmed).

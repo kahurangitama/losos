@@ -1,4 +1,4 @@
-//! Records the OS keeps in a few reserved sectors of NOR flash (settings, contacts).
+//! Records the OS keeps in a few reserved sectors of NOR flash (settings, contacts, messages that have no card).
 //!
 //! Each record has two banks, written alternately. A bank counts once its header, which holds the length and checksum
 //! and is programmed last, matches the data, so an interrupted save leaves the previous one in place.
@@ -16,11 +16,12 @@ pub trait Nor {
 }
 
 /// `(first sector of the first bank, sectors per bank)` of each record.
-const SLOTS: [(usize, usize); 2] = [(0, 1), (2, 5)];
+const SLOTS: [(usize, usize); 3] = [(0, 1), (2, 5), (12, 2)];
 pub const SETTINGS: usize = 0;
 pub const CONTACTS: usize = 1;
+pub const MESSAGES: usize = 2;
 /// Size of the whole region.
-pub const SIZE: usize = 12 * SECTOR;
+pub const SIZE: usize = 16 * SECTOR;
 
 const MAGIC: u32 = u32::from_le_bytes(*b"SCR1");
 /// Magic, generation, length, CRC-32 of generation, length and data.

@@ -34,7 +34,7 @@ impl Display for Fb {
     fn set_backlight(&mut self, _: u8) {}
 }
 
-/// The apps of `build/apps/*.sexy` with the icons they ship, so that the screens show the real pictures.
+/// The apps of `build/apps/*.cvr` with the icons they ship, so that the screens show the real pictures.
 struct Fake(Box<Contacts>, Vec<(String, Vec<u8>)>, Option<Box<Messages>>);
 
 impl Fake {
@@ -44,7 +44,7 @@ impl Fake {
         let Ok(dir) = fs::read_dir("build/apps") else { return apps };
         for e in dir.flatten() {
             let p = e.path();
-            if p.extension().is_none_or(|x| x != "sexy") {
+            if p.extension().is_none_or(|x| x != "cvr") {
                 continue;
             }
             let b = fs::read(&p).unwrap();
@@ -214,29 +214,16 @@ fn main() {
     sh.show(&mut ui, &fake, Screen::Home, 0);
     sh.key(&mut ui, &mut fake, key::RIGHT);
     snap(&mut sh, &mut ui, &mut fb, "menu_open");
-    for _ in 0..3 {
-        sh.key(&mut ui, &mut fake, key::DOWN);
-    }
-    snap(&mut sh, &mut ui, &mut fb, "menu_page2");
-    sh.set_menu_layout(3);
-    sh.show(&mut ui, &fake, Screen::Home, 0);
-    sh.key(&mut ui, &mut fake, key::RIGHT);
-    snap(&mut sh, &mut ui, &mut fb, "menu4_open");
-    for _ in 0..9 {
+    for _ in 0..2 {
         sh.key(&mut ui, &mut fake, key::RIGHT);
     }
-    snap(&mut sh, &mut ui, &mut fb, "menu4_page2");
-    sh.key(&mut ui, &mut fake, key::DOWN);
-    snap(&mut sh, &mut ui, &mut fb, "menu4_glide");
+    snap(&mut sh, &mut ui, &mut fb, "menu_page2");
     sh.set_menu_layout(1);
     sh.show(&mut ui, &fake, Screen::Menu, 6);
     snap(&mut sh, &mut ui, &mut fb, "menu_list");
     sh.key(&mut ui, &mut fake, key::DOWN);
     snap(&mut sh, &mut ui, &mut fb, "menu_list_glide");
     snap(&mut sh, &mut ui, &mut fb, "menu_list_next");
-    sh.set_menu_layout(2);
-    sh.show(&mut ui, &fake, Screen::Menu, 9);
-    snap(&mut sh, &mut ui, &mut fb, "menu_big");
     // messages: the empty list, a list, one of them, its menu, writing
     fake.2 = Some(Box::new(Messages::new()));
     sh.show(&mut ui, &fake, Screen::Messages, 0);

@@ -77,7 +77,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         self.platform.mic_close();
         self.platform.radio_close();
         self.platform.audio_close();
-        self.app_volume = 255;
+        (self.app_volume, self.app_radio) = (255, 0);
         if let Some(ui) = self.ui {
             (ui.end)();
         }

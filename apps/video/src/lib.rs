@@ -1,4 +1,4 @@
-//! Film player: Motion-JPEG AVI files from the card. Picture only. The OS decodes the frames in hardware where it can.
+//! Film player: Motion-JPEG AVI files from the card, with PCM sound. The OS decodes the frames in hardware where it can.
 #![cfg_attr(not(test), no_std)]
 
 mod avi;
@@ -27,6 +27,7 @@ mod sym {
     pub const BARS: &str = "\u{f0c9}";
     pub const PLAY: &str = "\u{f04b}";
     pub const PAUSE: &str = "\u{f04c}";
+    pub const VOLUME: &str = "\u{f028}";
 }
 
 const MAX: usize = 100;
@@ -34,6 +35,13 @@ const PATH: usize = 160;
 const MAX_DEPTH: usize = 4;
 const ROWS: usize = 5;
 const JUMP_MS: u32 = 10_000;
+/// The loudspeaker steps of the music player. Starts at the first that is heard: the speaker is loud and easily damaged.
+const FADE_MS: u32 = 120;
+/// Smaller pieces of sound are not worth a call.
+const WRITE_MIN: usize = 512;
+/// How often the sound wants to be looked after, and how far the picture may be from it.
+const FEED_MS: u32 = 20;
+const APART_MS: i32 = 40;
 /// Rows of the screen the film gets below the title.
 const WINDOW: (u16, u16) = (52, 180);
 
@@ -70,8 +78,10 @@ struct Mem {
     /// For the software decoder: the picture, and the same turned.
     frame: [u16; 240 * 320],
     turned: [u16; 240 * 320],
+    bytes: [u8; 4096],
+    pcm: [i16; 2048],
 }
-static mut MEM: Mem = Mem { paths: [const { Text::EMPTY }; MAX], n: 0, film: Film::EMPTY, scratch: Scratch::new(), frame: [0; 240 * 320], turned: [0; 240 * 320] };
+static mut MEM: Mem = Mem { paths: [const { Text::EMPTY }; MAX], n: 0, film: Film::EMPTY, scratch: Scratch::new(), frame: [0; 240 * 320], turned: [0; 240 * 320], bytes: [0; 4096], pcm: [0; 2048] };
 
 impl Mem {
     fn scan(&mut self, sys: &Sys, dir: &str, depth: usize) {
@@ -136,6 +146,22 @@ struct App<'a> {
     ui: Ui,
     m: &'static mut Mem,
     sel: usize,
+    track: Track,
+}
+
+/// The film's sound while it plays.
+#[derive(Default)]
+struct Track {
+    on: bool,
+    rate: u32,
+    /// Moment of the film where it was started, and the samples handed over since.
+    from_ms: u32,
+    sent: u32,
+    /// Room in the output when it is empty.
+    queue: usize,
+    /// The part of `Mem::pcm` still to go.
+    at: usize,
+    n: usize,
 }
 
 struct Player {
@@ -150,6 +176,7 @@ struct Player {
     second: u32,
     time: Option<Obj>,
     bar: Option<Obj>,
+    volume: Option<Obj>,
 }
 
 impl App<'_> {
@@ -229,7 +256,7 @@ impl App<'_> {
     /// Draw everything around the film.
     fn stage(&self, p: &mut Player) {
         let film = &self.m.film;
-        (p.time, p.bar) = (None, None);
+        (p.time, p.bar, p.volume) = (None, None, None);
         if p.full {
             let root = self.ui.screen();
             root.clear();
@@ -246,7 +273,74 @@ impl App<'_> {
         if film.head.count != 0 {
             root.label(140, 256, 90, font::S14, SUB, align::RIGHT, clock(film.head.ms(film.head.count)).s());
         }
+        if film.head.sound.is_some() {
+            let mut t = Text::<12>::EMPTY;
+            let _ = write!(t, "{} {}", sym::VOLUME, self.sys.system_volume(0).unwrap_or(VOLUME_MAX));
+            p.volume = Some(root.label(104, 256, 60, font::S14, SUB, align::CENTER, t.s()));
+        }
         self.progress(p);
+    }
+
+    fn set_volume(&mut self, p: &Player, up: bool) {
+        let volume = self.sys.system_volume(if up { 1 } else { -1 }).unwrap_or(VOLUME_MAX);
+        if let Some(label) = p.volume {
+            let mut t = Text::<12>::EMPTY;
+            let _ = write!(t, "{} {}", sym::VOLUME, volume);
+            label.set_text(t.s());
+        }
+    }
+
+    fn stop_sound(&mut self) {
+        if core::mem::take(&mut self.track).on {
+            self.sys.audio_close();
+        }
+    }
+
+    fn start_sound(&mut self, ms: u32) {
+        self.stop_sound();
+        let (sys, path, film) = (&self.sys, self.m.paths[self.sel].s(), &mut self.m.film);
+        let Some(sound) = film.head.sound else { return };
+        if !film.seek_sound(ms, &mut |at, b| sys.read_file(path, at, b).unwrap_or(0)) {
+            return;
+        }
+        if sys.audio_open(sound.rate) {
+            self.track = Track { on: true, rate: sound.rate, from_ms: ms, queue: sys.audio_space(), ..Track::default() };
+            self.feed();
+        }
+    }
+
+    /// Keep the output busy.
+    fn feed(&mut self) {
+        let (sys, m, t) = (&self.sys, &mut *self.m, &mut self.track);
+        let (path, Some(sound)) = (m.paths[self.sel].s(), m.film.head.sound) else { return };
+        while t.on {
+            if t.at == t.n {
+                let n = m.film.sound(&mut |at, b| sys.read_file(path, at, b).unwrap_or(0), &mut m.bytes[..m.pcm.len() * sound.block()]);
+                (t.at, t.n) = (0, sound.samples(&m.bytes[..n], &mut m.pcm));
+                let whole = t.rate * FADE_MS / 1000;
+                for (i, x) in m.pcm[..t.n].iter_mut().enumerate().take(whole.saturating_sub(t.sent) as usize) {
+                    *x = (*x as i64 * (t.sent + i as u32) as i64 / whole as i64) as i16;
+                }
+                if t.n == 0 {
+                    return;
+                }
+            }
+            if sys.audio_space() < (t.n - t.at).min(WRITE_MIN) {
+                return;
+            }
+            let n = sys.audio_write(&m.pcm[t.at..t.n]);
+            if n == 0 {
+                return;
+            }
+            (t.at, t.sent) = (t.at + n, t.sent + n as u32);
+        }
+    }
+
+    /// Moment of the film that is heard now. None: no sound, or it is over.
+    fn heard(&self) -> Option<u32> {
+        let t = &self.track;
+        let queued = t.queue.saturating_sub(self.sys.audio_space()) as u32;
+        (t.on && queued != 0).then(|| t.from_ms + (t.sent.saturating_sub(queued) as u64 * 1000 / t.rate as u64) as u32)
     }
 
     fn progress(&self, p: &Player) {
@@ -313,26 +407,45 @@ impl App<'_> {
         self.sync(p);
     }
 
-    /// The clock goes on from the frame on the screen.
-    fn sync(&self, p: &mut Player) {
-        let film = &self.m.film;
-        p.base = self.sys.millis().wrapping_sub(film.head.ms(film.next.saturating_sub(1)));
+    /// The clock and the sound go on from the frame on the screen.
+    fn sync(&mut self, p: &mut Player) {
+        let at = self.m.film.head.ms(self.m.film.next.saturating_sub(1));
+        if p.playing && !p.ended {
+            self.start_sound(at);
+        } else {
+            self.stop_sound();
+        }
+        p.base = self.sys.millis().wrapping_sub(at);
         self.progress(p);
     }
 
     fn watch(&mut self) -> After {
+        let after = self.play();
+        self.stop_sound();
+        after
+    }
+
+    fn play(&mut self) -> After {
         let (sys, path, m) = (&self.sys, self.m.paths[self.sel].s(), &mut self.m.film);
         if !m.open(&mut |at, b| sys.read_file(path, at, b).unwrap_or(0), self.m.scratch.bytes()) {
             return After::List;
         }
-        let mut p = Player { playing: true, full: false, ended: false, base: 0, shown: None, second: 0, time: None, bar: None };
+        let mut p = Player { playing: true, full: false, ended: false, base: 0, shown: None, second: 0, time: None, bar: None, volume: None };
         self.stage(&mut p);
         self.settle();
         self.jump(&mut p, 0);
         loop {
+            self.feed();
+            if let Some(heard) = self.heard() {
+                // the picture follows the sound
+                let now = self.sys.millis();
+                if (now.wrapping_sub(p.base).wrapping_sub(heard) as i32).abs() > APART_MS {
+                    p.base = now.wrapping_sub(heard);
+                }
+            }
             let now = self.sys.millis().wrapping_sub(p.base);
             let due = self.m.film.head.ms(self.m.film.next);
-            let wait = if p.playing { due.saturating_sub(now) } else { u32::MAX };
+            let wait = if p.playing { due.saturating_sub(now).min(if self.track.on { FEED_MS } else { u32::MAX }) } else { u32::MAX };
             let Some(e) = self.sys.poll_event(wait) else {
                 let now = self.sys.millis().wrapping_sub(p.base);
                 if p.playing && now >= due {
@@ -343,6 +456,7 @@ impl App<'_> {
                     }
                     if p.ended {
                         p.playing = false;
+                        self.stop_sound();
                         self.redraw(&mut p);
                     }
                 }
@@ -355,14 +469,19 @@ impl App<'_> {
                 continue;
             }
             let at = self.m.film.head.ms(self.m.film.next.saturating_sub(1));
+            let (sound, sideways) = (self.m.film.head.sound.is_some(), p.full && self.m.film.head.w > self.m.film.head.h);
             match e.key {
+                key::UP | key::DOWN if sound && !sideways => self.set_volume(&p, e.key == key::UP),
+                // held on its side, the phone's Right points up
+                key::LEFT | key::RIGHT if sound && sideways => self.set_volume(&p, e.key == key::RIGHT),
                 key::OK | key::CALL => {
                     p.playing = !p.playing;
                     self.redraw(&mut p);
                     if p.playing && p.ended {
                         self.jump(&mut p, 0);
+                    } else {
+                        self.sync(&mut p);
                     }
-                    self.sync(&mut p);
                 }
                 // held on its side, the phone's Down points to the right
                 key::RIGHT | key::DOWN => self.jump(&mut p, at + JUMP_MS),
@@ -405,6 +524,6 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
     m.scan(&sys, "/", 0);
     let n = m.n;
     m.paths[..n].sort_unstable_by(|a, b| a.s().bytes().map(|c| c.to_ascii_lowercase()).cmp(b.s().bytes().map(|c| c.to_ascii_lowercase())));
-    App { sys, ui, m, sel: 0 }.run();
+    App { sys, ui, m, sel: 0, track: Track::default() }.run();
     0
 }

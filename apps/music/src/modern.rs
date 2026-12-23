@@ -405,11 +405,12 @@ impl App<'_> {
             let t = root.rect(COVER_X + 4, COVER_Y + COVER - 34, COVER - 8, 28).fill(CARD, 14).border(EDGE, 1);
             t.label(6, 6, 22, font::S14, TEXT, align::CENTER, VOLUME);
             t.rect(32, 12, 64, 4).fill(TRACK, 2);
-            if self.st.volume > 0 {
-                t.rect(32, 12, 4 * self.st.volume as i32, 4).fill(PINK, 2);
+            let volume = self.volume();
+            if volume > 0 {
+                t.rect(32, 12, 8 * volume as i32, 4).fill(PINK, 2);
             }
             let mut l = Line { b: [0; 64], n: 0 };
-            l.num(self.st.volume as u32);
+            l.num(volume as u32);
             t.label(98, 6, 24, font::S12, TEXT, align::CENTER, l.as_str());
         }
         self.st.shown_second = u32::MAX;

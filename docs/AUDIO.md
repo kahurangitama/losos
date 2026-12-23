@@ -38,7 +38,8 @@ backend                 SC6531E: soc_sc6531e::audio          os/platform/sc6531/
 | `audio_open(rate_hz) -> bool` | `audio_open(ctx, rate_hz) -> i32` (0 ok, <0 error) | Start output. Fails on a rate not in `AUDIO_RATES` or a board without audio. Re-opening drops queued samples. |
 | `audio_write(&[i16]) -> usize` | `audio_write(ctx, pcm, count) -> i32` | Queue samples; returns how many were taken, `0..=count`. The rest is the app's to retry or drop. The raw call returns -1 for a misaligned pointer. |
 | `audio_space() -> usize` | `audio_space(ctx) -> i32` | How many samples (at the opened rate) fit now. 0 if not open. |
-| `audio_volume(u8)` | `audio_volume(ctx, volume)` | 0 = mute, 255 = loudest the backend allows. |
+| `audio_volume(u8)` | `audio_volume(ctx, volume)` | 0 = mute, 255 = as loud as the system volume allows. Back to 255 when an app returns. |
+| `system_volume(i32) -> Option<u8>` | `system_volume(ctx, change) -> i32` | Move the phone's volume (0..=`VOLUME_MAX` = 8, one per sound profile, starts at 4) by `change` steps and return it; 0 only reads. PCM, the radio and Bluetooth follow it. `None`: an older OS. |
 | `audio_close()` | `audio_close(ctx)` | Stop and drop the queue. Safe if not open. The loader also calls it when an app returns. |
 
 `AUDIO_RATES` = **8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000** Hz.
@@ -324,7 +325,6 @@ HARDWARE_RESEARCH.md. There is no full DMA channel on this chip (probed), so a r
 
 Limitations of the current driver:
 
-- Volume is global and is not reset by `audio_open` or when an app exits: an app that mutes leaves the next one muted.
 - The codec is not powered down after `audio_close`; the battery cost is not measured.
 - The resampler has no low-pass filter, and its 16.16 step overflows for input rates above 65535 Hz (unreachable through
   `AUDIO_RATES`, relevant if that list grows).

@@ -1,7 +1,7 @@
 # Vibration motor
 
 Driver: `os/platform/sc6531/src/vibra.rs` (register logic and its tests in `os/hal/src/vibra.rs`). HAL: `Platform::set_vibrator`,
-`vibrator_on`, `vibrate(ms)`. Test: Settings > Tests > **Vibrator** (one 300 ms pulse).
+`vibrator_on`, `vibrate(ms)`. Test: service menu (dial `#*56767*#`) > **Vibrator** (one 300 ms pulse).
 
 ## Evidence
 

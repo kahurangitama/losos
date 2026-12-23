@@ -11,7 +11,7 @@ Phone results are from RAM trials 20261222-091216-ae41c013 and 20261222-091516-2
 | Power off (Control panel, OK twice) | **phone**: switches off and stays off (owner, 2026-12-22). From stock code, without the charger part of the stock sequence. emu: the confirmation, and "Power off failed" when the power stays on. |
 | Keypad light, on and off with the screen; Tests switch | **phone**: the keys light up (owner). |
 | Vibration, torch (Tests) | **phone**: both work (owner). |
-| SD card, Tests > SD card speed | **phone**, KB/s read: 1-bit 374, 4-bit 429, 1-bit DMA 1347, 4-bit DMA 4266, 4-bit high-speed DMA 6736; writes 60 to 153; data equal in every mode. The fastest one is the default at mount, with fallback. |
+| SD card, Tests > SD card speed | **phone**, KB/s read: 1-bit 374, 4-bit 429, 1-bit DMA 1347, 4-bit DMA 4266, 4-bit high-speed DMA 6736; writes through FAT with multi-block commands (2026-12-23, one run): 4-bit DMA 542, 4-bit high-speed DMA 571, without DMA 61 to 164; data equal in every mode. The fastest one is the default at mount, with fallback. |
 
 Deep sleep is not started (`SLP_CTRL` 0x820014dc and neighbours).
 
@@ -21,9 +21,9 @@ Spec: `docs/sc6531/SC6531E-platform-capabilities.md`. Status 2026-12-19. "emu" =
 ## Done in this pass
 | Item | State |
 |---|---|
-| Light sleep (`os/platform/sc6531/src/sleep.rs`, switch in Settings > Tests) | emu: same screen after 15 s, 25.4 M instructions instead of 45.0 M. Superseded by the section above. |
+| Light sleep (`os/platform/sc6531/src/sleep.rs`, switch in service menu (dial `#*56767*#`)) | emu: same screen after 15 s, 25.4 M instructions instead of 45.0 M. Superseded by the section above. |
 
-| Hardware watchdog (`watchdog.rs`, switch in Settings > Tests, `Platform::watchdog_feed`, fed by the kernel event loop) | Builds, emulator boots with it and shows the same screen (the emulator has no watchdog, so the reset itself is untested). `make test` passes. Not on the phone. Off by default. |
+| Hardware watchdog (`watchdog.rs`, switch in service menu (dial `#*56767*#`), `Platform::watchdog_feed`, fed by the kernel event loop) | Builds, emulator boots with it and shows the same screen (the emulator has no watchdog, so the reset itself is untested). `make test` passes. Not on the phone. Off by default. |
 
 | SD 4-bit bus (`periph.rs` `try_4bit`, switch "SD bus mode") | emu: ACMD6 is issued, block 0 reads back equal, screen unchanged. The emulator ignores the bus width, so only the sequence is checked. Not on the phone. Off by default. Falls back to 1 bit if the read-back differs or errors (DAT1-3 not wired or not muxed). Gain is small until SD uses DMA: PIO is CPU-bound. |
 
@@ -31,7 +31,7 @@ Spec: `docs/sc6531/SC6531E-platform-capabilities.md`. Status 2026-12-19. "emu" =
 
 First flash with `wfi-idle`: the only unproven part is the interrupt-controller routing (channel 4 -> core). The timer itself is
 probed first and sleeping is disabled if it fails the probe, but a wrong routing would make the first `WFI` not return (phone looks frozen
-on the first idle). Test: Settings > Tests > Light sleep. The phone passed this on 2026-12-22; it is on at boot since.
+on the first idle). Test: service menu (dial `#*56767*#`) > Light sleep. The phone passed this on 2026-12-22; it is on at boot since.
 
 ## Order of the remaining work (what each one needs)
 | # | Item | Blocked on | Can be built and checked without the phone |
@@ -52,7 +52,7 @@ Watchdog first flash: boot loop means a blocking step (SD scan, flash save, pict
 
 SD DMA first flash: a failed self-test is silent (falls back to PIO). To see which way it went, the Hardware page should show `SdCard::dma` (1 = works, 2 = off) and `four_bit`; that display is not written yet.
 
-## Settings > Tests (2026-12-19)
+## service menu (dial `#*56767*#`) (2026-12-19)
 The features are runtime switches now (all off at boot), so one flash exercises everything and nothing can break boot.
 | Entry | What it shows |
 |---|---|

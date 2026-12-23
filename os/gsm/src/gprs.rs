@@ -81,6 +81,9 @@ pub struct Packet {
     pub countdown: u8,
     /// Power control: tenths of alpha.
     pub alpha: u8,
+    /// Averaging of the level in the two states and of interference, and whether the level is that of the broadcast channel.
+    pub averages: (u8, u8, u8),
+    pub broadcast: bool,
 }
 
 impl Packet {
@@ -133,6 +136,9 @@ impl Packet {
             r.take(n);
         }
         p.alpha = r.take(4).min(10) as u8;
+        p.averages = (r.take(5) as u8, r.take(5) as u8, 0);
+        p.broadcast = !r.flag();
+        p.averages.2 = r.take(4) as u8;
         (r.within() && p.mode < 4).then_some(p)
     }
 }
@@ -305,7 +311,7 @@ mod tests {
             (1, 2), (3, 3), (1, 3), (2, 3), (0, 1), (1, 1), (9, 4), (1, 1), (0x155, 9), (0, 1), // cell options
             (3, 4), (0, 5), (0, 5), (0, 1), (0, 4),
         ];
-        let want = Packet { routing_area: 0x42, hopping: None, mode: 2, answer_ms: 2000, linger_ms: 1000, long_access: false, block_ack: true, countdown: 9, alpha: 3 };
+        let want = Packet { routing_area: 0x42, hopping: None, mode: 2, answer_ms: 2000, linger_ms: 1000, long_access: false, block_ack: true, countdown: 9, alpha: 3, averages: (0, 0, 0), broadcast: true };
         let plain = [&[(1, 0), (0, 3), (0, 4), (0, 1)][..], &options].concat();
         assert_eq!(Packet::from_type13(&block(0, 3, &plain)), Some(want));
         let hopping = [&[(1, 0), (0, 3), (0, 4), (1, 1), (1, 2), (17, 6), (0, 1), (0, 1), (4, 6), (0x15, 5)][..], &options].concat();

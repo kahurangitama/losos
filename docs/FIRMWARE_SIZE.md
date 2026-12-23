@@ -55,13 +55,10 @@ Sum the input sections under `.text` in the map by archive member (LVGL objects 
 because of LTO). Per-font bitmap sizes: `arm-none-eabi-nm -n -S` and take the `glyph_bitmap` size just before each `lv_font_montserrat_*`
 (the order is shifted by one: it precedes the next font's struct).
 
-## Built-in tile icons (2026-12-19)
+## Built-in tile icons (2026-12-23)
 
-The icons of Phone, Contacts, Messages and Settings are embedded in the image as raw RGB565+alpha, sizes 32/48/64 only
-(`os/shell/assets/icons/*.bin`, 96 KB, made by `tools/icons_to_bin.py <icon pack dir>`). The 128 px tile of the "Large icon"
-layout is made at run time from the 64 px one (smooth 2x upscale into the icon pool). All four sizes would be 280 KB,
-which does not fit: the image is 969 KB of the 1 MiB window. Options to get true 128 px icons: drop the 48 pt font or the
-embedded wallpaper (above), or store the icons run-length coded.
+The icons of Phone, Contacts, Messages and Settings are embedded in the image as raw RGB565+alpha, sizes 24 and 48
+(`os/shell/assets/icons/*.bin`, 34 KB, made by `tools/icons_to_bin.py`).
 
 ## Boot splash (2026-12-19, padding 2026-12-20)
 

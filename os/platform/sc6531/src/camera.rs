@@ -756,6 +756,8 @@ pub(crate) struct Preview {
     aux: u32,
     mclk: u32,
     enabled: u32,
+    /// The picture stopped and a restart of the DCAM did not bring it back: only opening the camera again does.
+    pub(crate) stopped: bool,
     /// Output size the sampling maps were made for.
     map_wh: (usize, usize),
     xs: [u16; TEST_W],
@@ -764,7 +766,7 @@ pub(crate) struct Preview {
 
 /// Preview timing, read over the debug console (opcode 8, words after the record, addresses 0xcc00_0000..):
 /// 0 frames, 1 timeouts, 2 sum ms waiting for the frame end, 3 max wait ms, 4 frames found already overwritten (late
-/// caller), 5 unused, 6 sum RGB565 conversion ms, 7 sum interval between frame() calls ms,
+/// caller), 5 times opened, 6 sum RGB565 conversion ms, 7 sum interval between frame() calls ms,
 /// 8 sensor INT_STEP, 9 GLB_GAIN0 | Y_AVER << 16 (both every AE_LOG_EVERY frames), 10 sum cache invalidate ms, 11 DCAM restarts,
 /// 12 DCAM status OR seen at frame ends, 13 first time DCAM status bit 6 was seen, in ms after the previous frame
 /// end (0x8000_0000 | ms if it was already set when frame() was called).
@@ -857,6 +859,7 @@ unsafe fn frame_done(base: *mut u8) -> bool {
 
 impl Preview {
     pub(crate) fn open() -> Option<Self> {
+        stats()[5] += 1;
         let apb = rd(APB_EB);
         wr(APB_EB_SET, 8);
         delay_ms(1);
@@ -872,6 +875,7 @@ impl Preview {
             aux: rd(MCLK_AUX),
             mclk: rd(MCLK_CFG),
             enabled: rd(GLB_CLK_EN),
+            stopped: false,
             map_wh: (0, 0),
             xs: [0; TEST_W],
             ys: [0; SRC_H],
@@ -926,7 +930,39 @@ impl Preview {
     /// Wait for the next complete frame and convert it right away, ahead of the DMA, which only starts on the next
     /// frame after the vertical blank (about 20 ms at 15 fps) and then writes in the order the conversion reads.
     pub(crate) fn frame(&mut self, dst: &mut [u16], w: usize, h: usize) -> i32 {
-        if w > TEST_W || h > SRC_H || w == 0 || h == 0 || (w | h) & 1 != 0 || dst.len() < w * h {
+        self.take(Some((dst, w, h)), &mut |_| {})
+    }
+
+    /// `frame`, and the same picture as JPEG data: see `Platform::camera_film`. The encoder takes the DCAM, so the camera is
+    /// stopped for it and started again; that fits into the vertical blank, else the camera waits for the frame after.
+    pub(crate) fn film(&mut self, dst: Option<(&mut [u16], usize, usize)>, quant: &[[u8; 64]; 2], work: &mut [u8], out: &mut [u8]) -> Option<usize> {
+        let mut size = 0;
+        let r = self.take(dst, &mut |base| {
+            dcam_rmw(0, |v| v & !0x20);
+            dcam_rmw(0x04, |v| v & !2);
+            // the last burst may still be on its way
+            delay_ms(1);
+            wr(GLB_SOFT_RST_SET, DCAM_RST_BIT);
+            wr(GLB_SOFT_RST_CLR, DCAM_RST_BIT);
+            // SAFETY: `take` hands out FRAME while the DMA rests
+            let (mut luma, mut chroma) = unsafe { core::slice::from_raw_parts(base, PLANE * 2) }.split_at(PLANE);
+            size = crate::jpeg::encode(TEST_W, SRC_H, quant, work, &mut |l, c| {
+                let (a, b);
+                (a, luma) = luma.split_at(l.len());
+                (b, chroma) = chroma.split_at(c.len());
+                l.copy_from_slice(a);
+                c.copy_from_slice(b);
+            }, out).unwrap_or(0);
+            dcam_ahb_on();
+            dcam_start(base as u32, base.wrapping_add(PLANE) as u32);
+        });
+        (r >= 0).then_some(size)
+    }
+
+    /// Wait for a frame, let `between` have it while the DMA rests, and convert it if there is a `dst`.
+    fn take(&mut self, dst: Option<(&mut [u16], usize, usize)>, between: &mut dyn FnMut(*mut u8)) -> i32 {
+        let (dst, w, h) = dst.unwrap_or((&mut [], 0, 0));
+        if w > TEST_W || h > SRC_H || (w == 0) != (h == 0) || (w | h) & 1 != 0 || dst.len() < w * h {
             return -1;
         }
         let now = millis();
@@ -935,7 +971,7 @@ impl Preview {
         if last != 0 && stats()[0] > 0 {
             stats()[7] += now.wrapping_sub(last);
         }
-        if self.map_wh != (w, h) {
+        if w != 0 && self.map_wh != (w, h) {
             sc_hal::camera::preview_map(w, h, &mut self.xs, &mut self.ys);
             self.map_wh = (w, h);
         }
@@ -980,6 +1016,7 @@ impl Preview {
                         stats()[20] |= lines_written(base);
                     }
                     stats()[1] += 1;
+                    self.stopped = true;
                     return 0;
                 }
             }
@@ -987,9 +1024,10 @@ impl Preview {
             *core::ptr::addr_of_mut!(LAST_FRAME_END) = t1;
             stats()[12] |= rd(DCAM + 0x20);
             cpu_flush(base as usize, PLANE * 2);
+            between(base);
             let t2 = millis();
             let data = core::slice::from_raw_parts(base, PLANE * 2);
-            let ok = sc_hal::camera::preview_rgb565_fast(data, dst, w, h, &self.xs, &self.ys);
+            let ok = w == 0 || sc_hal::camera::preview_rgb565_fast(data, dst, w, h, &self.xs, &self.ys);
             arm_markers(base);
             let st = stats();
             let wait_ms = t1.wrapping_sub(t0);

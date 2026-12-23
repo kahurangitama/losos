@@ -1,5 +1,5 @@
 //! The menus: home, game lists, game info, the pause menu, save-state slots and settings, drawn with the OS widget toolkit.
-use super::cfg::{Cfg, VOLUMES};
+use super::cfg::Cfg;
 use super::*;
 use sc_gb::{StatePeek, STATE_HEADER, THUMB_BYTES, THUMB_H, THUMB_W};
 use sc_sdk::ui::{align, font, Obj, Ui, WallTime};
@@ -423,7 +423,7 @@ pub fn slots(sys: &Sys, ui: Ui, spath: &str, saving: bool) -> Option<u8> {
 
 const SET_NAMES: [&str; 8] = ["Scaling", "Palette", "HUD", "Frameskip", "Sound", "Volume", "Turbo A", "Turbo B"];
 
-fn set_value(c: &Cfg, i: usize) -> &'static str {
+fn set_value(sys: &Sys, c: &Cfg, i: usize) -> &'static str {
     let onoff = |b: bool| if b { "On" } else { "Off" };
     match i {
         0 => ["1.5x smooth", "1x pixels"][c.scale as usize & 1],
@@ -431,13 +431,13 @@ fn set_value(c: &Cfg, i: usize) -> &'static str {
         2 => ["Off", "Minimal", "Bar", "Debug"][c.hud as usize & 3],
         3 => ["Auto", "Off"][c.frameskip as usize & 1],
         4 => onoff(c.sound),
-        5 => ["Low", "Medium", "High", "Full"][c.volume as usize & 3],
+        5 => ["0", "1", "2", "3", "4", "5", "6", "7", "8"][sys.system_volume(0).unwrap_or(VOLUME_MAX).min(VOLUME_MAX) as usize],
         6 => onoff(c.turbo_a),
         _ => onoff(c.turbo_b),
     }
 }
 
-fn set_step(c: &mut Cfg, i: usize, d: i32) {
+fn set_step(sys: &Sys, c: &mut Cfg, i: usize, d: i32) {
     let cyc = |v: u8, n: u8| ((v as i32 + d).rem_euclid(n as i32)) as u8;
     match i {
         0 => c.scale = cyc(c.scale, 2),
@@ -445,7 +445,10 @@ fn set_step(c: &mut Cfg, i: usize, d: i32) {
         2 => c.hud = cyc(c.hud, 4),
         3 => c.frameskip = cyc(c.frameskip, 2),
         4 => c.sound = !c.sound,
-        5 => c.volume = cyc(c.volume, 4),
+        // of the phone
+        5 => {
+            sys.system_volume(d);
+        }
         6 => c.turbo_a = !c.turbo_a,
         _ => c.turbo_b = !c.turbo_b,
     }
@@ -471,7 +474,7 @@ pub fn settings(sys: &Sys, ui: Ui, c: &mut Cfg, apply: &mut dyn FnMut(&Cfg)) {
             row_box(root, y, i == sel);
             root.label(16, y + 8, 110, font::S16, TEXT, align::LEFT, SET_NAMES[i]);
             let mut v = Txt::new();
-            v.s(if i == sel { "< " } else { "" }).s(set_value(c, i)).s(if i == sel { " >" } else { "" });
+            v.s(if i == sel { "< " } else { "" }).s(set_value(sys, c, i)).s(if i == sel { " >" } else { "" });
             root.label(110, y + 9, 118, font::S14, if i == sel { TEXT } else { SUB }, align::RIGHT, v.as_str());
             if i == 1 {
                 // the four shades
@@ -494,11 +497,11 @@ pub fn settings(sys: &Sys, ui: Ui, c: &mut Cfg, apply: &mut dyn FnMut(&Cfg)) {
                 key::UP if sel > 0 => sel -= 1,
                 key::DOWN if sel + 1 < SET_NAMES.len() => sel += 1,
                 key::LEFT => {
-                    set_step(c, sel, -1);
+                    set_step(sys, c, sel, -1);
                     apply(c);
                 }
                 key::RIGHT | key::OK => {
-                    set_step(c, sel, 1);
+                    set_step(sys, c, sel, 1);
                     apply(c);
                 }
                 key::SOFT_R | key::END => return,
@@ -510,8 +513,3 @@ pub fn settings(sys: &Sys, ui: Ui, c: &mut Cfg, apply: &mut dyn FnMut(&Cfg)) {
 }
 
 pub const PAUSE_ITEMS: [&str; 6] = ["Resume", "Save State", "Load State", "Settings", "Reset Game", "Exit to Library"];
-
-#[allow(dead_code)]
-pub fn volume_level(c: &Cfg) -> u8 {
-    VOLUMES[c.volume as usize & 3]
-}

@@ -17,6 +17,8 @@ pub struct Font {
     pub slot: u8,
     pub line: u8,
     pub base: u8,
+    /// Taken off every advance, in 1/16 px (the letter spacing of the display sizes).
+    pub tight: u8,
     pub glyphs: &'static [Glyph],
     pub bitmap: &'static [u8],
     /// Sorted: (code point, glyph id).
@@ -25,6 +27,26 @@ pub struct Font {
 
 /// Marks a glyph id of the outline font.
 pub const OUTLINE: usize = 1 << 15;
+
+/// A size of the design system: letters only, all of them from the outline.
+const fn plain(ppem: u8, slot: u8, line: u8, base: u8, tight: u8) -> Font {
+    Font { ppem, slot, line, base, tight, glyphs: &[], bitmap: &[], extra: &[] }
+}
+pub static F8: Font = plain(8, 6, 10, 2, 0);
+pub static F9: Font = plain(9, 7, 11, 2, 0);
+pub static F10: Font = plain(10, 8, 12, 2, 0);
+pub static F11_TIME: Font = plain(11, 9, 12, 2, 0);
+pub static F11: Font = plain(11, 9, 14, 3, 0);
+pub static F12_PILL: Font = plain(12, 0, 14, 3, 0);
+pub static F12_BODY: Font = plain(12, 0, 16, 4, 0);
+pub static F13_KEY: Font = plain(13, 10, 16, 3, 0);
+pub static F13: Font = plain(13, 10, 17, 4, 0);
+pub static F14_BODY: Font = plain(14, 1, 18, 4, 0);
+pub static F15: Font = plain(15, 11, 18, 3, 0);
+pub static F16_HEAD: Font = plain(16, 2, 20, 4, 0);
+pub static F22: Font = plain(22, 12, 26, 5, 8);
+pub static F28_BIG: Font = plain(28, 4, 32, 6, 8);
+pub static F40: Font = plain(40, 13, 44, 7, 8);
 
 impl Font {
     /// Glyph id of a code point, 0 if the font has none.
@@ -41,7 +63,7 @@ impl Font {
     #[inline]
     pub fn advance(&self, g: usize) -> i32 {
         let adv = if g & OUTLINE != 0 { crate::svf::advance(self.ppem, g ^ OUTLINE) } else { self.glyphs[g].adv as i32 };
-        (adv + 8) >> 4
+        (adv + 8 - self.tight as i32) >> 4
     }
 }
 

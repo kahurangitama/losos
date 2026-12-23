@@ -12,5 +12,5 @@ for f in "$D"/*.jpg "$D"/*.png "$D"/*.bmp; do
   case $((i % 3)) in 0) dir=TRIP;; 1) dir=FOOD;; *) dir=CITY;; esac
   args+=(--pic "$f=$dir/P$(printf %02d $i).${f##*.}")
 done
-${CARGO:-cargo} run -q -p mkapp -- image -o build/sd-gal.img build/apps/gallery.sexy "${args[@]}"
+${CARGO:-cargo} run -q -p mkapp -- image -o build/sd-gal.img build/apps/gallery.cvr "${args[@]}"
 echo "build/sd-gal.img: $i pictures"

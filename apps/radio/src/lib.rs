@@ -20,7 +20,6 @@ const REPEAT_DELAY_MS: u32 = 400;
 const REPEAT_MS: u32 = 70;
 const SPLASH_MS: u32 = 700;
 /// Volume steps; every start is at the quietest one.
-pub(crate) const VOLUME_MAX: u8 = 10;
 /// Stations on one page of the list.
 pub(crate) const ROWS: usize = 6;
 
@@ -97,7 +96,6 @@ pub(crate) struct App<'a> {
     note: &'static str,
     /// The receiver works.
     on: bool,
-    volume: u8,
     muted: bool,
     raw: bool,
     dirty: bool,
@@ -162,12 +160,18 @@ impl App<'_> {
         self.save();
     }
 
+    /// The volume of the phone, 0 to `VOLUME_MAX`.
     pub(crate) fn heard(&self) -> u8 {
-        if self.muted { 0 } else { self.volume }
+        if self.muted { 0 } else { self.sys.system_volume(0).unwrap_or(1) }
     }
 
     fn apply_volume(&mut self) {
-        if self.on && !self.sys.radio_volume(self.heard()) {
+        let level = match self.sys.system_volume(0) {
+            _ if self.muted => 0,
+            Some(_) => RADIO_VOLUME_MAX,
+            None => 1, // nothing would hold it down
+        };
+        if self.on && !self.sys.radio_volume(level) {
             self.note = "Прошивка ще не вміє звуку";
         }
     }
@@ -344,8 +348,9 @@ impl App<'_> {
                     key::OK => self.muted = !self.muted,
                     // from silence the first step only brings the sound back
                     key::UP if self.muted => {}
-                    key::UP => self.volume = (self.volume + 1).min(VOLUME_MAX),
-                    _ => self.volume = self.volume.saturating_sub(1).max(1),
+                    _ => {
+                        self.sys.system_volume(if k == key::UP { 1 } else { -1 });
+                    }
                 }
                 self.muted &= k == key::OK;
                 self.note = "";
@@ -497,7 +502,6 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
         dial,
         note: "",
         on: false,
-        volume: 1,
         muted: false,
         raw: false,
         dirty: false,

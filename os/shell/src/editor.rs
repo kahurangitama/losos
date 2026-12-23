@@ -107,7 +107,7 @@ pub(crate) fn input_line(root: Obj, y: i32, no_word: bool) {
     root.label(0, y, 240, Font::S12, accent(), Align::Center, t.as_str());
     let y = y + 22;
     let Some((choice, count)) = i.choice() else {
-        root.label(0, y, 240, Font::S12, SUB, Align::Center, tr(if no_word { "No such word" } else { "Left: layout   #: case" }));
+        root.label(0, y, 240, Font::S12, ink2(), Align::Center, tr(if no_word { "No such word" } else { "Left: layout   #: case" }));
         return;
     };
     if no_word {
@@ -129,7 +129,7 @@ pub(crate) fn input_line(root: Obj, y: i32, no_word: bool) {
         if x + w.2 > 232 && n != choice {
             break;
         }
-        let color = if n == choice { TEXT } else { SUB };
+        let color = if n == choice { ink() } else { ink2() };
         root.label(x + 6, y, w.2, Font::S14, color, Align::Left, core::str::from_utf8(&w.0[..w.1]).unwrap_or(""));
         if n == choice {
             root.rect(x + 6, y + 20, w.2 - 12, 2).fill(accent(), 0);
@@ -150,7 +150,7 @@ impl Shell {
         for (i, (label, value)) in [("Name", e.name()), ("Number", e.number())].into_iter().enumerate() {
             let y = 62 + i as i32 * 78;
             let on = e.on_number == (i == 1);
-            root.label(16, y, 200, Font::S12, if on { accent() } else { SUB }, Align::Left, tr(label));
+            root.label(16, y, 200, Font::S12, if on { accent() } else { ink2() }, Align::Left, tr(label));
             let b = root.rect(10, y + 19, 220, 40).fill(card(), 10).border(accent(), on as i32);
             let mut t = [0u8; NAME + 1];
             // show the end of a value that does not fit
@@ -165,14 +165,14 @@ impl Shell {
                 t[n] = b'|';
                 n += 1;
             }
-            b.label(12, 12, 200, Font::S14, TEXT, Align::Left, core::str::from_utf8(&t[..n]).unwrap_or(""));
+            b.label(12, 12, 200, Font::S14, ink(), Align::Left, core::str::from_utf8(&t[..n]).unwrap_or(""));
         }
         if e.on_number {
-            root.label(0, 236, 240, Font::S12, SUB, Align::Center, tr("Press * twice for +"));
+            root.label(0, 236, 240, Font::S12, ink2(), Align::Center, tr("Press * twice for +"));
         } else {
             input_line(root, 208, e.no_word);
         }
-        root.label(0, 256, 240, Font::S12, SUB, Align::Center, tr("Up and Down change field"));
+        root.label(0, 256, 240, Font::S12, ink2(), Align::Center, tr("Up and Down change field"));
         let empty = if e.on_number { e.number_len == 0 } else { e.name_len == 0 };
         softkeys(root, "Save", if empty { "Cancel" } else { "Delete" });
     }
@@ -180,7 +180,7 @@ impl Shell {
     pub(crate) fn delete_contact_screen<H: Host>(&mut self, root: Obj, host: &H) {
         title(root, "Delete contact");
         let name = host.contacts().name(self.found[self.contact] as usize);
-        root.label(10, 120, 220, Font::S14, TEXT, Align::Center, tr("Delete this contact?"));
+        root.label(10, 120, 220, Font::S14, ink(), Align::Center, tr("Delete this contact?"));
         root.label(10, 150, 220, Font::S16, accent(), Align::Center, name).ellipsis(20);
         softkeys(root, "Delete", "Back");
     }

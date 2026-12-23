@@ -2,7 +2,7 @@
 name = "app-video"
 version.workspace = true
 edition.workspace = true
-description = "Film player: Motion-JPEG AVI from the SD card, picture only"
+description = "Film player: Motion-JPEG AVI from the SD card, with PCM sound"
 
 [dependencies]
 sc-sdk.workspace = true

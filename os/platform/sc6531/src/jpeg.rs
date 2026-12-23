@@ -3,13 +3,14 @@
 //! (user.bin 0x081a333c.., docs/JPEG_HW.md). It is polled, no interrupt is used.
 use crate::cpu::flush_inval_dcache;
 use crate::hw::{millis, rd, wr};
-use sc_hal::jpeg::{Job, Sampling, Sink, Source, Strip};
+use sc_hal::jpeg::{encoder_codes, encoder_quant, Job, Rows, Sampling, Sink, Source, Strip};
 
 const DCAM: usize = 0x2020_0000;
 const VSP: usize = 0x2021_0000;
 /// Bitstream reader, variable-length decoder, transform, memory interface.
 const BSM: usize = VSP + 0x400;
 const VLD: usize = VSP + 0x800;
+const VLC: usize = VSP + 0xc00;
 const DCT: usize = VSP + 0x1000;
 const MBIO: usize = VSP + 0x1800;
 
@@ -203,12 +204,17 @@ pub fn decode(job: &Job, shrink: u8, work: &mut [u8], source: &mut Source, sink:
     flush_inval_dcache(planes.as_ptr(), planes.len());
     let mut bits = Bits { buf: [a, &mut rest[..bits]], next: 0, source };
 
+    let (one, two) = planes.split_at(bank);
+    powered(|| run(job, shrink, [one, two], &mut bits, sink))
+}
+
+/// Do `what` with the block's clocks on.
+fn powered<T>(what: impl FnOnce() -> T) -> T {
     let (clock, enabled) = (rd(VSP_CLOCK), rd(AHB_EB));
     wr(VSP_CLOCK, clock & !7 | 3);
     wr(AHB_EB + 0x1000, AHB_EB_DCAM);
     crate::hw::ahb_reset(AHB_RST_VSP);
-    let (one, two) = planes.split_at(bank);
-    let result = run(job, shrink, [one, two], &mut bits, sink);
+    let result = what();
     // stop as the stock does, then leave the clocks as they were
     wr(BSM, rd(BSM) & 0x3fff_ffff);
     wr(MBIO + 0x18, 0);
@@ -218,4 +224,121 @@ pub fn decode(job: &Job, shrink: u8, work: &mut [u8], source: &mut Source, sink:
     wr(AHB_EB + 0x2000, !enabled & AHB_EB_DCAM);
     wr(VSP_CLOCK, clock);
     result
+}
+
+/// Where the last encoded data lies and how long it is, for the lab console.
+#[cfg(feature = "ram-trial")]
+static mut MADE: (usize, usize) = (0, 0);
+
+#[cfg(feature = "ram-trial")]
+pub fn made(word: usize) -> Option<u32> {
+    // SAFETY: the console runs in the main code, as the encoder does; the place is ordinary RAM
+    unsafe { (word < MADE.1).then(|| core::ptr::read_volatile((MADE.0 as *const u32).add(word))) }
+}
+
+/// See `Platform::jpeg_encode`. The camera must be closed. After an error `out` begins with the block's registers. Order and values: user.bin 0x0822f480, 0x0822f4fa, 0x0822f5ba.
+pub fn encode(w: usize, h: usize, quant: &[[u8; 64]; 2], work: &mut [u8], rows: &mut Rows, out: &mut [u8]) -> Result<usize, u32> {
+    let (across, down) = (w / 16, h / 8);
+    // 8 rows of luma, then as much of Cb, Cr pairs: asked for 4:2:0 the block still reads in this order and mixes the two up
+    let plane = w * 8;
+    let strip = 2 * plane;
+    let bank = strip.next_multiple_of(256);
+    let skip = work.as_ptr().align_offset(256);
+    let half = (out.len() / 2 & !255).min(0xf_ffff * 4);
+    if w % 16 != 0 || h % 8 != 0 || !(1..=0xff).contains(&across) || !(1..=0xff).contains(&down) || work.len() < skip + 2 * bank || half == 0 || out.as_ptr() as usize & 255 != 0 {
+        return Err(BAD_INPUT);
+    }
+    let work = &mut work[skip..][..2 * bank];
+    flush_inval_dcache(out.as_ptr(), 2 * half);
+    let mut fill = |n: usize| {
+        let b = &mut work[n * bank..][..strip];
+        let (luma, chroma) = b.split_at_mut(plane);
+        rows(luma, chroma);
+        crate::cpu::clean_dcache(b.as_ptr(), strip);
+        let luma = b.as_ptr() as u32;
+        // the encoder moves the addresses along
+        wr(DCAM + 0x40 + 8 * n, luma);
+        wr(DCAM + 0x44 + 8 * n, luma + plane as u32);
+    };
+    let mut state = [0; 8];
+    let mut encode = || {
+        wr(DCAM, 9);
+        wr(DCAM + 0x24, 0);
+        wr(DCAM + 0x0c, (h as u32 & 0xfff) << 16 | w as u32 & 0xfff);
+        fill(0);
+        // the two halves are used one after the other
+        wr(DCAM + 0x50, out.as_ptr() as u32);
+        wr(DCAM + 0x54, out.as_ptr() as u32 + half as u32);
+        wr(VSP, 0x112b3);
+        wr(VSP + 4, (Sampling::S422 as u32) << 24 | (down as u32) << 12 | across as u32);
+        wr(DCAM + 0x14, 0xffff);
+        wr(DCAM + 0x60, 0x1ff);
+        wr(DCAM + 0x64, (plane as u32) >> 2 << 4 | 4);
+        wr(BSM, half as u32 / 4);
+        wr(VLC, (across * down) as u32);
+        wr(DCT, 0x103);
+        wr(DCT + 0x40, 1);
+        wr(MBIO, 2);
+        load(DCAM + 0x2000, &encoder_codes())?;
+        load(DCAM + 0x300, &encoder_quant(quant))?;
+
+        wr(MBIO + 0x0c, across as u32);
+        wr(MBIO + 0x10, 1);
+        wr(MBIO + 0x18, 1);
+        for row in 0..down {
+            let n = row & 1;
+            if row + 1 < down {
+                fill(n ^ 1);
+            }
+            // a strip's bit goes when it is used up
+            if !wait(ROW_MS, || rd(MBIO + 0x10) & 1 << n == 0 && rd(DCAM + 0x68) & 1 == 0) {
+                return Err((row as u32) << 8 | TIMEOUT);
+            }
+            if row + 1 < down {
+                wr(MBIO + 0x10, rd(MBIO + 0x10) | 1 << (n ^ 1));
+            }
+        }
+        // The last block is still on its way when its strip is used up, and closing the scan now would spoil it. No register
+        // is known to tell: wait until the output has not grown for a millisecond.
+        let (mut bits, mut since) = (rd(BSM + 0x14), millis());
+        let still = wait(100, || {
+            let now = rd(BSM + 0x14);
+            if now != bits {
+                (bits, since) = (now, millis());
+            }
+            rd(MBIO + 0x10) & 4 != 0 && millis().wrapping_sub(since) > 1
+        });
+        if !still || !wait(100, || rd(VLC + 4) & 0x8000_0000 == 0) {
+            return Err(TIMEOUT);
+        }
+        wr(VLC + 4, 1);
+        if !wait(20, || rd(BSM + 0x20) & 1 != 0) {
+            return Err(NO_BITSTREAM);
+        }
+        wr(BSM + 8, 0x1000_0000);
+        wr(BSM + 0x0c, 0xffd9);
+        wait(20, || rd(DCAM + 0x68) & 1 == 0);
+        wr(BSM + 8, 2);
+        let flushed = wait(20, || rd(BSM + 0x18) & 0x8000_0000 != 0 && rd(DCAM + 0x68) & 1 == 0);
+        if flushed { Ok(rd(BSM + 0x14) as usize / 8) } else { Err(NO_BITSTREAM) }
+    };
+    let bytes = powered(|| {
+        let r = encode();
+        state = [MBIO + 8, MBIO + 0x10, VLC, VLC + 4, BSM, BSM + 0x14, BSM + 0x18, DCAM + 0x68].map(rd);
+        r
+    });
+    flush_inval_dcache(out.as_ptr(), 2 * half);
+    let bytes = match bytes {
+        Ok(n) => n,
+        Err(e) => {
+            state.iter().zip(out.chunks_exact_mut(4)).for_each(|(w, b)| b.copy_from_slice(&w.to_le_bytes()));
+            return Err(e);
+        }
+    };
+    #[cfg(feature = "ram-trial")]
+    // SAFETY: as in `made`
+    unsafe {
+        MADE = (out.as_ptr() as usize, bytes.min(2 * half) / 4);
+    }
+    if bytes <= 2 * half { Ok(bytes) } else { Err(BAD_DATA) }
 }

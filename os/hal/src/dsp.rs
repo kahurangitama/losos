@@ -332,6 +332,131 @@ pub struct Net {
     /// The last events of the DSP, newest first, each kind once in a row; times it stopped in a connection, and how far the sound was.
     pub events: [(u16, u16); 4],
     pub stopped: (u8, u8),
+    /// The way into the packet network.
+    pub data: Data,
+}
+
+/// The last try to get into the packet network, for the test page. No identity in it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Data {
+    pub tries: u8,
+    /// How far: 1 began, 2 got a channel to send, 3 all sent, 4 a channel to receive, 5 proved itself, 6 accepted.
+    pub stage: u8,
+    pub attached: bool,
+    /// Why it ended: 1 no channel, 2 no answer, 3 a single block given, 4 card, 5 refused with `cause`, 6 sent away,
+    /// 7 ciphering wanted, 8 too many rounds. And how the last flow ended: 1 done, 2 lost, 3 failed.
+    pub end: u8,
+    pub last: u8,
+    pub cause: u8,
+    /// Requests, seconds to wait, packet channels given to others meanwhile.
+    pub asked: u8,
+    pub wait: Option<u8>,
+    pub others: u8,
+    /// Slot, timing advance, gamma, hopping; flow, turn, coding, four blocks a turn.
+    pub channel: (u8, u8, u8, bool),
+    pub flow: (u8, u8, u8, bool),
+    /// Blocks good and bad; with our turn, with data for us, with acknowledgements for us; the last control kinds.
+    pub blocks: (u16, u16),
+    pub turns: u16,
+    pub data: u16,
+    pub acks: u16,
+    pub kinds: [u8; 4],
+    /// Part of the block its number means, coding, slot, of the last one received.
+    pub place: (u8, u8, u8),
+    /// Blocks given to the DSP; what it told of them (all, sent), those of ours; words of the last report.
+    pub given: u16,
+    pub told: (u16, u16),
+    pub matched: u16,
+    pub report: [u16; 3],
+    /// Times we were asked, answered, were late.
+    pub polls: u16,
+    pub answers: u16,
+    pub late: u8,
+    /// Kinds of the last messages of the network.
+    pub heard: [u8; 4],
+    pub trouble: u8,
+    pub stopped: bool,
+    /// The last stays on a packet channel, the newest last.
+    pub stays: [Stay; 4],
+    /// Kinds of events the DSP sent there, with the first word of each.
+    pub events: [(u16, u16); 4],
+    /// Orders to receive given there: how many, slots of the last, not followed.
+    pub orders: (u8, u8, u8),
+    /// The bits of the last one after its slots.
+    pub order: u64,
+    /// Before the last request: the ring for sending (in, out), records queued. After it: requests, blocks good and bad,
+    /// the ring, records queued.
+    pub ring: (u16, u16, u16),
+    /// Records queued and the DSP's message words after a stay on the packet channel and after the card's answer.
+    pub halt: [(u8, u16, u16); 2],
+    /// The DSP was loaded again.
+    pub restarts: u8,
+    pub last_ask: (u8, u16, u16, u16, u16, u16),
+    pub way: Way,
+    /// The latest messages after the attach: kind and, where no identity is in it, how it goes on. Zeros = none.
+    pub words: [[u8; 5]; 4],
+    /// The latest channel to receive given on the common channel: how the message began, the channel, the timing, and the
+    /// bits from the flow on (without our name). Then the good blocks that began otherwise than the one before: which one
+    /// it was and its first three bytes.
+    pub down: ([u8; 10], [[u8; 4]; 12], u8),
+}
+
+/// How the connection to the internet went, without its addresses.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Way {
+    /// How far: 1 asked for, 2 open, 3 a name found, 4 an echo came back, 5 a file came, 6 closed by us.
+    pub step: u8,
+    /// Why it ended: 1 regular, 2 no answer, 3 refused with `cause`, 4 closed by the network with `cause`, 5 no channel,
+    /// 6 too much data, 7 too long, 8 sent away from the packet network.
+    pub end: u8,
+    pub cause: u8,
+    /// The network told a server for names; its answer: result, an address.
+    pub names: bool,
+    pub name: (u8, bool),
+    /// Milliseconds: to open, for the name, for the short and the long echo.
+    pub ms: [u32; 4],
+    /// Echo failed: kind and code.
+    pub failed: (u8, u8),
+    /// Bytes of IP packets sent and received, frames that agreed on settings, others not understood.
+    pub sent: u32,
+    pub got: u32,
+    pub agreed: u8,
+    /// Frames damaged, only filling the channel, of another kind.
+    pub other: (u16, u16, u16),
+    /// How the latest of the first kind began, and its length.
+    pub odd: [([u8; 4], u16); 2],
+    /// The file: status, bytes, milliseconds from asking for it to the last byte. Of these the bytes that came within a
+    /// flow after its first packet, and in how many milliseconds.
+    pub status: u16,
+    pub file: (u32, u32),
+    pub flow: (u32, u32),
+    /// Blocks for us in each coding; the longest frame sent, and in how many frames of the radio.
+    pub codings: [u16; 4],
+    pub up: (u16, u16),
+}
+
+/// One stay on a packet channel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Stay {
+    pub up: bool,
+    /// 1 done, 2 lost, 3 failed.
+    pub end: u8,
+    pub frames: u16,
+    pub slot: u8,
+    pub flow: u8,
+    /// Blocks good, bad, for us; data blocks for others and the flow of the last one.
+    pub good: u16,
+    pub bad: u16,
+    pub ours: u16,
+    pub others: u16,
+    pub other: u8,
+    /// Frame of the first and last block for us since the start.
+    pub when: (u16, u16),
+    /// ARFCN (0xffff = hopping), training sequence, gamma, timing advance.
+    pub channel: (u16, u8, u8, u8),
+    /// Times asked and answered.
+    pub asked: u8,
+    pub answered: u8,
 }
 
 /// How a call's connection and its own channel did, for the test page. Nothing of what was said.
@@ -419,6 +544,8 @@ pub struct PhoneCall {
     pub cause: u8,
     /// Loudness, 1 = quietest.
     pub volume: u8,
+    /// Heard from the loudspeaker instead of the earpiece.
+    pub speaker: bool,
 }
 impl PhoneCall {
     pub fn number(&self) -> &str {
@@ -439,6 +566,8 @@ pub enum Order {
     Tone(u8),
     /// Louder or quieter.
     Volume(bool),
+    /// The loudspeaker, beginning at its quietest, or the earpiece.
+    Speaker(bool),
 }
 
 /// A short message as it came (GSM 03.40, SMS-DELIVER).

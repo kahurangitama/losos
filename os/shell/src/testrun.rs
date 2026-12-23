@@ -1,4 +1,4 @@
-//! The host side of Settings > Tests: runs a test on the real hardware and fills the shell's table with what it measured.
+//! The host side of the service menu (`tests.rs`): runs a test on the real hardware and fills the shell's table with what it measured.
 //! Every number comes from `Platform::millis` around real operations; nothing is an estimate.
 use crate::tests::{tenths, Table, TESTS};
 use crate::{Action, Shell};
@@ -70,6 +70,12 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         }
         name @ ("Network" | "Network off") => {
             stay(sys, &mut t, name, &mut shell.pin);
+            true
+        }
+        "Internet" => {
+            t.reset("Internet", ["Result", "", ""]);
+            let asked = sys.platform.gsm_internet();
+            let _ = t.add("Asked for")[0].write_str(if asked { "yes, see Network" } else { "no" });
             true
         }
         "Own network" => {
@@ -441,6 +447,13 @@ fn interrupts<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D
     let _ = write!(t.add("Stray lines")[0], "{a:x} {b:x}");
 }
 
+/// The made-up picture of the JPEG test.
+fn drawn(x: usize, y: usize) -> u16 {
+    use sc_image::{H, W};
+    let ring = if (x as i32 - 120).pow(2) + (y as i32 - 100).pow(2) < 3600 { 31 } else { 0 };
+    ((x * 31 / W) << 11 | (y * 63 / H) << 5 | ring) as u16
+}
+
 /// Decode one made-up picture in software and in hardware, and compare. The rows name how the hardware lays the result out.
 fn jpeg_decoder<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table) {
     use sc_image::{Frame, Mode, Scratch, H, W};
@@ -468,9 +481,7 @@ fn jpeg_decoder<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System
     };
     let (picture, scratch) = unsafe { (&mut *(work as *mut Frame), &mut *(work.add(N * 2) as *mut Scratch)) };
     for (i, p) in picture.iter_mut().enumerate() {
-        let (x, y) = (i % W, i / W);
-        let ring = if (x as i32 - 120).pow(2) + (y as i32 - 100).pow(2) < 3600 { 31 } else { 0 };
-        *p = ((x * 31 / W) << 11 | (y * 63 / H) << 5 | ring) as u16;
+        *p = drawn(i % W, i / W);
     }
     let Some(len) = sc_image::encode::encode_rgb565(picture, W, H, 90, file) else { return };
     let t0 = sys.platform.millis();
@@ -514,6 +525,55 @@ fn jpeg_decoder<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System
         let _ = write!(row[2], "{} {}", e[1], e[2]);
     }
     let _ = write!(t.note[0], "{} x {}, {} bytes", W, H, len);
+
+    // the same picture encoded by the hardware, read back by the software
+    // SAFETY: `out` is N u16, any bytes are valid in it, and it is used as pixels again only when this is done with
+    let planes = unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr() as *mut u8, N * 2) };
+    for (y, both) in planes.chunks_exact_mut(W * 2).enumerate() {
+        let mut row = [0u16; W];
+        row.iter_mut().enumerate().for_each(|(x, p)| *p = drawn(x, y));
+        let (luma, chroma) = both.split_at_mut(W);
+        sc_image::encode::to_planes(&row, luma, chroma);
+    }
+    let mut lines = planes.chunks_exact(W * 2);
+    let Some((head, quant)) = sc_image::encode::header(W, H, 90, sc_image::encode::S422, 256, file) else { return };
+    let t0 = sys.platform.millis();
+    let r = sys.platform.jpeg_encode(W, H, &quant, &mut scratch.bytes()[..16 * 1024], &mut |l, c| {
+        for ((l, c), line) in l.chunks_exact_mut(W).zip(c.chunks_exact_mut(W)).zip(&mut lines) {
+            l.copy_from_slice(&line[..W]);
+            c.copy_from_slice(&line[W..]);
+        }
+    }, &mut file[head..]);
+    let ms = sys.platform.millis().wrapping_sub(t0);
+    let row = t.add("Encoder");
+    match r {
+        Err(step) => {
+            let _ = write!(row[0], "FAILED {step:x}");
+            for (k, row) in ["State", "", ""].iter().enumerate() {
+                let row = t.add(row);
+                for (i, cell) in row.iter_mut().enumerate() {
+                    let at = head + (3 * k + i) * 4;
+                    if 3 * k + i < 8 {
+                        let _ = write!(cell, "{:x}", u32::from_le_bytes([file[at], file[at + 1], file[at + 2], file[at + 3]]));
+                    }
+                }
+            }
+        }
+        Ok(n) => {
+            let whole = sc_image::decode_to(&mut &file[..head + n], Mode::Contain, W, H, out, scratch);
+            let mut e = [0u32; 3];
+            for (p, q) in out.iter().zip(reference.iter()) {
+                for (e, (at, max)) in e.iter_mut().zip([(5, 63), (11, 31), (0, 31)]) {
+                    *e += ((p >> at & max).abs_diff(q >> at & max) as u32) * 255 / max as u32;
+                }
+            }
+            let e = e.map(|e| e / N as u32);
+            let _ = write!(row[0], "{ms} ms");
+            let _ = write!(row[1], "{}{}", e[0], if whole { "" } else { " BAD" });
+            let _ = write!(row[2], "{} {}", e[1], e[2]);
+            let _ = write!(t.add("Its bytes")[0], "{}", head + n);
+        }
+    }
 }
 
 /// Let the display controller put pictures together into memory (nothing of it is seen, except the last row's), and compare.
@@ -777,6 +837,62 @@ fn network<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     }
 }
 
+/// What the network said after the attach, the latest first.
+fn words(t: &mut Table, d: &sc_hal::dsp::Data) {
+    for [a, b, c, d, e] in d.words.iter().rev().filter(|w| w[0] != 0) {
+        let _ = write!(t.note[1], "{a:02x}{b:02x}.{c:02x}{d:02x}{e:02x} ");
+    }
+}
+
+/// The last try to get into the packet network.
+fn packet_data(t: &mut Table, d: &sc_hal::dsp::Data) {
+    if d.way.step > 0 {
+        let w = &d.way;
+        let _ = write!(t.add("Internet")[0], "{} e{} c{}", w.step, w.end, w.cause);
+        let _ = write!(t.add("Open, name")[0], "{} {} ms", w.ms[0], w.ms[1]);
+        let _ = write!(t.add("Echo")[0], "{} {} ms", w.ms[2], w.ms[3]);
+        let _ = write!(t.add("File")[0], "{} {} {}", w.status, w.file.0, w.file.1);
+        let _ = write!(t.add("In a flow")[0], "{} {}", w.flow.0, w.flow.1);
+        let _ = write!(t.add("CS, up")[0], "{:?} {:?}", w.codings, w.up);
+        let _ = write!(t.add("Bytes")[0], "{} / {}", w.sent, w.got);
+        let _ = write!(t.note[0], "r{} f{:?} a{} o{:?} n{} {} D{}", w.name.0, w.failed, w.agreed, w.other, d.tries, d.asked, d.restarts);
+        words(t, d);
+        for (b, n) in w.odd.iter().rev().filter(|o| o.1 > 0) {
+            let _ = write!(t.note[1], "{:08x}+{} ", u32::from_be_bytes(*b), n);
+        }
+        for s in d.stays.iter().rev().filter(|s| s.frames > 0) {
+            let _ = write!(t.note[1], "{}{}+{}e{} ", if s.up { "u" } else { "d" }, s.good, s.bad, s.end);
+        }
+        return;
+    }
+    let _ = write!(t.add("Data")[0], "{}{} e{}.{} c{}", if d.attached { "in " } else { "" }, d.stage, d.end, d.last, d.cause);
+    let ((slot, advance, gamma, hops), (_, turn, coding, four)) = (d.channel, d.flow);
+    let _ = write!(t.add("Ask")[0], "n{} a{} w{} o{} s{slot} t{advance} g{gamma}{}", d.tries, d.asked, d.wait.unwrap_or(0), d.others, if hops { "h" } else { "" });
+    for two in d.down.1[..d.down.2 as usize].chunks(2) {
+        let v = t.add("Began");
+        for [n, a, b, c] in two {
+            let _ = write!(v[0], "{n}:{a:02x}{b:02x}{c:02x} ");
+        }
+    }
+    for s in d.stays.iter().filter(|s| s.frames > 0 && (!s.up || d.down.2 == 0)) {
+        let v = t.add(if s.up { "Up" } else { "Down" });
+        let _ = write!(v[0], "{}+{} m{} o{} {}/{} e{}", s.good, s.bad, s.ours, s.others, s.answered, s.asked, s.end);
+    }
+    let _ = write!(t.add("Sent")[0], "g{} t{}/{} m{} u{turn} c{coding}{} {}", d.given, d.told.1, d.told.0, d.matched, if four { "x" } else { "" }, d.turns);
+    for s in d.stays.iter().filter(|s| s.frames > 0) {
+        let (arfcn, training, gamma, advance) = s.channel;
+        let _ = write!(t.note[0], "{arfcn}.{}.{training}g{gamma}t{advance} ", s.slot);
+    }
+    if d.down.2 > 0 {
+        t.note[0] = crate::draw::Text::new();
+        d.down.0.iter().for_each(|b| { let _ = write!(t.note[0], "{b:02x}"); });
+    }
+    let _ = write!(t.note[0], "h{:x?}", d.heard);
+    words(t, d);
+    let _ = write!(t.note[1], "{:x?} r{} {:?} ", d.halt, d.restarts, d.last_ask);
+    let _ = write!(t.note[1], "R{:x?} k{:x?} p{:?} l{} !{}{}", d.orders, d.kinds, d.place, d.late, d.trouble, if d.stopped { "S" } else { "" });
+}
+
 /// Switch on the stay in the network, or show how it goes; "Network off" ends it.
 fn stay<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table, name: &str, pin: &mut ([u8; 8], usize)) {
     use sc_hal::dsp::NetState;
@@ -801,6 +917,9 @@ fn stay<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S
     let _ = write!(t.add("Cell")[0], "{}={} {:03}-{:02}", n.channel, n.level, n.network.0, n.network.1);
     if n.traffic.lasted > 0 {
         return after_a_call(t, &n);
+    }
+    if n.data.stage > 0 {
+        return packet_data(t, &n.data);
     }
     let _ = write!(t.add("Blocks")[0], "{}+{}bad", n.blocks.0, n.blocks.1);
     let _ = write!(t.add("Lost, looked")[0], "{}/{} {}", n.lost.1, n.lost.0, n.searches);

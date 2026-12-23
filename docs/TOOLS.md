@@ -51,9 +51,9 @@ Supporting modules: `loader.py` (two-stage UniFlash adapter; pins FDL hashes; ne
 - `make plan` / `plan-bringup` — list changed sectors + range files, flashes nothing.
 
 ### mkapp (Rust, `cargo run -q -p mkapp -- ...`)
-- `sim --meta apps/X/metadata.json --index I -o out.sexy` — host-sim app
-- `elf --meta M app.elf -o out.sexy` — device app (PIE ARMv5TE); format in `docs/SEXY.md`
-- `image -o sd.img a.sexy ... [--rom f.nes[=NAME.NES]] [--pic src=DIR/NAME]` — FAT32 SD image
+- `sim --meta apps/X/metadata.json --index I -o out.cvr` — host-sim app
+- `elf --meta M app.elf -o out.cvr` — device app (PIE ARMv5TE); format in `docs/CAVIAR.md`
+- `image -o sd.img a.cvr ... [--rom f.nes[=NAME.NES]] [--pic src=DIR/NAME]` — FAT32 SD image
 - `pinmap --orig flash.bin -o pinmap.rs` — pin-mux table from the user's stock dump (gitignored output)
 - `plan --orig stock --new patched -o dir` — sector plan, no flashing
 - `flash --orig stock --fw fw.bin [--at 0x100000] [--adi-hook-stub 0xADDR] -o out.bin` — patch firmware into stock image
@@ -74,7 +74,8 @@ Tests: `cargo test -p mkapp`.
 - `next_build.sh` — bumps `.build_number` (untracked); `make` calls it. Do not run by hand needlessly.
 - `check_release.sh ELF BIN` — release hygiene gate (see safety).
 - `gen_fonts.py > os/nui/src/fontdata.rs` — icons of LVGL Montserrat → Rust tables.
-- `icons_to_bin.py ICONPACK [outdir]` — launcher tile icons → `os/shell/assets/icons` (32/48/64 px).
+- `icons.swift` — draws the icons of the design system (apps' 24/48 px tiles, interface icons); run from the root with `swift`.
+- `icons_to_bin.py` — launcher tile icons in `os/shell/assets/icons` (24/48 px) → raw files; after `icons.swift`.
 - `logo_to_splash.py logo.png [out.bin] [preview.ppm]` — boot splash → `os/gfx/assets/splash.bin` (RLE RGB565).
 Python helpers are stdlib-only; run with `python3`.
 

@@ -50,7 +50,7 @@ const LINE_MS: u32 = 70_000;
 /// The DSP takes a frame every 4.6 ms.
 const STOPPED_MS: u32 = 1000;
 /// Two places for a new timing advance. Stock 0x36a7e.
-const TIMING: usize = 0x3e4 / 2;
+pub(super) const TIMING: usize = 0x3e4 / 2;
 /// What a traffic channel carries. Stock 0x37a06.
 pub(super) const MODE: usize = 0x3e8 / 2;
 /// Where ciphering starts. Stock 0x36362.
@@ -91,7 +91,7 @@ pub fn attach(slot: usize, pin: &str, job: Job) -> Attach {
         // before anything is sent, so that a message that cannot go costs nothing
         // SAFETY: as above
         let reference = unsafe { SENT } + 1;
-        let Some(m) = centre(&mut sim).and_then(|c| message(&c, to, text, reference)) else {
+        let Some(m) = centre(&mut sim).and_then(|c| message(&c, to, text, 1, reference, reference)) else {
             a.result = AttachResult::BadMessage;
             return a;
         };
@@ -157,7 +157,7 @@ pub fn attach(slot: usize, pin: &str, job: Job) -> Attach {
             match why {
                 Why::Register | Why::Leave => (&mut *(&raw mut TRIED), LIMIT),
                 // calls are made by the service only, never by this job
-                Why::Call => return,
+                Why::Call | Why::Data => return,
                 Why::Short => (&mut *(&raw mut SENT), SEND_LIMIT),
                 Why::Paged => (&mut *(&raw mut ANSWERED), LIMIT),
             }
@@ -237,11 +237,11 @@ pub(super) fn centre(sim: &mut sc_gsm::sim::Sim<crate::sim::Controller>) -> Opti
     centre
 }
 
-/// The relay message for one short message.
-pub(super) fn message(centre: &sc_gsm::tpdu::Address, to: &str, text: &str, reference: u8) -> Option<relay::Message> {
+/// The relay message for part `part` (from 1) of a text; `whole` is the same for all its parts.
+pub(super) fn message(centre: &sc_gsm::tpdu::Address, to: &str, text: &str, part: u8, reference: u8, whole: u8) -> Option<relay::Message> {
     use sc_gsm::tpdu;
-    let plan = tpdu::plan(text).filter(|p| p.parts == 1)?;
-    let m = tpdu::submit(&tpdu::Address::new(to)?, text, &plan, 1, reference, 0, false)?;
+    let plan = tpdu::plan(text)?;
+    let m = tpdu::submit(&tpdu::Address::new(to)?, text, &plan, part, reference, whole, false)?;
     relay::send(0, reference, centre, m.bytes())
 }
 
@@ -307,7 +307,7 @@ fn is_home(c: &Cell, imsi: &str) -> bool {
     digit(0, 3) == Some(c.country) && digit(3, if c.long_network { 3 } else { 2 }) == Some(c.network)
 }
 
-fn feed_watchdog() {
+pub(super) fn feed_watchdog() {
     // in the background it watches over the main program
     if crate::watchdog::enabled() && !crate::task::inside() {
         crate::watchdog::feed();
@@ -795,6 +795,8 @@ impl<'a> Line<'a> {
             let order = service::order().filter(|_| self.connection.call.is_some());
             if let Some(Order::Volume(up)) = order {
                 service::louder(up);
+            } else if let Some(Order::Speaker(on)) = order {
+                service::aloud(on);
             } else if let Some(o) = order {
                 let mut answered = false;
                 self.connection.with_call(&mut self.phone, frame, |c, say| match o {
@@ -804,7 +806,7 @@ impl<'a> Line<'a> {
                     }
                     Order::HangUp => c.hang_up(say),
                     Order::Tone(key) => c.tone(key, say),
-                    Order::Volume(_) => {}
+                    Order::Volume(_) | Order::Speaker(_) => {}
                 });
                 if answered {
                     self.traffic.answered = tenths(self.began, self.number).max(1);
@@ -1029,6 +1031,6 @@ fn tenths(from: u32, to: u32) -> u16 {
 }
 
 /// Every frequency must be one the DSP has.
-fn known(s: &Sequence, channel: &Channel) -> bool {
+pub(super) fn known(s: &Sequence, channel: &Channel) -> bool {
     (0..1326).all(|f| dsp_number(s.channel(&channel.hop, f)).is_some())
 }

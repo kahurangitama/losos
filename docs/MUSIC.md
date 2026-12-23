@@ -19,7 +19,7 @@ Limits: 640 tracks, 48 playlists, folders 8 levels deep. `/apps`, `/roms` and do
 
 | Key | Lists | Player |
 |---|---|---|
-| Up / Down | move | volume |
+| Up / Down | move | volume of the phone |
 | Left / Right | switch Songs / Playlists / Queue | previous / next track |
 | OK | play, or open a playlist | pause / resume |
 | `4` / `6` | | seek 10 s back / forward |

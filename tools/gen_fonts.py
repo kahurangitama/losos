@@ -61,7 +61,7 @@ for size in SIZES:
     extra = [(cp, i + 1) for i, cp in enumerate(keep) if cp >= 0x7f]
     extra.sort()
     out.append('static %s_EXTRA: [(u16, u16); %d] = [%s];' % (name, len(extra), ','.join('(%d,%d)' % e for e in extra)))
-    out.append('pub static %s: Font = Font { ppem: %d, slot: %d, line: %d, base: %d, glyphs: &%s_GLYPHS, bitmap: &%s_BITMAP, extra: &%s_EXTRA };' % (name, size, SIZES.index(size), line, base, name, name, name))
+    out.append('pub static %s: Font = Font { ppem: %d, slot: %d, line: %d, base: %d, tight: 0, glyphs: &%s_GLYPHS, bitmap: &%s_BITMAP, extra: &%s_EXTRA };' % (name, size, SIZES.index(size), line, base, name, name, name))
     out.append('')
     print('%d px: %d glyphs, %d bitmap bytes' % (size, len(glyphs), len(bm)), file=sys.stderr)
 print('\n'.join(out))

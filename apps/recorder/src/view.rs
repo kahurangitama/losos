@@ -1,10 +1,10 @@
 //! The screens. Shapes, headings and fixed bold text go into a picture; names and small text are OS labels on it.
 use crate::file::*;
-use crate::play::{GAINS, SPEEDS};
+use crate::play::SPEEDS;
 use crate::rec::{Fault, BAR_MS};
 use crate::{error_text, txt, App, Page, LIMITS};
 use app_paint::*;
-use sc_sdk::bt_send;
+use sc_sdk::{bt_send, VOLUME_MAX};
 use sc_sdk::ui::{align, font, Obj, WallTime};
 
 static TITLE: Font = Font(include_bytes!("../fonts/title.bin"));
@@ -634,10 +634,10 @@ fn play(v: &mut V, a: &App) {
     let s = SPEEDS[p.speed].1;
     v.c.text(&BOLD, 131 - BOLD.width(s), 273, 60, TEXT, s);
     v.c.icon(&ICONS, 'v', 150, 268, SUB);
-    let steps = GAINS.len() as i32 - 1;
+    let (steps, volume) = (VOLUME_MAX as i32, a.sys.system_volume(0).unwrap_or(VOLUME_MAX) as i32);
     for i in 0..steps {
-        let on = i < p.volume as i32;
-        v.c.rect(161 + i * 70 / steps, 262, 3, 12, if on { TEXT } else { 0x33383e }, 256);
+        let on = i < volume;
+        v.c.rect(161 + i * 70 / steps, 262, 6, 12, if on { TEXT } else { 0x33383e }, 256);
     }
     v.keys("Опції", if p.playing { "u" } else { "Слухати" }, "Назад");
 }

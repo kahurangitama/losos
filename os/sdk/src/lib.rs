@@ -4,7 +4,7 @@
 
 pub mod ui;
 
-pub use sc_abi::{bt_send, text_entry, key, AUDIO_RATES, MIC_RATES, Event, RadioStatus, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_NONE, EV_QUIT, EV_TIMER};
+pub use sc_abi::{bt_send, text_entry, key, AUDIO_RATES, MIC_RATES, Event, RadioStatus, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_NONE, EV_QUIT, EV_TIMER, RADIO_VOLUME_MAX, VOLUME_MAX};
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> u16 {
     ((r as u16 & 0xF8) << 8) | ((g as u16 & 0xFC) << 3) | (b as u16 >> 3)
@@ -76,6 +76,9 @@ impl<'a> Sys<'a> {
 
     /// Start mono s16 output at `rate_hz` (one of `AUDIO_RATES`). False if unavailable: carry on silently.
     pub fn audio_open(&self, rate_hz: u32) -> bool {
+        if self.system_volume(0).is_none() {
+            self.audio_volume(64); // an older OS, where no key of the app could turn it down: its middle
+        }
         self.has_audio() && (self.0.audio_open)(self.0.ctx, rate_hz) == 0
     }
 
@@ -99,6 +102,12 @@ impl<'a> Sys<'a> {
         if self.has_audio() {
             (self.0.audio_volume)(self.0.ctx, volume);
         }
+    }
+
+    /// Move the volume of the phone, the one for all apps, by `change` steps (0: only read it). Returns it, 0 to `VOLUME_MAX`; None:
+    /// this OS does not let apps ask.
+    pub fn system_volume(&self, change: i32) -> Option<u8> {
+        self.has(core::mem::offset_of!(SysApi, system_volume) + core::mem::size_of::<usize>()).then(|| (self.0.system_volume)(self.0.ctx, change) as u8)
     }
 
     pub fn audio_close(&self) {
@@ -164,6 +173,20 @@ impl<'a> Sys<'a> {
             0 => Some(false),
             _ => None,
         }
+    }
+
+    /// Wait for the next picture: 240x320 as a JPEG file in `out` (see `SysApi::camera_film`), and scaled to `w` x `h` in `view` if there is
+    /// one. Some(0): none this time. None: no camera, or it cannot do this.
+    pub fn camera_film(&self, view: Option<(&mut [u16], u16, u16)>, quality: u32, out: &mut [u8]) -> Option<usize> {
+        if !self.has(core::mem::offset_of!(SysApi, camera_film) + core::mem::size_of::<usize>()) {
+            return None;
+        }
+        let (dst, w, h) = match view {
+            Some((v, w, h)) if v.len() >= w as usize * h as usize => (v.as_mut_ptr(), w, h),
+            Some(_) => return None,
+            None => (core::ptr::null_mut(), 0, 0),
+        };
+        usize::try_from((self.0.camera_film)(self.0.ctx, dst, w, h, quality, out.as_mut_ptr(), out.len())).ok()
     }
 
     pub fn camera_close(&self) {

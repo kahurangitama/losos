@@ -1,4 +1,4 @@
-//! SEXY package format (`/apps/*.sexy`), all little-endian. See `docs/SEXY.md`.
+//! Caviar package format (`/apps/*.cvr`), all little-endian. See `docs/CAVIAR.md`.
 //!
 //! ```text
 //! [0, 32)                 Header
@@ -12,7 +12,7 @@
 
 pub const HEADER_SIZE: usize = 32;
 pub const FORMAT_VERSION: u8 = 1;
-const MAGIC: [u8; 4] = *b"SEXY";
+const MAGIC: [u8; 4] = *b"CAVR";
 
 /// Header flag: a resource section follows the relocation table.
 pub const FLAG_RESOURCES: u8 = 1;
@@ -73,7 +73,7 @@ pub const SCHEME_MAX: usize = 16;
 /// Icon sides an app ships, smallest first. Every icon is square, row-major, RGB565 little-endian followed by an 8-bit
 /// alpha plane (LVGL's `RGB565A8`). The icon has its own shape: pixels with alpha 0 are not drawn and the edge is
 /// anti-aliased. The shell never clips or scales an icon, it picks the one that matches the tile.
-pub const ICON_SIDES: [usize; 5] = [24, 32, 48, 64, 128];
+pub const ICON_SIDES: [usize; 2] = [24, 48];
 /// Resource id of the icon with side `ICON_SIDES[i]` is `ICON_RES_BASE + i` (type `RES_BITMAP`). The ids from here up are reserved.
 pub const ICON_RES_BASE: u16 = 0xFFF0;
 /// Size in bytes of an icon of the given side: `side * side` RGB565 pixels, then `side * side` alpha bytes.
@@ -575,8 +575,8 @@ mod tests {
 
     #[test]
     fn resources_find_and_validate() {
-        let icon = [0xA5u8; icon_bytes(32)];
-        let id = icon_res_id(32).unwrap();
+        let icon = [0xA5u8; icon_bytes(24)];
+        let id = icon_res_id(24).unwrap();
         let res = build_resources(&[(id, RES_BITMAP, &icon), (7, RES_TEXT, b"hello")]).unwrap();
         let p = package(Some(&res));
         let h = Header::parse(&p, p.len() as u32).unwrap();
@@ -610,9 +610,9 @@ mod tests {
 
     #[test]
     fn icon_ids_are_distinct_and_reserved() {
-        let ids: [u16; 5] = ICON_SIDES.map(|s| icon_res_id(s).unwrap());
-        assert_eq!(ids, [0xFFF0, 0xFFF1, 0xFFF2, 0xFFF3, 0xFFF4]);
+        let ids: [u16; 2] = ICON_SIDES.map(|s| icon_res_id(s).unwrap());
+        assert_eq!(ids, [0xFFF0, 0xFFF1]);
         assert_eq!(icon_res_id(40), None);
-        assert_eq!(icon_bytes(64), 12288);
+        assert_eq!(icon_bytes(48), 6912);
     }
 }

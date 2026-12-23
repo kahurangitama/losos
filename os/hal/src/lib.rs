@@ -9,6 +9,8 @@ pub enum Error {
     Io,
     Unsupported,
     TooLarge,
+    /// Not now; the same call works a little later.
+    Busy,
 }
 
 /// A set of screen rows (up to 320), used to tell a display which parts of a frame changed.
@@ -303,6 +305,13 @@ pub trait BlockDevice {
     fn write_block(&mut self, _lba: u32, _buf: &[u8; 512]) -> Result<(), Error> {
         Err(Error::Unsupported)
     }
+    /// Write `data.len() / 512` consecutive blocks (a whole number of them); see [`BlockDevice::read_blocks`].
+    fn write_blocks(&mut self, lba: u32, data: &[u8]) -> Result<(), Error> {
+        for (i, b) in data.chunks_exact(512).enumerate() {
+            self.write_block(lba + i as u32, b.try_into().map_err(|_| Error::Io)?)?;
+        }
+        Ok(())
+    }
     /// Number of 512-byte blocks, if the device can tell.
     fn block_count(&mut self) -> Option<u32> {
         None
@@ -418,6 +427,12 @@ pub trait Platform {
     fn jpeg_decode(&mut self, _job: &jpeg::Job, _shrink: u8, _work: &mut [u8], _source: &mut jpeg::Source, _sink: &mut jpeg::Sink) -> Result<(), u32> {
         Err(0)
     }
+    /// Encode a 4:2:2 picture (`width` a multiple of 16, `height` of 8) in hardware with the standard codes and the quantisation
+    /// tables `quant` (natural order) into `out`, up to and with the end marker; the header is the caller's. `out` starts on a
+    /// multiple of 256, `work` holds two strips of 8 rows. Returns the length. Err = the step that failed (0: unsupported).
+    fn jpeg_encode(&mut self, _width: usize, _height: usize, _quant: &[[u8; 64]; 2], _work: &mut [u8], _rows: &mut jpeg::Rows, _out: &mut [u8]) -> Result<usize, u32> {
+        Err(0)
+    }
     /// Power the SIM card in `slot` (0 or 1), read its network and message store, power it down (Tests page). It writes nothing. `pin` is what the
     /// user typed or empty; it is given to the card once, and only while two tries are left. Default: unsupported.
     fn sim_probe(&mut self, _slot: u8, _pin: &str) -> sim::SimProbe {
@@ -440,6 +455,11 @@ pub trait Platform {
     }
     /// Take leave of the network and stop; `gsm_net` tells when it is `Off`, after some seconds.
     fn gsm_off(&mut self) {}
+    /// Connect to the internet once, as soon as the phone is in the network, for a small test; then close. **Transmits, may
+    /// cost money**; the driver limits tries and bytes. False = off, or no tries left.
+    fn gsm_internet(&mut self) -> bool {
+        false
+    }
     fn gsm_net(&self) -> dsp::Net {
         dsp::Net::default()
     }
@@ -480,6 +500,11 @@ pub trait Platform {
     /// Copy the newest picture, scaled to `w` x `h`, into `dst`. 1 = new picture, 0 = none yet, <0 = error.
     fn camera_frame(&mut self, _dst: &mut [u16], _w: usize, _h: usize) -> i32 {
         -1
+    }
+    /// `camera_frame` (without `preview`: only the wait for the next frame), and the whole 240x320 picture as the data of a 4:2:2 JPEG:
+    /// `quant`, `work` and `out` as for `jpeg_encode`. Returns its length, 0 = none this time, None = no camera, or it cannot do this.
+    fn camera_film(&mut self, _preview: Option<(&mut [u16], usize, usize)>, _quant: &[[u8; 64]; 2], _work: &mut [u8], _out: &mut [u8]) -> Option<usize> {
+        None
     }
     fn camera_close(&mut self) {}
     /// Power the FM receiver up. False if the board has none or it does not answer.

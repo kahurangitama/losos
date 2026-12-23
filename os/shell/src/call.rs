@@ -1,4 +1,5 @@
 //! The screen of a phone call.
+use crate::calls::Kind;
 use crate::draw::*;
 use crate::sms::name_of;
 use crate::{dial_char, Action, Host, Screen, Shell};
@@ -27,7 +28,32 @@ impl Shell {
         if now.alive() && !was.alive() && self.screen != Screen::Call {
             self.call_back = (self.screen, self.sel);
         }
+        if now.alive() && !was.alive() {
+            (self.talked, self.declined) = (false, false);
+        }
+        self.talked |= now.state == CallState::Active;
+        // one that came and went while an app ran is only seen as over
+        let unseen = now.state == CallState::Over && (was.number, was.incoming, was.seconds) != (now.number, now.incoming, now.seconds);
+        if !now.alive() && (was.alive() || unseen) {
+            if !was.alive() {
+                (self.talked, self.declined) = (now.seconds > 0, false);
+            }
+            let call = if now.state == CallState::Over { now } else { was };
+            let kind = match call.incoming {
+                false => Kind::Ours,
+                true if self.talked => Kind::Answered,
+                true if self.declined => Kind::Declined,
+                true => Kind::New,
+            };
+            self.ended = Some((kind, call));
+        }
         was != now
+    }
+
+    /// End the call, or refuse it.
+    pub(crate) fn hang_up(&mut self) -> Order {
+        self.declined = self.call.state == CallState::Incoming;
+        Order::HangUp
     }
 
     /// Ask for the call to `dialled()`, if it can be one.
@@ -50,9 +76,9 @@ impl Shell {
         let number = c.number();
         let name = name_of(host.contacts(), number);
         let who = name.unwrap_or(if number.is_empty() { tr("Unknown number") } else { number });
-        root.label(8, 142, 224, Font::S18, TEXT, Align::Center, who).ellipsis(22);
+        root.label(8, 142, 224, Font::S18, ink(), Align::Center, who).ellipsis(22);
         if name.is_some() {
-            root.label(8, 170, 224, Font::S14, SUB, Align::Center, number);
+            root.label(8, 170, 224, Font::S14, ink2(), Align::Center, number);
         }
         let mut t = Text::new();
         let _ = match c.state {
@@ -69,12 +95,12 @@ impl Shell {
         if c.alive() && c.state != CallState::Incoming {
             let mut t = Text::new();
             let _ = write!(t, "{} {}", tr("Volume"), c.volume);
-            root.label(8, 234, 224, Font::S14, SUB, Align::Center, t.as_str());
+            root.label(8, 234, 224, Font::S14, ink2(), Align::Center, t.as_str());
         }
         match c.state {
             CallState::Incoming => softkeys(root, "Answer", "Decline"),
             CallState::Ending => {}
-            _ if c.alive() => softkeys(root, "", "End call"),
+            _ if c.alive() => softkeys(root, if c.speaker { "Earpiece" } else { "Speaker" }, "End call"),
             _ => softkeys(root, "", "Back"),
         }
     }
@@ -91,7 +117,8 @@ impl Shell {
             (CallState::Incoming, _) if matches!(k, key::CALL | key::SOFT_L | key::OK) => Action::Call(Order::Answer),
             (CallState::Active, Some(c)) => Action::Call(Order::Tone(c)),
             (CallState::Dialling | CallState::Ringing | CallState::Active, _) if matches!(k, key::UP | key::DOWN) => Action::Call(Order::Volume(k == key::UP)),
-            _ if k == key::SOFT_R => Action::Call(Order::HangUp),
+            (CallState::Dialling | CallState::Ringing | CallState::Active, _) if k == key::SOFT_L => Action::Call(Order::Speaker(!self.call.speaker)),
+            _ if k == key::SOFT_R => Action::Call(self.hang_up()),
             _ => Action::None,
         }
     }
@@ -151,12 +178,37 @@ mod tests {
         sh.screen = Screen::Call;
         assert!(press(&mut sh, key::DIGIT0) == Action::None);
         assert!(press(&mut sh, key::CALL) == Action::Call(Order::Answer));
-        assert!(press(&mut sh, key::SOFT_R) == Action::Call(Order::HangUp));
         sh.follow_call(call(CallState::Active));
+        assert!(press(&mut sh, key::SOFT_L) == Action::Call(Order::Speaker(true)));
         assert!(press(&mut sh, key::DIGIT0 + 5) == Action::Call(Order::Tone(b'5')));
         assert!(press(&mut sh, key::UP) == Action::Call(Order::Volume(true)));
         sh.follow_call(call(CallState::Over));
+        assert_eq!(sh.ended.take().map(|e| e.0), Some(Kind::Answered));
+        sh.follow_call(call(CallState::Over));
+        assert!(sh.ended.is_none());
+        sh.follow_call(call(CallState::Incoming));
+        assert!(press(&mut sh, key::SOFT_R) == Action::Call(Order::HangUp));
+        sh.follow_call(call(CallState::Over));
+        assert_eq!(sh.ended.take().map(|e| e.0), Some(Kind::Declined));
+        sh.follow_call(call(CallState::Incoming));
+        sh.follow_call(call(CallState::Over));
+        assert_eq!(sh.ended.take().map(|e| e.0), Some(Kind::New));
+        // while an app ran
+        sh.follow_call(PhoneCall { len: 1, number: [b'5'; 21], ..call(CallState::Over) });
+        assert_eq!(sh.ended.take().map(|e| e.0), Some(Kind::New));
+        sh.follow_call(call(CallState::Over));
         press(&mut sh, key::SOFT_R);
         assert!(sh.screen() == Screen::Dial);
+        // the service menu has no other door
+        sh.screen = Screen::Home;
+        for c in crate::tests::CODE.bytes() {
+            assert!(sh.screen() != Screen::Tests);
+            press(&mut sh, match c {
+                b'*' => key::STAR,
+                b'#' => key::POUND,
+                d => key::DIGIT0 + (d - b'0') as u16,
+            });
+        }
+        assert!(sh.screen() == Screen::Tests && sh.dialled().is_empty());
     }
 }

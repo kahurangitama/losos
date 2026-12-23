@@ -29,7 +29,7 @@ after scripted and random key walks; "high-water" = highest non-zero word, so it
 | 128 KB | LVGL heap | peak 27 KB (shell UI); apps unknown |
 | 150 KB each x2 | `FRAMEBUF`, `lvgl::BUF` | yes: direct rendering into two frames |
 | 150 KB | `runner::WALLPAPER` | decoded picture wallpaper; **0% used until a picture is chosen** |
-| 108 KB | `launcher::ICON_POOL` | sized for 36 list rows of 32x32 icons, 3 bytes a pixel (RGB565 + alpha; 72 KB before 2026-12-19). Free RAM after it: about 34 KB |
+| 81 KB | `launcher::ICON_POOL` | one page of the grid: 12 icons of 48x48, 3 bytes a pixel (RGB565 + alpha) |
 | 60 KB | `audio::BUFS` | audio DMA, leave alone (see `audio-buzz-findings`) |
 | 3 x 18.9 KB | `CONTACTS`, `IMPORTED`, `BENCH_CONTACTS` | the last two are used by one-off actions (vCard import, benchmark) |
 | 16 KB | `cpu::TTB` | MMU table, must be 16 KB aligned |
@@ -40,7 +40,7 @@ after scripted and random key walks; "high-water" = highest non-zero word, so it
 
 1. **Vendor area, +1 MiB.** If nothing calls into the vendor image after takeover, `ORIGIN(RAM)` could move down to `0x04000000`. Test on the phone by
    placing a canary buffer there. Wrong guess = crash at boot.
-2. **ICON_POOL 108 KB -> about 36 KB** by sizing it for the visible rows only; needs the recycling code checked.
+2. **ICON_POOL**: done, it holds one page of the grid (81 KB).
 3. **WALLPAPER 150 KB**: decode only when a picture is set, or keep it in the app arena while the shell is idle. Changes what survives an app launch.
 4. **BENCH_CONTACTS / IMPORTED**: share one buffer (19 KB); the benchmark's "is it empty" check would need a clear.
 5. **Image copy tail**: `.text` includes rodata (fonts, about 400 KB?). If BT is ever started, the image copy must end before `0x04374000`; keeping fonts in flash would be needed.

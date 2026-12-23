@@ -52,6 +52,31 @@ pub fn read(b: &[u8]) -> Option<Frame<'_>> {
     (ciphered || ours[..3] == b[n..]).then_some(Frame { to: b[0] & 15, number: (b[1] as u16 & 7) << 6 | (b[2] >> 2) as u16, ciphered, data: &b[3..n] })
 }
 
+/// Answers the network's wish to agree on settings (XID): all as it proposes, but nothing for the layer above, so no
+/// compression. The length of our frame.
+pub fn agree(b: &[u8], out: &mut [u8]) -> Option<usize> {
+    let n = b.len().checked_sub(3).filter(|&n| n >= 2)?;
+    if b[0] & 0xf0 != 0x40 || b[1] & 0xef != 0xeb || check(&b[..n]).to_le_bytes()[..3] != b[n..] {
+        return None;
+    }
+    // an answer from the phone has the same mark as a command of the network
+    out.get_mut(..2)?.copy_from_slice(&b[..2]);
+    let mut to = 2;
+    let mut d = &b[2..n];
+    while let Some(&first) = d.first() {
+        let (head, len) = if first & 0x80 != 0 { (2, (first as usize & 3) << 6 | *d.get(1)? as usize >> 2) } else { (1, first as usize & 3) };
+        let item = d.get(..head + len)?;
+        if first >> 2 & 31 != 11 {
+            out.get_mut(to..to + item.len())?.copy_from_slice(item);
+            to += item.len();
+        }
+        d = &d[item.len()..];
+    }
+    let c = check(&out[..to]).to_le_bytes();
+    out.get_mut(to..to + 3)?.copy_from_slice(&c[..3]);
+    Some(to + 3)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,6 +92,22 @@ mod tests {
         let m = write(DATA, 7, &[0x65; 20], &mut b).unwrap();
         assert_eq!(check(&b[..m]), residue);
         assert_eq!(write(1, 0, &[0; 30], &mut b), None);
+    }
+
+    #[test]
+    fn settings_are_agreed() {
+        // version, longest frame (two bytes), three bytes for the layer above
+        let mut b = std::vec![0x43, 0xfb, 0x01, 0, 0x16, 5, 0xf0, 0xac, 12, 1, 2, 3];
+        let c = check(&b).to_le_bytes();
+        b.extend(&c[..3]);
+        let mut out = [0; 32];
+        let n = agree(&b, &mut out).unwrap();
+        assert_eq!(out[..n - 3], [0x43, 0xfb, 0x01, 0, 0x16, 5, 0xf0]);
+        assert_eq!(check(&out[..n - 3]).to_le_bytes()[..3], out[n - 3..n]);
+        for i in 0..b.len() {
+            assert_eq!(agree(&b[..i], &mut out), None);
+        }
+        assert_eq!(agree(&b, &mut [0; 5]), None);
     }
 
     #[test]

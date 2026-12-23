@@ -13,9 +13,9 @@ mkdir -p build/gbbench
 RUSTFLAGS="-C target-cpu=arm926ej-s -C relocation-model=pic -C target-feature=-thumb-mode" $CARGO build -q -p app-gb --features device,bench --bin gb \
   --profile fast --target $TARGET -Z build-std=core -Z build-std-features=compiler-builtins-mem --target-dir build/target/appbench
 cp build/target/appbench/$TARGET/fast/gb build/gbbench/gb.elf
-$CARGO run -q -p mkapp -- elf --meta apps/gb/metadata.json build/gbbench/gb.elf -o build/gbbench/gb.sexy
+$CARGO run -q -p mkapp -- elf --meta apps/gb/metadata.json build/gbbench/gb.elf -o build/gbbench/gb.cvr
 EXT=$(echo "${ROM##*.}" | tr a-z A-Z)
-$CARGO run -q -p mkapp -- image -o build/gbbench/sd.img build/gbbench/gb.sexy --rom "$ROM=GAME.$EXT"
+$CARGO run -q -p mkapp -- image -o build/gbbench/sd.img build/gbbench/gb.cvr --rom "$ROM=GAME.$EXT"
 # Home -> OK opens the menu, whose centre tile is the only app (5th tile), OK starts it, OK starts the first ROM.
 # (the app asks for the display.direct permission on launch: the second OK allows it)
 K="8:4000000:100000,8:5500000:100000,8:6800000:100000,8:8500000:100000"

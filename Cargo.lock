@@ -249,6 +249,7 @@ dependencies = [
 name = "dev-sim"
 version = "0.4.0"
 dependencies = [
+ "app-camera",
  "app-counter",
  "app-files",
  "app-radio",

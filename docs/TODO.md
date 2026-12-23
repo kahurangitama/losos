@@ -16,20 +16,15 @@ Status legend: [ ] open, [~] partly done, [x] done.
       range writes (see docs/BRINGUP.md). Document a verified procedure.
 
 ## OS / platform
-- [ ] **System volume**: the OS owns the volume, not each app. Today Music (`audio_volume` with its own table), GB, NES and Radio
-      (`radio_volume`) each keep and set their own level.
-      - One level and one mute kept by the OS, for every source: PCM (`audio_*`), FM (`radio_*`), Bluetooth headset. Separate levels
-        per output (headphones, loudspeaker, Bluetooth) are to be decided.
-      - Calls to read and change it, behind a new permission (`perm::TABLE`, e.g. `audio.volume`), so that only apps that declare
-        it can control the volume; others only play. Radio and Music ask the OS instead of keeping a level.
-      - The drivers map the level to their hardware (PCM: software gain; FM: VBC gains) and keep their hard caps: no app can go
-        above them. Quietest level and fade-in at start stay.
+- [~] **System volume**: one level kept by the OS for PCM, FM and Bluetooth (`SysApi::system_volume`, 0..=8 per profile, starts at 4,
+      saved with the settings); no app has its own. Left:
+      - No permission guards it: a new permission makes older OS builds refuse the app. Decide whether it is wanted.
+      - Separate levels per output (headphones, loudspeaker, Bluetooth), a common volume overlay.
+      - NES has no free key for it: set it before the game. `*` + Up/Down works only outside apps.
       - The OS picks the output before any sound hardware is switched on: Bluetooth headset, else wired headphones, else the
         loudspeaker (only if allowed). An output that is not chosen is never powered, not even during codec start-up: the vendor's
         calibration defaults switch the loudspeaker amplifier on for up to a second (`stock_init`; the radio already avoids it).
         Needs the polarity of the jack detector (`power::jack_raw`) confirmed on the phone.
-      - Decide: a common volume overlay drawn by the OS, whether the level survives a restart, how old apps that call
-        `audio_volume` behave (relative to the system level).
 - [ ] FAT: long file names (read), write support (saves, settings).
 - [~] System API: audio API + sim and SC6531E backends done (docs/AUDIO.md). Missing: File write, RTC, power/battery, SMS/telephony (started: docs/GSM.md; the modem is not initialised yet).
 - [ ] Apps: pause/exit confirmation, per-app settings, key repeat.
@@ -88,7 +83,9 @@ Done: UI animations (screen slide, selection fade, toast); Calculator, Calendar 
 - [ ] Clock: alarm (needs the OS to wake the phone at a time and play a sound: RTC alarm registers + a System API call + the audio buzzing fix, see `docs/HARDWARE_RESEARCH.md`), world time (needs a wall-clock call in the app API), timer sound.
 - [ ] Calendar: open on today's date (no wall-clock call in the app API; `START` is a fixed date), events.
 - [ ] Books: remember the page (needs SD write), UTF-8/Cyrillic (font has no glyphs), bookmarks, font size.
-- [ ] Video player: Motion-JPEG AVI plays without sound (apps/video, docs/JPEG_HW.md). MP4 needs the MPEG4/H.263 decoder block (datasheet 1.2.3.4) or a software decoder, plus audio sync and the audio buzzing fix. Research first.
+- [ ] Camera video recording: Motion-JPEG AVI with sound is written (`apps/camera/src/film.rs`), not yet tried on the phone. The "Video format" row in the camera settings lists only formats that work.
+- [ ] After it: MP4/3GP recording. Stock strings (`mpeg4_enc`, `Mpeg4_H263_Module_Mutex`) suggest a hardware MPEG-4/H.263 encoder; not proven. The player would need a decoder too.
+- [ ] Video player: Motion-JPEG AVI plays, with PCM sound (apps/video, docs/JPEG_HW.md; the sound is not yet tried on the phone). MP4 needs the MPEG4/H.263 decoder block (datasheet 1.2.3.4) or a software decoder, plus audio sync and the audio buzzing fix. Research first.
 - [ ] Browser: needs data (GPRS) from the cellular work, or Wi-Fi which this phone lacks; nothing to build before that. A local HTML/Markdown viewer for files on the SD card could come first.
 - [ ] Launcher: layout setting, reordering, app info on hold OK, see `docs/UX.md`.
 - [ ] Navigation: Home Left/Right screens, notifications, global chords, control panel, app switcher: `docs/UX.md` (proposal).
@@ -102,7 +99,7 @@ Done: UI animations (screen slide, selection fade, toast); Calculator, Calendar 
 - Open: shortcuts inside apps (system layer in the kernel event loop), real app switcher (apps only start and end).
 
 ## App icons
-- Done: `.sexy` ships 24/32/48/64/128 RGB565+alpha icons (free shape, transparent background; opaque until 2026-12-19) (ids 0xFFF0..0xFFF4), mkapp `"icons": "<dir>"`, launcher draws them unscaled, Camera removed from the built-in tiles.
+- Done: `.cvr` ships 24 and 48 px RGB565+alpha icons (free shape, transparent background; opaque until 2026-12-19) (ids 0xFFF0, 0xFFF1), mkapp `"icons": "<dir>"`, launcher draws them unscaled, Camera removed from the built-in tiles.
 - The repo apps' icons are placeholders made from the old 32x32 art (books, calculator and clock share one picture); counter and keys are a letter. Draw real ones.
 - A Camera app (side key EXT_B) for phones that have a camera.
-- A 128x160 layout: only the layout-to-size table (24/32 for the grids, 64 for the large icon) changes.
+- A 128x160 layout: the grid would need fewer or smaller tiles; icons come only in 24 and 48 px.

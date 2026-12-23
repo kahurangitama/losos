@@ -21,7 +21,7 @@ pub use img::png_to_icon;
 ///   "vendor": "example",                 // optional
 ///   "schemes": ["calc"],                 // optional: intent schemes the app handles
 ///   "permissions": ["display.direct"],   // optional: serious abilities the user is asked to allow
-///   "icons": "icons",                    // optional directory with 24.png 32.png 48.png 64.png 128.png, RGBA, transparent outside the shape
+///   "icons": "icons",                    // optional directory with 24.png and 48.png, RGBA, transparent outside the shape
 ///   "resources": [ { "id": 1, "type": "binary", "file": "data.bin" } ]   // optional; ids 0xFFF0 and up reserved
 /// }
 /// ```
@@ -34,7 +34,7 @@ pub struct AppSpec {
     pub schemes: Vec<String>,
     /// `perm::*` bits the app asks for (manifest: `"permissions": ["display.direct"]`).
     pub permissions: u32,
-    /// RGB565+A8 icons, one per `ICON_SIDES` entry in that order, if the app has any. All five or none.
+    /// RGB565+A8 icons, one per `ICON_SIDES` entry in that order, if the app has any. Both or none.
     pub icons: Option<Vec<Vec<u8>>>,
     /// Extra resources `(id, type, data)`.
     pub resources: Vec<(u16, u8, Vec<u8>)>,
@@ -148,7 +148,7 @@ fn pack(spec: &AppSpec, x: Exec) -> Result<(Vec<u8>, Report), String> {
     let mut items: Vec<(u16, u8, &[u8])> = vec![];
     if let Some(icons) = &spec.icons {
         if icons.len() != ICON_SIDES.len() {
-            return Err("an app ships all of the icon sizes or none".into());
+            return Err("an app ships both icon sizes or none".into());
         }
         for (i, (icon, side)) in icons.iter().zip(ICON_SIDES).enumerate() {
             if icon.len() != icon_bytes(side) {

@@ -27,7 +27,7 @@ digits are for typing), so a **modifier** is cleaner than overloading keys:
 | Action | Input | Why |
 |---|---|---|
 | Control panel (slides from the top: volume, brightness, silent, power bank, flashlight, Bluetooth when it exists) | **hold Up** for 0.6 s on Home or Lock, **`*` + Up** inside apps | On Home Up is free after a short press; inside apps Up repeats, so the chord is used |
-| Volume up/down, anywhere | **`*` + Up / `*` + Down** (shows the volume bubble); in Music, plain Left/Right/Up/Down keep their meaning | one chord, one place to remember |
+| Volume up/down, anywhere outside apps | **`*` + Up / `*` + Down** (shows the volume bubble); in Music, plain Left/Right/Up/Down keep their meaning | one chord, one place to remember |
 | Screenshot | **`*` + OK** (saved to the SD card as BMP/PNG once SD write exists) | camera-like "press the middle" |
 | Switch app / app switcher | **hold Call** (0.6 s) opens the **switcher**: a row of cards for the running app and Home; Left/Right chooses, OK goes there, End closes the app | Call and End mirror "open" and "close"; no accidental trigger |
 | Lock | **hold #** (stock does it) | keeps stock's habit |
@@ -37,14 +37,12 @@ digits are for typing), so a **modifier** is cleaner than overloading keys:
 hold; released alone it is the normal `*` key. The shell decides this at key-up, so text input is unaffected.
 
 ## Launcher
-- **Layout setting** (Settings > Display > Menu layout): 3x3 grid (default), 4x4 grid, list, one big icon with the name
-  below (best on the 240x320 screen for people who want large targets). The grid renderer takes the column count from the
-  setting; the list reuses the Settings row widget; the big icon is a single tile.
+- **Layout setting** (Settings > Display > Menu layout): 3x4 grid (default) or list.
 - **Reordering**: in the grid hold OK > "Move", then the arrows move the icon, OK drops it, End cancels. The order is a list of app ids stored in
   the records store (`sc_hal::records`, a new slot), unknown ids are appended at the end so a new app
   shows up on its own.
-- **App info**: the .sexy package already carries id, name and vendor (`metadata.json`); version and author need
-  adding to the package format (append-only, `docs/SEXY.md`).
+- **App info**: the .cvr package already carries id, name and vendor (`metadata.json`); version and author need
+  adding to the package format (append-only, `docs/CAVIAR.md`).
 
 ## Order of implementation (risk low to high)
 1. Layout setting and app order (shell only, saved with the other settings).

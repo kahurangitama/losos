@@ -38,6 +38,18 @@ pub struct Fat<B> {
     cache_lba: u32,
     cache_ok: bool,
     cursor: Cursor,
+    tail: Tail,
+}
+
+/// Where the last `append` ended up, so that a long file's chain is not walked on every one. It holds while the file's entry
+/// still says the same and no chain was freed.
+#[derive(Clone, Copy, PartialEq, Default)]
+struct Tail {
+    entry: (u32, usize),
+    first: u32,
+    size: u32,
+    /// the last cluster; 0 = nothing known
+    cluster: u32,
 }
 
 /// Where the last `read` ended up, so that streaming a file neither resolves its path again nor walks its cluster
@@ -139,7 +151,7 @@ const EOC: u32 = 0x0FFF_FFF8;
 
 impl<B: BlockDevice> Fat<B> {
     pub fn new(dev: B) -> Result<Self, Error> {
-        let mut f = Fat { dev, fat12: false, root_lba: 0, root_sectors: 0, part_lba: 0, spc: 0, fat_lba: 0, data_lba: 0, root: 0, clusters: 0, nfats: 0, fat_sz: 0, next_free: 2, free: None, free_dirty: false, info_lba: 0, stamp: (0x5021, 0), cache: [0; 512], cache_lba: 0, cache_ok: false, cursor: Cursor { path: [0; CURSOR_PATH], path_len: 0, first: 0, size: 0, index: 0, cluster: 0 } };
+        let mut f = Fat { dev, fat12: false, root_lba: 0, root_sectors: 0, part_lba: 0, spc: 0, fat_lba: 0, data_lba: 0, root: 0, clusters: 0, nfats: 0, fat_sz: 0, next_free: 2, free: None, free_dirty: false, info_lba: 0, stamp: (0x5021, 0), cache: [0; 512], cache_lba: 0, cache_ok: false, cursor: Cursor { path: [0; CURSOR_PATH], path_len: 0, first: 0, size: 0, index: 0, cluster: 0 }, tail: Tail::default() };
         f.sector(0)?;
         // MBR (no BPB jump byte at 0 and a partition type of FAT32) -> follow the first partition.
         if f.cache[0] != 0xEB && f.cache[0] != 0xE9 && f.cache[510] == 0x55 && f.cache[511] == 0xAA {
@@ -346,12 +358,14 @@ impl<B: BlockDevice> Storage for Fat<B> {
     fn raw_device(&mut self) -> Option<&mut dyn BlockDevice> {
         // the cached sector may be stale as soon as the host writes
         self.cache_ok = false;
+        self.tail = Tail::default();
         Some(&mut self.dev)
     }
     fn remount(&mut self) {
         self.cache_ok = false;
         self.cursor.path_len = 0;
         self.cursor.index = 0;
+        self.tail = Tail::default();
         self.next_free = 2;
         self.read_info();
     }
@@ -582,13 +596,13 @@ mod tests {
 
     #[test]
     fn short_listing_skips_mac_metadata() {
-        let mut e = long_entries("._radio.sexy", b"_RADIO~1SEX");
-        e.push(short_entry(b"_RADIO~1SEX", 3, 1200));
-        e.extend(long_entries("radio.sexy", b"RADIO~1 SEX"));
-        e.push(short_entry(b"RADIO~1 SEX", 3, 1200));
+        let mut e = long_entries("._radio.cvr", b"_RADIO~1CVR");
+        e.push(short_entry(b"_RADIO~1CVR", 3, 1200));
+        e.extend(long_entries("radio.cvr", b"RADIO~1 CVR"));
+        e.push(short_entry(b"RADIO~1 CVR", 3, 1200));
         let mut f = volume(&e, &[]);
-        assert_eq!(names(&mut f, false), ["RADIO~1.SEX"]);
-        assert_eq!(names(&mut f, true), ["._radio.sexy", "radio.sexy"]);
+        assert_eq!(names(&mut f, false), ["RADIO~1.CVR"]);
+        assert_eq!(names(&mut f, true), ["._radio.cvr", "radio.cvr"]);
     }
 
     #[test]

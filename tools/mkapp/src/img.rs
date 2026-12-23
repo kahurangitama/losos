@@ -1,4 +1,4 @@
-//! PNG -> SEXY icon: a square RGB565 plane (little-endian) followed by an 8-bit alpha plane. An icon has its own shape;
+//! PNG -> Caviar icon: a square RGB565 plane (little-endian) followed by an 8-bit alpha plane. An icon has its own shape;
 //! transparent pixels are alpha 0 and the edge is anti-aliased. The shell does not clip or mask it. A PNG without an
 //! alpha channel is accepted (fully opaque). The packer never resizes; the author supplies every size.
 

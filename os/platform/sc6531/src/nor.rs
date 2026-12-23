@@ -204,7 +204,7 @@ pub fn probe() -> FlashProbe {
 #[cfg(feature = "adc-capture")]
 pub fn save_capture(data: &[u8]) -> bool {
     const AT: usize = crate::board::CAPTURE_AT;
-    const _: () = assert!(AT == REGION + SIZE && AT + SECTOR <= 0x3a_0000 && crate::board::BYTES <= SECTOR);
+    const _: () = assert!(AT % SECTOR == 0 && AT >= REGION && AT + SECTOR <= REGION + SIZE && crate::board::BYTES <= SECTOR);
     let (_, _, result) = session(|| {
         write_enable()?;
         begin(0x20);

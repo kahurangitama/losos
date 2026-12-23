@@ -110,11 +110,45 @@ fn word(b: &[u8], at: usize) -> Option<usize> {
 }
 
 /// Quantisation tables go in by columns, both indices bit-reversed, two 16-bit entries per word.
-fn quant_words(q: &[u8; 64], out: &mut [u32]) {
-    let at = |i: usize| q[rev3(i & 7) * 8 + rev3(i >> 3)] as u32;
+fn quant_words(entry: impl Fn(u8) -> u32, q: &[u8; 64], out: &mut [u32]) {
+    let at = |i: usize| entry(q[rev3(i & 7) * 8 + rev3(i >> 3)]);
     for (i, w) in out.iter_mut().enumerate() {
         *w = at(2 * i) | at(2 * i + 1) << 16;
     }
+}
+
+/// Fills the luma and chroma (Cb, Cr pairs) of the next 8 rows of the picture to encode, 4:2:2.
+pub type Rows<'a> = dyn FnMut(&mut [u8], &mut [u8]) + 'a;
+
+/// Quantisation memory of the encoder, which multiplies: `x * entry >> shift` in place of a division.
+pub fn encoder_quant(tables: &[[u8; 64]; 2]) -> [u32; 64] {
+    let entry = |q: u8| {
+        let q = q.max(1) as u32;
+        let shift = q.next_power_of_two().trailing_zeros();
+        (((2048 << shift) + q / 2) / q) << 4 | shift
+    };
+    let mut out = [0; 64];
+    tables.iter().zip(out.chunks_mut(32)).for_each(|(q, out)| quant_words(entry, q, out));
+    out
+}
+
+/// Code memory of the encoder: the standard AC codes by run and size, left-aligned, luma in the low half. It knows the
+/// lengths, the DC codes and the two special ones.
+pub fn encoder_codes() -> [u32; 162] {
+    let mut out = [0; 162];
+    for (bits, vals, side) in [(&AC_LUMA_BITS, &AC_LUMA_VALS, 0), (&AC_CHROMA_BITS, &AC_CHROMA_VALS, 16)] {
+        let (mut code, mut vals) = (0u32, vals.iter());
+        for (i, &n) in bits.iter().enumerate() {
+            for &v in vals.by_ref().take(n as usize) {
+                if v & 15 != 0 {
+                    out[(v >> 4) as usize * 10 + (v & 15) as usize - 1] |= (code << (15 - i)) << side;
+                }
+                code += 1;
+            }
+            code <<= 1;
+        }
+    }
+    out
 }
 
 struct Huff<'a> {
@@ -254,7 +288,7 @@ pub fn parse(b: &[u8]) -> Option<Job> {
                 }
                 let mut job = Job { width: w as u16, height: h as u16, sampling, quant: [0; 64], lengths: [0; 2], codes: [0; 64], symbols: [0; 162], restart, scan: at };
                 for (k, c) in [luma, chroma].into_iter().enumerate() {
-                    quant_words(quant.get(f[8 + 3 * c] as usize)?, &mut job.quant[32 * k..32 * k + 32]);
+                    quant_words(|q| q as u32, quant.get(f[8 + 3 * c] as usize)?, &mut job.quant[32 * k..32 * k + 32]);
                     let (dc, ac) = (huff[0].get(tables(c).0)?, huff[1].get(tables(c).1)?);
                     let ((dm, dt), (am, atab)) = (dc.codes(), ac.codes());
                     let high = 16 - 16 * k;
@@ -319,6 +353,21 @@ mod tests {
         }
         o.extend([0xff, 0xda, 0, 12, 3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0, 0xaa]);
         o
+    }
+
+    #[test]
+    fn encoder_tables_are_those_of_the_stock_firmware() {
+        // user.bin 0x080921a4
+        let c = encoder_codes();
+        assert_eq!(c[..12], [0x4000_0000, 0x8000_4000, 0xa000_8000, 0xc000_b000, 0xc800_d000, 0xe000_f000, 0xf000_f800, 0xfa00_fd80, 0xfd80_ff82, 0xff40_ff83, 0xb000_c000, 0xe400_d800]);
+        assert_eq!((c[130], c[150], c[159], c[160]), (0xff20_ff00, 0xff86_fff5, 0xfffe_fffe, 0));
+        // multipliers and shifts at 0x08319136, 0x083193b6 for the same divisors
+        for (q, m, s) in [(20u8, 3277, 16), (14, 2341, 15), (13, 2521, 15), (64, 2048, 17), (99, 2648, 18), (1, 2048, 11), (3, 2731, 13), (2, 2048, 12), (75, 3495, 18)] {
+            assert_eq!(encoder_quant(&[[q; 64]; 2]), [(m << 4 | (s - 11)) * 0x1_0001; 64], "{q}");
+        }
+        // the second entry is the first column's middle
+        let q = core::array::from_fn(|i| i as u8 + 1);
+        assert_eq!(encoder_quant(&[q, q])[32] >> 16, (2u32.pow(17) + 16) / 33 << 4 | 6);
     }
 
     #[test]

@@ -4,8 +4,9 @@ use crate::gprs::Bits;
 
 /// A block with coding CS-1, the first byte being the MAC header.
 pub const BLOCK: usize = 23;
-/// User data in a block without further headers.
+/// User data in a block without further headers; on the way down with the coding of most room.
 const ROOM: usize = BLOCK - 3;
+const MOST: usize = 50;
 /// So many blocks may be under way; their numbers go round at 128.
 const WINDOW: u8 = 64;
 /// The longest LLC frame taken: 1520 bytes of data, headers and check.
@@ -40,6 +41,9 @@ pub enum Control {
     Acks { flow: u8, acks: Acks, name: Option<u32> },
     /// The flow is over.
     Release { flow: u8 },
+    Receive(Order),
+    /// Are you there? To be answered with an ordinary block, or with four access bursts.
+    Poll { to: To, block: bool },
     Other(u8),
 }
 
@@ -59,17 +63,26 @@ pub struct Header {
     pub answer: Option<u8>,
 }
 
-pub fn header(b: &[u8; BLOCK]) -> Header {
+pub fn header(b: &[u8]) -> Header {
     Header { turn: b[0] & 7, answer: (b[0] & 8 != 0).then(|| [13, 17, 21, 26][(b[0] >> 4 & 3) as usize]) }
 }
 
-pub fn read(b: &[u8; BLOCK]) -> Option<Down<'_>> {
+/// `b` is as long as its coding has it: 23, 34, 40 or 54 bytes, the last one partly filling. Control blocks are 23 long.
+pub fn read(b: &[u8]) -> Option<Down<'_>> {
+    let room = match b.len() {
+        BLOCK => ROOM,
+        34 => 30,
+        40 => 36,
+        54 => MOST,
+        _ => return None,
+    };
     // the control header is there with payload type 2 only
     let mut r = match b[0] >> 6 {
         0 => {
             let (flow, number) = (b[1] >> 1 & 31, b[2] >> 1);
-            return Some(Down::Data { flow, number, last: b[1] & 1 == 1, rest: &b[3..], ends: b[2] & 1 == 0 });
+            return Some(Down::Data { flow, number, last: b[1] & 1 == 1, rest: &b[3..3 + room], ends: b[2] & 1 == 0 });
         }
+        _ if room != ROOM => return None,
         1 => Bits::new(&b[1..]),
         2 => {
             // the first part and the final one: messages in two blocks are not put together
@@ -96,8 +109,73 @@ pub fn read(b: &[u8; BLOCK]) -> Option<Down<'_>> {
         }
         // the flow is named globally: 0 = up, 10 = down
         0b00_1000 if !r.flag() => Control::Release { flow: r.take(5) as u8 },
+        0b00_0100 => whom(&mut r).map_or(Control::Other(kind), |to| Control::Poll { to, block: r.flag() }),
+        0b00_0010 => order(&mut r).map_or(Control::Other(kind), Control::Receive),
         _ => Control::Other(kind),
     }))
+}
+
+/// Whom a message on a packet channel is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum To {
+    Up(u8),
+    Down(u8),
+    Name(u32),
+}
+
+/// An order to receive a flow, given on a packet channel (TS 44.060, 11.2.7).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Order {
+    pub to: To,
+    /// Bit 7 = slot 0.
+    pub slots: u8,
+    pub advance: Option<u8>,
+    /// Training sequence and frequency, when they are told.
+    pub fixed: Option<(u8, u16)>,
+    /// On frequencies told in a way that is not known here; not read any further then.
+    pub elsewhere: bool,
+    /// What follows the slots, for the test page.
+    pub rest: u64,
+    pub flow: Option<u8>,
+}
+
+fn whom(r: &mut Bits) -> Option<To> {
+    Some(match r.flag() {
+        false if r.flag() => To::Down(r.take(5) as u8),
+        false => To::Up(r.take(5) as u8),
+        true if r.flag() => return None,
+        true => To::Name(r.take(32)),
+    })
+}
+
+fn order(r: &mut Bits) -> Option<Order> {
+    if r.flag() {
+        r.take(16);
+    }
+    let to = whom(r)?;
+    // the form for EDGE and later
+    if r.flag() {
+        return None;
+    }
+    r.take(4);
+    let slots = r.take(8) as u8;
+    let mut c = r.clone();
+    let rest = (c.take(32) as u64) << 32 | c.take(32) as u64;
+    let advance = r.flag().then(|| r.take(6) as u8);
+    if r.flag() {
+        r.take(7);
+    }
+    if r.flag() {
+        r.take(6);
+    }
+    let (mut fixed, mut elsewhere) = (None, false);
+    if r.flag() {
+        let training = r.take(3) as u8;
+        elsewhere = r.take(2) != 0;
+        fixed = (!elsewhere).then(|| (training, r.take(10) as u16));
+    }
+    let flow = if !elsewhere && r.flag() { Some(r.take(5) as u8) } else { None };
+    r.within().then_some(Order { to, slots, advance, fixed, elsewhere, flow, rest })
 }
 
 struct Writer {
@@ -224,6 +302,10 @@ impl<'a> Up<'a> {
         self.again = n + 1;
         Some(self.block(n))
     }
+    /// A block made here is not confirmed yet.
+    pub fn open(&self, block: &[u8; BLOCK]) -> bool {
+        (self.base..self.fresh).any(|n| n as u8 & 127 == block[2] >> 1 && self.got >> (n - self.base) & 1 == 0)
+    }
     fn block(&mut self, n: u16) -> [u8; BLOCK] {
         let Piece { from, len, named } = self.pieces[n as usize % WINDOW as usize];
         let (from, len) = (from as usize, len as usize);
@@ -275,8 +357,8 @@ impl<'a> Up<'a> {
 /// LLC frames on their way down.
 pub struct Receiver {
     flow: u8,
-    /// Blocks waiting for an earlier one: whether lengths come first, then the data.
-    blocks: [[u8; ROOM + 1]; WINDOW as usize],
+    /// Blocks waiting for an earlier one: whether lengths come first, how much data, then the data.
+    blocks: [[u8; MOST + 2]; WINDOW as usize],
     /// The next number to read out, and one past the highest seen; bit 0 of `got` = `base` is there.
     base: u8,
     next: u8,
@@ -290,7 +372,7 @@ pub struct Receiver {
 
 impl Receiver {
     pub const fn new(flow: u8) -> Self {
-        Self { flow, blocks: [[0; ROOM + 1]; WINDOW as usize], base: 0, next: 0, got: 0, last: None, frame: [0; FRAME], len: 0, spoilt: false }
+        Self { flow, blocks: [[0; MOST + 2]; WINDOW as usize], base: 0, next: 0, got: 0, last: None, frame: [0; FRAME], len: 0, spoilt: false }
     }
     pub fn done(&self) -> bool {
         self.last.is_some_and(|l| self.base == (l + 1) & 127)
@@ -305,12 +387,12 @@ impl Receiver {
     pub fn take(&mut self, block: &Down, mut frame: impl FnMut(&[u8])) {
         let Down::Data { flow, number, last, rest, ends } = *block else { return };
         let ahead = number.wrapping_sub(self.base) & 127;
-        if flow != self.flow || ahead >= WINDOW || rest.len() != ROOM {
+        if flow != self.flow || ahead >= WINDOW || rest.len() > MOST {
             return;
         }
         let slot = &mut self.blocks[(number % WINDOW) as usize];
-        slot[0] = ends as u8;
-        slot[1..].copy_from_slice(rest);
+        (slot[0], slot[1]) = (ends as u8, rest.len() as u8);
+        slot[2..2 + rest.len()].copy_from_slice(rest);
         self.got |= 1 << ahead;
         if last {
             self.last = Some(number);
@@ -320,7 +402,7 @@ impl Receiver {
         }
         while self.got & 1 == 1 {
             let b = self.blocks[(self.base % WINDOW) as usize];
-            self.read(b[0] == 1, &b[1..], self.last == Some(self.base), &mut frame);
+            self.read(b[0] == 1, &b[2..2 + b[1] as usize], self.last == Some(self.base), &mut frame);
             self.got >>= 1;
             self.base = (self.base + 1) & 127;
         }
@@ -503,6 +585,16 @@ mod tests {
     }
 
     #[test]
+    fn a_poll_as_the_network_sent_it() {
+        for (byte, flow) in [(0x5a, 13), (0x46, 3)] {
+            let mut b = [0x2b; BLOCK];
+            b[..3].copy_from_slice(&[0x48, 0x10, byte]);
+            assert_eq!(read(&b), Some(Down::Control(Control::Poll { to: To::Down(flow), block: false })));
+            assert_eq!(header(&b).answer, Some(13));
+        }
+    }
+
+    #[test]
     fn survives_any_block() {
         let mut x = 1u32;
         let mut r = Receiver::new(3);
@@ -518,5 +610,25 @@ mod tests {
                 r.acks();
             }
         }
+    }
+
+    #[test]
+    fn an_order_to_receive() {
+        let mut w = Writer::new(0b00_0010);
+        for (v, n) in [(0, 2), (0, 1), (2, 2), (NAME, 32), (0, 1), (1, 2), (0, 1), (0, 1), (0x10, 8), (1, 1), (3, 6), (0, 1), (0, 1), (1, 1), (5, 3), (0, 2), (32, 10), (1, 1), (9, 5)] {
+            w.put(v, n);
+        }
+        w.block[0] = 0x40;
+        let Some(Down::Control(Control::Receive(o))) = read(&w.block) else { panic!() };
+        assert_eq!((o.to, o.slots, o.advance, o.fixed, o.elsewhere, o.flow), (To::Name(NAME), 0x10, Some(3), Some((5, 32)), false, Some(9)));
+    }
+
+    #[test]
+    fn open_blocks() {
+        let data = [7; 50];
+        let mut up = Up::new(&data, 5, NAME, 6).unwrap();
+        let b = up.next().unwrap();
+        assert!(up.open(&b));
+        assert!(up.acks(&Acks { done: false, next: 1, bitmap: 1 }, Some(NAME)) && !up.open(&b));
     }
 }

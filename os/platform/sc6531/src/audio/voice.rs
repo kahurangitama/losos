@@ -32,6 +32,43 @@ static mut READY: bool = false;
 /// The DSP plays the call.
 static mut SPEAKS: bool = false;
 static mut LOUD: bool = false;
+/// What it is heard from.
+static mut OUT: Out = Out::Off;
+/// The user wants the loudspeaker, and since when that is so.
+static mut WANTED: (bool, u32) = (false, 0);
+/// For the DSP to take the loudness of the loudspeaker before that is switched on.
+const QUIET_MS: u32 = 300;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Out {
+    Off,
+    Ear,
+    Speaker,
+}
+
+fn output(to: Out) {
+    // SAFETY: only the main program is here.
+    let out = unsafe { &mut *(&raw mut OUT) };
+    if *out == to {
+        return;
+    }
+    match core::mem::replace(out, to) {
+        Out::Off => {}
+        Out::Ear => fld(false, B + 0x20, EAR),
+        Out::Speaker => {
+            speaker(false);
+            speaker_cut();
+        }
+    }
+    match to {
+        Out::Off => {}
+        Out::Ear => fld(true, B + 0x20, EAR),
+        Out::Speaker => {
+            fld(true, B + 0x20, SPEAKER_MIX);
+            speaker(true);
+        }
+    }
+}
 /// Since when the call is heard, until it was looked at.
 static mut LOOK: Option<u32> = None;
 const LOOK_MS: u32 = 5000;
@@ -83,7 +120,7 @@ pub fn prepare() {
 }
 
 /// Called often by the main program while there is a network: open the codec for a call and close it after.
-pub fn follow(call: bool) {
+pub fn follow(call: bool, aloud: bool) {
     // SAFETY: only the main program is here.
     let (open, loud) = unsafe { (OPEN, &mut *(&raw mut LOUD)) };
     let speaks = call && unsafe { read_volatile(&raw const SPEAKS) };
@@ -94,9 +131,19 @@ pub fn follow(call: bool) {
     }
     if *loud != speaks {
         *loud = speaks;
-        fld(speaks, B + 0x20, EAR);
         unsafe { LOOK = speaks.then(hw::millis) }
     }
+    // SAFETY: as above
+    let wanted = unsafe { &mut *(&raw mut WANTED) };
+    if wanted.0 != aloud {
+        *wanted = (aloud, hw::millis());
+    }
+    output(match speaks {
+        false => Out::Off,
+        true if !aloud => Out::Ear,
+        true if hw::millis().wrapping_sub(wanted.1) < QUIET_MS => Out::Off,
+        true => Out::Speaker,
+    });
     if unsafe { LOOK }.is_some_and(|t| hw::millis().wrapping_sub(t) >= LOOK_MS) {
         unsafe { LOOK = None }
         look();

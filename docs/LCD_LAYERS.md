@@ -2,7 +2,7 @@
 
 The display controller puts an image and a second picture over it together while it sends them, turns them, converts YUV to RGB,
 and can write the result to memory instead of the panel. Driver: `compose` in `os/platform/sc6531/src/lcd.rs`, types in
-`os/hal/src/layer.rs`. Test: Settings > Tests > Screen layers. Nothing uses it yet; it is meant for video.
+`os/hal/src/layer.rs`. Test: service menu (dial `#*56767*#`) > Screen layers. Nothing uses it yet; it is meant for video.
 
 ## Measured on the phone (2026-12-22, RAM build)
 

@@ -16,6 +16,7 @@ pub enum NoticeKind {
     ClockUnset,
     Alarm,
     Messages,
+    Calls,
 }
 
 #[derive(Clone, Copy)]
@@ -167,16 +168,16 @@ impl Shell {
         let first = self.notice_sel.map_or(0, |s| (s + 1).saturating_sub(VISIBLE));
         for (k, i) in (first..n.min(first + VISIBLE)).enumerate() {
             let Some(notice) = self.notices[i] else { continue };
-            let card = root.rect(10, 200 + k as i32 * 30, 220, 26).fill_opa(0x0b1420, 190, 8);
+            let card = root.rect(10, 200 + k as i32 * 30, 220, 26).fill(card(), 8);
             if self.notice_sel == Some(i) {
                 card.border(accent(), 1);
             }
-            card.label(10, 5, 200, Font::S12, TEXT, Align::Left, notice.text()).ellipsis(15);
+            card.label(10, 5, 200, Font::S12, ink(), Align::Left, notice.text()).ellipsis(15);
         }
         if n > VISIBLE {
             let mut t = Text::new();
             t.say("+{} more", &[&(n - VISIBLE)]);
-            root.label(0, 284 - 3, 236, Font::S12, TEXT, Align::Right, t.as_str());
+            root.label(0, 284 - 3, 236, Font::S12, ink(), Align::Right, t.as_str());
         }
     }
 
@@ -191,16 +192,16 @@ impl Shell {
         let c = card(54, 84);
         match clock::get(self.now) {
             Some(t) => {
-                c.label(0, 8, 220, Font::S28, TEXT, Align::Center, t.time(&mut [0; 5]));
-                c.label(0, 52, 220, Font::S14, SUB, Align::Center, t.date().as_str());
+                c.label(0, 8, 220, Font::S28, ink(), Align::Center, t.time(&mut [0; 5]));
+                c.label(0, 52, 220, Font::S14, ink2(), Align::Center, t.date().as_str());
             }
             None => {
-                c.label(0, 12, 220, Font::S28, TEXT, Align::Center, "--:--");
-                c.label(0, 54, 220, Font::S12, SUB, Align::Center, tr("Clock is not set"));
+                c.label(0, 12, 220, Font::S28, ink(), Align::Center, "--:--");
+                c.label(0, 54, 220, Font::S12, ink2(), Align::Center, tr("Clock is not set"));
             }
         }
         let c = card(146, 56);
-        c.label(14, 8, 100, Font::S12, SUB, Align::Left, tr("Battery"));
+        c.label(14, 8, 100, Font::S12, ink2(), Align::Left, tr("Battery"));
         let mut t = Text::new();
         match self.hardware.battery {
             Some(b) if !b.present => {
@@ -213,9 +214,9 @@ impl Shell {
                 let _ = t.write_str(tr("No reading"));
             }
         }
-        c.label(14, 26, 190, Font::S16, TEXT, Align::Left, t.as_str());
+        c.label(14, 26, 190, Font::S16, ink(), Align::Left, t.as_str());
         let c = card(210, 56);
-        c.label(14, 8, 100, Font::S12, SUB, Align::Left, tr("SD card"));
+        c.label(14, 8, 100, Font::S12, ink2(), Align::Left, tr("SD card"));
         let mut t = Text::new();
         match self.info.card {
             Some((total, Some(free))) => {
@@ -228,7 +229,7 @@ impl Shell {
                 let _ = t.write_str(tr("No card"));
             }
         }
-        c.label(14, 26, 200, Font::S14, TEXT, Align::Left, t.as_str());
+        c.label(14, 26, 200, Font::S14, ink(), Align::Left, t.as_str());
         softkeys(root, "", "Home");
     }
 
@@ -244,7 +245,7 @@ impl Shell {
         for (i, name) in CONTROL.into_iter().enumerate() {
             let y = 54 + i as i32 * 39;
             let r = root.rect(8, y, 224, 36);
-            r.label(14, 10, 100, Font::S14, TEXT, Align::Left, tr(name));
+            r.label(14, 10, 100, Font::S14, ink(), Align::Left, tr(name));
             match i {
                 0 | 1 => {
                     let level = if i == 0 { self.volumes[self.profile] as u32 } else { self.brightness };
@@ -254,14 +255,14 @@ impl Shell {
                     }
                 }
                 2 => {
-                    r.label(100, 11, 112, Font::S14, SUB, Align::Right, tr(PROFILES[self.profile].0));
+                    r.label(100, 11, 112, Font::S14, ink2(), Align::Right, tr(PROFILES[self.profile].0));
                 }
                 POWER_OFF_ROW => {}
                 _ if !self.power_bank_supported => {
-                    r.label(100, 11, 112, Font::S12, SUB, Align::Right, tr("Not available yet"));
+                    r.label(100, 11, 112, Font::S12, ink2(), Align::Right, tr("Not available yet"));
                 }
                 _ => {
-                    r.label(100, 11, 112, Font::S14, if self.power_bank { accent() } else { SUB }, Align::Right, tr(if self.power_bank { "On" } else { "Off" }));
+                    r.label(100, 11, 112, Font::S14, if self.power_bank { accent() } else { ink2() }, Align::Right, tr(if self.power_bank { "On" } else { "Off" }));
                 }
             }
             if i + 1 < CONTROL.len() {
@@ -299,13 +300,10 @@ impl Shell {
         title(root, "Recent apps");
         let n = self.recent_len.min(host.app_count().max(self.recent_len));
         if n == 0 {
-            root.label(0, 130, 240, Font::S14, SUB, Align::Center, tr("No recent apps"));
+            root.label(0, 130, 240, Font::S14, ink2(), Align::Center, tr("No recent apps"));
         }
         for i in 0..n {
-            let y = 54 + i as i32 * 39;
-            let r = root.rect(8, y, 224, 36);
-            icon(r, Icon::Grid, 10, 7, TEXT);
-            r.label(44, 10, 170, Font::S14, TEXT, Align::Left, tr(host.app_name(self.recent[i]))).ellipsis(18);
+            let r = row(root, 42 + i as i32 * ROW, None, tr(host.app_name(self.recent[i])));
             self.rows[i] = Some(r);
         }
         self.count = n;

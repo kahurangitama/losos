@@ -8,8 +8,8 @@ pub const W: u16 = 240;
 pub const H: u16 = 320;
 const MIN_KHZ: u32 = 87_500;
 
-/// Table of host-native apps; `.sexy` entry_offset indexes into it.
-pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_counter::app_main, tone_app, app_radio::app_main, app_files::app_main, mic_app, app_recorder::app_main, app_video::app_main];
+/// Table of host-native apps; `.cvr` entry_offset indexes into it.
+pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_counter::app_main, tone_app, app_radio::app_main, app_files::app_main, mic_app, app_recorder::app_main, app_video::app_main, app_camera::app_main];
 
 /// Test app: plays one second of a 500 Hz square wave at 8 kHz through the System API and returns WITHOUT
 /// closing audio (the OS must do that).
@@ -220,7 +220,7 @@ pub const RADIO_STATIONS: [u32; 7] = [88_400, 91_200, 95_100, 98_000, 101_500, 1
 
 /// Virtual clock: `idle` advances time instantly. Exits the idle loop of the OS once the
 /// key script is exhausted (there is nothing left that could wake the system).
-pub struct SimPlatform { pub sh: Handle, pub now: u32, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>>, pub radio: Option<(u32, bool, u32)>, pub radio_volume: u8, pub bt: SimBt, pub mic: Option<(u32, u32, u32)> }
+pub struct SimPlatform { pub sh: Handle, pub now: u32, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>>, pub radio: Option<(u32, bool, u32)>, pub radio_volume: u8, pub bt: SimBt, pub mic: Option<(u32, u32, u32)>, pub rings: std::ops::Range<u32>, pub blind: bool }
 
 /// A paired device that takes files: size and bytes so far of the one being sent.
 #[derive(Default)]
@@ -230,6 +230,25 @@ pub struct ScriptDone;
 
 impl Platform for SimPlatform {
     fn millis(&self) -> u32 { self.now }
+    fn camera_open(&mut self) -> Option<sc_hal::camera::CameraInfo> {
+        self.blind.then_some(sc_hal::camera::CameraInfo { width: 240, height: 320, name: *b"blind\0\0\0\0\0\0\0", flash: false })
+    }
+    fn camera_frame(&mut self, _: &mut [u16], _: usize, _: usize) -> i32 {
+        if !self.blind { return -1; }
+        self.now += 500;
+        assert!(self.now < 600_000, "nobody can leave the camera");
+        0
+    }
+    fn gsm_net(&self) -> sc_hal::dsp::Net {
+        use sc_hal::dsp::{CallState, Net, PhoneCall};
+        let mut net = Net::default();
+        if !self.rings.is_empty() && self.now >= self.rings.start {
+            let state = if self.now < self.rings.end { CallState::Incoming } else { CallState::Over };
+            net.call = PhoneCall { state, incoming: true, len: 3, ..Default::default() };
+            net.call.number[..3].copy_from_slice(b"555");
+        }
+        net
+    }
     fn idle(&mut self, ms: u32) {
         self.now = self.now.wrapping_add(ms);
         {
@@ -377,6 +396,20 @@ pub struct Sim { pub sh: Handle, pub log: Rc<RefCell<Vec<String>>>, pub audio: R
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn run(sdcard: PathBuf, script: Vec<Step>) -> Sim {
+    start(sdcard, script, 0..0, false)
+}
+
+/// The phone has a camera, but no picture ever comes from it.
+pub fn run_blind(sdcard: PathBuf, script: Vec<Step>) -> Sim {
+    start(sdcard, script, 0..0, true)
+}
+
+/// Somebody calls during `rings` (milliseconds) and gives up.
+pub fn run_called(sdcard: PathBuf, script: Vec<Step>, rings: std::ops::Range<u32>) -> Sim {
+    start(sdcard, script, rings, false)
+}
+
+fn start(sdcard: PathBuf, script: Vec<Step>, rings: std::ops::Range<u32>, blind: bool) -> Sim {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let sh = new_shared(script);
     let log = Rc::new(RefCell::new(vec![]));
@@ -384,7 +417,7 @@ pub fn run(sdcard: PathBuf, script: Vec<Step>) -> Sim {
     let arena: &'static mut [u32] = Box::leak(vec![0u32; 256 * 1024].into_boxed_slice());
     let mut sys: SimSystem = sc_kernel::System::new(
         SimDisplay::new(sh.clone()), SimKeypad::new(sh.clone()), SimStorage(sdcard),
-        SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone(), radio: None, radio_volume: 0, bt: SimBt::default(), mic: None }, arena);
+        SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone(), radio: None, radio_volume: 0, bt: SimBt::default(), mic: None, rings, blind }, arena);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sc_shell::run(&mut sys, sc_shell::Hooks { backlight: |_| {}, ram_exec: |_| false, cpu_info: || [0; 3], version: env!("CARGO_PKG_VERSION") })));
     let Err(p) = r;
     if p.downcast_ref::<ScriptDone>().is_none() { std::panic::resume_unwind(p) }

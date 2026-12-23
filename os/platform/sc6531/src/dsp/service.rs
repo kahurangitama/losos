@@ -3,6 +3,7 @@
 //! what both sides use is touched by the main program only with interrupts masked.
 //!
 //! It stays with one cell until that is lost; it does not look for a better one meanwhile.
+use super::packet;
 use super::attach::{self, Found, Line, Talk, WAIT_FRAMES};
 use super::*;
 use crate::{irq::masked, task};
@@ -50,7 +51,7 @@ static mut NET: Net = Net {
     stack: 0,
     since: 0,
     next: None,
-    call: PhoneCall { state: CallState::None, incoming: false, number: [0; 21], len: 0, seconds: 0, cause: 0, volume: 1 },
+    call: PhoneCall { state: CallState::None, incoming: false, number: [0; 21], len: 0, seconds: 0, cause: 0, volume: 1, speaker: false },
     voice: 0, sound: [0; 4], packet: [0; 23], exchange: [0; 3], heard: [[0; 20]; 8],
     trail: [sc_hal::dsp::Contact { at: 0, paged: false, failed: false, stage: (0, 0, 0), call: 0, cause: 0 }; 4],
     traffic: sc_hal::dsp::Traffic {
@@ -60,7 +61,25 @@ static mut NET: Net = Net {
     },
     events: [(0, 0); 4],
     stopped: (0, 0),
+    data: sc_hal::dsp::Data {
+        tries: 0, stage: 0, attached: false, end: 0, last: 0, cause: 0, asked: 0, wait: None, others: 0, channel: (0, 0, 0, false), flow: (0, 0, 0, false),
+        blocks: (0, 0), turns: 0, data: 0, acks: 0, kinds: [0; 4], place: (0, 0, 0), given: 0, told: (0, 0), matched: 0, report: [0; 3],
+        polls: 0, answers: 0, late: 0, heard: [0; 4], trouble: 0, stopped: false,
+        stays: [sc_hal::dsp::Stay { up: false, end: 0, frames: 0, slot: 0, flow: 0, channel: (0, 0, 0, 0), good: 0, bad: 0, ours: 0, others: 0, other: 0, when: (0, 0), asked: 0, answered: 0 }; 4],
+        events: [(0, 0); 4], orders: (0, 0, 0), order: 0, halt: [(0, 0, 0); 2], restarts: 0, ring: (0, 0, 0), last_ask: (0, 0, 0, 0, 0, 0),
+        words: [[0; 5]; 4],
+        down: ([0; 10], [[0; 4]; 12], 0),
+        way: sc_hal::dsp::Way { step: 0, end: 0, cause: 0, names: false, name: (0, false), ms: [0; 4], failed: (0, 0), sent: 0, got: 0, agreed: 0, other: (0, 0, 0), odd: [([0; 4], 0); 2], status: 0, file: (0, 0), flow: (0, 0), codings: [0; 4], up: (0, 0) },
+    },
 };
+/// Tries to get into the packet network in one stay, and the time between them.
+const DATA_TRIES: u8 = 3;
+const DATA_AGAIN: u32 = 40_000;
+/// The level a connection to the internet is tried from.
+const GOOD_LEVEL: u8 = 28;
+static mut DATA_AT: u32 = 0;
+/// The internet is wanted, once.
+static mut INTERNET: bool = false;
 /// The number to call, once.
 static mut DIAL: Option<Address> = None;
 static mut ORDER: Option<Order> = None;
@@ -78,6 +97,21 @@ static mut DUE: Option<(u32, u32)> = None;
 static mut OUT: Out = Out { to: [0; 24], to_len: 0, text: [0; TEXT], len: 0 };
 static mut OUT_FULL: bool = false;
 static mut REFERENCE: u8 = 0;
+/// Parts of the text in `OUT` that were given to the network, and the reference they share. `OUT_FULL` holds until the last one.
+static mut PART: u8 = 0;
+static mut WHOLE: u8 = 0;
+/// The main program wants everything to stand still, as when flash is erased. A DSP that runs meanwhile loses its frames and
+/// the network for a minute; one that is held in reset is back in two seconds.
+static mut STILL: Still = Still::No;
+#[derive(Clone, Copy, PartialEq)]
+enum Still {
+    No,
+    Asked,
+    Held,
+    Used,
+}
+/// How long the job waits for the main program to use it.
+const STILL_MS: u32 = 1_500;
 static mut IN: [Tpdu; INBOX] = [Tpdu { bytes: [0; 176], len: 0 }; INBOX];
 static mut IN_COUNT: usize = 0;
 
@@ -98,7 +132,7 @@ pub fn on(slot: u8, pin: &str) -> bool {
     unsafe {
         NET = Net { state: NetState::Starting, ..Net::default() };
         (STOP, LEAVING, SLOT, DUE, OUT_FULL) = (false, false, slot, None, false);
-        (DIAL, ORDER) = (None, None);
+        (DIAL, ORDER, INTERNET, STILL) = (None, None, false, Still::No);
         PIN.0[..pin.len()].copy_from_slice(pin.as_bytes());
         PIN.1 = pin.len();
     }
@@ -107,6 +141,41 @@ pub fn on(slot: u8, pin: &str) -> bool {
         set(NetState::Broken);
     }
     ok
+}
+
+/// Connect to the internet once; the job does it when it can.
+pub fn internet() -> bool {
+    if !task::running() || packet::spent() {
+        return false;
+    }
+    unsafe { core::ptr::write_volatile(&raw mut INTERNET, true) };
+    true
+}
+
+/// Run `f`, which may keep interrupts masked for long, while the radio stands still. `None`: not yet, ask again soon; a call or
+/// another connection goes on until its end.
+pub fn quiet<R>(f: impl FnOnce() -> R) -> Option<R> {
+    if !task::running() {
+        return Some(f());
+    }
+    let held = masked(|| {
+        // SAFETY: masked
+        let s = unsafe { &mut *(&raw mut STILL) };
+        let held = *s == Still::Held;
+        *s = if held { Still::Used } else { Still::Asked };
+        held
+    });
+    held.then(|| {
+        let r = f();
+        // SAFETY: the job waits for this
+        unsafe { core::ptr::write_volatile(&raw mut STILL, Still::No) };
+        r
+    })
+}
+
+/// In the job.
+fn still() -> Still {
+    unsafe { core::ptr::read_volatile(&raw const STILL) }
 }
 
 pub fn off() {
@@ -144,13 +213,15 @@ pub fn send(to: &str, text: &str) -> bool {
         // SAFETY: masked
         let (out, full) = unsafe { (&mut *(&raw mut OUT), &mut *(&raw mut OUT_FULL)) };
         let n = state();
-        if n.state != NetState::Home || *full || n.sending == Sending::Waiting || to.len() > out.to.len() || text.len() > TEXT {
+        if n.state != NetState::Home || *full || n.sending == Sending::Waiting || to.len() > out.to.len() || text.len() > TEXT || sc_gsm::tpdu::plan(text).is_none() {
             return false;
         }
         out.to[..to.len()].copy_from_slice(to.as_bytes());
         out.text[..text.len()].copy_from_slice(text.as_bytes());
         (out.to_len, out.len, *full) = (to.len() as u8, text.len() as u16, true);
         n.sending = Sending::Waiting;
+        // SAFETY: masked
+        unsafe { PART = 0 };
         true
     })
 }
@@ -183,7 +254,10 @@ pub fn command(order: Order) {
     })
 }
 
+/// A call that begins: at the earpiece.
 fn described(number: Option<&Address>) -> PhoneCall {
+    // SAFETY: masked or in the job
+    unsafe { SPEAKER = false }
     let mut c = PhoneCall::default();
     if let Some(n) = number {
         let mut add = |b: u8| {
@@ -205,17 +279,25 @@ pub(super) fn order() -> Option<Order> {
 }
 
 /// The loudness of a call for the DSP, 1 = quietest. The user makes it louder, step by step.
-static mut VOLUME: u16 = 1;
+/// Of the earpiece and of the loudspeaker.
+static mut VOLUME: [u16; 2] = [1; 2];
+static mut SPEAKER: bool = false;
 /// Stock's range: the table has nine gains, the last is 0 dB.
 const LOUDEST: u16 = 9;
 
 pub(super) fn volume() -> u16 {
-    unsafe { VOLUME }
+    unsafe { VOLUME[SPEAKER as usize] }
 }
 pub(super) fn louder(up: bool) {
     // SAFETY: in the job
-    unsafe { VOLUME = if up { (VOLUME + 1).min(LOUDEST) } else { (VOLUME - 1).max(1) } }
+    unsafe { VOLUME[SPEAKER as usize] = if up { (volume() + 1).min(LOUDEST) } else { (volume() - 1).max(1) } }
     state().call.volume = volume() as u8;
+}
+/// The loudspeaker may be at an ear: it always begins at the quietest.
+pub(super) fn aloud(on: bool) {
+    // SAFETY: in the job
+    unsafe { (VOLUME[1], SPEAKER) = (1, on) }
+    (state().call.volume, state().call.speaker) = (volume() as u8, on);
 }
 
 pub(super) fn sound() -> u8 {
@@ -336,7 +418,7 @@ pub fn rehearse() -> DspProbe {
                 begin(false);
                 speech(false);
                 delay_ms(100);
-                codec::follow(false);
+                codec::follow(false, false);
                 unsafe { core::ptr::write_volatile(&raw mut USED, true) };
             }
             _ => {}
@@ -376,7 +458,7 @@ pub(super) fn calling(c: &cc::Call) {
         }
         call.seconds = millis().wrapping_sub(unsafe { TALK }) / 1000;
     }
-    (call.state, call.cause, call.volume) = (now, c.cause, volume() as u8);
+    (call.state, call.cause, call.volume, call.speaker) = (now, c.cause, volume() as u8, unsafe { SPEAKER });
     let last = &mut state().trail[0];
     last.call |= 1 << now as u8;
     last.cause = c.cause;
@@ -486,6 +568,29 @@ fn to_send() -> bool {
     unsafe { OUT_FULL }
 }
 
+/// The rest of a text is dropped with the part that failed. If parts of it went out before, it is not simply unsent.
+fn not_sent(how: Sending) {
+    // SAFETY: in the job
+    let part = unsafe {
+        OUT_FULL = false;
+        PART
+    };
+    state().sending = if part > 1 { Sending::Unsure } else { how };
+}
+
+/// Time to try the packet network: some seconds after the phone got into its own, when the cell has one.
+fn to_attach() -> bool {
+    let n = state();
+    // SAFETY: in the job
+    let wait = if n.data.tries == 0 { DATA_AGAIN / 4 } else { DATA_AGAIN };
+    let wanted = unsafe { core::ptr::read_volatile(&raw const INTERNET) };
+    let again = !n.data.attached && n.data.tries < DATA_TRIES;
+    // a connection costs money: not over a weak cell
+    let wanted = wanted && n.level >= GOOD_LEVEL;
+    let wait = if wanted { DATA_AGAIN / 4 } else { wait };
+    n.packet[1] != 0 && (wanted || again) && millis().wrapping_sub(unsafe { DATA_AT }) > wait
+}
+
 /// The figures of one stay on a cell start from nothing, the cell stays known.
 fn fresh(p: &mut DspProbe) {
     *p = DspProbe { state: p.state, ready: p.ready, system: p.system, frame_next: p.frame_next, ..DspProbe::default() };
@@ -525,6 +630,19 @@ fn serve(p: &mut DspProbe, sim: &mut Card, imsi: sc_gsm::bcd::Digits, centre: Op
             leave(p, sim, phone, key, cell, &mut number, first);
             return set(NetState::Off);
         }
+        if still() == Still::Asked && !called {
+            super::hold();
+            unsafe { core::ptr::write_volatile(&raw mut STILL, Still::Held) };
+            let t = millis();
+            while still() == Still::Used || still() == Still::Held && millis().wrapping_sub(t) < STILL_MS {
+                rest();
+            }
+            unsafe { core::ptr::write_volatile(&raw mut STILL, Still::No) };
+            if !renew(p, &mut cell, &mut number) {
+                return set(NetState::Broken);
+            }
+            continue;
+        }
         let Some(c) = cell.as_mut() else {
             set(NetState::Searching);
             state().searches += 1;
@@ -546,7 +664,7 @@ fn serve(p: &mut DspProbe, sim: &mut Card, imsi: sc_gsm::bcd::Digits, centre: Op
             }
             set(NetState::NoNetwork);
             let t = millis();
-            while millis().wrapping_sub(t) < SEARCH_AGAIN && !stopping() {
+            while millis().wrapping_sub(t) < SEARCH_AGAIN && !stopping() && still() == Still::No {
                 rest();
             }
             if !renew(p, &mut cell, &mut number) {
@@ -580,20 +698,47 @@ fn serve(p: &mut DspProbe, sim: &mut Card, imsi: sc_gsm::bcd::Digits, centre: Op
             };
             (Why::Register, Talk::Register(reason))
         } else if to_send() && here && !speaker {
-            // SAFETY: in the job. It is never sent twice, whatever happens now.
-            let (out, reference) = unsafe {
+            // SAFETY: in the job, and `send` leaves it alone while it is full
+            let out = unsafe { &*(&raw const OUT) };
+            let string = |b| core::str::from_utf8(b).unwrap_or("");
+            let (to, text) = (string(&out.to[..out.to_len as usize]), string(&out.text[..out.len as usize]));
+            let parts = sc_gsm::tpdu::plan(text).map_or(1, |p| p.parts);
+            // SAFETY: in the job. No part is sent twice, whatever happens now.
+            let (part, reference, whole) = unsafe {
                 REFERENCE = REFERENCE.wrapping_add(1);
-                OUT_FULL = false;
-                (&*(&raw const OUT), REFERENCE)
+                PART += 1;
+                if PART == 1 {
+                    WHOLE = REFERENCE;
+                }
+                OUT_FULL = PART < parts;
+                (PART, REFERENCE, WHOLE)
             };
-            let text = |b| core::str::from_utf8(b).unwrap_or("");
-            match centre.and_then(|c| attach::message(c, text(&out.to[..out.to_len as usize]), text(&out.text[..out.len as usize]), reference)) {
+            match centre.and_then(|c| attach::message(c, to, text, part, reference, whole)) {
                 Some(m) => (Why::Short, Talk::Short(Some((m, reference)))),
                 None => {
-                    state().sending = Sending::Failed;
+                    not_sent(Sending::Failed);
                     continue;
                 }
             }
+        } else if here && !first && !speaker && to_attach() {
+            fresh(p);
+            let n = state();
+            // SAFETY: in the job
+            let internet = n.level >= GOOD_LEVEL && unsafe { core::mem::take(&mut *(&raw mut INTERNET)) };
+            let before = n.data.way;
+            n.data = packet::attach(p, sim, &phone, c, &mut number, access, &n.packet, n.data.tries, internet);
+            if n.data.way.step == 0 {
+                // the connection was not even asked for: again after the next attach
+                n.data.way = before;
+                // SAFETY: in the job
+                unsafe { INTERNET |= internet && n.data.tries < 2 * DATA_TRIES };
+            }
+            // SAFETY: in the job
+            unsafe { DATA_AT = millis() };
+            if !renew(p, &mut cell, &mut number) {
+                return set(NetState::Broken);
+            }
+            continue;
         } else {
             set(if here { NetState::Home } else { NetState::Waiting });
             if number > LAST_FRAME || unsafe { core::ptr::read_volatile(&raw const USED) } {
@@ -615,12 +760,16 @@ fn serve(p: &mut DspProbe, sim: &mut Card, imsi: sc_gsm::bcd::Digits, centre: Op
                 }
                 called = here && sc_gsm::rr::paged(b, &phone);
                 let moved = here && b[1] == 6 && b[2] == 0x1b && phone.area.is_some_and(|a| a != b[5..10]);
-                let ready = is_due() || here && to_send();
-                called || moved || unsafe { core::ptr::read_volatile(&raw const USED) } || here && to_call() || ready && !crate::audio::speaker_enabled()
+                let ready = is_due() || here && (to_send() || !first && to_attach());
+                called || moved || unsafe { core::ptr::read_volatile(&raw const USED) } || still() == Still::Asked || here && to_call() || ready && !crate::audio::speaker_enabled()
             }, |_, _, _| false);
             let now = state().lost;
             if now.0 - now.1 > lost.0 - lost.1 || p.stay.1 > p.stay.0 {
                 cell = None;
+                // the DSP may be what stopped: a search with it finds nothing
+                if !renew(p, &mut cell, &mut number) {
+                    return set(NetState::Broken);
+                }
             }
             continue;
         };
@@ -645,20 +794,22 @@ fn serve(p: &mut DspProbe, sim: &mut Card, imsi: sc_gsm::bcd::Digits, centre: Op
         }
         let next = match (register, outcome) {
             (false, Outcome::Refused(cause)) if why == Why::Short => {
-                state().sending = Sending::Refused(cause);
+                not_sent(Sending::Refused(cause));
                 // the network does not know us any more (GSM 04.08, 10.5.3.6)
                 (cause == 4).then_some(Next::Again(0))
             }
             (false, Outcome::Failed | Outcome::Refused(_)) => {
                 if why == Why::Short {
-                    state().sending = Sending::Failed;
+                    not_sent(Sending::Failed);
                 }
                 None
             }
             (false, o) => {
                 match o {
+                    // the next part gets a contact of its own
+                    Outcome::Sent if to_send() => {}
                     Outcome::Sent => state().sending = Sending::Sent,
-                    Outcome::Unsure if why == Why::Short => state().sending = Sending::Unsure,
+                    Outcome::Unsure if why == Why::Short => not_sent(Sending::Unsure),
                     _ => {}
                 }
                 // any contact counts as a report
@@ -668,7 +819,7 @@ fn serve(p: &mut DspProbe, sim: &mut Card, imsi: sc_gsm::bcd::Digits, centre: Op
                 if o == Outcome::Registered {
                     state().reports.1 += 1;
                     if first {
-                        unsafe { SINCE = millis() };
+                        unsafe { (SINCE, DATA_AT) = (millis(), millis()) };
                     }
                     first = false;
                 }

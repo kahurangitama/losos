@@ -12,6 +12,7 @@ use sc_hal::dsp::{DspProbe, DspState};
 
 pub mod attach;
 pub mod service;
+mod packet;
 mod voice;
 
 static PATCH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dsp_patch.bin"));

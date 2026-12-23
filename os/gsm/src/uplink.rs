@@ -68,6 +68,68 @@ pub fn cipher(algorithm: u8, key: [u8; 8]) -> [[u16; 5]; 2] {
     [[5, 1, (algorithm as u16).saturating_sub(1), 0, 0], [0x1e, k(0), k(1), k(2), k(3)]]
 }
 
+/// A block with coding CS-1 for a packet channel; `frame` is the DSP's number of its first frame. An `answer` goes out in any
+/// case, other data only when the network calls us.
+pub fn packet(frame: u32, slot: u8, answer: bool, data: &[u8; 23]) -> Entry {
+    let Entry { mut words, .. } = entry(8, data);
+    (words[0], words[2], words[3]) = (frame as u16, answer as u16, slot as u16);
+    Entry { words, command: [4, 6, 1, 0, 0] }
+}
+
+/// "All received" as four access bursts, of 11 bits when `long` (TS 44.060, 11.2.2; stock 0x58036).
+pub fn packet_bursts(frame: u32, slot: u8, bsic: u8, long: bool) -> Entry {
+    let Entry { mut words, .. } = entry(0, &if long { [1, bsic, 7, 0xfc] } else { [0, bsic, 0, 0x7f] });
+    (words[0], words[2], words[3]) = (frame as u16, 1, slot as u16);
+    Entry { words, command: [4, 6, 1, 0, 0] }
+}
+
+/// What the DSP does in a block of a packet channel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Packet {
+    Listen,
+    /// Send only, as stock does without a flow down.
+    Send,
+    Both,
+}
+
+/// Frame record of a packet channel in one slot, for part 0-3 of a block. **All but `Listen` may switch the transmitter
+/// on.** Stock 0x5dad8, 0x5c6a0, 0x5cc2e, 0x5c7ce. `frame` is the network's number; `four`: a call is for four blocks.
+#[allow(clippy::too_many_arguments)]
+pub fn packet_record(what: Packet, ours: u32, frame: u32, part: u8, slot: u8, training: u8, radio: u16, gain: u8, flow: Option<bool>) -> [u16; 11] {
+    let (slot, part) = ((slot as u16 & 7) << 8, part as u16 & 3);
+    let mut r = [0xe, ((ours >> 16) as u16) << 9 | 0xa0 | part << 2 | part, ours as u16, 0x6000 | slot, (training as u16 & 7) << 8 | 0x80, 0, 0xffff, 0xffff, 0xffff, 0xffff, 0x3ff];
+    if frame % 104 == 9 {
+        r[4] |= 0x8000;
+    }
+    // a flow up: called by the network slot by slot
+    if let Some(four) = flow {
+        r[5] = 0x4000 | (four as u16) << 12;
+    }
+    let radio = radio & 0x3ff;
+    r[6] = (gain as u16) << 10 | radio;
+    if what != Packet::Listen {
+        r[0] = if what == Packet::Send { 0xf } else { 0x10 };
+        r[3] |= 0x80;
+        r[7] = 0xfc00 | radio;
+    }
+    r
+}
+
+/// What the DSP works out its power on a packet channel from: the cell's settings, the received level, alpha and gamma of
+/// our slot. Stock 0x63d3e.
+pub fn packet_power(cell: &crate::gprs::Packet, level: u8, alpha: u8, slot: u8, gamma: u8) -> [[u16; 5]; 4] {
+    // 2^(k/2)
+    let long = |k: u8| {
+        let whole = 1u32 << (k / 2).min(15);
+        (if k & 1 == 1 { whole + whole * 42 / 100 } else { whole }) as u16
+    };
+    let mut g = [0xff; 8];
+    g[slot as usize & 7] = gamma;
+    let g = |i: usize| (g[2 * i] as u16) << 8 | g[2 * i + 1] as u16;
+    let (wait, transfer, noise) = cell.averages;
+    [[0x15, long(wait), level as u16, 0, 0], [0x16, noise as u16, long(transfer), 0, 0], [0x17, alpha as u16, 0, 0, 0], [0x19, g(0), g(1), g(2), g(3)]]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,6 +141,13 @@ mod tests {
         let r = request_record(0x1_2345, 480, 0, 3, Some(1));
         assert_eq!(r, [0xa006, 0x200, 0x2345, 0, 0, 0x600, 0xffff, 0xfde0, 0xffff, 0xffff, 0x0fff]);
         assert_eq!(request_record(0, 480, 0, 0, None)[5], 0);
+    }
+
+    #[test]
+    fn four_bursts_for_a_poll() {
+        let e = packet_bursts(0x1_2345, 3, 30, false);
+        assert_eq!((&e.words[..7], e.command), (&[0x2345, 0, 1, 3, 30, 0x7f, 0][..], [4, 6, 1, 0, 0]));
+        assert_eq!(packet_bursts(0, 0, 30, true).words[4..6], [0x11e, 0x7fc]);
     }
 
     #[test]
@@ -103,5 +172,19 @@ mod tests {
         assert_eq!(cipher_from(2_700_869), [2036, 15, 11, 1133]);
         assert_eq!(cipher(1, [1, 2, 3, 4, 5, 6, 7, 8]), [[5, 1, 0, 0, 0], [0x1e, 0x102, 0x304, 0x506, 0x708]]);
         assert_eq!(cipher(3, [0; 8])[0][2], 2);
+    }
+
+    #[test]
+    fn packet_channel() {
+        let data = core::array::from_fn(|i| i as u8 + 1);
+        let e = packet(0x12345, 3, true, &data);
+        assert_eq!(e.words[..6], [0x2345, 8, 1, 3, 0x0102, 0x0304]);
+        assert_eq!((e.words[15], e.words[16], e.command), (0x1700, 0, [4, 6, 1, 0, 0]));
+        let r = packet_record(Packet::Both, 0x12345, 13, 2, 3, 5, 32, 7, Some(true));
+        assert_eq!(r, [0x10, 0x2aa, 0x2345, 0x6380, 0x580, 0x5000, 7 << 10 | 32, 0xfc20, 0xffff, 0xffff, 0x3ff]);
+        let r = packet_record(Packet::Listen, 5, 9, 1, 3, 5, 32, 7, None);
+        assert_eq!(r, [0xe, 0xa5, 5, 0x6300, 0x8580, 0, 7 << 10 | 32, 0xffff, 0xffff, 0xffff, 0x3ff]);
+        let cell = crate::gprs::Packet { averages: (10, 7, 2), ..Default::default() };
+        assert_eq!(packet_power(&cell, 40, 6, 3, 9), [[0x15, 32, 40, 0, 0], [0x16, 2, 11, 0, 0], [0x17, 6, 0, 0, 0], [0x19, 0xffff, 0xff09, 0xffff, 0xffff]]);
     }
 }
