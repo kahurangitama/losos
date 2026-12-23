@@ -831,7 +831,7 @@ pub(super) fn send_cancel() {
 pub(super) fn send_start(name: &[u8], size: usize) -> bool {
     let Some(s) = session() else { return false };
     let i = inbox();
-    if s.state != BtPair::Paired || s.peer.is_none() || s.sending() || i.open || i.ready || i.asked.is_some() {
+    if s.state != BtPair::Paired || s.peer.is_none() || s.sending() || i.open || i.ready || i.asked {
         return false;
     }
     if s.audio {
