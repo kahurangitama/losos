@@ -27,11 +27,23 @@ pub struct Screen {
     /// The wood and what never changes, kept between two pictures.
     wood: Pixels,
     ready: bool,
+    live: Option<Live>,
+}
+
+/// What changes on the tuner while it plays.
+#[derive(Clone, Copy)]
+struct Live {
+    /// Over the eye and over the panel: moving one, even nowhere, has that part of the picture shown again.
+    parts: [Obj; 2],
+    note: Obj,
+    volume: Obj,
+    top: Obj,
+    minute: Option<i64>,
 }
 
 impl Screen {
     pub const fn new() -> Self {
-        Screen { canvas: [0; SIZE], wood: [0; SIZE], ready: false }
+        Screen { canvas: [0; SIZE], wood: [0; SIZE], ready: false, live: None }
     }
 }
 
@@ -73,7 +85,8 @@ fn icon(i: u8) -> char {
 }
 
 pub fn draw(a: &App, scr: &mut Screen) {
-    let Screen { canvas, wood, ready } = scr;
+    let Screen { canvas, wood, ready, live } = scr;
+    *live = None;
     if !*ready {
         wood_grain(&mut Canvas(wood));
         *ready = true;
@@ -90,7 +103,7 @@ pub fn draw(a: &App, scr: &mut Screen) {
     match a.page {
         Page::Splash => splash(c, a.khz),
         Page::Tuner if a.dial => dial(a, c, root),
-        Page::Tuner => tuner(a, c, root),
+        Page::Tuner => *live = Some(tuner(a, c, root)),
         Page::List => list(a, c, root),
         Page::Scan => scan(a, c, root),
         Page::Freq => freq(a, c, root),
@@ -98,9 +111,51 @@ pub fn draw(a: &App, scr: &mut Screen) {
         Page::Menu(m) => menu(a, c, root, m),
         Page::Headphones => headphones(c, root),
     }
-    if a.page != Page::Splash {
-        root.status_bar();
+    match live {
+        Some(live) => live.top.status_bar(),
+        None if a.page != Page::Splash => root.status_bar(),
+        None => {}
     }
+}
+
+/// The minute on the clock.
+pub fn minute(a: &App) -> Option<i64> {
+    a.ui.wall_seconds().map(|s| s / 60)
+}
+
+const EYE: [i32; 4] = [187, 133, 38, 38];
+const PANEL: [i32; 4] = [10, 190, 220, 22];
+
+/// Show the signal and the volume again and nothing else: a whole picture takes 0.2 s, a gap in the sound for a Bluetooth headset.
+/// False if this page needs the whole picture.
+pub fn refresh(a: &App, scr: &mut Screen) -> bool {
+    let Some(live) = scr.live.as_mut().filter(|_| a.page == Page::Tuner && !a.dial) else { return false };
+    for [x, y, w, h] in [EYE, PANEL] {
+        for row in y..y + h {
+            let at = (row * W + x) as usize..(row * W + x + w) as usize;
+            scr.canvas[at.clone()].copy_from_slice(&scr.wood[at]);
+        }
+    }
+    meters(a, &mut Canvas(&mut scr.canvas));
+    live.note.set_text(note(a).s());
+    live.volume.set_text(txt(format_args!("{}", a.heard())).s());
+    for (o, [x, y, ..]) in live.parts.into_iter().zip([EYE, PANEL]) {
+        o.set_pos(x, y);
+    }
+    let now = minute(a);
+    if live.minute != now {
+        live.minute = now;
+        live.top.clear();
+        live.top.status_bar();
+    }
+    true
+}
+
+fn meters(a: &App, c: &mut Canvas) {
+    eye(c, 206, 152, 19, signal(a));
+    let [x, y, w, h] = PANEL;
+    panel(c, x, y, w, h, 5);
+    volume(c, 174, 207, a.heard());
 }
 
 fn bar(c: &mut Canvas, l: Obj, left: &str, ok: &str, right: &str) {
@@ -233,7 +288,7 @@ fn note(a: &App) -> Txt {
     }
 }
 
-fn tuner(a: &App, c: &mut Canvas, l: Obj) {
+fn tuner(a: &App, c: &mut Canvas, l: Obj) -> Live {
     let here = a.saved.get(a.khz);
     let shown = here.copied().unwrap_or(a.saved.draft(a.khz));
     station_disc(c, 30, 45, 20, shown.icon);
@@ -252,24 +307,24 @@ fn tuner(a: &App, c: &mut Canvas, l: Obj) {
     }
     scale(c, 8, 70, 224, 56, a.khz, a.saved.list(), None);
     display(c, l, 10, 132, 164, mhz(a.khz).s(), a.on);
-    eye(c, 206, 152, 19, signal(a));
+    meters(a, c);
     l.label(178, 172, 56, font::S12, SUB, align::CENTER, "сигнал");
-    panel(c, 10, 190, 220, 22, 5);
-    l.label(18, 193, 148, font::S12, if a.raw { SUB } else { AMBER }, align::LEFT, note(a).s());
-    volume(c, 174, 207, a.heard());
+    let note = l.label(18, 193, 148, font::S12, if a.raw { SUB } else { AMBER }, align::LEFT, note(a).s());
+    let mut volume = note;
     let seeking = |dir: bool| matches!(a.job, Job::Seeking { up, .. } if up == dir);
     let keys = [('<', "трим. 4", seeking(false)), ('(', "-0,1", false), (' ', "гучність", false), (')', "+0,1", false), ('>', "трим. 6", seeking(true))];
     for (i, (pic, name, pressed)) in keys.into_iter().enumerate() {
         let x = 10 + i as i32 * 45;
         key_cap(c, x, 218, 40, 46, pressed);
         if pic == ' ' {
-            l.label(x, 231, 40, font::S16, INK, align::CENTER, txt(format_args!("{}", a.heard())).s());
+            volume = l.label(x, 231, 40, font::S16, INK, align::CENTER, txt(format_args!("{}", a.heard())).s());
         } else {
             c.icon(&ICONS16, pic, x + 20, 239 + 2 * pressed as i32, INK);
         }
         l.label(x - 5, 269, 50, font::S12, SUB, align::CENTER, name);
     }
     bar(c, l, "Опції", sound_key(a), "Назад");
+    Live { parts: [EYE, PANEL].map(|[x, y, w, h]| l.rect(x, y, w, h)), note, volume, top: l.rect(0, 0, W, 20), minute: minute(a) }
 }
 
 fn dial(a: &App, c: &mut Canvas, l: Obj) {

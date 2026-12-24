@@ -390,6 +390,12 @@ pub mod record {
         }
     }
 
+    /// For the console: halves that ran full.
+    #[cfg(feature = "ram-trial")]
+    pub fn lost() -> u32 {
+        rec().lost
+    }
+
     /// For the console: the DMA's position (microphone: halves that ran full), samples so far, the rate.
     #[cfg(feature = "ram-trial")]
     pub fn seen() -> [u32; 3] {

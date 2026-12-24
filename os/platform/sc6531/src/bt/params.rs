@@ -13,27 +13,27 @@ fn record<const N: usize>(header: usize, id: u16) -> Option<[u8; N]> {
     Some(bytes)
 }
 
-pub(super) fn load(first_start: bool) -> Option<[u8; 272]> {
-    let addr = record::<8>(0x003b_611c, 0x191)?;
-    if addr != record::<8>(0x003f_8c68, 0x191)?
-        || addr != record::<8>(0x003f_ed98, 0x191)?
+pub(super) fn load(first_start: bool) -> Result<[u8; 272], u32> {
+    let addr = record::<8>(0x003b_611c, 0x191).ok_or(1u32)?;
+    if addr != record::<8>(0x003f_8c68, 0x191).ok_or(2u32)?
+        || addr != record::<8>(0x003f_ed98, 0x191).ok_or(3u32)?
         || addr[..6] == [0; 6]
         || addr[..6] == [255; 6]
     {
-        return None;
+        return Err(4);
     }
-    let nv = record::<268>(0x003b_6240, 0x1ba)?;
-    if nv != record::<268>(0x003a_ea70, 0x1ba)?
+    let nv = record::<268>(0x003b_6240, 0x1ba).ok_or(5u32)?;
+    if nv != record::<268>(0x003a_ea70, 0x1ba).ok_or(6u32)?
         || nv.iter().all(|&x| x == 0)
         || nv.iter().all(|&x| x == 255)
     {
-        return None;
+        return Err(7);
     }
     // Only this SC6531EFM_AB board has been checked against the stock layout.
     if crate::hw::chip_id() != 0x6562_0001 {
-        return None;
+        return Err(8);
     }
-    let trim = crate::power::bt_trim()?;
+    let trim = crate::power::bt_trim().ok_or(9u32)?;
     let mut out = [0; 272];
     out[..244].copy_from_slice(&nv[..244]);
     out[76..82].copy_from_slice(&addr[..6]);
@@ -41,5 +41,5 @@ pub(super) fn load(first_start: bool) -> Option<[u8; 272]> {
     out[244] = u8::from(first_start);
     out[248..252].copy_from_slice(&trim.to_le_bytes());
     out[256..270].copy_from_slice(&nv[252..266]);
-    Some(out)
+    Ok(out)
 }

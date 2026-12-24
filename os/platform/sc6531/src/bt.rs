@@ -426,8 +426,8 @@ fn start_step() -> [u32; 4] {
         },
         7 => {
             match params::load(unsafe { FIRST_START }) {
-                Some(block) => copy(WIN_BASE, &block),
-                None => return fail(0xe5, 0),
+                Ok(block) => copy(WIN_BASE, &block),
+                Err(check) => return fail(0xe5, check),
             }
             // Include stage 4 scratch and invalidate before handing the window to the M4.
             crate::cpu::flush_inval_dcache(WIN_BASE as *const u8, WIN_LEN as usize);

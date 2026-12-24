@@ -99,6 +99,9 @@ pub(crate) struct App<'a> {
     muted: bool,
     raw: bool,
     dirty: bool,
+    /// Only the signal or the volume changed.
+    meters: bool,
+    minute: Option<i64>,
     /// The selected station of the list, the selected option.
     sel: usize,
     pick: usize,
@@ -344,6 +347,7 @@ impl App<'_> {
         match (k, digit) {
             (key::LEFT | key::RIGHT, _) => self.tune(step(self.khz, k == key::RIGHT)),
             (key::UP | key::DOWN | key::OK, _) => {
+                let muted = self.muted;
                 match k {
                     key::OK => self.muted = !self.muted,
                     // from silence the first step only brings the sound back
@@ -355,6 +359,7 @@ impl App<'_> {
                 self.muted &= k == key::OK;
                 self.note = "";
                 self.apply_volume();
+                (self.dirty, self.meters) = (muted != self.muted, true);
             }
             (key::SOFT_L, _) => self.menu(Menu::Tuner),
             (key::STAR, _) => self.raw = !self.raw,
@@ -417,8 +422,13 @@ impl App<'_> {
         let mut asked = self.sys.millis();
         loop {
             if self.dirty {
+                self.meters = false;
                 self.dirty = false;
                 view::draw(self, screen);
+            } else if self.meters {
+                self.meters = false;
+                self.dirty = !view::refresh(self, screen);
+                continue;
             }
             let wait = match (held, self.job, self.on) {
                 (None, Job::Idle, false) => u32::MAX,
@@ -450,6 +460,11 @@ impl App<'_> {
                     _ => {}
                 }
             }
+            let minute = view::minute(self);
+            if minute != self.minute {
+                self.minute = minute;
+                self.meters |= self.page == Page::Tuner;
+            }
             let now = self.sys.millis();
             if let Some((k, _)) = held.filter(|h| now.wrapping_sub(h.1) < u32::MAX / 2) {
                 if matches!(k, SEEK_DOWN | SEEK_UP) {
@@ -471,7 +486,7 @@ impl App<'_> {
                         self.ended(s);
                     } else if s != self.signal {
                         self.signal = s;
-                        self.dirty |= self.page == Page::Tuner;
+                        self.meters |= self.page == Page::Tuner;
                     }
                 }
             }
@@ -505,6 +520,8 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
         muted: false,
         raw: false,
         dirty: false,
+        meters: false,
+        minute: None,
         sel: 0,
         pick: 0,
         found: [(0, false); 3],

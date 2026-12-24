@@ -177,6 +177,20 @@ fn a_picture_goes_on_while_an_app_is_open() {
     assert_eq!(log, ["bt send A.JPG 2500000", "bt sent 2500000"]);
 }
 
+/// A change of the volume shows only its part of the tuner again; the mute key and back shows everything.
+#[test]
+fn the_radio_page_is_the_same_after_a_part_and_after_the_whole() {
+    let sd = sdcard("radio");
+    add_native(&sd, "radio.cvr", "com.test.radio", "Radio", 2);
+    let r = run(sd, parse_script("wait500,ok,wait500,5,wait3000,snap,up,wait300,snap,ok,wait300,snap,ok,wait300,snap,end,wait500").unwrap());
+    let s = &r.sh.borrow().snapshots;
+    let differs = |a: usize, b: usize| s[a].iter().zip(&s[b]).filter(|(x, y)| x != y).count();
+    assert!(r.log.borrow().iter().any(|l| l.starts_with("radio volume")), "the radio is open");
+    assert!(differs(0, 1) > 0, "the volume is shown");
+    assert!(differs(1, 2) > 0, "muted");
+    assert_eq!(differs(1, 3), 0, "a part and the whole look the same");
+}
+
 #[test]
 fn the_bluetooth_page_names_the_key_of_the_row() {
     let sd = sdcard("bt-keys");

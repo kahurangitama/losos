@@ -297,12 +297,31 @@ up to commit `2dc97da`.
 - Tried and dropped: the stock shutdown order with its goodbye command. Every
   start after the first failed (run 20261223-230907-8d29b748).
 - The waits after the reset release are then 0.6 s instead of 1.1 s (stages
-  10 and 11, 300 ms each). Build 20261223-232429-6a6282b4: 9 of 9 starts, 4 of
-  them after 9 s on. The ten cycles after that were not completed: USB to the
-  phone was lost in the first one, 2 s after the power-off. The cable is the
-  likely reason, not confirmed.
+  10 and 11, 300 ms each). Build 20261223-232429-6a6282b4: 20 of 20 starts, 5
+  of them after 9 s on, ten in the rhythm above (last run
+  20261223-233451-1d429efb). USB was lost between the two halves; the phone
+  answered again without a restart after the cable was plugged in anew.
 - Commit `2dc97da` does not set the bits either, so the fault is probably
   older than E-BT-37. Not tested: that commit was not run in this rhythm.
+
+### E-BT-39 · FM radio in the headset: gaps came from the screen
+
+2026-12-24, RAM builds `20261224-010049-a7cdad55` (before) and `20261224-011905-5fef4029` (after), OPPO headset.
+
+- Observed before: a gap of about 1/4 s every second (user). The main loop
+  stopped for 210-230 ms about 1.3 times a second, with 150 ms of sound kept
+  ahead. The Radio app drew its whole page at every change of the signal level.
+- Change: the app draws only the signal and the volume again. Longest stop
+  35 ms; the user hears no gaps.
+- Observed after, runs of 100 and 109 s: no recording buffer ran full, the
+  queue refused no sample. It ran dry once, 15-20 s into the first run: about
+  0.14 s of sound had not come from the receiver. Cause unknown.
+- Crackle: weak reception. By the window with a wired headset as the antenna the
+  sound is clean, without it there is a little crackle (user, same build).
+- Headset switched off and on again while the radio plays: the loudspeaker stays
+  silent, the app answers its keys, the sound comes back (user).
+- A periodic beep the user heard before the change is gone with the new build;
+  what caused it was not found.
 
 ### Protocol core
 

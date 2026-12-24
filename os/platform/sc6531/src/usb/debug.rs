@@ -237,7 +237,7 @@ impl Console {
                 None => reply[5] = 1,
             },
             #[cfg(feature = "ram-trial")]
-            13 if arg & 3 == 0 && matches!(arg, 0x8200_1400..=0x8200_15ff) => reply[8..12].copy_from_slice(&adi_read(arg).to_le_bytes()),
+            13 if arg & 3 == 0 && matches!(arg, 0x8200_1180..=0x8200_11d7 | 0x8200_1400..=0x8200_15ff) => reply[8..12].copy_from_slice(&adi_read(arg).to_le_bytes()),
             #[cfg(feature = "ram-trial")]
             13 if arg & 3 == 0 && matches!(arg, 0x8b00_0000..=0x8b00_03ff) => reply[8..12].copy_from_slice(&rd(arg as usize).to_le_bytes()),
             #[cfg(feature = "ram-trial")]
@@ -249,10 +249,10 @@ impl Console {
                     out.copy_from_slice(&v.to_le_bytes());
                 }
             }
-            // The recording for Bluetooth: DMA position, samples, rate.
+            // The recording for Bluetooth: DMA position, samples, rate; halves lost; times dry, queue, refused.
             #[cfg(feature = "ram-trial")]
             15 => {
-                for (out, v) in reply[8..20].chunks_exact_mut(4).zip(crate::audio::fm::record::seen()) {
+                for (out, v) in reply[8..36].chunks_exact_mut(4).zip(crate::audio::fm::record::seen().into_iter().chain([crate::audio::fm::record::lost()]).chain(crate::bt::sound::seen())) {
                     out.copy_from_slice(&v.to_le_bytes());
                 }
             }
