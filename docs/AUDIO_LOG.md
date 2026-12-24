@@ -1,7 +1,8 @@
 # Audio bring-up log
 
 Chronological notes from bringing audio up on the Ergo E281. Kept for the reasoning and the dead ends; **many early statements were
-later disproved**. For how things work, read [AUDIO.md](AUDIO.md).
+later disproved**. `audiolab`, the register viewer named here, was removed on 2026-12-24 once the sound driver
+was complete (last in commit `969030a`). For how things work, read [AUDIO.md](AUDIO.md).
 
 ---
 
@@ -184,6 +185,9 @@ bring `Aud_ana` to the vendor state (`380:ba00 384:840c 388:1200 390:380d 39c:02
 4. `Platform::audio_*` for the SC6531E with a resampler to the DAC rate (nokia105-emu measured 32 kHz on its phone).
 
 ## In-RTOS capture hook (`audiohook`) — EXPERIMENTAL, untested on hardware
+
+**Removed 2026-12-24** together with its takeover test below: sound works without it. The last version is in commit
+`969030a`. The camera and battery ADC captures of the same crate stay (`stockhook`).
 
 Goal: see which registers the *stock* firmware has set when it plays a sound, in particular whatever un-gates the
 VBC, which `audiolab` could not find.

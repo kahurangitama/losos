@@ -149,6 +149,16 @@ impl Platform for Sc6531ePlatform {
         self.camera_close();
         crate::jpeg::decode(job, shrink, work, source, sink)
     }
+    fn lzma_unpack(&mut self, packed: &[u8], out: &mut [u8]) -> Result<usize, u32> {
+        crate::lzma::unpack(packed, out)
+    }
+    fn deep_sleep(&mut self, stage: u8, ms: u32) -> Result<sc_hal::DeepSleep, u32> {
+        // SAFETY: as in `usb_open`.
+        if unsafe { USB_OPEN } || self.preview.is_some() {
+            return Err(9);
+        }
+        crate::deep::sleep(stage, ms)
+    }
     fn sim_probe(&mut self, slot: u8, pin: &str) -> sc_hal::sim::SimProbe {
         if crate::task::running() {
             return Default::default();
@@ -404,13 +414,9 @@ impl Platform for Sc6531ePlatform {
         }
         #[cfg(feature = "usb-debug")]
         {
-            crate::usb::detach();
+            crate::usb::restart();
             // SAFETY: single-threaded.
-            unsafe {
-                let g = core::ptr::addr_of_mut!(crate::usb::USB_GENERATION);
-                *g = (*g).wrapping_add(1);
-                *core::ptr::addr_of_mut!(crate::usb::MSC_OWNS_USB) = false;
-            }
+            unsafe { *core::ptr::addr_of_mut!(crate::usb::MSC_OWNS_USB) = false };
         }
     }
     fn sync_code(&mut self, start: *const u8, len: usize) {

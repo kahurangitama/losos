@@ -257,6 +257,20 @@ fn sleep_ticks(ms: u32) {
     }
 }
 
+/// Arm the wake-up timer (`line` from [`timer_line`]) and the keypad, run `halt`, and return the interrupts of controller 0 that
+/// stand afterwards. `None`: the timer refused. For [`crate::deep`]; interrupts are masked and no background job runs.
+pub(crate) fn until_wake(line: u8, ms: u32, halt: impl FnOnce()) -> Option<u32> {
+    let _keys = KeyWake::arm();
+    let armed = timer_start(ms);
+    let woke = armed.then(|| {
+        wr(INTC_ENABLE, 1 << line);
+        halt();
+        rd(INTC_STATUS)
+    });
+    timer_stop();
+    woke
+}
+
 struct KeyWake;
 impl KeyWake {
     fn arm() -> Self {

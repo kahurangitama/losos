@@ -1,7 +1,8 @@
 //! Finds what the battery ADC needs. Runs with everything as the vendor firmware left it right after a successful
 //! conversion, and puts each register that differs from our firmware's capture back to our value, one after another.
 //! If conversions stop, that one is needed: it is recorded and restored.
-use sc_gfx::{draw_text, rgb};
+use super::draw_text;
+use sc_gfx::rgb;
 use sc_hal::Display;
 use soc_sc6531e::board::{self, log, Snapshot};
 use soc_sc6531e::{hw, power};

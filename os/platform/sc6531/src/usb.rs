@@ -63,6 +63,17 @@ pub(crate) fn detach() {
     delay_ms(2);
 }
 
+/// Drop off the bus and let the console start over.
+#[cfg(feature = "usb-debug")]
+pub(crate) fn restart() {
+    detach();
+    // SAFETY: single-threaded.
+    unsafe {
+        let g = core::ptr::addr_of_mut!(USB_GENERATION);
+        *g = (*g).wrapping_add(1);
+    }
+}
+
 const USB_CTRL: usize = 0x00;
 const USB_STS: usize = 0x04;
 const ENDP_RST: usize = 0x0c;

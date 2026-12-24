@@ -1,4 +1,4 @@
-/* audiohook lives in the only free flash gap of the stock dump (0x3a389c..0x3a8000, 18276 bytes) so the
+/* The hook lives in the only free flash gap of the stock dump (0x3a389c..0x3a8000, 18276 bytes) so the
    vendor firmware (ps + user image) stays intact and boots normally. RAM is the vendor's PSRAM: it is only
    touched after the vendor has been frozen, so overwriting its heap is fine. */
 MEMORY

@@ -1,6 +1,6 @@
 //! Speaker output: 16-bit PCM -> DMA -> VBC FIFOs -> AUD -> analog-die DAC -> internal power amplifier. No DSP involved.
 //!
-//! The bring-up is the sequence proven on the E281 with `audiolab` (see docs/AUDIO.md). The DAC consumes 96000
+//! The bring-up is the sequence proven on the E281 (see docs/AUDIO.md). The DAC consumes 96000
 //! samples/s (measured), so app audio is resampled to that.
 //!
 //! The DMA channels only do linear blocks and no interrupt is wired, so the queue is two buffers: every write builds

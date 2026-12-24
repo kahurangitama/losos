@@ -63,7 +63,7 @@ pub fn show<D: Display>(d: &mut D, version: &str) {
     d.set_window(x, y, x + w - 1, y + h - 1);
     decode(SPLASH, |px| d.write_pixels(px));
     let text = version.as_bytes();
-    let tw = (text.len() as u16).saturating_mul(crate::FONT_W).min(dw);
+    let tw = (sc_nui::text_width(sc_nui::Font::Caption, text) as u16).min(dw);
     draw_text(d, (dw - tw) / 2, dh.saturating_sub(crate::FONT_H + 14), text, VERSION_COLOR, 0);
 }
 

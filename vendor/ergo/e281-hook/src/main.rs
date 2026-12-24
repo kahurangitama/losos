@@ -1,102 +1,66 @@
-//! audiohook: EXPERIMENTAL in-RTOS capture hook for the Ergo E281 (never run on hardware yet).
+//! stockhook: capture hook in the stock firmware of the Ergo E281.
 //!
-//! The vendor firmware boots normally. `mkapp flash --adi-hook` patches the first instructions of the vendor
+//! The vendor firmware boots normally. `mkapp flash --adi-hook-stub` patches the first instructions of the vendor
 //! ADI write routine (ps.bin 0xa532) to jump to `adi_hook` below, which lets every ADI write through unchanged
-//! EXCEPT the vendor's "start playback" step (a write to Aud_ana B+0x54 = 0x820013d4 with bit 9 set). On that
-//! write it jumps to `_start` (the crt in soc-sc6531e): interrupts masked, own stack, bss/data initialised;
-//! the vendor RTOS is frozen for good. `__main` then disables the analog-die watchdog, snapshots the audio and
-//! global registers (the state the vendor sets up for playback), and shows the non-zero ones on the LCD.
-//! Compare with `audiolab` page "dump" (our state) to see what the vendor enables that we do not.
-//! Keys: UP / DOWN scroll.
+//! until the trigger of the chosen feature is met. Then it freezes the vendor RTOS for good and enters `__main`.
+//! Features: `camhook` (live camera preview, docs/CAMERA.md E-013), `adcfind` (what the battery ADC needs).
 #![no_std]
 #![no_main]
 
 use core::arch::global_asm;
-use sc_abi::key::*;
-use sc_gfx::{draw_text, fill_rect, rgb};
-use sc_hal::{Display, Keypad};
+#[cfg(feature = "adcfind")]
+use sc_gfx::{fill_rect, rgb};
+#[cfg(feature = "adcfind")]
+use sc_hal::Display;
 use soc_sc6531e::hw;
-use soc_sc6531e::lcd::{set_backlight_percent, LcdcDisplay, Lcm};
-use soc_sc6531e::periph::SprdKeypad;
+use soc_sc6531e::lcd::set_backlight_percent;
+#[cfg(feature = "adcfind")]
+use soc_sc6531e::lcd::{LcdcDisplay, Lcm};
 
+#[cfg(not(any(feature = "adcfind", feature = "camhook")))]
+compile_error!("choose what to capture: --features camhook or adcfind");
+
+/// The tiny 3x5 font: the hook has 18 KB of flash, the system font alone takes 66.
+#[cfg(feature = "adcfind")]
+#[path = "../../../../os/engine3d/src/font.rs"]
+mod font;
+
+/// Text in cells of 8x8, each letter 6 wide and 8 high.
+#[cfg(feature = "adcfind")]
+fn draw_text<D: Display>(d: &mut D, x: u16, y: u16, s: &[u8], fg: u16, bg: u16) {
+    /// Row of the letter for each row of the cell.
+    const ROW: [usize; 8] = [0, 0, 1, 2, 2, 3, 4, 4];
+    for (i, &c) in s.iter().enumerate() {
+        let x = x + i as u16 * 8;
+        if x + 8 > d.width() || y + 8 > d.height() {
+            return;
+        }
+        let mut px = [bg; 64];
+        if let Some(g) = font::glyph(c) {
+            for (row, &r) in px.chunks_exact_mut(8).zip(&ROW) {
+                for (k, p) in row[..6].iter_mut().enumerate() {
+                    if g[r].as_bytes()[k / 2] == b'1' {
+                        *p = fg;
+                    }
+                }
+            }
+        }
+        d.set_window(x, y, x + 7, y + 7);
+        d.write_pixels(&px);
+    }
+}
+
+#[cfg(feature = "adcfind")]
 #[path = "../../e281/src/panel.rs"]
 mod panel;
-#[cfg(not(any(feature = "adcfind", feature = "camhook")))]
-#[path = "../../e281/src/dump.rs"]
-mod dump;
 #[cfg(feature = "adcfind")]
 mod adcfind;
+#[cfg(feature = "adcfind")]
 #[path = "../../e281/src/pinmap.rs"]
 mod pinmap;
 
 // Patched into vendor ps.bin 0xa532 (Thumb): `ldr r3,[pc,#4]; bx r3; .. ; .word adi_hook|1`.
 // Replays the four displaced vendor instructions (push, two movs, bl 0x15dd2) and resumes at 0xa53c.
-#[cfg(not(any(feature = "selftest", feature = "wide", feature = "open", feature = "takeover", feature = "takeover-emu", feature = "adcfind", feature = "camhook")))]
-macro_rules! const_trigger {
-    () => {
-        "ldr  r3, =0x820013d4        @ Aud_ana B+0x54 (analog clock block)
-    cmp  r0, r3
-    bne  1f
-    movs r3, #2
-    lsls r3, r3, #8             @ 0x200: the vendor sets this bit when it starts playback
-    tst  r1, r3
-    beq  1f"
-    };
-}
-// open: freeze on a NON-ZERO write to Aud_dig 0x12b8 (end of the vendor codec open; close writes 0 there).
-#[cfg(feature = "open")]
-macro_rules! const_trigger {
-    () => {
-        "ldr  r3, =0x820012b8
-    cmp  r0, r3
-    bne  1f
-    cmp  r1, #0
-    beq  1f"
-    };
-}
-// takeover: freeze when the vendor is about to clear the speaker amp enable (bit 0) in Aud_ana B+0x20 (0x820013a0) while it is currently set,
-// i.e. at the end of a playback, with the whole analog path still on. The write itself is not performed.
-#[cfg(feature = "takeover")]
-macro_rules! const_trigger {
-    () => {
-        "ldr  r3, =0x820013a0
-    cmp  r0, r3
-    bne  1f
-    movs r3, #1
-    tst  r1, r3
-    bne  1f
-    ldr  r4, =0x82000008        @ ADI read command, data at +4 (bit 31 = busy)
-    ldr  r5, =0x3a0
-    str  r5, [r4]
-2:  ldr  r5, [r4, #4]
-    cmp  r5, #0
-    blt  2b
-    tst  r5, r3
-    beq  1f"
-    };
-}
-// takeover-emu: freeze when the vendor is about to clear bit 12 (the emulator plays through headphones) in Aud_ana B+0x20 (0x820013a0) while it is currently set,
-// i.e. at the end of a playback, with the whole analog path still on. The write itself is not performed.
-#[cfg(feature = "takeover-emu")]
-macro_rules! const_trigger {
-    () => {
-        "ldr  r3, =0x820013a0
-    cmp  r0, r3
-    bne  1f
-    movs r3, #1
-    lsls r3, r3, #12
-    tst  r1, r3
-    bne  1f
-    ldr  r4, =0x82000008        @ ADI read command, data at +4 (bit 31 = busy)
-    ldr  r5, =0x3a0
-    str  r5, [r4]
-2:  ldr  r5, [r4, #4]
-    cmp  r5, #0
-    blt  2b
-    tst  r5, r3
-    beq  1f"
-    };
-}
 // adcfind: freeze right after the vendor's first finished battery conversion (it then ORs 0xfff into the ADC's
 // interrupt-clear register; before a conversion it only ORs 1).
 #[cfg(feature = "adcfind")]
@@ -152,42 +116,8 @@ macro_rules! const_trigger {
     beq  1f"
     };
 }
-// wide: freeze on the first ADI write anywhere in Aud_dig (0x1280) .. Aud_ana (0x13ff), whatever the value.
-#[cfg(feature = "wide")]
-macro_rules! const_trigger {
-    () => {
-        "ldr  r3, =0x82001280
-    cmp  r0, r3
-    blo  1f
-    ldr  r3, =0x82001400
-    cmp  r0, r3
-    bhs  1f"
-    };
-}
-// selftest: freeze on the very first ADI write, proving the detour, the flash gap and the LCD takeover work.
-#[cfg(feature = "selftest")]
-macro_rules! const_trigger {
-    () => {
-        ""
-    };
-}
-
-#[cfg(not(any(feature = "adcfind", feature = "camhook")))]
-macro_rules! freeze_target {
-    () => {
-        "_start"
-    };
-}
-#[cfg(any(feature = "adcfind", feature = "camhook"))]
-macro_rules! freeze_target {
-    () => {
-        "hook_entry"
-    };
-}
-
 // We arrive with the vendor's MMU and caches on. Turn them off, so that the crt and everything after it see the same
 // plain physical memory our firmware starts with.
-#[cfg(any(feature = "adcfind", feature = "camhook"))]
 global_asm!(
     r#"
     .section .text.hook_entry,"ax"
@@ -234,9 +164,7 @@ adi_hook:
     str  r1, [r4, #4]
     ldr  r5, [sp, #20]
     str  r5, [r4, #8]
-    ldr  r3, ="#,
-    freeze_target!(),
-    r#"            @ freeze: ARM-state entry of this image
+    ldr  r3, =hook_entry        @ freeze: ARM-state entry of this image
     bx   r3
 1:  ldr  r3, =0x00015dd3        @ displaced `bl 0x15dd2`
     blx  r3
@@ -254,46 +182,8 @@ extern "C" {
 #[link_section = ".vectors"]
 static KEEP_HOOK: unsafe extern "C" fn() = adi_hook;
 
+#[cfg(feature = "adcfind")]
 static mut FRAMEBUF: [u16; 240 * 320] = [0; 240 * 320];
-#[cfg(not(any(feature = "adcfind", feature = "camhook")))]
-static mut DUMP: dump::Dump = dump::Dump::new();
-
-#[cfg(not(any(feature = "adcfind", feature = "camhook")))]
-static KEYMAP: [u16; 32] = {
-    let mut m = [0u16; 32];
-    m[7] = UP;
-    m[15] = DOWN;
-    m
-};
-
-/// Takeover builds: play a square wave through the VBC into whatever the vendor left configured. Only undoes what the
-/// vendor's own stop sequence has already done by now: VBC off, AUD soft-muted.
-#[cfg(any(feature = "takeover", feature = "takeover-emu"))]
-fn beep() {
-    const VBC: usize = 0x8200_3000;
-    hw::set(0x8b00_01c4, 0x160);
-    hw::wr(0x8a00_200c, hw::rd(0x8a00_200c) & !(1 << 14));
-    hw::wr(0x8a00_2000, hw::rd(0x8a00_2000) | 5);
-    hw::wr(VBC + 0x18, 0);
-    hw::wr(VBC + 0x44, 0x1818); // digital gain bypassed
-    hw::wr(VBC + 0x48, 0x017f); // IIR bypassed, 24-bit output
-    hw::wr(VBC + 0x18, 1 << 10);
-    hw::wr(VBC + 0x10, 159 << 8);
-    for buf in [1u32, 0] {
-        hw::wr(VBC + 0x18, 1 << 10 | buf << 9);
-        for n in 0..160 {
-            let s = if n & 31 < 16 { 6000i16 } else { -6000 } as u16 as u32;
-            hw::wr(VBC, s);
-            hw::wr(VBC + 4, s);
-        }
-    }
-    hw::wr(VBC + 0x18, 0);
-    hw::wr(VBC + 0x10, 159 << 8 | 159);
-    hw::wr(VBC + 0x18, 1 << 15);
-}
-#[cfg(not(any(feature = "takeover", feature = "takeover-emu")))]
-fn beep() {}
-
 /// Stop the analog-die watchdog (datasheet 5.13: unlock 0xe551 at WDG_LOCK, then clear WDG_CTRL).
 fn stop_watchdog() {
     hw::adi_write(0x8200_1060, 0xe551);
@@ -346,72 +236,6 @@ pub extern "C" fn __main() -> ! {
     lcd.wait_idle();
     log(0x33, 0, 0, 0);
     loop {}
-}
-
-#[cfg(not(any(feature = "adcfind", feature = "camhook")))]
-#[no_mangle]
-pub extern "C" fn __main() -> ! {
-    stop_watchdog();
-    let hit = unsafe { [hw::rd(0x043e_0000), hw::rd(0x043e_0004), hw::rd(0x043e_0008)] };
-    // Snapshot first, before touching the LCD (which enables more clocks).
-    let dump = unsafe { &mut *core::ptr::addr_of_mut!(DUMP) };
-    // The AHB window is left out of takeover builds: nothing there is needed and an unclocked read would hang.
-    dump.collect(!cfg!(any(feature = "takeover", feature = "takeover-emu")));
-    // Before the LCD, so the answer is audible even if taking over the display fails.
-    beep();
-
-    // selftest freezes at the very first ADI write, before the vendor has touched pins or the panel:
-    // bring them up like `audiolab` does. The real hook runs long after the vendor did this.
-    hw::apply_pinmap(&pinmap::PINMAP);
-    let mut lcm = Lcm::new(0);
-    let kind = panel::identify(panel::read_id(&mut lcm)).unwrap_or(panel::Panel::Gc9307);
-    panel::init(&mut lcm, kind);
-    let fb: &'static mut [u16] = unsafe { &mut *core::ptr::addr_of_mut!(FRAMEBUF) };
-    let mut lcd = LcdcDisplay::new(&lcm, fb, 240, 320);
-    set_backlight_percent(100);
-    let mut keys = SprdKeypad::new(&KEYMAP, 0x1f, 0x4f, END);
-
-    let (bg, hi, dim) = (rgb(0, 0, 0), rgb(255, 200, 0), rgb(120, 120, 120));
-    let mut scroll = 0usize;
-    loop {
-        fill_rect(&mut lcd, 0, 0, 240, 14, bg);
-        draw_text(&mut lcd, 0, 0, if cfg!(any(feature = "takeover", feature = "takeover-emu")) { &b"OUR BEEP, STOCK SETUP"[..] } else { &b"audiohook: vendor playback"[..] }, hi, bg);
-        let mut h = [b' '; 30];
-        h[..2].copy_from_slice(b"a=");
-        dump::hex(hit[0], 8, &mut h[2..]);
-        h[11..13].copy_from_slice(b"v=");
-        dump::hex(hit[1], 8, &mut h[13..]);
-        draw_text(&mut lcd, 0, 300, &h[..21], hi, bg);
-        let mut l = [b' '; 30];
-        l[..3].copy_from_slice(b"lr=");
-        dump::hex(hit[2], 8, &mut l[3..]);
-        draw_text(&mut lcd, 0, 290, &l[..11], hi, bg);
-        let total = dump.render(&mut lcd, 14, 26, scroll);
-        let mut b = [b' '; 30];
-        b[..5].copy_from_slice(b"regs ");
-        dump::hex(dump.n as u32, 3, &mut b[5..]);
-        b[9..13].copy_from_slice(b"line");
-        dump::hex(scroll as u32, 3, &mut b[14..]);
-        b[17] = b'/';
-        dump::hex(total as u32, 3, &mut b[18..]);
-        draw_text(&mut lcd, 0, 310, if dump.overflow { b"OVERFLOW U/D scroll" } else { b"U/D scroll" }, dim, bg);
-        lcd.flush();
-        loop {
-            beep();
-            hw::delay_ms(30);
-            match keys.poll() {
-                Some(e) if e.pressed && e.key == DOWN && scroll + 26 < total => {
-                    scroll += 14;
-                    break;
-                }
-                Some(e) if e.pressed && e.key == UP => {
-                    scroll = scroll.saturating_sub(14);
-                    break;
-                }
-                _ => {}
-            }
-        }
-    }
 }
 
 #[cfg(feature = "camhook")]

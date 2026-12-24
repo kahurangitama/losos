@@ -2,11 +2,15 @@
 #![no_std]
 
 use sc_hal::Display;
+use sc_nui::plain::{self, Line};
 
 pub mod splash;
+pub use sc_nui::plain::forget as forget_glyphs;
 
-pub const FONT_W: u16 = 8;
+pub const FONT_W: u16 = plain::CELL as u16;
 pub const FONT_H: u16 = 8;
+/// Rows painted by `draw_text`.
+pub const TEXT_H: u16 = plain::ROWS as u16;
 
 pub const BLACK: u16 = 0x0000;
 pub const WHITE: u16 = 0xFFFF;
@@ -31,31 +35,17 @@ pub fn fill_rect<D: Display>(d: &mut D, x: u16, y: u16, w: u16, h: u16, c: u16) 
     }
 }
 
-/// 8x8 glyph rows for `ch` (non-ASCII shows `?`); bit `n` of a row is column `n` (bit 0 = leftmost).
-pub fn glyph(ch: u8) -> [u8; 8] {
-    font8x8::legacy::BASIC_LEGACY[if ch < 128 { ch } else { b'?' } as usize]
-}
-
-pub fn draw_char<D: Display>(d: &mut D, x: u16, y: u16, ch: u8, fg: u16, bg: u16) {
-    let ch = if ch < 128 { ch } else { b'?' };
-    let glyph = &font8x8::legacy::BASIC_LEGACY[ch as usize];
-    if x + FONT_W > d.width() || y + FONT_H > d.height() {
-        return; // partially visible glyphs are skipped, not clipped (keeps this tiny)
-    }
-    let mut buf = [0u16; 64];
-    for (row, bits) in glyph.iter().enumerate() {
-        for col in 0..8 {
-            buf[row * 8 + col] = if bits >> col & 1 != 0 { fg } else { bg };
+/// One line of UTF-8 text on an opaque background, in the letters of the user interface. Its place is counted in cells of
+/// `FONT_W` x `FONT_H` with the top left corner at (`x`, `y`); tails of letters reach `TEXT_H`. Cut at the screen's edges.
+pub fn draw_text<D: Display>(d: &mut D, x: u16, y: u16, s: &[u8], fg: u16, bg: u16) {
+    let line = Line::new(s);
+    let mut row = [0u16; 240];
+    if let Some((x, y, w, h)) = clip(d, x, y, line.width().min(row.len()) as u16, TEXT_H) {
+        d.set_window(x, y, x + w - 1, y + h - 1);
+        for r in 0..h as usize {
+            line.row(r, &mut row[..w as usize], fg, bg);
+            d.write_pixels(&row[..w as usize]);
         }
-    }
-    d.set_window(x, y, x + FONT_W - 1, y + FONT_H - 1);
-    d.write_pixels(&buf);
-}
-
-pub fn draw_text<D: Display>(d: &mut D, mut x: u16, y: u16, s: &[u8], fg: u16, bg: u16) {
-    for &c in s {
-        draw_char(d, x, y, c, fg, bg);
-        x = x.saturating_add(FONT_W);
     }
 }
 
@@ -75,8 +65,4 @@ pub fn draw_mono<D: Display>(d: &mut D, x: u16, y: u16, size: u16, bits: &[u8], 
         }
         d.write_pixels(&row[..size]);
     }
-}
-
-pub fn text_width(len: usize) -> u16 {
-    (len as u16).saturating_mul(FONT_W)
 }

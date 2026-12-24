@@ -557,7 +557,7 @@ pub unsafe fn border(cv: &Canvas, clip: &Rect, r: &Rect, radius: i32, bw: i32, c
 // ---------------------------------------------------------------------------------------------------------- text
 
 /// Alpha weights (0..=32) of the 16 levels of a 4 bpp glyph.
-const GLYPH_W: [u8; 16] = [0, 2, 4, 6, 9, 11, 13, 15, 17, 19, 21, 23, 26, 28, 30, 32];
+pub const GLYPH_W: [u8; 16] = [0, 2, 4, 6, 9, 11, 13, 15, 17, 19, 21, 23, 26, 28, 30, 32];
 
 /// Draw one glyph (4 bpp, `w * h` pixels at `bm`) with its box starting at (`gx`, `gy`).
 unsafe fn glyph(cv: &Canvas, clip: &Rect, bm: *const u8, w: i32, h: i32, gx: i32, gy: i32, c: u16, fg: u32) {

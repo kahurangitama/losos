@@ -18,9 +18,9 @@
 | GPRS | partly: attaches 10 of 10, one 10 KB file in 53 s | steady speed (15); internet for apps (16); USB modem (17); Class 12 (18) |
 | GSM 1800 | not working: the cell is read, the line dies after 2 s | cause unknown (14) |
 | RTC alarm, power off | partly: the alarm works with the phone on | power-on from off fails (03) |
-| Deep sleep | not started, stock code read | (08) |
+| Deep sleep | test page written, runs in the emulator, which has no sleep registers; not on the phone yet | try on the phone (08) |
 | CPU frequency | not used; stock's own switch is empty | proposed to close (13) |
-| LZMA unpacker | not started | (20) |
+| LZMA unpacker | code ready, works in the emulator, not on the phone yet | check on the phone (20), docs/LZMA_HW.md |
 | MIDI (software) | not started | consent to download the synthesizer (06) |
 
 ## Interrupts, sleep, RTC alarm, power off (2026-12-22)
@@ -36,8 +36,8 @@ Phone results are from RAM trials 20261222-091216-ae41c013 and 20261222-091516-2
 | Vibration, torch (Tests) | **phone**: both work (owner). |
 | SD card, Tests > SD card speed | **phone**, KB/s read: 1-bit 374, 4-bit 429, 1-bit DMA 1347, 4-bit DMA 4266, 4-bit high-speed DMA 6736; writes through FAT with multi-block commands (2026-12-23, one run): 4-bit DMA 542, 4-bit high-speed DMA 571, without DMA 61 to 164; data equal in every mode. The fastest one is the default at mount, with fallback. |
 
-Deep sleep is not started. The stock sequence is read from its code (`ps.bin` `0x31f94`; the `WFI` itself runs from internal RAM, `0x40000050`),
-nothing of it tried on the phone: `.scratch/platform-coverage/issues/`, ticket 08.
+Deep sleep: only a test page (feature `sleep-test`, Tests > Deep sleep, `os/platform/sc6531/src/deep.rs`), four stages of 3 s each.
+It follows the stock sequence (`ps.bin` `0x31f94`; the `WFI` itself runs from internal RAM). Nothing of it tried on the phone: `.scratch/platform-coverage/issues/`, ticket 08.
 
 Spec: `docs/sc6531/SC6531E-platform-capabilities.md`. Status 2026-12-19. "emu" = checked in the sc6531efm emulator only;
 "phone" = checked on the E281.

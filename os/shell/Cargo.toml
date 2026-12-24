@@ -12,6 +12,7 @@ sc-gfx.workspace = true
 sc-appmgr.workspace = true
 sc-image.workspace = true
 sc-gsm = { path = "../gsm" }
+sc-lzma = { path = "../lzma", optional = true }
 sc-nui = { path = "../nui" }
 losos-wallpaper = { path = "../wallpaper" }
 
@@ -19,5 +20,8 @@ losos-wallpaper = { path = "../wallpaper" }
 mkapp = { path = "../../tools/mkapp" }
 
 [features]
+# The page that compares the LZMA unpacker with software (docs/LZMA_HW.md)
+lzma-test = ["dep:sc-lzma"]
+sleep-test = []
 # Emulator measurements: run the UI benchmark by itself a few seconds after boot (see tools/os_bench.sh)
 autobench = []

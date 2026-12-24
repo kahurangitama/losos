@@ -2,11 +2,11 @@
 name = "dev-e281-hook"
 version.workspace = true
 edition.workspace = true
-description = "In-RTOS capture hook for the Ergo E281: freezes the vendor firmware when it starts audio playback and shows a register snapshot. EXPERIMENTAL."
+description = "Capture hook for the Ergo E281: freezes the stock firmware at a chosen moment and records the hardware state. EXPERIMENTAL."
 build = "build.rs"
 
 [[bin]]
-name = "audiohook"
+name = "stockhook"
 path = "src/main.rs"
 test = false
 bench = false
@@ -20,11 +20,6 @@ drv-lcd-st7789 = { path = "../../../os/drivers/lcd/st7789" }
 drv-lcd-gc9307 = { path = "../../../os/drivers/lcd/gc9307" }
 
 [features]
-selftest = []
-wide = []
-open = []
-takeover = []
-takeover-emu = []
 adcfind = ["soc-sc6531e/adcfind"]
 # freeze the stock firmware during a live camera preview and write a camera record to flash (docs/CAMERA.md E-013)
 camhook = ["soc-sc6531e/camhook"]

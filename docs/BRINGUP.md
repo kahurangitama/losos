@@ -80,16 +80,3 @@ Only when all of that is right: `make flash` (the OS) with `build/sd.img` conten
 
 Restore stock: boot key + USB, write the `orig_*.bin` ranges from `make plan` (or the full backup) with your
 flashing setup, read back and compare. Tell me the blink count / on-screen values from `bringup`.
-
-## Audio lab (experimental)
-
-`make flash-audiolab` builds `build/flash_audiolab.bin` (stock dump + `audiolab`). It shows live
-registers of Aud_dig / Aud_ana / Aud_if / VBC / global and lets you toggle single bits (OK) inside the
-audio windows only; `*` starts a quiet 500 Hz VBC tone, `#` stops it, CALL sets `arm_vb_acc`.
-Not run on hardware yet. Report the register values before/after each toggle and anything you hear.
-
-`audiolab` key `0`: stock audio power-on, then DMA-fed playback of five notes, as a hardware ring buffer or re-armed blocks (RIGHT switches, LEFT = loudness). Ends on a screen with
-register values and VBC sample counters; photograph it, OK returns. If it hangs, the last yellow step name is what hung.
-
-`audiolab` key `6`: register dump of our own state (same layout as the `audiohook` snapshot; UP/DOWN scroll,
-other key exits). See `docs/AUDIO.md` for the experimental capture hook (`make flash-audiohook`).

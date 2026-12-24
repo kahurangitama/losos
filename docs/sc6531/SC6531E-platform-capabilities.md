@@ -326,6 +326,8 @@ Sources: pp. 22–24, 92–93, 293–295, 314–320, 332, 345, 858, 895.
 
 Sources: pp. 25–27, 96–101, 247, 284, 352–353, 368.
 
+Update 2026-12-24: registers, stream format and a driver are in docs/LZMA_HW.md; not run on the phone yet.
+
 **High-value opportunity:** LZMA hardware could help compressed ROM assets if exact accepted stream format and driver behavior are established; start with small owned test fixtures. Do not assume standard compressed files decode on this block. PNG/JPEG/LZMA use separate concepts and hardware pathways.
 
 ## 12. Power, package and physical hardware

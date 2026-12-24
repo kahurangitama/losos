@@ -31,7 +31,6 @@ let tiles = [
     app("racer", "flag", 0xff9e28, 0xb64510),
     app("keys", "keypad", 0x7186a6, 0x344561),
     app("demo3d", "cube", 0x38b6ff, 0x1c5dae),
-    app("counter", "hash", 0x49c7d7, 0x186986),
 ]
 
 func context(_ side: Int) -> CGContext {

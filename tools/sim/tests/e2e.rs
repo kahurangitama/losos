@@ -69,7 +69,7 @@ fn duplicate_ids_first_file_wins_and_corrupt_packages_are_refused() {
 #[test]
 fn launch_app_and_return_to_menu_on_end() {
     let sd = sdcard("launch");
-    add_app(&sd, "counter.cvr", "Counter");
+    add_app(&sd, "keys.cvr", "Keys");
     // Home -> OK opens the menu on Contacts -> Down: the only app, after the four of the system -> OK starts it -> End leaves it again
     let s = run(sd, parse_script("wait500,snap,ok,wait500,down,wait500,snap,ok,wait500,snap,end,wait500,snap").unwrap());
     let sh = s.sh.borrow();
@@ -77,7 +77,7 @@ fn launch_app_and_return_to_menu_on_end() {
     assert_ne!(shots[0], shots[1], "OK opens the menu");
     assert_ne!(shots[1], shots[2], "OK starts the app");
     assert_eq!(shots[1], shots[3], "End leaves the app and shows the menu again");
-    assert_eq!(px(&shots[2], 200, 150), 0, "inside the app: black background");
+    assert_eq!(px(&shots[2], 200, 150), sc_sdk::rgb(0, 24, 0), "inside the app: its background");
 }
 
 #[test]
@@ -228,13 +228,13 @@ fn offered(tag: &str, app: u32, at: u32, keys: &str, rings: std::ops::Range<u32>
     (log, shots, sd)
 }
 
-/// Counter, open and at rest after 5 s.
-const COUNTER: &str = "wait500,ok,wait500,5,wait300,snap";
+/// Keys, open and at rest after 5 s.
+const KEYS: &str = "wait500,ok,wait500,5,wait300,snap";
 
 #[test]
 fn an_offered_file_is_asked_about_over_the_app() {
     // the picture is the same before and after: the keys of the window do not reach the app
-    let keys = format!("{COUNTER},wait900,snap,ok,wait250,snap,wait700,snap,end,wait100,snap,end,wait300,snap");
+    let keys = format!("{KEYS},wait900,snap,ok,wait250,snap,wait700,snap,end,wait100,snap,end,wait300,snap");
     let (log, s, sd) = offered("bt-in", 0, 7000, &keys, 0..0);
     assert!(log.len() == 1 && log[0].starts_with("bt answer true"), "{log:?}");
     assert_eq!(fs::read(sd.join("BT0001.JPG")).unwrap(), [1; 20_000]);
@@ -247,7 +247,7 @@ fn an_offered_file_is_asked_about_over_the_app() {
 
 #[test]
 fn an_offer_ends_with_no_after_30_seconds_everywhere() {
-    for (tag, open) in [("bt-late-app", COUNTER), ("bt-late-shell", "wait1300")] {
+    for (tag, open) in [("bt-late-app", KEYS), ("bt-late-shell", "wait1300")] {
         let (log, ..) = offered(tag, 0, 7000, &format!("{open},wait9200,end,wait300"), 0..0);
         let at: u32 = log[0].strip_prefix("bt answer false at ").unwrap().parse().unwrap();
         assert!(log.len() == 1 && (37_000..37_500).contains(&at), "{tag} {log:?}");
@@ -266,7 +266,7 @@ fn a_recording_is_not_interrupted_by_an_offer() {
 
 #[test]
 fn a_call_comes_before_the_offer() {
-    let keys = format!("{COUNTER},wait900,snap,wait700,snap,wait3500,snap,softr,wait500");
+    let keys = format!("{KEYS},wait900,snap,wait700,snap,wait3500,snap,softr,wait500");
     let (log, s, _) = offered("bt-call", 0, 7000, &keys, 10_000..14_000);
     assert!(s[0] != s[1] && s[1] != s[2] && s[2] != s[3]);
     let at: u32 = log[0].strip_prefix("bt answer false at ").unwrap().parse().unwrap();

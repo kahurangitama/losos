@@ -76,9 +76,9 @@ struct Lines {
 }
 impl Lines {
     fn put<D: Display>(&mut self, d: &mut D, s: &[u8], fg: u16) {
-        fill_rect(d, 0, self.y, 240, 10, rgb(0, 0, 0));
+        fill_rect(d, 0, self.y, 240, 12, rgb(0, 0, 0));
         draw_text(d, 4, self.y, s, fg, rgb(0, 0, 0));
-        self.y += 10;
+        self.y += 12;
         d.flush();
     }
 }

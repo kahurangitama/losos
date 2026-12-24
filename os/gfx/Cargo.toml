@@ -2,8 +2,8 @@
 name = "sc-gfx"
 version.workspace = true
 edition.workspace = true
-description = "Framebuffer-less 2D primitives over sc-hal Display (rects, 8x8 text, 1bpp icons)"
+description = "Framebuffer-less 2D primitives over sc-hal Display (rects, one-line text, 1bpp icons)"
 
 [dependencies]
 sc-hal.workspace = true
-font8x8 = { version = "0.3", default-features = false }
+sc-nui = { path = "../nui" }

@@ -1,0 +1,5 @@
+[package]
+name = "sc-lzma"
+version.workspace = true
+edition.workspace = true
+description = "The SC6531E's variant of LZMA in software: unpacker and packer, allocation-free"

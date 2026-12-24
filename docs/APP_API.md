@@ -21,7 +21,7 @@ Related documents: [CAVIAR.md](CAVIAR.md) (package format), [AUDIO.md](AUDIO.md)
 
 ## 1. Quick start
 
-The smallest app (`apps/counter` is the real one):
+The smallest app (`apps/keys` is the real one):
 
 ```rust
 #![no_std]
@@ -47,7 +47,7 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
 ```
 apps/hello/
   Cargo.toml        depends on sc-sdk only; [features] device = []; a [[bin]] "hello" needing that feature
-  build.rs          link args: -pie --no-dynamic-linker -N -z norelro -e app_main   (copy from apps/counter)
+  build.rs          link args: -pie --no-dynamic-linker -N -z norelro -e app_main   (copy from apps/keys)
   metadata.json     { "id": "com.example.hello", "name": "Hello", "vendor": "me", "icons": "icons" }
   icons/            optional: 24.png and 48.png, exact sizes, RGBA with the shape of the icon (transparent outside it; the launcher never scales or clips)
   src/lib.rs        app_main and the app logic (an rlib, so the simulator and host tests can use it)
@@ -74,7 +74,7 @@ Unknown keys in `metadata.json` are errors.
 - **No threads, no callbacks.** Everything is polled. A hung app cannot be killed (there is no watchdog for apps yet).
 - **No allocator.** The OS provides no heap to the app. Use stack and statics (`static mut` or fixed arrays). Decide your buffers at compile time.
 - **Memory:** the app image (code + data + bss) is loaded into a 1 MiB arena and must fit in it. The app runs on the OS stack (32 KiB; one firmware build uses 64 KiB), which is shared with the OS code that runs under your calls.
-- **Position independent.** Apps are linked `-pie` at address 0 and relocated at load. Use the linker flags from `apps/counter/build.rs`.
+- **Position independent.** Apps are linked `-pie` at address 0 and relocated at load. Use the linker flags from `apps/keys/build.rs`.
 - **Panics spin forever** (`sc-sdk` installs the handler on target). Avoid `unwrap` on anything that can fail at run time, and log first (`sys.log`).
 - **Entry point.** `extern "C" fn app_main(api: *const SysApi, launch_uri: *const u8) -> i32`. The second argument is the NUL-terminated
   launch URI (`""` when started from the menu). An entry that only declares `api` keeps working.
@@ -133,7 +133,7 @@ draw everything, then wait for the next event.
 |---|---|
 | `rgb(r, g, b) -> u16` | `const fn`, 8-bit components to RGB565 |
 | `fill_rect(x, y, w, h, c)` | Solid rectangle, clipped |
-| `text(x, y, &str, fg, bg)` | 8x8 bitmap font, **ASCII only**, opaque background |
+| `text(x, y, &str, fg, bg)` | The system font at 11 px, UTF-8, one line, opaque background. Place texts by cells of 8 px a character (letters are narrower, the background covers the cells); 12 rows high |
 | `blit(x, y, w, h, &[u16])` | Copy an RGB565 image (row-major), clipped. No-op if the slice is shorter than `w * h` |
 | `screen() -> ScreenInfo` | Width, height, font size |
 | `fmt_u32(n, &mut [u8; 10]) -> &str` | Number to text without an allocator |

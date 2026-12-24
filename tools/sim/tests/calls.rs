@@ -33,7 +33,7 @@ fn px(fb: &[u16], x: usize, y: usize) -> u16 {
 #[test]
 fn a_call_ends_the_app_and_is_listed_as_missed() {
     let sd = sdcard("called");
-    add_app(&sd, "counter.cvr", "Counter");
+    add_app(&sd, "keys.cvr", "Keys");
     // the app runs when the phone rings; nobody answers; Back leaves the call, End the menu
     let steps = "wait500,ok,wait500,down,ok,wait500,snap,wait5500,snap,wait4000,snap,softr,wait300,end,wait500,snap,down,wait300,ok,wait500,snap";
     let s = run_called(sd.clone(), parse_script(steps).unwrap(), 7000..10000);
@@ -43,7 +43,7 @@ fn a_call_ends_the_app_and_is_listed_as_missed() {
             sim::write_png(&PathBuf::from(d).join(format!("call{i}.png")), f);
         }
     }
-    assert_eq!(px(&sh.snapshots[0], 200, 150), 0, "inside the app");
+    assert_eq!(px(&sh.snapshots[0], 200, 150), sc_sdk::rgb(0, 24, 0), "inside the app");
     assert_ne!(sh.snapshots[0], sh.snapshots[1], "the call takes its place");
     let file = fs::read(sd.join("CALLS.BIN")).expect("the list is on the card");
     assert_eq!((file.len(), file[8], &file[10..13]), (8 + 28, 3, &b"555"[..]), "one call, missed and seen");

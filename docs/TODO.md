@@ -100,6 +100,6 @@ Done: UI animations (screen slide, selection fade, toast); Calculator, Calendar 
 
 ## App icons
 - Done: `.cvr` ships 24 and 48 px RGB565+alpha icons (free shape, transparent background; opaque until 2026-12-19) (ids 0xFFF0, 0xFFF1), mkapp `"icons": "<dir>"`, launcher draws them unscaled, Camera removed from the built-in tiles.
-- The repo apps' icons are placeholders made from the old 32x32 art (books, calculator and clock share one picture); counter and keys are a letter. Draw real ones.
+- The repo apps' icons are placeholders made from the old 32x32 art (books, calculator and clock share one picture); keys is a letter. Draw real ones.
 - A Camera app (side key EXT_B) for phones that have a camera.
 - A 128x160 layout: the grid would need fewer or smaller tiles; icons come only in 24 and 48 px.

@@ -72,7 +72,10 @@ def build(api, out, tag, resident):
     features = ",".join(filter(None, (feature, os.getenv("E281_FEATURES"))))
     run("make", "pinmap")
     run("./tools/next_build.sh")
-    run("cargo", "build", "--locked", "--offline", "-p", "dev-e281", "--bin", "e281",
+    # crates built for size, to make room for a test that needs it: timings of what they do are not those of a release
+    small = os.getenv("E281_RAM_SMALL", "").split(",") if not resident else []
+    small = [a for p in small if p for a in ("--config", f"profile.release.package.{p}.opt-level='z'")]
+    run("cargo", "build", *small, "--locked", "--offline", "-p", "dev-e281", "--bin", "e281",
         "--features", features, "--release", "--target", "thumbv5te-none-eabi",
         "-Z", "build-std=core", "-Z", "build-std-features=compiler-builtins-mem",
         "--target-dir", target)

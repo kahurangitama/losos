@@ -46,13 +46,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "app-counter"
-version = "0.4.0"
-dependencies = [
- "sc-sdk",
-]
-
-[[package]]
 name = "app-demo3d"
 version = "0.4.0"
 dependencies = [
@@ -250,8 +243,8 @@ name = "dev-sim"
 version = "0.4.0"
 dependencies = [
  "app-camera",
- "app-counter",
  "app-files",
+ "app-keys",
  "app-radio",
  "app-recorder",
  "app-video",
@@ -335,12 +328,6 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "zlib-rs",
 ]
-
-[[package]]
-name = "font8x8"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "875488b8711a968268c7cf5d139578713097ca4635a76044e8fe8eedf831d07e"
 
 [[package]]
 name = "generic-array"
@@ -485,8 +472,8 @@ version = "0.4.0"
 name = "sc-gfx"
 version = "0.4.0"
 dependencies = [
- "font8x8",
  "sc-hal",
+ "sc-nui",
 ]
 
 [[package]]
@@ -517,6 +504,10 @@ dependencies = [
  "sc-hal",
  "sc-image",
 ]
+
+[[package]]
+name = "sc-lzma"
+version = "0.4.0"
 
 [[package]]
 name = "sc-nes"
@@ -557,6 +548,7 @@ dependencies = [
  "sc-hal",
  "sc-image",
  "sc-kernel",
+ "sc-lzma",
  "sc-nui",
 ]
 

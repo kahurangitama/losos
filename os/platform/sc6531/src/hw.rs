@@ -97,6 +97,7 @@ pub fn adi_write_clr(addr: u32, bits: u32) {
 // ---------------------------------------------------------------- power / reset gates
 
 const AHB_PWR_ON: usize = 0x2050_1080;
+const AHB_PWR_OFF: usize = 0x2050_2080;
 const AHB_RST_SET: usize = 0x2050_1040;
 const AHB_RST_CLR: usize = 0x2050_2040;
 const APB_PWR_ON: usize = 0x8b00_10a8;
@@ -106,6 +107,9 @@ const APB_RST_CLR: usize = 0x8b00_2068;
 
 pub fn ahb_power_on(bits: u32) {
     wr(AHB_PWR_ON, bits)
+}
+pub fn ahb_power_off(bits: u32) {
+    wr(AHB_PWR_OFF, bits)
 }
 /// Pulse the block reset line(s) `bits` (set then clear register aliases).
 pub fn ahb_reset(bits: u32) {

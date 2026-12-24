@@ -350,6 +350,21 @@ pub enum UsbState {
     Ready,
 }
 
+/// What one try of [`Platform::deep_sleep`] saw.
+#[derive(Clone, Copy, Debug)]
+pub struct DeepSleep {
+    /// By the 1 ms counter.
+    pub ms: u32,
+    /// By the calendar clock.
+    pub seconds: Option<u32>,
+    pub timer: bool,
+    pub key: bool,
+    /// How long the bus clock ran: much less than `ms` means it was off.
+    pub bus_ms: u32,
+    /// Supplies off in sleep, and the three registers the vendor's firmware checks before it sleeps deeply.
+    pub asleep: [u32; 4],
+}
+
 pub trait Platform {
     /// Read the OS's saved record `slot` (see [`records`]) into `buf` and return its length, 0 if nothing has been
     /// saved yet. `Error::Unsupported` means there is nowhere to save to.
@@ -431,6 +446,15 @@ pub trait Platform {
     /// tables `quant` (natural order) into `out`, up to and with the end marker; the header is the caller's. `out` starts on a
     /// multiple of 256, `work` holds two strips of 8 rows. Returns the length. Err = the step that failed (0: unsupported).
     fn jpeg_encode(&mut self, _width: usize, _height: usize, _quant: &[[u8; 64]; 2], _work: &mut [u8], _rows: &mut jpeg::Rows, _out: &mut [u8]) -> Result<usize, u32> {
+        Err(0)
+    }
+    /// Unpack data in the chip's own variant of LZMA (`sc-lzma` makes it) in hardware. `packed` and `out` start on a multiple of 32,
+    /// and `out` is a multiple of 32 long. Returns the length. Err = the step that failed (0: unsupported).
+    fn lzma_unpack(&mut self, _packed: &[u8], _out: &mut [u8]) -> Result<usize, u32> {
+        Err(0)
+    }
+    /// Try deep sleep for `ms` or until a key, up to `stage` (1..=4, see the platform's `deep` module). Err = why not (0: unsupported).
+    fn deep_sleep(&mut self, _stage: u8, _ms: u32) -> Result<DeepSleep, u32> {
         Err(0)
     }
     /// Power the SIM card in `slot` (0 or 1), read its network and message store, power it down (Tests page). It writes nothing. `pin` is what the

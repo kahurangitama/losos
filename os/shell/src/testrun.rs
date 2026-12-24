@@ -121,6 +121,16 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             interrupts(sys, &mut t);
             true
         }
+        #[cfg(feature = "sleep-test")]
+        "Deep sleep" => {
+            deep_sleep(sys, &mut t, shell.backlight_percent());
+            true
+        }
+        #[cfg(feature = "lzma-test")]
+        "LZMA unpacker" => {
+            lzma_unpacker(sys, &mut t);
+            true
+        }
         "JPEG decoder" => {
             jpeg_decoder(sys, &mut t);
             true
@@ -452,6 +462,149 @@ fn drawn(x: usize, y: usize) -> u16 {
     use sc_image::{H, W};
     let ring = if (x as i32 - 120).pow(2) + (y as i32 - 100).pow(2) < 3600 { 31 } else { 0 };
     ((x * 31 / W) << 11 | (y * 63 / H) << 5 | ring) as u16
+}
+
+/// One more stage of deep sleep for each press: whichever stage does not come back, the rows before it are not in doubt.
+#[cfg(feature = "sleep-test")]
+fn deep_sleep<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table, backlight_percent: u32) {
+    const TITLE: &str = "Deep sleep";
+    const STAGES: [&str; 4] = ["1 Halt", "2 Clocks", "3 Deep", "4 Analog"];
+    const MS: u32 = 3000;
+    if t.title != TITLE || t.len >= STAGES.len() {
+        t.reset(TITLE, ["ms / s", "Bus ms", "Woke"]);
+    }
+    sys.display.set_backlight(0);
+    sys.display.flush();
+    sys.display.wait_idle();
+    // the release of the key that started this must not end the sleep
+    let t0 = sys.platform.millis();
+    while sys.platform.millis().wrapping_sub(t0) < 700 {
+        sys.keypad.poll();
+        sys.platform.idle(4);
+    }
+    sys.platform.watchdog_feed();
+    let r = sys.platform.deep_sleep(t.len as u8 + 1, MS);
+    sys.platform.watchdog_feed();
+    sys.display.set_backlight((backlight_percent * 255 / 100) as u8);
+    t.note = Table::new().note;
+    let s = match r {
+        Ok(s) => s,
+        Err(why) => {
+            let _ = write!(t.note[0], "Not possible now: {why}");
+            return;
+        }
+    };
+    let row = t.add(STAGES[t.len]);
+    let _ = write!(row[0], "{} / ", s.ms);
+    let _ = match s.seconds {
+        Some(n) => write!(row[0], "{n}"),
+        None => row[0].write_str("-"),
+    };
+    let _ = write!(row[1], "{}", s.bus_ms);
+    let _ = row[2].write_str(match (s.timer, s.key) {
+        (true, _) => "timer",
+        (_, true) => "key",
+        _ => "other",
+    });
+    let _ = write!(t.note[0], "{:x} {:x}", s.asleep[0], s.asleep[1]);
+    let _ = write!(t.note[1], "{:x} {:x}", s.asleep[2], s.asleep[3]);
+}
+
+/// Pack made-up data and the built-in icons, unpack them in software and in hardware, and compare.
+#[cfg(feature = "lzma-test")]
+fn lzma_unpacker<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table) {
+    const DATA: usize = 128 * 1024;
+    const PACKED: usize = DATA + 16 * 1024;
+    const GUARD: usize = 64;
+    /// One run of the hardware is too short for the clock.
+    const RUNS: u32 = 10;
+    t.reset("LZMA unpacker", ["Soft", "Chip", "Size"]);
+    let (_, arena) = sys.storage_and_scratch();
+    // SAFETY: the app arena is idle while a test runs, and the platform touches only what it is given.
+    let arena = unsafe { core::slice::from_raw_parts_mut(arena.as_mut_ptr(), arena.len()) };
+    let start = arena.as_ptr().align_offset(32);
+    let words = |bytes: usize| bytes / 4;
+    if arena.len() < start + words(2 * DATA + PACKED + GUARD) + 4096 + 65536 {
+        let _ = t.note[0].write_str("Not enough memory");
+        return;
+    }
+    let (data, rest) = arena[start..].split_at_mut(words(DATA));
+    let (packed, rest) = rest.split_at_mut(words(PACKED));
+    let (out, rest) = rest.split_at_mut(words(DATA + GUARD));
+    let (head, chain) = rest.split_at_mut(4096);
+    let chain = &mut chain[..65536];
+    // SAFETY: plain integers of a smaller size and alignment over the same memory.
+    let (data, packed, out) = unsafe { (data.align_to_mut::<u8>().1, packed.align_to_mut::<u8>().1, out.align_to_mut::<u8>().1) };
+    let mut seed = 1u32;
+    let mut noise = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed >> 9) as u8
+    };
+    for (name, damage) in [("Picture", false), ("Icons", false), ("Mixed", false), ("Zeros", false), ("Random", false), ("Damaged", true)] {
+        let mut len = DATA;
+        match name {
+            "Zeros" => data.fill(0),
+            // packs about as well as program code
+            "Mixed" => data.iter_mut().enumerate().for_each(|(i, b)| *b = if i & 7 < 4 { noise() } else { (i >> 9) as u8 }),
+            "Random" => data.iter_mut().for_each(|b| *b = noise()),
+            "Icons" => {
+                len = 0;
+                for icon in crate::launcher::BUILTIN_ICONS.iter().flatten() {
+                    let n = icon.len().min(DATA - len);
+                    data[len..len + n].copy_from_slice(&icon[..n]);
+                    len += n;
+                }
+            }
+            _ => data.chunks_exact_mut(2).enumerate().for_each(|(i, p)| p.copy_from_slice(&drawn(i % 240, i / 240).to_le_bytes())),
+        }
+        let data = &data[..len];
+        let row = t.add(name);
+        sys.platform.watchdog_feed();
+        let Some(n) = sc_lzma::pack(data, packed, head, chain, 8) else {
+            let _ = row[0].write_str("no room");
+            continue;
+        };
+        if damage {
+            // the chip has to notice, or at least to end and to stay inside its output
+            packed[n / 2] ^= 0x41;
+        }
+        let packed = &packed[..n];
+        out.fill(0xa5);
+        let platform = &mut sys.platform;
+        platform.watchdog_feed();
+        let t0 = platform.millis();
+        let soft = sc_lzma::unpack(packed, &mut out[..DATA]);
+        let ms = platform.millis().wrapping_sub(t0);
+        let _ = match soft == Some(len) && out[..len] == *data {
+            true => write!(row[0], "{ms}"),
+            false => row[0].write_str(if damage { "seen" } else { "WRONG" }),
+        };
+        let _ = write!(row[2], "{}", n * 100 / len);
+        out.fill(0xa5);
+        let t0 = platform.millis();
+        let mut chip = Ok(0);
+        for _ in 0..if damage { 1 } else { RUNS } {
+            chip = platform.lzma_unpack(packed, &mut out[..DATA]);
+            if chip.is_err() {
+                break;
+            }
+        }
+        let ms = platform.millis().wrapping_sub(t0);
+        let beyond = out[len..].iter().any(|b| *b != 0xa5);
+        let _ = match chip {
+            _ if beyond => row[1].write_str("BEYOND"),
+            Err(0) => row[1].write_str("none"),
+            Err(e) => write!(row[1], "ERR {e:x}"),
+            Ok(_) if out[..len] == *data => {
+                tenths(&mut row[1], ms * 10 / RUNS);
+                Ok(())
+            }
+            Ok(_) => row[1].write_str(if damage { "missed" } else { "WRONG" }),
+        };
+    }
+    let _ = t.note[0].write_str("Time in ms, size in %");
 }
 
 /// Decode one made-up picture in software and in hardware, and compare. The rows name how the hardware lays the result out.

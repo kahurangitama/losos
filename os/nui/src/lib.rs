@@ -6,6 +6,7 @@ mod font;
 mod fontdata;
 mod gfx;
 mod icon;
+pub mod plain;
 #[allow(dead_code)]
 pub mod icons;
 mod svf;

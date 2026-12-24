@@ -63,6 +63,7 @@ fn crash_screen(c: &soc::irq::Crash) {
     use core::fmt::Write;
     use sc_gfx::{draw_text, fill_rect, rgb, WHITE};
     let red = rgb(96, 0, 0);
+    sc_gfx::forget_glyphs();
     let mut lcm = Lcm::new(0);
     let Some(kind) = panel::identify(panel::read_id(&mut lcm)) else { return };
     panel::init(&mut lcm, kind);

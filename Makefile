@@ -27,16 +27,16 @@ EMU         ?= $(HOME)/sc6531efm/target/release/sc6531efm
 KEYS        ?= 8:60000000:300000,15:62000000:300000,8:64000000:300000
 STOP_US     ?= 70000000
 BRINGUP_STOP_US ?= 120000000
-APPS         = books calculator calendar clock counter keys files radio
+APPS         = books calculator calendar clock keys files radio
 FAST_APPS    = nes gb music gallery video demo3d racer camera recorder
 
-.PHONY: lang input fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup flash-audiolab fw-audiohook flash-audiohook flash-audiohook-open flash-audiohook-wide flash-audiohook-selftest emu-bringup plan plan-bringup emu emu-shot
+.PHONY: lang input fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot
 test:
 	$(CARGO) test
 
 sim:
 	mkdir -p build/sim build/sdcard/apps
-	$(CARGO) run -q -p mkapp -- sim --meta apps/counter/metadata.json --index 0 -o build/sdcard/apps/counter.cvr
+	$(CARGO) run -q -p mkapp -- sim --meta apps/keys/metadata.json --index 0 -o build/sdcard/apps/keys.cvr
 	$(CARGO) run -q -p dev-sim -- --sdcard build/sdcard --keys "snap,ok,up,up,snap,end,snap" --out build/sim
 
 # Apps are position independent (-pie, relocation-model=pic); mkapp turns the ELF into a .cvr package (docs/CAVIAR.md).
@@ -89,8 +89,7 @@ fw: vendor/ergo/e281/src/pinmap.rs
 	$(CARGO) build -p dev-e281 --release --target $(TARGET) $(BUILD_STD)
 	arm-none-eabi-objcopy -O binary build/target/$(TARGET)/release/e281 build/e281.bin
 	arm-none-eabi-objcopy -O binary build/target/$(TARGET)/release/bringup build/bringup.bin
-	arm-none-eabi-objcopy -O binary build/target/$(TARGET)/release/audiolab build/audiolab.bin
-	arm-none-eabi-size build/target/$(TARGET)/release/e281 build/target/$(TARGET)/release/bringup build/target/$(TARGET)/release/audiolab
+	arm-none-eabi-size build/target/$(TARGET)/release/e281 build/target/$(TARGET)/release/bringup
 
 # Debug artifact: separate target dir so the release build is never contaminated by the feature.
 DEBUG_DIR = build/target/debug-console
@@ -117,41 +116,6 @@ fw-emu:
 flash-emu: fw-emu
 	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw build/e281_emu.bin --at 0x100000 -o build/flash_e281_emu.bin
 
-flash-audiolab: fw
-	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw build/audiolab.bin --at 0x100000 -o build/flash_audiolab.bin
-
-# EXPERIMENTAL: vendor firmware boots normally; the first alarm/playback freezes it and shows the audio registers.
-fw-audiohook:
-	mkdir -p build
-	$(CARGO) build -p dev-e281-hook --release --target $(TARGET) $(BUILD_STD)
-	arm-none-eabi-objcopy -O binary build/target/$(TARGET)/release/audiohook build/audiohook.bin
-	arm-none-eabi-size build/target/$(TARGET)/release/audiohook
-
-flash-audiohook: fw-audiohook
-	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw build/audiohook.bin --at 0x3a38a0 \
-	    --adi-hook-stub 0x$$(arm-none-eabi-nm build/target/$(TARGET)/release/audiohook | awk '/ adi_hook$$/{print $$1}') -o build/flash_audiohook.bin
-
-# Proves the detour itself: freezes on the very first ADI write (right after power-on).
-flash-audiohook-selftest:
-	$(CARGO) build -p dev-e281-hook --features selftest --release --target $(TARGET) $(BUILD_STD) --target-dir build/target/hooktest
-	arm-none-eabi-objcopy -O binary build/target/hooktest/$(TARGET)/release/audiohook build/audiohook_selftest.bin
-	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw build/audiohook_selftest.bin --at 0x3a38a0 \
-	    --adi-hook-stub 0x$$(arm-none-eabi-nm build/target/hooktest/$(TARGET)/release/audiohook | awk '/ adi_hook$$/{print $$1}') -o build/flash_audiohook_selftest.bin
-
-# Wider trigger: first ADI write anywhere in the Aud_dig/Aud_ana windows.
-flash-audiohook-wide:
-	$(CARGO) build -p dev-e281-hook --features wide --release --target $(TARGET) $(BUILD_STD) --target-dir build/target/hookwide
-	arm-none-eabi-objcopy -O binary build/target/hookwide/$(TARGET)/release/audiohook build/audiohook_wide.bin
-	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw build/audiohook_wide.bin --at 0x3a38a0 \
-	    --adi-hook-stub 0x$$(arm-none-eabi-nm build/target/hookwide/$(TARGET)/release/audiohook | awk '/ adi_hook$$/{print $$1}') -o build/flash_audiohook_wide.bin
-
-# Trigger: vendor codec open (non-zero write to Aud_dig 0x12b8).
-flash-audiohook-open:
-	$(CARGO) build -p dev-e281-hook --features open --release --target $(TARGET) $(BUILD_STD) --target-dir build/target/hookopen
-	arm-none-eabi-objcopy -O binary build/target/hookopen/$(TARGET)/release/audiohook build/audiohook_open.bin
-	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw build/audiohook_open.bin --at 0x3a38a0 \
-	    --adi-hook-stub 0x$$(arm-none-eabi-nm build/target/hookopen/$(TARGET)/release/audiohook | awk '/ adi_hook$$/{print $$1}') -o build/flash_audiohook_open.bin
-
 flash-bringup: fw
 	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw build/bringup.bin --at 0x100000 -o build/flash_bringup.bin
 
@@ -174,7 +138,7 @@ emu-bringup: flash-bringup sdimg
 
 # EXPERIMENTAL camera capture hook (docs/CAMERA.md E-013): the stock firmware boots normally; at the first watchdog
 # kick during a live camera preview it freezes, writes a camera record to flash sector 0x3a7000 and blinks the backlight.
-CAMHOOK_ELF = build/target/camhook/$(TARGET)/release/audiohook
+CAMHOOK_ELF = build/target/camhook/$(TARGET)/release/stockhook
 flash-camhook:
 	mkdir -p build
 	$(CARGO) build -p dev-e281-hook --features camhook --release --target $(TARGET) $(BUILD_STD) --target-dir build/target/camhook
@@ -182,14 +146,6 @@ flash-camhook:
 	test $$(stat -f %z build/camhook.bin) -le 14176 # 0x3a7000 - 0x3a38a0: must stay below the record sector
 	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw build/camhook.bin --at 0x3a38a0 \
 	    --adi-hook-stub 0x$$(arm-none-eabi-nm $(CAMHOOK_ELF) | awk '/ adi_hook$$/{print $$1}') -o build/flash_camhook.bin
-
-# Stock firmware boots and plays normally; when it first switches the speaker amp off, we take over and beep.
-HOOK_FEATURE ?= takeover
-flash-audiohook-takeover:
-	$(CARGO) build -p dev-e281-hook --features $(HOOK_FEATURE) --release --target $(TARGET) $(BUILD_STD) --target-dir build/target/hook-$(HOOK_FEATURE)
-	arm-none-eabi-objcopy -O binary build/target/hook-$(HOOK_FEATURE)/$(TARGET)/release/audiohook build/audiohook_$(HOOK_FEATURE).bin
-	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw build/audiohook_$(HOOK_FEATURE).bin --at 0x3a38a0 \
-	    --adi-hook-stub 0x$$(arm-none-eabi-nm build/target/hook-$(HOOK_FEATURE)/$(TARGET)/release/audiohook | awk '/ adi_hook$$/{print $$1}') -o build/flash_audiohook_$(HOOK_FEATURE).bin
 
 # Host preview of the shell's screens (PPM files)
 .PHONY: ui-preview

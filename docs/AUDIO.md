@@ -296,8 +296,6 @@ a low-cut filter follows.
 
 Tools:
 
-- `make flash-audiolab`: on-phone register viewer and bit editor; key `0` runs power-up and DMA playback with the measured
-  sample rate on screen.
 - `tools/vendor_audio_trace.py`: runs individual stock firmware routines offline and prints their register writes.
 - `sc6531efm` boots the stock firmware and can trace MMIO. It does not model the audio hardware or DMA data movement, and it
   reports headphones as plugged in, so stock takes the headphone path there.

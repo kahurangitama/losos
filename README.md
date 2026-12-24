@@ -85,7 +85,7 @@ English is built in, other languages are packs on the card, Ukrainian included (
 | `video` | Motion-JPEG AVI films with PCM sound |
 | `nes`, `gb` | emulators, see below |
 | `racer`, `demo3d` | 3D game and test scene ([racer](docs/RACER.md), [demo](docs/DEMO3D.md)) |
-| `counter`, `keys` | small examples and tests |
+| `keys` | small example and key test |
 
 <details>
 <summary><b>NES app</b>: ROMs, controls, tests</summary>
@@ -175,8 +175,8 @@ os/          the OS, generic over the HAL traits
   platform/sc6531   SC6531E SoC: boot, interrupts, power, LCD, keypad, SD, audio, camera, JPEG, Bluetooth, SIM, modem DSP, USB
   drivers/lcd/      gc9307, st7789: panel id, timings, init sequences over LcdBus
 vendor/      one firmware per phone: <maker>/<model> (Cargo.toml deps = drivers linked, memory.x, main.rs = wiring + keymap)
-  ergo/e281        Ergo E281 (bins: e281, bringup, audiolab); src/pinmap.rs is generated from your dump
-  ergo/e281-hook   vendor-firmware audio hook experiment
+  ergo/e281        Ergo E281 (bins: e281, bringup); src/pinmap.rs is generated from your dump
+  ergo/e281-hook   capture hook in the stock firmware (camera, battery ADC)
 tools/       mkapp (elf->.cvr, FAT32 image, flash patcher, pinmap, plan), sim (host simulator), python helpers
 lang/        interface languages and text entry tables
 docs/        notes and research

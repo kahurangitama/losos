@@ -14,7 +14,7 @@ sc-hal.workspace = true
 sc-kernel.workspace = true
 sc-shell = { path = "../../os/shell" }
 sc-appmgr.workspace = true
-app-counter = { path = "../../apps/counter" }
+app-keys = { path = "../../apps/keys" }
 app-radio = { path = "../../apps/radio" }
 app-recorder = { path = "../../apps/recorder" }
 app-camera = { path = "../../apps/camera" }

@@ -35,7 +35,7 @@ macro_rules! builtin_icons {
     };
 }
 /// In the order of `BUILTIN`; inside, the sides 24 and 48.
-static BUILTIN_ICONS: [[&[u8]; 2]; 4] = builtin_icons!("phone", "contacts", "messages", "settings");
+pub(crate) static BUILTIN_ICONS: [[&[u8]; 2]; 4] = builtin_icons!("phone", "contacts", "messages", "settings");
 
 /// The icon of `side` x `side` pixels of tile `id` (an app's own, or the OS's), as `icon_bytes(side)` bytes. For an app it
 /// is read into slot `slot` of the pool; the UI draws straight from memory, so the pixels stay there until the screen is

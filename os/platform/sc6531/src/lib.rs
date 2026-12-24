@@ -16,6 +16,8 @@ pub mod hw;
 pub mod irq;
 pub mod jpeg;
 pub mod lcd;
+pub mod deep;
+pub mod lzma;
 #[cfg(target_os = "none")]
 pub mod mem;
 #[cfg(not(feature = "camhook"))]

@@ -63,13 +63,13 @@ below ends with the cheapest experiment.
   writes have no audible effect and click, so volume is done in software; the first listening was on a damaged speaker
   and the doc says to re-check on a good one.
 - Strongest lead: stock has **two speaker-amplifier enables** and picks one by an ADC reading at boot (vendor 0x486f6; A =
-  state 3 at 0x4845c, B = state 4 at 0x48f2e, switch at 0x48d6c; see `vendor/ergo/e281/src/bin/audiolab.rs`). Driving the
+  state 3 at 0x4845c, B = state 4 at 0x48f2e, switch at 0x48d6c; code in `audiolab.rs`, removed, last in commit `969030a`). Driving the
   wrong one for this board revision gives a distorted/buzzing output. The ADC now works, so read the same channel and
   choose like stock.
 - Other candidates, cheapest first: (1) DAC DC offset / gain staging, sweep the digital gain down and see if the buzz
   scales; (2) clock for the audio path (the doc table row "audio 26M path force on" / `AUDIO_CHP_CLK divide enable`);
   (3) DMA buffer switching glitches (the doc flags it unverified); (4) PA mode: class-D needs the bypass bits stock sets.
-- Experiment: audiolab already has a test menu. Add the ADC-driven PA choice as a new test and compare with a 1 kHz tone
+- Experiment: add the ADC-driven PA choice as a test and compare with a 1 kHz tone
   at three digital levels. Record which of the above changes the buzz. Constraint from memory: no DSP for PCM audio.
 
 ## FM radio

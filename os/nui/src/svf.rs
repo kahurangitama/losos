@@ -337,6 +337,14 @@ pub fn bitmap(slot: usize, ppem: u8, g: usize) -> Bitmap {
     NONE
 }
 
+/// Empty the cache, whatever state it is in.
+pub fn forget() {
+    // SAFETY: as in `bitmap`; nothing is being drawn.
+    let c = unsafe { &mut *addr_of_mut!(CACHE) };
+    c.at = [[0; MAX_GLYPHS]; SLOTS];
+    (c.count, c.used, c.scale.ppem) = (0, 0, 0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
