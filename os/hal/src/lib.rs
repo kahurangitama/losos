@@ -448,7 +448,7 @@ pub trait Platform {
     fn gsm_attach(&mut self, _slot: u8, _pin: &str, _job: dsp::Job) -> dsp::Attach {
         dsp::Attach::default()
     }
-    /// Register in the network of the card in `slot` and stay there in the background until `gsm_off`. **Transmits.** `pin` as for
+    /// Register in the network of the card in `slot`, or in the other one if that is silent, and stay there in the background until `gsm_off`. **Transmits.** `pin` as for
     /// `sim_probe`; the other card and DSP functions do nothing meanwhile. False = already on, or unsupported.
     fn gsm_on(&mut self, _slot: u8, _pin: &str) -> bool {
         false
@@ -473,6 +473,16 @@ pub trait Platform {
         false
     }
     fn gsm_call(&mut self, _order: dsp::Order) {}
+    /// Send a code (USSD) to the network, or the answer to its menu; `gsm_net().ussd` tells how it goes. **Codes may cost money or
+    /// change services.** False = not registered, a call or another code is going on, or too long.
+    fn gsm_ussd(&mut self, _text: &str) -> bool {
+        false
+    }
+    fn gsm_ussd_stop(&mut self) {}
+    /// The last text of the network; its length.
+    fn gsm_ussd_text(&self, _to: &mut [u8; dsp::Ussd::TEXT]) -> usize {
+        0
+    }
     /// The next message that came. The network no longer has it.
     fn gsm_message(&mut self) -> Option<dsp::Tpdu> {
         None
@@ -601,6 +611,10 @@ pub trait Platform {
     }
     /// For the status bar: `None` = Bluetooth is off, otherwise whether a headset is connected. Cheap, polled all the time.
     fn bt_indicator(&mut self) -> Option<bool> {
+        None
+    }
+    /// The last button pressed on Bluetooth headphones, once: `sc_abi::key::MEDIA_*`. Cheap, polled all the time.
+    fn bt_button(&mut self) -> Option<u16> {
         None
     }
     /// Become visible and pairable for a while, or stop that.

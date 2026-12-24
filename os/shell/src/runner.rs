@@ -216,6 +216,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), s, 0);
             }
         }
+        if post.code(sys, &mut shell) {
+            held = None;
+            shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Code, 0);
+        }
         if let Some(t) = post.say.take() {
             shell.toast(&ui, t);
         }
@@ -619,6 +623,21 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 } else {
                     shell.toast(&ui, "This number cannot be called");
                 }
+            }
+            Action::SendCode => {
+                held = None;
+                if sys.platform.gsm_net().state != NetState::Home {
+                    shell.toast(&ui, "Not in the network");
+                } else if sys.platform.gsm_ussd(shell.code_to_send()) {
+                    let now = sys.platform.gsm_net().ussd;
+                    shell.code_sent(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), now);
+                } else {
+                    shell.toast(&ui, "Wait for the last code to end");
+                }
+            }
+            Action::StopCode => {
+                held = None;
+                sys.platform.gsm_ussd_stop();
             }
             Action::Call(order) => {
                 held = None;
@@ -1536,6 +1555,7 @@ struct Post {
     sending: Option<u16>,
     call_at: u32,
     buzz_at: u32,
+    ussd: sc_hal::dsp::Ussd,
     /// For the user, after the screen is drawn.
     say: Option<&'static str>,
     /// For the loudspeaker: a tune and whether it repeats, or silence.
@@ -1683,6 +1703,22 @@ impl Post {
             sys.wake_screen();
         }
         changed
+    }
+
+    /// Follow the dialogue about a code. True if its screen needs to be drawn.
+    fn code<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, shell: &mut Shell) -> bool {
+        let now = sys.platform.gsm_net().ussd;
+        if now == self.ussd {
+            return false;
+        }
+        self.ussd = now;
+        let mut text = [0; sc_hal::dsp::Ussd::TEXT];
+        let n = sys.platform.gsm_ussd_text(&mut text);
+        let show = shell.follow_code(now, &text[..n]);
+        if show {
+            sys.wake_screen();
+        }
+        show
     }
 
     fn missed(&self, shell: &mut Shell) {

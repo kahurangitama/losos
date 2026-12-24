@@ -52,6 +52,20 @@ pub fn read(b: &[u8]) -> Option<Frame<'_>> {
     (ciphered || ours[..3] == b[n..]).then_some(Frame { to: b[0] & 15, number: (b[1] as u16 & 7) << 6 | (b[2] >> 2) as u16, ciphered, data: &b[3..n] })
 }
 
+/// Whether a frame only fills the channel; it has no check.
+pub fn filler(b: &[u8]) -> bool {
+    b.starts_with(&[0x43, 0xc0, 0x01, 0x2b])
+}
+
+/// Whether we will have something to say to a frame of the network at once: to data, to settings, to signalling but the check of
+/// the card (which takes too long) and mere information.
+pub fn answered(b: &[u8]) -> bool {
+    match read(b) {
+        Some(f) => !f.ciphered && (f.to == DATA || f.to == SIGNALLING && !matches!(f.data, [8, 0x12 | 0x21, ..])),
+        None => !filler(b) && b.len() > 4 && b[0] & 0xf0 == 0x40 && b[1] & 0xef == 0xeb,
+    }
+}
+
 /// Answers the network's wish to agree on settings (XID): all as it proposes, but nothing for the layer above, so no
 /// compression. The length of our frame.
 pub fn agree(b: &[u8], out: &mut [u8]) -> Option<usize> {
@@ -94,6 +108,22 @@ mod tests {
         assert_eq!(write(1, 0, &[0; 30], &mut b), None);
     }
 
+    #[test]
+    fn tells_what_wants_an_answer() {
+        let from_network = |to: u8, data: &[u8]| {
+            let mut b = [0; 60];
+            let n = write(to, 1, data, &mut b).unwrap();
+            b[0] |= 0x40;
+            let c = check(&b[..n - 3]).to_le_bytes();
+            b[n - 3..n].copy_from_slice(&c[..3]);
+            answered(&b[..n])
+        };
+        assert!(from_network(DATA, &[0x65, 0, 0, 0, 1]));
+        assert!(from_network(SIGNALLING, &[8, 2, 1]));
+        assert!(!from_network(SIGNALLING, &[8, 0x12, 1]));
+        assert!(!from_network(SIGNALLING, &[8, 0x21, 1]));
+        assert!(filler(&[0x43, 0xc0, 1, 0x2b, 0x2b, 0x2b, 0x2b]) && !answered(&[0x43, 0xc0, 1, 0x2b, 0x2b, 0x2b, 0x2b]));
+    }
     #[test]
     fn settings_are_agreed() {
         // version, longest frame (two bytes), three bytes for the layer above

@@ -635,6 +635,36 @@ impl App<'_> {
         true
     }
 
+    fn pause_or_play(&mut self) {
+        if self.st.loaded {
+            self.st.paused = !self.st.paused;
+        } else if self.st.ended.is_none() && self.st.qlen > 0 {
+            self.st.failures = 0;
+            self.load();
+        }
+    }
+
+    /// To the start of the track, or to the one before it near the start.
+    fn back(&mut self) {
+        if self.st.loaded && self.dec.position_ms() > 3000 {
+            self.load();
+        } else {
+            self.step(false, true);
+        }
+    }
+
+    /// A button of Bluetooth headphones, on any screen. They do not learn our state, so play and pause both switch it.
+    fn media(&mut self, k: u16) {
+        self.st.dirty = true;
+        match k {
+            key::MEDIA_PLAY | key::MEDIA_PAUSE => self.pause_or_play(),
+            key::MEDIA_STOP => self.st.paused |= self.st.loaded,
+            key::MEDIA_NEXT => self.step(true, true),
+            key::MEDIA_PREV => self.back(),
+            _ => {}
+        }
+    }
+
     fn key(&mut self, k: u16) -> bool {
         const D4: u16 = key::DIGIT0 + 4;
         const D6: u16 = key::DIGIT0 + 6;
@@ -642,14 +672,7 @@ impl App<'_> {
         let screen = self.st.screen;
         if screen == Screen::Playing {
             match k {
-                key::OK => {
-                    if self.st.loaded {
-                        self.st.paused = !self.st.paused;
-                    } else if self.st.ended.is_none() && self.st.qlen > 0 {
-                        self.st.failures = 0;
-                        self.load();
-                    }
-                }
+                key::OK => self.pause_or_play(),
                 key::UP | key::DOWN => {
                     self.sys.system_volume(if k == key::UP { 1 } else { -1 });
                     if self.ui.is_some() {
@@ -657,13 +680,7 @@ impl App<'_> {
                     }
                 }
                 key::RIGHT => self.step(true, true),
-                key::LEFT => {
-                    if self.st.loaded && self.dec.position_ms() > 3000 {
-                        self.load();
-                    } else {
-                        self.step(false, true);
-                    }
-                }
+                key::LEFT => self.back(),
                 D4 => self.seek(-10_000),
                 D6 => self.seek(10_000),
                 key::STAR => {
@@ -874,6 +891,7 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
                     }
                 }
                 EV_KEY_UP => app.release(e.key),
+                EV_MEDIA => app.media(e.key),
                 _ => {}
             }
         }

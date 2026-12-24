@@ -46,7 +46,7 @@ const REQUEST: &[u8] = b"GET /100MB.bin HTTP/1.1\r\nHost: fsn1-speed.hetzner.com
 const FILE: u32 = 11_000;
 
 static mut RECEIVER: Receiver = Receiver::new(0);
-static mut INBOX: Inbox = Inbox { bytes: [0; 7_000], used: 0, list: [(0, 0, 0); 32], len: 0 };
+static mut INBOX: Inbox = Inbox { bytes: [0; 7_000], used: 0, list: [(0, 0, 0); 32], len: 0, fillers: 0, lost: 0 };
 static mut JOINER: sm::Joiner = sm::Joiner::new();
 static mut OPENED: u8 = 0;
 
@@ -63,17 +63,27 @@ struct Inbox {
     /// Where each is, its length and when it came.
     list: [(u16, u16, u32); 32],
     len: usize,
+    /// Frames that only filled the channel, and frames there was no room for.
+    fillers: u16,
+    lost: u16,
 }
 impl Inbox {
     fn clear(&mut self) {
-        (self.used, self.len) = (0, 0);
+        (self.used, self.len, self.fillers, self.lost) = (0, 0, 0, 0);
     }
     fn put(&mut self, f: &[u8]) {
+        // a network with nothing to say fills the channel with these: kept, they took the room of the data after them
+        if llc::filler(f) {
+            self.fillers = self.fillers.saturating_add(1);
+            return;
+        }
         if let (Some(to), Some(l)) = (self.bytes.get_mut(self.used..self.used + f.len()), self.list.get_mut(self.len)) {
             to.copy_from_slice(f);
             *l = (self.used as u16, f.len() as u16, millis());
             self.used += f.len();
             self.len += 1;
+        } else {
+            self.lost = self.lost.saturating_add(1);
         }
     }
     fn frames(&self) -> impl Iterator<Item = (&[u8], u32)> {
@@ -88,7 +98,20 @@ enum End {
     /// The network gave the channel to another phone, or took it back.
     Lost,
     Failed,
+    /// The network lets us send while it still sends itself: on with the flow down and that one.
+    Granted,
 }
+
+/// A flow down that goes on in the next stay.
+#[derive(Clone, Copy)]
+struct Carried {
+    /// The channel to send on and the one to go on with when there is nothing to send.
+    up: Assignment,
+    down: Assignment,
+    due: Option<Due>,
+}
+/// An answer that is due: its first frame in the network's count and what to say; None = four access bursts.
+type Due = (u32, Option<[u8; rlc::BLOCK]>);
 
 struct Session<'a> {
     p: &'a mut DspProbe,
@@ -106,6 +129,7 @@ struct Session<'a> {
     d: Data,
     /// The record for sending, as stock has it without a flow down.
     alone: bool,
+    carried: Option<Carried>,
 }
 
 /// Try to get into the packet network, once. The phone must be in its network and the cell readable.
@@ -117,7 +141,7 @@ pub(super) fn attach(p: &mut DspProbe, sim: &mut Card, phone: &Phone, cell: &mut
     let mut me = gmm::Packet::new(phone.imsi, CLASS, millis().wrapping_mul(0x9e37_79b1) ^ *number);
     (me.imei, me.imei_version) = (phone.imei, phone.imei_version);
     d.stage = 1;
-    let mut s = Session { p, cell, number, si, level: service::net().level, me, next: 0, out: [[0; OUT]; 3], len: [0; 3], next_data: 0, d, alone: tried & 1 == 1 };
+    let mut s = Session { p, cell, number, si, level: service::net().level, me, next: 0, out: [[0; OUT]; 3], len: [0; 3], next_data: 0, d, alone: tried & 1 == 1, carried: None };
     let first = s.me.attach();
     s.say(&first);
     s.run(sim, access);
@@ -153,7 +177,12 @@ impl Session<'_> {
         let came = unsafe { &mut *(&raw mut INBOX) };
         came.clear();
         let sends = self.len[0] > 0;
-        let Some(a) = self.channel(access, sends) else {
+        let carried = self.carried.take();
+        let given = match carried {
+            Some(c) => Some(if sends { c.up } else { c.down }),
+            None => self.channel(access, sends),
+        };
+        let Some(a) = given else {
             self.d.end = if sends { 1 } else { 2 };
             return None;
         };
@@ -164,8 +193,8 @@ impl Session<'_> {
                 self.d.stage = self.d.stage.max(2);
                 let (data, name) = (self.out[0], self.me.name(self.here()));
                 let mut up = Up::new(&data[..self.len[0]], flow, name, self.si.countdown)?;
-                let end = self.stay(&a, Some(&mut up), |f| came.put(f));
-                if end == End::Done {
+                let (end, sent) = self.stay(&a, Some(&mut up), carried, |f| came.put(f));
+                if sent {
                     self.out.copy_within(1.., 0);
                     self.len = [self.len[1], self.len[2], 0];
                     self.d.stage = self.d.stage.max(3);
@@ -174,7 +203,7 @@ impl Session<'_> {
             }
             Flow::Down { .. } => {
                 self.d.stage = self.d.stage.max(4);
-                self.stay(&a, None, |f| came.put(f))
+                self.stay(&a, None, carried, |f| came.put(f)).0
             }
             // two steps: not known yet
             Flow::Single => {
@@ -338,6 +367,10 @@ impl Session<'_> {
                     return;
                 }
             }
+            // SAFETY: in the job
+            let (fillers, lost) = unsafe { (INBOX.fillers, INBOX.lost) };
+            self.d.way.other.1 = self.d.way.other.1.saturating_add(fillers);
+            self.d.way.lost = self.d.way.lost.saturating_add(lost);
             let mut news = false;
             // of the file in this round: when the first packet came, bytes after it, when the last one came
             let mut flow: Option<(u32, u32, u32)> = None;
@@ -348,11 +381,6 @@ impl Session<'_> {
                 if let Some(n) = llc::agree(f, &mut reply) {
                     self.d.way.agreed += 1;
                     self.queue(|out| out.get_mut(..n).map(|o| o.copy_from_slice(&reply[..n])).map(|_| n));
-                    continue;
-                }
-                // a network with nothing to say fills the channel with these, without a check
-                if f.starts_with(&[0x43, 0xc0, 0x01, 0x2b]) {
-                    self.d.way.other.1 += 1;
                     continue;
                 }
                 let whole = f;
@@ -471,7 +499,7 @@ impl Session<'_> {
             }
             tries = if news { 0 } else { tries + 1 };
             quiet = 0;
-            if !news && tries >= if what == 4 { 4 } else { 2 } {
+            if !news && tries >= if what == 4 { 6 } else { 2 } {
                 match what {
                     0 | 5 => {
                         self.d.way.end = 2;
@@ -601,8 +629,16 @@ impl Session<'_> {
         given
     }
 
-    /// Stay on the packet channel until the flow is over.
-    fn stay(&mut self, a: &Assignment, mut up: Option<&mut Up>, mut frame_down: impl FnMut(&[u8])) -> End {
+    /// Stay on the packet channel until the flow is over, or until the network lets us answer during it. How it ended, and
+    /// whether the network has all of `up`.
+    fn stay(&mut self, a: &Assignment, up: Option<&mut Up>, carried: Option<Carried>, frame_down: impl FnMut(&[u8])) -> (End, bool) {
+        let sends = up.is_some();
+        let mut sent = false;
+        let end = self.stay_on(a, up, carried, &mut sent, frame_down);
+        (end, sends && (sent || end == End::Done))
+    }
+
+    fn stay_on(&mut self, a: &Assignment, mut up: Option<&mut Up>, carried: Option<Carried>, sent_all: &mut bool, mut frame_down: impl FnMut(&[u8])) -> End {
         let c = &a.channel;
         let Some(sequence) = Channels::from_type1(&self.p.system[0]).or(Channels::parse(&[0; 16])).and_then(|all| Sequence::new(&c.hop, &all)).filter(|s| known(s, c)) else { return End::Failed };
         let name = self.me.name(self.here());
@@ -613,9 +649,18 @@ impl Session<'_> {
         };
         // SAFETY: in the job, nobody else uses it
         let receiver = unsafe { &mut *(&raw mut RECEIVER) };
-        *receiver = Receiver::new(flow);
-        let mut down = up.is_none().then_some(flow);
-        let mut sent_all = up.is_none();
+        let before = carried.and_then(|c| if let Flow::Down { flow, .. } = c.down.flow { Some(flow) } else { None });
+        if before.is_none() {
+            *receiver = Receiver::new(flow);
+        }
+        let mut down = before.or(up.is_none().then_some(flow));
+        *sent_all = up.is_none();
+        // something came that wants an answer; leave to give it
+        let mut wants = false;
+        // when we last asked for it: again only when T3168 is over, or the network gives it twice
+        let mut begged: Option<u32> = None;
+        let answer = self.si.answer_ms as u32 * 13 / 60;
+        let mut granted: Option<Assignment> = None;
         (0..8).for_each(|i| put(TURNS + i, turn));
         put_sure(TIMING, c.advance as u16);
         for w in uplink::packet_power(&self.si, self.level, a.alpha.unwrap_or(self.si.alpha), c.slot, a.gamma) {
@@ -633,9 +678,11 @@ impl Session<'_> {
             start += 1;
         }
         let mut handed = Handed::default();
-        // an answer that is due: its first frame in the network's count and what to say; None = four access bursts
         let received = |block: bool| block.then(|| rlc::control_ack(name));
-        let mut due = asked.then(|| (net(start), received(self.si.block_ack)));
+        let mut due: Option<Due> = match carried {
+            Some(c) => c.due,
+            None => asked.then(|| (net(start), received(self.si.block_ack))),
+        };
         let (bsic, long) = ((self.cell.sync[9] >> 10) as u8 & 63, self.si.long_access);
         let mut heard = start;
         // when the network last let us send or said something to us
@@ -704,7 +751,10 @@ impl Session<'_> {
                                 (for_us, data) = (true, true);
                                 self.d.data = self.d.data.saturating_add(1);
                                 self.d.way.codings[(w[4] & 3) as usize] += 1;
-                                receiver.take(&block, &mut frame_down);
+                                receiver.take(&block, |f| {
+                                    wants |= llc::answered(f);
+                                    frame_down(f);
+                                });
                             }
                             Some(Down::Control(k)) => {
                                 let kind = match k {
@@ -712,6 +762,7 @@ impl Session<'_> {
                                     Control::Release { .. } => 8,
                                     Control::Receive(_) => 2,
                                     Control::Poll { .. } => 4,
+                                    Control::Send(_) => 10,
                                     Control::Other(k) => k,
                                 };
                                 if self.d.kinds[3] != kind {
@@ -725,8 +776,8 @@ impl Session<'_> {
                                         if !up.acks(&acks, name) {
                                             return End::Lost;
                                         }
-                                        if (up.done() || acks.done) && !sent_all {
-                                            sent_all = true;
+                                        if (up.done() || acks.done) && !*sent_all {
+                                            *sent_all = true;
                                             let len = self.len[0] as u16;
                                             if len >= self.d.way.up.0 {
                                                 self.d.way.up = (len, (*self.number - began) as u16);
@@ -741,6 +792,20 @@ impl Session<'_> {
                                     }
                                     (Control::Poll { to, block }, up) if to == To::Name(name) || up.is_some() && to == To::Up(flow) || down.is_some_and(|d| to == To::Down(d)) => {
                                         (for_us, as_block) = (true, block);
+                                    }
+                                    (Control::Send(g), _) if g.to == To::Name(name) || down.is_some_and(|d| g.to == To::Down(d)) => {
+                                        for_us = true;
+                                        self.d.grants.0 = self.d.grants.0.saturating_add(1);
+                                        let here = g.fixed.is_none_or(|(t, a)| t == c.training && c.hop == Hop::Fixed(a));
+                                        match (g.flow, g.turns[c.slot as usize & 7], down) {
+                                            (Some(flow), Some((turn, gamma)), Some(_)) if here && *sent_all => {
+                                                let mut channel = *c;
+                                                channel.advance = g.advance.unwrap_or(c.advance);
+                                                granted = Some(Assignment { channel, flow: Flow::Up { flow, turn, four: g.four, coding: g.coding, asked: false }, alpha: g.alpha.or(a.alpha), gamma: gamma.unwrap_or(a.gamma), start: g.start });
+                                            }
+                                            // another slot or frequency: not followed
+                                            _ => self.d.grants.1 = self.d.grants.1.saturating_add(1),
+                                        }
                                     }
                                     (Control::Receive(o), up) if o.to == To::Name(name) || up.is_some() && o.to == To::Up(flow) || down.is_some_and(|d| o.to == To::Down(d)) => {
                                         for_us = true;
@@ -776,14 +841,22 @@ impl Session<'_> {
                         }
                         if let Some(after) = head.answer.filter(|_| for_us) {
                             let say = match down.filter(|_| data) {
-                                Some(f) => Some(rlc::down_ack(f, &receiver.acks(), None)),
+                                Some(f) => {
+                                    // 0 = as many bytes as it takes
+                                    let want = (wants && *sent_all && granted.is_none() && begged.is_none_or(|b| *self.number > b + answer)).then_some(0);
+                                    if want.is_some() {
+                                        begged = Some(*self.number);
+                                    }
+                                    self.d.grants.2 = self.d.grants.2.saturating_add(want.is_some() as u8);
+                                    Some(rlc::down_ack(f, &receiver.acks(), want))
+                                }
                                 None => received(as_block),
                             };
                             due = Some((slot::answer(first, after) % HYPERFRAME, say));
                             self.d.stays[3].asked += 1;
                             self.d.polls = self.d.polls.saturating_add(1);
                         }
-                        if sent_all && (down.is_none() || receiver.done()) {
+                        if *sent_all && (down.is_none() || receiver.done()) {
                             over.get_or_insert(*self.number);
                         }
                     }
@@ -811,6 +884,14 @@ impl Session<'_> {
                     until(60, || queued() == 0);
                     return if ended { result } else if up.is_some() && self.d.acks > 0 { End::Lost } else { End::Failed };
                 }
+                if let (Some(up), Some(flow)) = (granted, down) {
+                    // the last answer is on its way, nothing of it is left in the ring
+                    if last_answer == 0 || number >= last_answer + 8 {
+                        let down = Assignment { channel: up.channel, flow: Flow::Down { name, flow, acknowledged: true, asked: false }, start: None, ..*a };
+                        self.carried = Some(Carried { up, down, due });
+                        return End::Granted;
+                    }
+                }
                 handed.tick(number - queued() as u32);
                 if let Some((at, say)) = due {
                     // missed, unless it is still to come within a second
@@ -831,10 +912,10 @@ impl Session<'_> {
                         due = None;
                     }
                 }
-                if let Some(up) = up.as_deref_mut().filter(|_| what == Do::Listen && number >= start && !sent_all && over.is_none() && !handed.full()) {
+                if let Some(up) = up.as_deref_mut().filter(|_| what == Do::Listen && number >= start && !*sent_all && over.is_none() && !handed.full()) {
                     if let Some(b) = core::iter::from_fn(|| handed.again()).find(|b| up.open(b)).or_else(|| up.next()) {
                         if hand_over(&uplink::packet(number, c.slot, false, &b)) {
-                            what = if self.alone { Do::Send } else { Do::Both };
+                            what = if self.alone && down.is_none() { Do::Send } else { Do::Both };
                             self.d.given = self.d.given.saturating_add(1);
                         } else {
                             self.d.trouble = self.d.trouble.saturating_add(1);

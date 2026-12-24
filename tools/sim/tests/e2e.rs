@@ -1,5 +1,5 @@
 use sc_appmgr::AppManager;
-use sim::{parse_script, run, run_blind, run_offered, SimStorage, W};
+use sim::{parse_script, run, run_blind, run_in_network, run_offered, SimStorage, W};
 use std::{fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
 
 /// Fresh, uniquely named fake SD card under the OS temp dir (never reuses or deletes anything).
@@ -189,6 +189,15 @@ fn the_radio_page_is_the_same_after_a_part_and_after_the_whole() {
     assert!(differs(0, 1) > 0, "the volume is shown");
     assert!(differs(1, 2) > 0, "muted");
     assert_eq!(differs(1, 3), 0, "a part and the whole look the same");
+}
+
+#[test]
+fn a_button_of_the_headphones_reaches_the_running_app_once() {
+    let sd = sdcard("media");
+    add_native(&sd, "radio.cvr", "com.test.radio", "Radio", 8);
+    let r = run(sd, parse_script("wait500,next,wait100,ok,wait500,5,wait300,next,wait100,end,wait500,next,wait100").unwrap());
+    let log = r.log.borrow();
+    assert_eq!(log.iter().filter(|l| l.contains("button 35")).count(), 1, "neither before the app nor after it");
 }
 
 #[test]
@@ -391,4 +400,37 @@ fn camera_films_with_sound() {
     let (frames, samples) = (word(48), word(264));
     assert!(frames > 30 && (samples / 1000).abs_diff(frames * 16 / 15) <= 3, "{frames} pictures, {samples} samples");
     assert!(f[..2048].windows(4).any(|w| w == b"MJPG") && f.windows(4).any(|w| w == b"idx1"));
+}
+
+/// What the network was sent and the pictures, with `keys` typed from Home.
+fn code(tag: &str, keys: &str) -> (Vec<String>, Vec<Vec<u16>>) {
+    let r = run_in_network(sdcard(tag), parse_script(&format!("wait500,{keys},wait300")).unwrap());
+    let log = r.log.borrow().iter().filter(|l| l.starts_with("ussd")).cloned().collect();
+    let shots = r.sh.borrow().snapshots.clone();
+    for (i, s) in shots.iter().enumerate() {
+        sim::write_png(&std::env::temp_dir().join(format!("{tag}-{i}.png")), s);
+    }
+    (log, shots)
+}
+
+#[test]
+fn a_code_shows_the_menu_of_the_network_and_takes_the_answer() {
+    let keys = "star,1,1,1,pound,wait300,snap,ok,wait300,snap,wait2500,snap,1,wait100,snap,ok,wait2500,snap,down,wait300,snap,softr,wait300,snap";
+    let (log, s) = code("ussd", keys);
+    assert_eq!(log, ["ussd *111#", "ussd 1"]);
+    for i in 1..s.len() {
+        assert!(s[i] != s[i - 1], "{i}");
+    }
+}
+
+#[test]
+fn a_code_can_be_given_up_and_its_refusal_is_shown() {
+    let (log, _) = code("ussd-stop", "star,1,1,1,pound,wait300,ok,wait300,softr,wait3000");
+    assert_eq!(log, ["ussd *111#", "ussd stop"]);
+    let (log, s) = code("ussd-no", "star,9,pound,wait300,ok,wait300,snap,wait2500,snap,end,wait300");
+    assert_eq!(log, ["ussd *9#"]);
+    assert!(s[0] != s[1]);
+    // the phone's own codes and a changed PIN never go to the network
+    let (log, _) = code("ussd-own", "star,pound,0,6,pound,wait300,ok,wait300,end,wait300,star,star,0,4,star,1,pound,wait300,ok,wait300");
+    assert!(log.is_empty(), "{log:?}");
 }

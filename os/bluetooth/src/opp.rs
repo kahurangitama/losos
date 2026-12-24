@@ -42,6 +42,8 @@ struct Chan {
 }
 
 pub struct Opp {
+    /// The peer is headphones: list the remote control service, `avrcp` answers on its channel.
+    pub remote: bool,
     chans: [Option<Chan>; 4],
     out: [([u8; OUT_LEN], u16, u16); OUT_SLOTS], // bytes, length, cid
     head: usize,
@@ -86,6 +88,7 @@ impl Default for Opp {
 impl Opp {
     pub const fn new() -> Self {
         Self {
+            remote: false,
             chans: [None; 4],
             out: [([0; OUT_LEN], 0, 0); OUT_SLOTS],
             head: 0,
@@ -176,6 +179,9 @@ impl Opp {
             match (code, d.len()) {
                 (0x02, 4) => {
                     let psm = u16::from_le_bytes([d[0], d[1]]);
+                    if self.remote && psm == crate::avrcp::PSM {
+                        continue;
+                    }
                     let scid = [d[2], d[3]];
                     // A new connection on a PSM replaces the older one: the peer may have dropped it silently.
                     for c in self.chans.iter_mut() {
@@ -272,8 +278,6 @@ impl Opp {
         }
         let (pdu, tid) = (p[0], [p[1], p[2]]);
         let body = &p[5..];
-        let record = record();
-        let rec = &record.0[..record.1];
         let error = |s: &mut Self| {
             let r = [1, tid[0], tid[1], 0, 2, 0, 3];
             s.push(remote, &[&r]);
@@ -281,29 +285,28 @@ impl Opp {
         match pdu {
             2 => {
                 let Some((pattern, _)) = des(body) else { return error(self) };
-                let hit = wants_service(pattern);
-                let mut r = [3, tid[0], tid[1], 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-                let n = if hit {
-                    r[4] = 9;
-                    r[6] = 1;
-                    r[8] = 1;
-                    r[9..13].copy_from_slice(&0x10000u32.to_be_bytes());
-                    14
-                } else {
-                    10
-                };
-                self.push(remote, &[&r[..n]]);
+                let mut r = [3, tid[0], tid[1], 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+                let mut n = 9;
+                for (i, _) in self.services().iter().enumerate().filter(|(_, s)| s.matches(pattern)) {
+                    r[n..n + 4].copy_from_slice(&(HANDLE + i as u32).to_be_bytes());
+                    n += 4;
+                    r[4] += 4;
+                    r[6] += 1;
+                    r[8] += 1;
+                }
+                self.push(remote, &[&r[..n + 1]]);
             }
             4 => {
                 if body.len() < 6 {
                     return error(self);
                 }
-                if u32::from_be_bytes([body[0], body[1], body[2], body[3]]) != 0x10000 {
+                let handle = u32::from_be_bytes([body[0], body[1], body[2], body[3]]);
+                let Some(service) = self.services().get(handle.wrapping_sub(HANDLE) as usize) else {
                     let r = [1, tid[0], tid[1], 0, 2, 0, 2];
                     return self.push(remote, &[&r]);
-                }
+                };
                 let Some((attrs, _)) = des(&body[6..]) else { return error(self) };
-                self.sdp_reply(remote, 5, tid, attrs, rec, false);
+                self.sdp_reply(remote, 5, tid, attrs, |s| core::ptr::eq(s, service));
             }
             6 => {
                 let Some((pattern, rest)) = des(body) else { return error(self) };
@@ -311,56 +314,43 @@ impl Opp {
                     return error(self);
                 }
                 let Some((attrs, _)) = des(&rest[2..]) else { return error(self) };
-                if wants_service(pattern) {
-                    self.sdp_reply(remote, 7, tid, attrs, rec, true);
-                } else {
-                    let r = [7, tid[0], tid[1], 0, 5, 0, 2, 0x35, 0, 0];
-                    self.push(remote, &[&r]);
-                }
+                self.sdp_reply(remote, 7, tid, attrs, |s| s.matches(pattern));
             }
             _ => error(self),
         }
     }
 
-    fn sdp_reply(&mut self, remote: u16, pdu: u8, tid: [u8; 2], attrs: &[u8], rec: &[u8], nested: bool) {
-        // `rec` is a data element sequence; keep only the wanted attribute pairs.
-        let mut body = [0u8; 160];
-        let mut n = 0;
-        let mut at = 2; // skip 0x35 len
-        while at < rec.len() {
+    /// The records this peer may see, by handle from `HANDLE` on.
+    fn services(&self) -> &'static [Service] {
+        &SERVICES[..1 + self.remote as usize]
+    }
+
+    /// PDU 5 carries the wanted attributes of one record, PDU 7 a list of such records.
+    fn sdp_reply(&mut self, remote: u16, pdu: u8, tid: [u8; 2], attrs: &[u8], pick: impl Fn(&Service) -> bool) {
+        let mut out = [0u8; OUT_LEN];
+        let start = if pdu == 7 { 9 } else { 7 };
+        let mut n = start;
+        for s in self.services().iter().filter(|s| pick(s)) {
+            let list = n;
+            n += 2;
             // Each attribute: 09 id_hi id_lo <value element>
-            let id = u16::from_be_bytes([rec[at + 1], rec[at + 2]]);
-            let vlen = elem_len(&rec[at + 3..]).unwrap_or(0);
-            let total = 3 + vlen;
-            if wanted(attrs, id) && n + total <= body.len() {
-                body[n..n + total].copy_from_slice(&rec[at..at + total]);
-                n += total;
+            for a in s.attrs.iter().filter(|a| wanted(attrs, u16::from_be_bytes([a[1], a[2]]))) {
+                out[n..n + a.len()].copy_from_slice(a);
+                n += a.len();
             }
-            at += total;
+            out[list] = 0x35;
+            out[list + 1] = (n - list - 2) as u8;
         }
-        let mut out = [0u8; 200];
-        let inner = n as u8; // < 256
-        let mut o = 5;
-        let list = 2 + n;
-        let bytes = if nested { 2 + list } else { list };
+        if pdu == 7 {
+            out[7] = 0x35;
+            out[8] = (n - start) as u8;
+        }
         out[0] = pdu;
         out[1..3].copy_from_slice(&tid);
-        out[5..7].copy_from_slice(&(bytes as u16).to_be_bytes());
-        o += 2;
-        if nested {
-            out[o] = 0x35;
-            out[o + 1] = (2 + n) as u8;
-            o += 2;
-        }
-        out[o] = 0x35;
-        out[o + 1] = inner;
-        o += 2;
-        out[o..o + n].copy_from_slice(&body[..n]);
-        o += n;
-        out[o] = 0; // no continuation
-        o += 1;
-        out[3..5].copy_from_slice(&((o - 5) as u16).to_be_bytes());
-        self.push(remote, &[&out[..o]]);
+        out[5..7].copy_from_slice(&((n - 7) as u16).to_be_bytes());
+        n += 1; // no continuation
+        out[3..5].copy_from_slice(&((n - 5) as u16).to_be_bytes());
+        self.push(remote, &[&out[..n]]);
     }
 
     // ------------------------------------------------------------- RFCOMM
@@ -711,11 +701,6 @@ fn elem_head(b: &[u8]) -> Option<(usize, usize)> {
     Some((h, l))
 }
 
-fn elem_len(b: &[u8]) -> Option<usize> {
-    let (h, l) = elem_head(b)?;
-    (b.len() >= h + l).then_some(h + l)
-}
-
 /// Content and tail of a data element sequence at the start of `b`.
 fn des(b: &[u8]) -> Option<(&[u8], &[u8])> {
     if b.first()? >> 3 != 6 {
@@ -725,9 +710,47 @@ fn des(b: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((b.get(h..h + l)?, &b[h + l..]))
 }
 
-fn wants_service(pattern: &[u8]) -> bool {
-    pattern.chunks(3).any(|u| u.len() == 3 && u[0] == 0x19 && matches!(u16::from_be_bytes([u[1], u[2]]), 0x1105 | 0x0100 | 0x0003 | 0x0008 | 0x1002))
+const HANDLE: u32 = 0x10000;
+
+/// A record of the service directory: the UUIDs in it and its attribute pairs.
+struct Service {
+    uuids: &'static [u16],
+    attrs: &'static [&'static [u8]],
 }
+
+impl Service {
+    fn matches(&self, pattern: &[u8]) -> bool {
+        pattern.chunks(3).any(|u| u.len() == 3 && u[0] == 0x19 && self.uuids.contains(&u16::from_be_bytes([u[1], u[2]])))
+    }
+}
+
+static SERVICES: [Service; 2] = [
+    // Object Push
+    Service {
+        uuids: &[0x1105, 0x0100, 0x0003, 0x0008, 0x1002],
+        attrs: &[
+            &[0x09, 0, 0, 0x0a, 0, 1, 0, 0],
+            &[0x09, 0, 1, 0x35, 3, 0x19, 0x11, 0x05],
+            &[0x09, 0, 4, 0x35, 0x11, 0x35, 3, 0x19, 1, 0, 0x35, 5, 0x19, 0, 3, 8, SERVER_CHANNEL, 0x35, 3, 0x19, 0, 8],
+            &[0x09, 0, 5, 0x35, 3, 0x19, 0x10, 0x02],
+            &[0x09, 0, 9, 0x35, 8, 0x35, 6, 0x19, 0x11, 0x05, 9, 1, 0],
+            &[0x09, 1, 0, 0x25, 16, b'O', b'B', b'E', b'X', b' ', b'O', b'b', b'j', b'e', b'c', b't', b' ', b'P', b'u', b's', b'h'],
+            &[0x09, 3, 3, 0x35, 2, 8, 0xff],
+        ],
+    },
+    // A/V remote control target 1.0 over AVCTP 1.3, a player
+    Service {
+        uuids: &[0x110c, 0x110e, 0x0100, 0x0017, 0x1002],
+        attrs: &[
+            &[0x09, 0, 0, 0x0a, 0, 1, 0, 1],
+            &[0x09, 0, 1, 0x35, 3, 0x19, 0x11, 0x0c],
+            &[0x09, 0, 4, 0x35, 0x10, 0x35, 6, 0x19, 1, 0, 9, 0, 0x17, 0x35, 6, 0x19, 0, 0x17, 9, 1, 3],
+            &[0x09, 0, 5, 0x35, 3, 0x19, 0x10, 0x02],
+            &[0x09, 0, 9, 0x35, 8, 0x35, 6, 0x19, 0x11, 0x0e, 9, 1, 0],
+            &[0x09, 3, 0x11, 9, 0, 1],
+        ],
+    },
+];
 
 fn wanted(list: &[u8], id: u16) -> bool {
     let mut b = list;
@@ -750,26 +773,4 @@ fn wanted(list: &[u8], id: u16) -> bool {
         }
     }
     false
-}
-
-/// The Object Push service record: a data element sequence of attribute pairs.
-fn record() -> ([u8; 112], usize) {
-    let attrs: [&[u8]; 7] = [
-        &[0x09, 0, 0, 0x0a, 0, 1, 0, 0],
-        &[0x09, 0, 1, 0x35, 3, 0x19, 0x11, 0x05],
-        &[0x09, 0, 4, 0x35, 0x11, 0x35, 3, 0x19, 1, 0, 0x35, 5, 0x19, 0, 3, 8, SERVER_CHANNEL, 0x35, 3, 0x19, 0, 8],
-        &[0x09, 0, 5, 0x35, 3, 0x19, 0x10, 0x02],
-        &[0x09, 0, 9, 0x35, 8, 0x35, 6, 0x19, 0x11, 0x05, 9, 1, 0],
-        &[0x09, 1, 0, 0x25, 16, b'O', b'B', b'E', b'X', b' ', b'O', b'b', b'j', b'e', b'c', b't', b' ', b'P', b'u', b's', b'h'],
-        &[0x09, 3, 3, 0x35, 2, 8, 0xff],
-    ];
-    let mut r = [0u8; 112];
-    let mut n = 2;
-    for a in attrs {
-        r[n..n + a.len()].copy_from_slice(a);
-        n += a.len();
-    }
-    r[0] = 0x35;
-    r[1] = (n - 2) as u8;
-    (r, n)
 }

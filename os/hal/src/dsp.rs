@@ -314,6 +314,8 @@ pub struct Net {
     pub next: Option<u32>,
     /// The call, or the last one.
     pub call: PhoneCall,
+    /// The code sent to the network and its answers.
+    pub ussd: Ussd,
     /// The sound of the call: 0 none, 6 = the codec is open, 5 = it is the DSP's, 1 and 2 = it takes its settings,
     /// 10.. = the next of its commands, 4 on, 9 refused by the DSP.
     pub voice: u8,
@@ -382,6 +384,8 @@ pub struct Data {
     pub events: [(u16, u16); 4],
     /// Orders to receive given there: how many, slots of the last, not followed.
     pub orders: (u8, u8, u8),
+    /// Leave to send given during a flow down: how often, not followed, how often asked for.
+    pub grants: (u8, u8, u8),
     /// The bits of the last one after its slots.
     pub order: u64,
     /// Before the last request: the ring for sending (in, out), records queued. After it: requests, blocks good and bad,
@@ -423,6 +427,8 @@ pub struct Way {
     pub agreed: u8,
     /// Frames damaged, only filling the channel, of another kind.
     pub other: (u16, u16, u16),
+    /// Whole frames thrown away for want of room.
+    pub lost: u16,
     /// How the latest of the first kind began, and its length.
     pub odd: [([u8; 4], u16); 2],
     /// The file: status, bytes, milliseconds from asking for it to the last byte. Of these the bytes that came within a
@@ -554,6 +560,41 @@ impl PhoneCall {
     /// Whether there is one now.
     pub fn alive(&self) -> bool {
         !matches!(self.state, CallState::None | CallState::Over)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum UssdState {
+    #[default]
+    None,
+    /// On its way, or the network works on it.
+    Asking,
+    /// The network shows a text and waits for an answer.
+    Menu,
+    /// The end, with a text if there is one.
+    Done,
+    /// The network said no; its error (GSM 04.80, 3.6.6), 0 = none given.
+    Refused(u8),
+    /// No answer in time.
+    Silent,
+    /// No connection, or it ended early.
+    Broken,
+}
+
+/// A dialogue with the network about a code (USSD); `Platform::gsm_ussd_text` has the text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Ussd {
+    pub state: UssdState,
+    /// Changes with every new state or text.
+    pub turn: u8,
+}
+impl Ussd {
+    /// Longest text in bytes of UTF-8: 182 letters of two bytes.
+    pub const TEXT: usize = 364;
+    /// Longest code or answer.
+    pub const ASK: usize = 80;
+    pub fn alive(&self) -> bool {
+        matches!(self.state, UssdState::Asking | UssdState::Menu)
     }
 }
 

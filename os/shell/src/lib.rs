@@ -28,6 +28,7 @@ mod messages;
 mod sms;
 pub mod tests;
 mod testrun;
+mod ussd;
 mod wallpaper;
 pub use wallpaper::Wallpaper;
 
@@ -116,6 +117,10 @@ pub enum Action {
     /// Call the number [`Shell::dialled`] returns.
     Dial,
     Call(sc_hal::dsp::Order),
+    /// Send the code or the answer that `code_to_send` returns.
+    SendCode,
+    /// Give up the dialogue with the network.
+    StopCode,
     /// The list of calls was opened.
     CallsSeen,
     /// Switch the mobile network on or off.
@@ -172,6 +177,8 @@ pub enum Screen {
     Dial,
     /// The phone call there is, or how the last one ended.
     Call,
+    /// A code sent to the network and what it says.
+    Code,
     Lock,
     Wallpapers,
     WallpaperPreview,
@@ -385,6 +392,8 @@ pub struct Shell {
     shake: bool,
     /// The dots of a call that is not answered yet, and the picture above them.
     call_dots: Option<([Obj; 3], Obj)>,
+    /// Keys pressed during the call.
+    tones: Text,
     dots_at: u32,
     toast_until: u32,
     notices: [Option<home::Notice>; home::NOTICES],
@@ -412,6 +421,7 @@ pub struct Shell {
     ended: Option<(calls::Kind, sc_hal::dsp::PhoneCall)>,
     /// Where its screen leads back to.
     call_back: (Screen, usize),
+    code: ussd::Code,
     /// When `*` was last typed: twice in a row is a `+`.
     star_at: u32,
     /// State of the mobile network for Settings, and its bars in the status bar.
@@ -531,6 +541,7 @@ impl Shell {
             notice_new: false,
             shake: false,
             call_dots: None,
+            tones: Text::new(),
             dots_at: 0,
             toast_until: 0,
             notices: [None; home::NOTICES],
@@ -551,6 +562,7 @@ impl Shell {
             declined: false,
             ended: None,
             call_back: (Screen::Home, 0),
+            code: ussd::Code::NEW,
             star_at: 0,
             net_line: "Off",
             signal: None,
@@ -673,6 +685,7 @@ impl Shell {
             Screen::Volume => self.volume_screen(root),
             Screen::Dial => self.dial(root, host),
             Screen::Call => self.call_screen(root, host),
+            Screen::Code => self.code_screen(root),
             Screen::Lock => self.lock(root),
             Screen::Wallpapers => self.wallpapers(root, host),
             Screen::WallpaperPreview => self.wallpaper_preview(root, host),
@@ -985,6 +998,7 @@ impl Shell {
                 }
             },
             Call => return self.call_key(ui, host, k),
+            Code => return self.code_key(ui, host, k),
             Dial => match dial_char(k) {
                 Some(b'*') if self.number_len == 1 && self.number[0] == b'*' && self.now.wrapping_sub(self.star_at) < 1500 => {
                     self.number[0] = b'+';

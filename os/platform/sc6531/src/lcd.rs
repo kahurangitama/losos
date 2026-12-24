@@ -543,6 +543,8 @@ impl Display for LcdcDisplay {
 /// Registers of the two layers (docs/LCD_LAYERS.md): the image, and the one over it.
 const IMAGE: usize = LCDC + 0x20;
 const OVER: usize = LCDC + 0x50;
+/// Of the control register.
+const DITHER: u32 = 1 << 4;
 
 /// Set up the layer at `at` for a screen that starts at row `top`, and switch it on.
 fn set_layer(at: usize, l: &Layer, top: u16) {
@@ -609,6 +611,9 @@ impl LcdcDisplay {
             wr(LCDC + reg, v);
         }
         set_layer(IMAGE, image, top);
+        if image.dither {
+            set(LCDC, DITHER);
+        }
         if let Some((l, blend)) = over {
             set_layer(OVER, l, top);
             wr(OVER + 0x18, blend.alpha as u32);
@@ -629,6 +634,7 @@ impl LcdcDisplay {
         self.busy = true;
         self.wait_done();
         wr(OVER, 0);
+        wr(LCDC, rd(LCDC) & !DITHER);
         for (r, v) in saved {
             wr(r, v);
         }

@@ -1,6 +1,7 @@
 //! One Bluetooth Classic bond in the RAM trial. The controller runs SSP.
 use super::{mailbox, millis, sound};
 use sc_bluetooth::a2dp::{self, A2dp, Link};
+use sc_bluetooth::avrcp::{Avrcp, Button};
 use sc_bluetooth::hci;
 use sc_bluetooth::opp::{Offer, Opp, Sink, CLIENT_CID};
 use sc_bluetooth::sbc;
@@ -169,9 +170,16 @@ struct Session {
     a2dp: A2dp,
     a2dp_at: u32,
     a2dp_seen: Link,
+    avrcp: Avrcp,
+    /// When the stream first ran on this link; we open the button channel a while later, once.
+    buttons_at: Option<u32>,
+    buttons_asked: bool,
     /// While the stream to the headset runs.
     encoder: Option<sbc::Encoder>,
 }
+
+/// Time for the headset to open the button channel itself.
+const BUTTONS_MS: u32 = 2000;
 
 impl Session {
     fn new() -> Self {
@@ -217,6 +225,9 @@ impl Session {
             a2dp: A2dp::new(1),
             a2dp_at: 0,
             a2dp_seen: Link::Idle,
+            avrcp: Avrcp::new(),
+            buttons_at: None,
+            buttons_asked: false,
             encoder: None,
         }
     }
@@ -416,6 +427,8 @@ impl Session {
         self.credits = self.capacity;
         self.sdu_have = usize::MAX;
         self.a2dp = A2dp::new(millis());
+        self.avrcp = Avrcp::new();
+        (self.buttons_at, self.buttons_asked) = (None, false);
     }
 
     fn acl_packet(&mut self) {
@@ -454,10 +467,12 @@ impl Session {
             }
             if self.audio && (self.sdu_cid == 1 || self.sdu_cid >= a2dp::FIRST_CID) {
                 self.a2dp.input(self.sdu_cid, &sdu[..self.sdu_len]);
+                self.avrcp.input(self.sdu_cid, &sdu[..self.sdu_len]);
             } else if self.sdu_cid == 1 || self.sdu_cid >= CLIENT_CID {
                 self.client.input(self.sdu_cid, &sdu[..self.sdu_len]);
             }
             if self.sdu_cid < CLIENT_CID {
+                self.opp.remote = self.audio;
                 self.opp.input(self.sdu_cid, &sdu[..self.sdu_len], &mut Receiver(self.sending()));
             }
         }
@@ -502,7 +517,7 @@ impl Session {
         if self.tx.is_none() {
             let mut p = [0u8; SDU_MAX + 4];
             self.client.fill(&inbox().data, self.loaded);
-            if let Some((cid, n)) = self.opp.pop(&mut p[4..]).or_else(|| self.client.pop(&mut p[4..])).or_else(|| self.a2dp.pop(&mut p[4..])) {
+            if let Some((cid, n)) = self.opp.pop(&mut p[4..]).or_else(|| self.client.pop(&mut p[4..])).or_else(|| self.a2dp.pop(&mut p[4..])).or_else(|| self.avrcp.pop(&mut p[4..])) {
                 p[..2].copy_from_slice(&(n as u16).to_le_bytes());
                 p[2..4].copy_from_slice(&cid.to_le_bytes());
                 self.tx = Some((p, 4 + n));
@@ -596,6 +611,14 @@ impl Session {
             let codec = self.a2dp.source().codec().filter(|_| link == Link::Streaming);
             sound::stream(codec.map_or(0, |c| c.hz));
             self.encoder = codec.map(sbc::Encoder::new);
+            if link == Link::Streaming && self.buttons_at.is_none() {
+                self.buttons_at = Some(now);
+            }
+        }
+        // Once per link, and only if the headset has not opened the channel itself.
+        if self.buttons_at.is_some_and(|at| now.wrapping_sub(at) >= BUTTONS_MS) && !self.buttons_asked {
+            self.buttons_asked = true;
+            self.avrcp.begin();
         }
     }
 
@@ -794,6 +817,18 @@ pub(super) fn headset() -> bool {
 
 pub(super) fn headset_connected() -> bool {
     headset() && session().is_some_and(|s| matches!(s.a2dp_seen, Link::Media | Link::Streaming | Link::Suspended))
+}
+
+/// A button pressed on the headset, once.
+pub(super) fn button() -> Option<u16> {
+    use sc_abi::key;
+    Some(match session()?.avrcp.button()? {
+        Button::Play => key::MEDIA_PLAY,
+        Button::Pause => key::MEDIA_PAUSE,
+        Button::Stop => key::MEDIA_STOP,
+        Button::Next => key::MEDIA_NEXT,
+        Button::Previous => key::MEDIA_PREV,
+    })
 }
 
 /// Keep the sound going while an application runs: the shell does not poll then.

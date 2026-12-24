@@ -10,6 +10,7 @@ use sc_gsm::mm::{Phone, Reason};
 use sc_gsm::register::{CARRIED, Connection, Outcome, Step};
 use sc_gsm::relay::{self, Rp};
 use sc_gsm::rr::{Assignment, Channel};
+use sc_gsm::ss::Dialogue;
 use sc_gsm::system::Cell;
 use sc_gsm::tpdu::Address;
 use sc_hal::dsp::{Attach, AttachResult, Job, Order, Traffic};
@@ -75,6 +76,8 @@ pub(super) enum Talk {
     /// Our short message with its reference; None = the network called.
     Short(Option<(relay::Message, u8)>),
     Call(Address),
+    /// A code of the user.
+    Services(Dialogue),
 }
 
 /// Find the network of the card in `slot`, then do the `job` there, once.
@@ -157,7 +160,7 @@ pub fn attach(slot: usize, pin: &str, job: Job) -> Attach {
             match why {
                 Why::Register | Why::Leave => (&mut *(&raw mut TRIED), LIMIT),
                 // calls are made by the service only, never by this job
-                Why::Call | Why::Data => return,
+                Why::Call | Why::Services | Why::Data => return,
                 Why::Short => (&mut *(&raw mut SENT), SEND_LIMIT),
                 Why::Paged => (&mut *(&raw mut ANSWERED), LIMIT),
             }
@@ -566,6 +569,7 @@ impl<'a> Line<'a> {
             Talk::Register(reason) => Connection::new(channel, access, &phone.location_update(reason), frame),
             Talk::Leave => Connection::leave(channel, access, &phone.leaving(), frame),
             Talk::Call(number) => Connection::call(channel, access, &phone.call(), frame, Call::to(number)),
+            Talk::Services(d) => Connection::services(channel, access, &phone.services(), frame, d),
             Talk::Short(out) => {
                 let first = if out.is_some() { phone.short_message() } else { phone.paging_answer() };
                 Connection::short(channel, access, &first, frame, out)
@@ -608,7 +612,7 @@ impl<'a> Line<'a> {
         self.began = start;
         let mut end = None;
         let mut left = false;
-        while millis().wrapping_sub(t) < LINE_MS || self.connection.call.is_some() && self.number < HYPERFRAME - 1000 {
+        while millis().wrapping_sub(t) < LINE_MS || (self.connection.call.is_some() || self.connection.dialogue.is_some()) && self.number < HYPERFRAME - 1000 {
             self.turn();
             match self.step.take() {
                 Some(Step::Authenticate { key, random }) => {
@@ -668,7 +672,7 @@ impl<'a> Line<'a> {
                         Outcome::Received if left => AttachResult::Left,
                         Outcome::Received => AttachResult::Received,
                         // the service looks at the outcome itself
-                        Outcome::Left | Outcome::Called => AttachResult::None,
+                        Outcome::Left | Outcome::Called | Outcome::Served => AttachResult::None,
                     };
                     break;
                 }
@@ -682,6 +686,10 @@ impl<'a> Line<'a> {
             (t.linked, t.deaf) = (self.connection.settled(), self.connection.deaf());
             (t.lasted, t.why, t.blocks) = (tenths(start, self.number).max(1), self.connection.why, [self.a.main, self.a.slow]);
             service::traffic(*t);
+        }
+        if let Some(d) = &mut self.connection.dialogue {
+            d.cut();
+            service::dialogue(d);
         }
         (self.a.power, self.a.advance) = (self.power, self.connection.channel.advance);
         end.unwrap_or_else(|| self.connection.cut())
@@ -811,6 +819,9 @@ impl<'a> Line<'a> {
                 if answered {
                     self.traffic.answered = tenths(self.began, self.number).max(1);
                 }
+            }
+            if let Some(d) = &mut self.connection.dialogue {
+                service::dialogue(d);
             }
             if let Some(c) = &self.connection.call {
                 service::calling(c);

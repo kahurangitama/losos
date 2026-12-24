@@ -606,7 +606,7 @@ fn screen_layers<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Syste
         *p = i as u16;
     }
     fn whole(pixels: Pixels) -> Layer {
-        Layer { pixels, stride: W as u16, w: W as u16, h: H as u16, x: 0, y: 0, turn: 0 }
+        Layer { pixels, stride: W as u16, w: W as u16, h: H as u16, x: 0, y: 0, turn: 0, dither: false }
     }
     let all = (0, H as u16);
     out.fill(0xdead);
@@ -685,7 +685,7 @@ fn screen_layers<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Syste
         *p = i as u16 + 1;
     }
     for turn in 1..4 {
-        let small = Layer { pixels: Pixels::Rgb565(&rgb[..SW * 40]), stride: SW as u16, w: SW as u16, h: 40, x: 10, y: 20, turn };
+        let small = Layer { pixels: Pixels::Rgb565(&rgb[..SW * 40]), stride: SW as u16, w: SW as u16, h: 40, x: 10, y: 20, turn, dither: false };
         let r = display.compose(&small, None, all, Some(out));
         let row = t.add(["", "Turn 1", "Turn 2", "Turn 3"][turn as usize]);
         let at = 20 * W + 10;
@@ -694,6 +694,40 @@ fn screen_layers<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Syste
         let _ = write!(row[1], "{}", b - a);
         let _ = write!(row[2], "{}", c - a);
     }
+
+    // a gentle grey slope: how far the mean of 8 x 8 pixels is from what was asked, of 255, plain and dithered. The note
+    // says how many pixels are unlike the one above them.
+    for (i, p) in luma[..N].iter_mut().enumerate() {
+        *p = (64 + i % W * 48 / W) as u8;
+    }
+    chroma.fill(128);
+    let row = t.add("Slope, dither");
+    let mut unlike = [0; 2];
+    for dither in [false, true] {
+        let i = dither as usize;
+        let t0 = platform.millis();
+        let r = display.compose(&Layer { dither, ..whole(Pixels::Yuv { luma, chroma, halved: false }) }, None, all, Some(out));
+        let ms = platform.millis().wrapping_sub(t0);
+        if let Err(e) = r {
+            let _ = write!(row[i], "ERR {e:x}");
+            continue;
+        }
+        let mut sum = 0;
+        for block in 0..W / 8 * (H / 8) {
+            let (x, y) = (block % (W / 8) * 8, block / (W / 8) * 8);
+            let (mut got, mut asked) = (0, 0);
+            for i in (0..64).map(|k| (y + k / 8) * W + x + k % 8) {
+                got += (out[i] >> 5 & 63) as u32 * 255 / 63;
+                asked += luma[i] as u32;
+            }
+            sum += got.abs_diff(asked);
+        }
+        tenths(&mut row[i], sum * 10 / N as u32);
+        unlike[i] = (W..N).filter(|&k| out[k] != out[k - W]).count();
+        row[2] = crate::draw::Text::new();
+        let _ = write!(row[2], "{ms} ms");
+    }
+    let _ = write!(t.note[1], "Unlike the one above: {}, {}", unlike[0], unlike[1]);
 
     // a 240 x 180 film picture straight to the panel
     let film = Layer { h: 180, y: 60, ..whole(Pixels::Yuv { luma: &luma[..W * 180], chroma: &chroma[..W * 180], halved: false }) };
@@ -855,7 +889,7 @@ fn packet_data(t: &mut Table, d: &sc_hal::dsp::Data) {
         let _ = write!(t.add("In a flow")[0], "{} {}", w.flow.0, w.flow.1);
         let _ = write!(t.add("CS, up")[0], "{:?} {:?}", w.codings, w.up);
         let _ = write!(t.add("Bytes")[0], "{} / {}", w.sent, w.got);
-        let _ = write!(t.note[0], "r{} f{:?} a{} o{:?} n{} {} D{}", w.name.0, w.failed, w.agreed, w.other, d.tries, d.asked, d.restarts);
+        let _ = write!(t.note[0], "G{:?} L{} r{} f{:?} a{} o{:?} n{} {} D{}", d.grants, w.lost, w.name.0, w.failed, w.agreed, w.other, d.tries, d.asked, d.restarts);
         words(t, d);
         for (b, n) in w.odd.iter().rev().filter(|o| o.1 > 0) {
             let _ = write!(t.note[1], "{:08x}+{} ", u32::from_be_bytes(*b), n);
@@ -868,6 +902,7 @@ fn packet_data(t: &mut Table, d: &sc_hal::dsp::Data) {
     let _ = write!(t.add("Data")[0], "{}{} e{}.{} c{}", if d.attached { "in " } else { "" }, d.stage, d.end, d.last, d.cause);
     let ((slot, advance, gamma, hops), (_, turn, coding, four)) = (d.channel, d.flow);
     let _ = write!(t.add("Ask")[0], "n{} a{} w{} o{} s{slot} t{advance} g{gamma}{}", d.tries, d.asked, d.wait.unwrap_or(0), d.others, if hops { "h" } else { "" });
+    let _ = write!(t.add("Leave")[0], "{} asked {} not {}", d.grants.0, d.grants.2, d.grants.1);
     for two in d.down.1[..d.down.2 as usize].chunks(2) {
         let v = t.add("Began");
         for [n, a, b, c] in two {

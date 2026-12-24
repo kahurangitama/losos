@@ -259,6 +259,11 @@ fn main() {
     for (name, state) in [("call_in", CallState::Incoming), ("call_active", CallState::Active), ("call_over", CallState::Over)] {
         sh.follow_call(PhoneCall { state, ..call });
         sh.show(&mut ui, &fake, Screen::Call, 0);
+        if state == CallState::Active {
+            for d in [1, 2, 9] {
+                sh.key(&mut ui, &mut fake, sc_abi::key::DIGIT0 + d);
+            }
+        }
         snap(&mut sh, &mut ui, &mut fb, name);
     }
     sh.hardware.bt_sign = Some(true);

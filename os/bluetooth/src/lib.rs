@@ -3,6 +3,7 @@
 
 pub mod a2dp;
 pub mod avdtp;
+pub mod avrcp;
 pub mod hci;
 pub mod inquiry;
 pub mod opp;

@@ -8,6 +8,15 @@ use sc_abi::key;
 use sc_hal::dsp::{CallState, Order, PhoneCall};
 use sc_nui::{Align, Font, Obj, Ui};
 
+/// What was typed on the Phone page.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum CodeKind {
+    Number,
+    /// A code the network answers.
+    Network,
+    Unknown,
+}
+
 impl Shell {
     /// The number to call: what was typed, or that of the contact.
     pub fn dialled(&self) -> &str {
@@ -30,6 +39,7 @@ impl Shell {
         }
         if now.alive() && !was.alive() {
             (self.talked, self.declined) = (false, false);
+            self.tones = Text::new();
         }
         self.talked |= now.state == CallState::Active;
         // one that came and went while an app ran is only seen as over
@@ -62,11 +72,14 @@ impl Shell {
         if n.is_empty() {
             return Action::None;
         }
-        if n.contains(['*', '#']) {
-            self.toast(ui, "Codes are not supported yet");
-            return Action::None;
+        match crate::ussd::kind(n) {
+            CodeKind::Number => Action::Dial,
+            CodeKind::Network => Action::SendCode,
+            CodeKind::Unknown => {
+                self.toast(ui, "This code is not supported");
+                Action::None
+            }
         }
-        Action::Dial
     }
 
     pub(crate) fn call_screen<H: Host>(&mut self, root: Obj, host: &H) {
@@ -99,6 +112,7 @@ impl Shell {
             let mut t = Text::new();
             let _ = write!(t, "{} {}", tr("Volume"), c.volume);
             root.label(8, 234, 224, Font::S14, ink2(), Align::Center, t.as_str());
+            root.label(8, 256, 224, Font::S18, ink(), Align::Center, self.tones.as_str());
         }
         match c.state {
             CallState::Incoming => softkeys(root, "Answer", "Decline"),
@@ -130,7 +144,15 @@ impl Shell {
         }
         match (self.call.state, dial_char(k)) {
             (CallState::Incoming, _) if matches!(k, key::CALL | key::SOFT_L | key::OK) => Action::Call(Order::Answer),
-            (CallState::Active, Some(c)) => Action::Call(Order::Tone(c)),
+            (CallState::Active, Some(c)) => {
+                // the last ones that fit in the line
+                let mut t = Text::new();
+                let old = self.tones.as_str();
+                let _ = write!(t, "{}{}", &old[old.len().saturating_sub(17)..], c as char);
+                self.tones = t;
+                self.show(ui, host, Screen::Call, 0);
+                Action::Call(Order::Tone(c))
+            }
             (CallState::Dialling | CallState::Ringing | CallState::Active, _) if matches!(k, key::UP | key::DOWN) => Action::Call(Order::Volume(k == key::UP)),
             (CallState::Dialling | CallState::Ringing | CallState::Active, _) if k == key::SOFT_L => Action::Call(Order::Speaker(!self.call.speaker)),
             _ if k == key::SOFT_R => Action::Call(self.hang_up()),
@@ -196,6 +218,8 @@ mod tests {
         sh.follow_call(call(CallState::Active));
         assert!(press(&mut sh, key::SOFT_L) == Action::Call(Order::Speaker(true)));
         assert!(press(&mut sh, key::DIGIT0 + 5) == Action::Call(Order::Tone(b'5')));
+        assert!(press(&mut sh, key::POUND) == Action::Call(Order::Tone(b'#')));
+        assert_eq!(sh.tones.as_str(), "5#");
         assert!(press(&mut sh, key::UP) == Action::Call(Order::Volume(true)));
         sh.follow_call(call(CallState::Over));
         assert_eq!(sh.ended.take().map(|e| e.0), Some(Kind::Answered));

@@ -45,7 +45,19 @@ pub struct Call {
     pub cause: u8,
     /// The phase the clock runs for, and since when.
     timed: (Phase, u32),
+    tones: Tones,
 }
+
+/// Keys whose tones go out one after another: start, its answer, stop, its answer, the next (GSM 04.08, 5.5.7).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct Tones {
+    keys: [u8; 16],
+    len: u8,
+    /// Frames since the first of them went out; 0 = none is on its way.
+    waited: u16,
+}
+/// Frames to wait for an answer about a tone: 10 s.
+const TONE_WAIT: u16 = 2167;
 
 fn cause(c: u8) -> [u8; 3] {
     // from the user, GSM coding
@@ -81,7 +93,7 @@ fn read_cause(e: &[u8]) -> u8 {
 impl Call {
     /// A call to a number, at most 20 digits.
     pub fn to(number: Address) -> Self {
-        Call { id: CALLS, phase: Phase::Waiting, number: Some(number), cause: 0, timed: (Phase::Waiting, 0) }
+        Call { id: CALLS, phase: Phase::Waiting, number: Some(number), cause: 0, timed: (Phase::Waiting, 0), tones: Tones::default() }
     }
     /// The call a message of the network offers; it is confirmed and rings.
     pub fn offered(m: &[u8], say: Say) -> Option<Self> {
@@ -96,7 +108,7 @@ impl Call {
         let id = m[0] | 0x80;
         say(id, 8, &[&SPEECH]);
         say(id, 1, &[]);
-        Some(Call { id, phase: Phase::Incoming, number, cause: 0, timed: (Phase::Waiting, 0) })
+        Some(Call { id, phase: Phase::Incoming, number, cause: 0, timed: (Phase::Waiting, 0), tones: Tones::default() })
     }
     fn is_offer(m: &[u8]) -> bool {
         m.len() >= 2 && m[0] & 0x8f == CALLS && m[1] & 0x3f == 5
@@ -151,9 +163,21 @@ impl Call {
     pub fn cut(&mut self) {
         self.phase = Phase::Over;
     }
-    /// Send the tone of a key (0-9, * and #) into the call.
-    pub fn tone(&self, key: u8, say: Say) {
-        if self.phase == Phase::Active && matches!(key, b'0'..=b'9' | b'*' | b'#') {
+    /// Send the tone of a key (0-9, * and #) into the call, after those that still wait.
+    pub fn tone(&mut self, key: u8, say: Say) {
+        let t = &mut self.tones;
+        if self.phase == Phase::Active && matches!(key, b'0'..=b'9' | b'*' | b'#') && (t.len as usize) < t.keys.len() {
+            t.keys[t.len as usize] = key;
+            t.len += 1;
+            self.next_tone(say);
+        }
+    }
+    fn next_tone(&mut self, say: Say) {
+        let t = &mut self.tones;
+        if self.phase == Phase::Active && t.waited == 0 && t.len > 0 {
+            let key = t.keys[0];
+            t.keys.copy_within(1.., 0);
+            (t.len, t.waited) = (t.len - 1, 1);
             say(self.id, 0x35, &[&[0x2c, key]]);
         }
     }
@@ -188,7 +212,12 @@ impl Call {
                 }
             }
             // the tone lasts from our start to our stop
-            0x32 => say(self.id, 0x31, &[]),
+            0x36 => say(self.id, 0x31, &[]),
+            // stopped, or refused
+            0x32 | 0x37 => {
+                self.tones.waited = 0;
+                self.next_tone(say);
+            }
             // no other kind of call in the middle of this one
             0x17 => say(self.id, 0x13, &[&SPEECH[1..], &cause(79)]),
             0x34 => say(self.id, 0x3d, &[&cause(30), &[self.state()]]),
@@ -214,7 +243,17 @@ impl Call {
             self.timed = (self.phase, frame.max(1));
         }
         let seconds = match self.phase {
-            Phase::Active | Phase::Over => return,
+            Phase::Active => {
+                if self.tones.waited > 0 {
+                    self.tones.waited += 1;
+                }
+                if self.tones.waited > TONE_WAIT {
+                    self.tones.waited = 0;
+                    self.next_tone(say);
+                }
+                return;
+            }
+            Phase::Over => return,
             Phase::Ringing | Phase::Incoming => 180,
             Phase::Proceeding => 60,
             _ => 30,
@@ -256,8 +295,16 @@ mod tests {
         }
         assert_eq!(with(|s| c.receive(&[0x83, 7], s)), [[3, 0x0f]]);
         assert_eq!(c.phase, Phase::Active);
+        // tones, the next one only after the one before
         assert_eq!(with(|s| c.tone(b'5', s)), [[3, 0x35, 0x2c, b'5']]);
-        assert_eq!(with(|s| c.receive(&[0x83, 0x32, 0x2c, b'5'], s)), [[3, 0x31]]);
+        assert!(with(|s| c.tone(b'*', s)).is_empty() && with(|s| c.tone(b'#', s)).is_empty() && with(|s| c.tone(b'a', s)).is_empty());
+        assert_eq!(with(|s| c.receive(&[0x83, 0x36, 0x2c, b'5'], s)), [[3, 0x31]]);
+        assert_eq!(with(|s| c.receive(&[0x83, 0x32], s)), [[3, 0x35, 0x2c, b'*']]);
+        // refused, and one without an answer
+        assert_eq!(with(|s| c.receive(&[0x83, 0x37, 8, 2, 0xe0, 0x90], s)), [[3, 0x35, 0x2c, b'#']]);
+        with(|s| c.tone(b'0', s));
+        assert_eq!(with(|s| (1..=TONE_WAIT as u32).for_each(|f| c.clock(f, s))), [[3, 0x35, 0x2c, b'0']]);
+        assert!(with(|s| c.receive(&[0x83, 0x32], s)).is_empty());
         assert_eq!(with(|s| c.hang_up(s)), [[3, 0x25, 2, 0xe0, 0x90]]);
         assert!(with(|s| c.hang_up(s)).is_empty());
         assert_eq!(with(|s| c.receive(&[0x83, 0x2d], s)), [[3, 0x2a]]);

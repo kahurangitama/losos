@@ -113,10 +113,14 @@ impl Phone {
     fn mobility(&mut self, kind: u8, rest: &[&[u8]]) -> Message {
         self.numbered(MOBILITY, kind, rest)
     }
+    /// The number of the next message, in its place in the second byte.
+    pub fn number(&mut self) -> u8 {
+        self.sequence = !self.sequence;
+        (!self.sequence as u8) << 6
+    }
     /// A message with a number, which calls and mobility messages share (GSM 04.07, 11.2.3.2.3).
     pub fn numbered(&mut self, first: u8, kind: u8, rest: &[&[u8]]) -> Message {
-        let mut m = Message::new(&[&[first, kind | (self.sequence as u8) << 6]]);
-        self.sequence = !self.sequence;
+        let mut m = Message::new(&[&[first, kind | self.number()]]);
         for part in rest {
             m = Message::new(&[m.bytes(), part]);
         }
@@ -146,6 +150,10 @@ impl Phone {
     /// First message of a new connection: we want to call somebody.
     pub fn call(&mut self) -> Message {
         self.service(1)
+    }
+    /// First message of a new connection: we want to use a service of the network (supplementary services).
+    pub fn services(&mut self) -> Message {
+        self.service(8)
     }
     fn service(&mut self, kind: u8) -> Message {
         self.sequence = false;

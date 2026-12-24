@@ -10,8 +10,9 @@ use crate::{irq::masked, task};
 use sc_gsm::cc::{self, Phase};
 use sc_gsm::mm::{Phone, Reason};
 use sc_gsm::register::{Next, Outcome, Tries};
+use sc_gsm::ss::{self, Dialogue};
 use sc_gsm::tpdu::Address;
-use sc_hal::dsp::{Attach, CallState, LastFailure, Net, NetState, Order, PhoneCall, Sending, Tpdu};
+use sc_hal::dsp::{Attach, CallState, LastFailure, Net, NetState, Order, PhoneCall, Sending, Tpdu, Ussd, UssdState};
 use sc_hal::sim::{SimProbe, SimState};
 
 type Card = sc_gsm::sim::Sim<crate::sim::Controller>;
@@ -52,6 +53,7 @@ static mut NET: Net = Net {
     since: 0,
     next: None,
     call: PhoneCall { state: CallState::None, incoming: false, number: [0; 21], len: 0, seconds: 0, cause: 0, volume: 1, speaker: false },
+    ussd: Ussd { state: UssdState::None, turn: 0 },
     voice: 0, sound: [0; 4], packet: [0; 23], exchange: [0; 3], heard: [[0; 20]; 8],
     trail: [sc_hal::dsp::Contact { at: 0, paged: false, failed: false, stage: (0, 0, 0), call: 0, cause: 0 }; 4],
     traffic: sc_hal::dsp::Traffic {
@@ -62,6 +64,7 @@ static mut NET: Net = Net {
     events: [(0, 0); 4],
     stopped: (0, 0),
     data: sc_hal::dsp::Data {
+        grants: (0, 0, 0),
         tries: 0, stage: 0, attached: false, end: 0, last: 0, cause: 0, asked: 0, wait: None, others: 0, channel: (0, 0, 0, false), flow: (0, 0, 0, false),
         blocks: (0, 0), turns: 0, data: 0, acks: 0, kinds: [0; 4], place: (0, 0, 0), given: 0, told: (0, 0), matched: 0, report: [0; 3],
         polls: 0, answers: 0, late: 0, heard: [0; 4], trouble: 0, stopped: false,
@@ -69,7 +72,7 @@ static mut NET: Net = Net {
         events: [(0, 0); 4], orders: (0, 0, 0), order: 0, halt: [(0, 0, 0); 2], restarts: 0, ring: (0, 0, 0), last_ask: (0, 0, 0, 0, 0, 0),
         words: [[0; 5]; 4],
         down: ([0; 10], [[0; 4]; 12], 0),
-        way: sc_hal::dsp::Way { step: 0, end: 0, cause: 0, names: false, name: (0, false), ms: [0; 4], failed: (0, 0), sent: 0, got: 0, agreed: 0, other: (0, 0, 0), odd: [([0; 4], 0); 2], status: 0, file: (0, 0), flow: (0, 0), codings: [0; 4], up: (0, 0) },
+        way: sc_hal::dsp::Way { lost: 0, step: 0, end: 0, cause: 0, names: false, name: (0, false), ms: [0; 4], failed: (0, 0), sent: 0, got: 0, agreed: 0, other: (0, 0, 0), odd: [([0; 4], 0); 2], status: 0, file: (0, 0), flow: (0, 0), codings: [0; 4], up: (0, 0) },
     },
 };
 /// Tries to get into the packet network in one stay, and the time between them.
@@ -82,13 +85,30 @@ static mut DATA_AT: u32 = 0;
 static mut INTERNET: bool = false;
 /// The number to call, once.
 static mut DIAL: Option<Address> = None;
-static mut ORDER: Option<Order> = None;
+/// What the main program and the job tell each other about a code.
+struct Codes {
+    /// A code or an answer to send; `asks` = its length, 0 = none.
+    ask: [u8; Ussd::ASK],
+    asks: usize,
+    /// The job has a dialogue, which alone can end it.
+    open: bool,
+    stop: bool,
+    text: [u8; Ussd::TEXT],
+    len: usize,
+    /// `Dialogue::texts` of `text`.
+    texts: u8,
+}
+static mut CODES: Codes = Codes { ask: [0; Ussd::ASK], asks: 0, open: false, stop: false, text: [0; Ussd::TEXT], len: 0, texts: 0 };
+/// What the user wants, oldest first: quick keys come faster than the job takes them.
+static mut ORDERS: [Option<Order>; 8] = [None; 8];
 /// Since when they talk.
 static mut TALK: u32 = 0;
 static mut STOP: bool = false;
 /// Taking leave: the stop must not end that.
 static mut LEAVING: bool = false;
 static mut SLOT: u8 = 0;
+/// The slot whose card answered last.
+static mut ANSWERED: Option<u8> = None;
 static mut PIN: ([u8; 8], usize) = ([0; 8], 0);
 /// When the phone got into the network.
 static mut SINCE: u32 = 0;
@@ -132,7 +152,8 @@ pub fn on(slot: u8, pin: &str) -> bool {
     unsafe {
         NET = Net { state: NetState::Starting, ..Net::default() };
         (STOP, LEAVING, SLOT, DUE, OUT_FULL) = (false, false, slot, None, false);
-        (DIAL, ORDER, INTERNET, STILL) = (None, None, false, Still::No);
+        (DIAL, ORDERS, INTERNET, STILL) = (None, [None; 8], false, Still::No);
+        (CODES.asks, CODES.open, CODES.stop, CODES.len) = (0, false, false, 0);
         PIN.0[..pin.len()].copy_from_slice(pin.as_bytes());
         PIN.1 = pin.len();
     }
@@ -235,12 +256,12 @@ pub fn dial(to: &str) -> bool {
     let Some(number) = Address::new(to).filter(|a| !a.digits.is_empty()) else { return false };
     masked(|| {
         let n = state();
-        if n.state != NetState::Home || n.call.alive() {
+        if n.state != NetState::Home || n.call.alive() || n.ussd.alive() {
             return false;
         }
         n.call = PhoneCall { state: CallState::Dialling, ..described(Some(&number)) };
         // SAFETY: masked
-        unsafe { (DIAL, ORDER) = (Some(number), None) };
+        unsafe { (DIAL, ORDERS) = (Some(number), [None; 8]) };
         true
     })
 }
@@ -249,9 +270,111 @@ pub fn command(order: Order) {
     // SAFETY: masked
     masked(|| unsafe {
         if state().call.alive() {
-            ORDER = Some(order);
+            // nothing before the end of the call matters any more
+            if order == Order::HangUp {
+                ORDERS = [None; 8];
+            }
+            if let Some(free) = (*(&raw mut ORDERS)).iter_mut().find(|o| o.is_none()) {
+                *free = Some(order);
+            }
         }
     })
+}
+
+/// Only for the background job, or with interrupts masked.
+fn codes() -> &'static mut Codes {
+    // SAFETY: as for `state`
+    unsafe { &mut *(&raw mut CODES) }
+}
+
+fn turned(now: UssdState) {
+    let u = &mut state().ussd;
+    *u = Ussd { state: now, turn: u.turn.wrapping_add(1) };
+}
+
+/// Send a code, or answer the menu.
+pub fn ussd(text: &str) -> bool {
+    masked(|| {
+        let (n, c) = (state(), codes());
+        let free = n.ussd.state == UssdState::Menu || !n.ussd.alive() && n.state == NetState::Home && !n.call.alive();
+        if !free || text.is_empty() || text.len() > c.ask.len() || c.asks > 0 {
+            return false;
+        }
+        c.ask[..text.len()].copy_from_slice(text.as_bytes());
+        (c.asks, c.len) = (text.len(), 0);
+        turned(UssdState::Asking);
+        true
+    })
+}
+
+pub fn ussd_stop() {
+    masked(|| {
+        if codes().open {
+            codes().stop = true;
+        } else {
+            no_dialogue();
+        }
+    })
+}
+
+pub fn ussd_text(to: &mut [u8; Ussd::TEXT]) -> usize {
+    masked(|| {
+        *to = codes().text;
+        codes().len
+    })
+}
+
+/// In the job: what the user wants of the dialogue, and how it stands.
+pub(super) fn dialogue(d: &mut Dialogue) {
+    let c = codes();
+    if core::mem::take(&mut c.stop) && !d.over() {
+        c.asks = 0;
+        d.stop();
+    }
+    if d.phase == ss::Phase::Menu && c.asks > 0 {
+        d.answer(core::str::from_utf8(&c.ask[..c.asks]).unwrap_or(""));
+        c.asks = 0;
+    }
+    c.open = !d.over();
+    // the next code already waits for the end of this connection
+    if c.asks > 0 {
+        return;
+    }
+    let now = match d.phase {
+        ss::Phase::Waiting | ss::Phase::Asked => UssdState::Asking,
+        ss::Phase::Menu => UssdState::Menu,
+        ss::Phase::Done => UssdState::Done,
+        ss::Phase::Refused(e) => UssdState::Refused(e),
+        ss::Phase::Silent => UssdState::Silent,
+        ss::Phase::Stopped => UssdState::Broken,
+    };
+    if now != state().ussd.state || d.texts != c.texts {
+        (c.len, c.texts) = (0, d.texts);
+        d.text(&mut |ch| {
+            let n = ch.len_utf8();
+            if let Some(to) = c.text.get_mut(c.len..c.len + n) {
+                ch.encode_utf8(to);
+                c.len += n;
+            }
+        });
+        turned(now);
+    }
+}
+
+/// The code the user wants sent, once.
+fn code() -> Option<Dialogue> {
+    let c = codes();
+    let d = Dialogue::new(core::str::from_utf8(&c.ask[..core::mem::take(&mut c.asks)]).unwrap_or(""));
+    (c.open, c.stop) = (d.is_some(), false);
+    d
+}
+
+/// There is no connection, so there is no dialogue.
+fn no_dialogue() {
+    if state().ussd.alive() {
+        (codes().asks, codes().len) = (0, 0);
+        turned(UssdState::Broken);
+    }
 }
 
 /// A call that begins: at the earpiece.
@@ -274,8 +397,13 @@ fn described(number: Option<&Address>) -> PhoneCall {
 
 /// What the user wants, once.
 pub(super) fn order() -> Option<Order> {
-    // SAFETY: in the job
-    unsafe { (*(&raw mut ORDER)).take() }
+    // SAFETY: masked
+    masked(|| unsafe {
+        let all = &mut *(&raw mut ORDERS);
+        let first = all[0].take();
+        all.rotate_left(1);
+        first
+    })
 }
 
 /// The loudness of a call for the DSP, 1 = quietest. The user makes it louder, step by step.
@@ -449,8 +577,8 @@ pub(super) fn calling(c: &cc::Call) {
     let call = &mut state().call;
     if now == CallState::Incoming && call.state != now {
         *call = PhoneCall { incoming: true, ..described(c.number.as_ref()) };
-        // an order meant for a call before this one
-        order();
+        // orders meant for a call before this one
+        while order().is_some() {}
     }
     if now == CallState::Active {
         if call.state != now {
@@ -528,7 +656,18 @@ fn run() {
     let mut card = SimProbe::default();
     // SAFETY: in the job
     let (slot, (pin, n)) = unsafe { (SLOT, PIN) };
-    let found = crate::sim::identify(slot as usize, core::str::from_utf8(&pin[..n]).unwrap_or(""), &mut card);
+    let known = unsafe { ANSWERED };
+    let first = known.unwrap_or(slot);
+    let mut found = None;
+    for s in [first, first ^ 1] {
+        // a PIN is only for the card it was typed for: a wrong one uses up a try
+        let pin = if s == first { core::str::from_utf8(&pin[..n]).unwrap_or("") } else { "" };
+        found = crate::sim::identify(s as usize, pin, &mut card);
+        if card.state != sc_hal::sim::SimState::NoAnswer {
+            unsafe { ANSWERED = Some(s) };
+            break;
+        }
+    }
     unsafe { PIN = ([0; 8], 0) };
     state().card = card.state;
     let Some((mut sim, imsi)) = found else { return set(NetState::NoCard) };
@@ -536,6 +675,7 @@ fn run() {
     let centre = attach::centre(&mut sim);
     session(|p| serve(p, &mut sim, imsi, centre.as_ref()));
     hung_up();
+    no_dialogue();
     unsafe { DUE = None };
 }
 
@@ -562,6 +702,9 @@ fn is_due() -> bool {
 fn to_call() -> bool {
     // SAFETY: in the job
     unsafe { (*(&raw const DIAL)).is_some() }
+}
+fn to_ask() -> bool {
+    codes().asks > 0
 }
 fn to_send() -> bool {
     // SAFETY: in the job
@@ -690,6 +833,12 @@ fn serve(p: &mut DspProbe, sim: &mut Card, imsi: sc_gsm::bcd::Digits, centre: Op
                 continue;
             }
             (Why::Call, Talk::Call(to))
+        } else if to_ask() && here && !speaker {
+            let Some(d) = code() else {
+                no_dialogue();
+                continue;
+            };
+            (Why::Services, Talk::Services(d))
         } else if is_due() && !speaker {
             let reason = match (first, here) {
                 (true, _) => Reason::SwitchedOn,
@@ -760,7 +909,7 @@ fn serve(p: &mut DspProbe, sim: &mut Card, imsi: sc_gsm::bcd::Digits, centre: Op
                 }
                 called = here && sc_gsm::rr::paged(b, &phone);
                 let moved = here && b[1] == 6 && b[2] == 0x1b && phone.area.is_some_and(|a| a != b[5..10]);
-                let ready = is_due() || here && (to_send() || !first && to_attach());
+                let ready = is_due() || here && (to_send() || to_ask() || !first && to_attach());
                 called || moved || unsafe { core::ptr::read_volatile(&raw const USED) } || still() == Still::Asked || here && to_call() || ready && !crate::audio::speaker_enabled()
             }, |_, _, _| false);
             let now = state().lost;
@@ -786,6 +935,10 @@ fn serve(p: &mut DspProbe, sim: &mut Card, imsi: sc_gsm::bcd::Digits, centre: Op
         let (outcome, wait) = connect(p, sim, &mut phone, &mut key, c, &mut number, access, why, talk);
         // a call that comes while ours waits for a channel, or a line that broke
         hung_up();
+        codes().open = false;
+        if codes().asks == 0 {
+            no_dialogue();
+        }
         fails = if register && outcome == Outcome::Failed && state().trail[0].stage.0 == 4 { fails + 1 } else { 0 };
         let shun = fails == 2;
         if shun {

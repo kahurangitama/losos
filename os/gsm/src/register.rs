@@ -6,6 +6,7 @@ use crate::lapdm::{self, FRAME, Link};
 use crate::mm::{self, Message, Phone};
 use crate::relay::{self, Cp, Rp};
 use crate::rr::{self, Answer, Assignment, Channel};
+use crate::ss::{self, Dialogue};
 
 const HYPERFRAME: u32 = 0x29_7000;
 /// A frame lasts 60/13 ms.
@@ -102,6 +103,8 @@ pub enum Why {
     /// To send a short message.
     Short,
     Call,
+    /// To send a code (USSD).
+    Services,
     /// To say that the phone is being switched off.
     Leave,
     /// To send packet data.
@@ -124,9 +127,9 @@ pub fn request_byte(why: Why, fine: bool, random: u8) -> u8 {
         Why::Register => random & 0x1f,
         Why::Paged => 0x80 | random & 0x1f,
         Why::Data => crate::gprs::request(random),
-        Why::Short | Why::Leave if fine => 0x10 | random & 0x0f,
+        Why::Short | Why::Services | Why::Leave if fine => 0x10 | random & 0x0f,
         // for a call this asks for a full rate channel, whatever the cell tells apart
-        Why::Short | Why::Leave | Why::Call => 0xe0 | random & 0x1f,
+        Why::Short | Why::Services | Why::Leave | Why::Call => 0xe0 | random & 0x1f,
     }
 }
 
@@ -187,6 +190,8 @@ pub enum Outcome {
     Left,
     /// There was a call; `Connection::call` says how it ended.
     Called,
+    /// There was a USSD dialogue; `Connection::dialogue` says how it ended.
+    Served,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -322,6 +327,9 @@ pub struct Connection {
     /// What the channel carries, as in `Assignment`.
     pub mode: u8,
     pub call: Option<Call>,
+    pub dialogue: Option<Dialogue>,
+    /// Its next message, numbered; `Message` is too small for it.
+    long: Option<([u8; ss::MESSAGE], usize)>,
     /// Where we were, until the new channel works.
     before: Option<(Channel, Option<u8>, u8)>,
     link: Link,
@@ -330,6 +338,8 @@ pub struct Connection {
     outcome: Option<Outcome>,
     /// Nothing more is to be said once the first message is through.
     leaving: bool,
+    /// The network has taken the connection.
+    agreed: bool,
     /// When the last frame that wants an answer went out, and when the current phase began.
     sent: u32,
     began: u32,
@@ -344,7 +354,7 @@ impl Connection {
         let mut link = Link::new(0);
         link.connect(first.bytes());
         let patience = access.patience;
-        Connection { channel, power: None, mode: 0, call: None, before: None, link, short: None, queue: Queue::default(), outcome: None, leaving: false, sent: frame, began: frame, health: patience, patience, why: 0 }
+        Connection { channel, power: None, mode: 0, call: None, dialogue: None, long: None, before: None, link, short: None, queue: Queue::default(), outcome: None, leaving: false, agreed: false, sent: frame, began: frame, health: patience, patience, why: 0 }
     }
     /// A connection for short messages, `first` being `Phone::short_message` or `Phone::paging_answer`. Sends `out`
     /// (from `relay::send` in transaction 0, with its reference) once the network agrees.
@@ -358,6 +368,10 @@ impl Connection {
     /// A connection for a call, `first` being `Phone::call`.
     pub fn call(channel: Channel, access: &Access, first: &Message, frame: u32, call: Call) -> Self {
         Connection { call: Some(call), ..Self::new(channel, access, first, frame) }
+    }
+    /// A connection for a code, `first` being `Phone::services`.
+    pub fn services(channel: Channel, access: &Access, first: &Message, frame: u32, dialogue: Dialogue) -> Self {
+        Connection { dialogue: Some(dialogue), ..Self::new(channel, access, first, frame) }
     }
     fn end(&self) -> Step {
         Step::Done(self.cut())
@@ -391,7 +405,13 @@ impl Connection {
     pub fn moved(&mut self, to: &Assignment) {
         // what the network has not acknowledged goes out again there (GSM 04.08, 3.4.3.1), but not about the old channel
         if let Some(m) = self.link.unsent().filter(|m| m[0] & 15 != 6) {
-            self.queue.push_front(Message::new(&[m]));
+            if self.dialogue.is_some() && m[0] & 15 == 0xb {
+                let mut b = [0; ss::MESSAGE];
+                b[..m.len()].copy_from_slice(m);
+                self.long = Some((b, m.len()));
+            } else {
+                self.queue.push_front(Message::new(&[m]));
+            }
         }
         self.before = Some((self.channel, self.power, self.mode));
         self.channel = Channel { advance: self.channel.advance, ..to.channel };
@@ -411,15 +431,35 @@ impl Connection {
             self.result(Outcome::Called, frame);
         }
     }
-    /// Call once for every frame, before `tick`: the clocks of the call.
+    /// Call once for every frame, before `tick`: the clocks of the call and of the dialogue, and what that has to say.
     pub fn clock(&mut self, phone: &mut Phone, frame: u32) {
         self.with_call(phone, frame, |c, say| c.clock(frame, say));
+        let Some(d) = &mut self.dialogue else { return };
+        d.clock(frame);
+        // one at a time and in the order of the numbers
+        if self.long.is_none() && self.link.unsent().is_none() && self.queue.first().is_none() {
+            let mut b = [0; ss::MESSAGE];
+            if let Some(n) = d.message(&mut b) {
+                b[1] |= phone.number();
+                self.long = Some((b, n));
+            }
+        }
+        if d.over() && self.outcome.is_none() {
+            // the network has not agreed yet: we no longer want it (GSM 04.08, 4.5.1.7)
+            if !self.agreed {
+                self.queue.push(phone.numbered(5, 0x23, &[]));
+            }
+            self.result(Outcome::Served, frame);
+        }
     }
     /// What became of it if it ends now.
     pub fn cut(&self) -> Outcome {
         let unsure = self.short.as_ref().is_some_and(|s| s.given);
         if self.call.is_some() {
             return Outcome::Called;
+        }
+        if self.dialogue.is_some() {
+            return Outcome::Served;
         }
         self.outcome.unwrap_or(if unsure { Outcome::Unsure } else { Outcome::Failed })
     }
@@ -449,8 +489,8 @@ impl Connection {
             (None, Some(_)) => SHORT,
             (None, None) => RESULT,
         };
-        // a call has clocks of its own
-        let calling = self.call.is_some_and(|c| !c.over());
+        // a call and a dialogue have clocks of their own
+        let calling = self.call.is_some_and(|c| !c.over()) || self.dialogue.as_ref().is_some_and(|d| !d.over());
         if self.health == 0 || !calling && since(self.began, frame) > limit {
             self.why = if self.health == 0 { 1 } else { 2 };
             return self.end();
@@ -472,7 +512,13 @@ impl Connection {
     }
     /// The same; None = nothing to say, which leaves a traffic channel to the speech.
     pub fn next(&mut self, frame: u32) -> Option<[u8; FRAME]> {
-        if self.queue.first().is_some_and(|m| self.link.send(m.bytes())) {
+        // it was numbered before whatever waits, except for the messages about the channel, which have no number
+        let radio = self.queue.first().is_some_and(|m| m.bytes()[0] & 15 == 6);
+        if let Some((b, n)) = self.long.as_ref().filter(|_| !radio) {
+            if self.link.send(&b[..*n]) {
+                self.long = None;
+            }
+        } else if self.queue.first().is_some_and(|m| self.link.send(m.bytes())) {
             self.queue.pop();
         }
         let waited = self.link.waiting();
@@ -534,6 +580,17 @@ impl Connection {
                 self.about_a_call(phone, frame, &m[..n]);
                 return Step::Nothing;
             }
+            (0xb, _) => {
+                match &mut self.dialogue {
+                    Some(d) if !d.over() => d.receive(m),
+                    d => {
+                        if let Some(new) = Dialogue::offered(m) {
+                            (*d, self.outcome, self.agreed) = (Some(new), None, true);
+                        }
+                    }
+                }
+                return Step::Nothing;
+            }
             (6, 0x2e) => {
                 return match rr::assignment(m) {
                     Ok(a) => Step::Assigned(a),
@@ -579,6 +636,10 @@ impl Connection {
                 if let Some(c) = &mut self.call {
                     c.cut();
                 }
+                if let Some(d) = self.dialogue.as_mut().filter(|d| !d.over()) {
+                    d.cut();
+                    d.phase = ss::Phase::Refused(0);
+                }
                 self.result(Outcome::Refused(cause), frame)
             }
             mm::Event::Release(_) => {
@@ -598,9 +659,13 @@ impl Connection {
             None => Call::refuse(m, &mut say),
         }
     }
-    /// The network takes the connection (ciphering says so too): our number or short message may go.
+    /// The network takes the connection (ciphering says so too): our number, code or short message may go.
     fn agreed(&mut self, phone: &mut Phone, frame: u32) {
         self.with_call(phone, frame, |c, say| c.start(say));
+        self.agreed = true;
+        if let Some(d) = &mut self.dialogue {
+            d.start();
+        }
         if let Some(s) = self.short.as_mut().filter(|s| s.out.is_some() && !s.link.is_up()) {
             s.open = true;
         }
@@ -662,7 +727,7 @@ pub struct Tries(u8);
 impl Tries {
     pub fn next(&mut self, o: Outcome, access: &Access) -> Next {
         let next = match o {
-            Outcome::Registered | Outcome::Sent | Outcome::Unsure | Outcome::Received | Outcome::Left | Outcome::Called => Next::Rest(access.again),
+            Outcome::Registered | Outcome::Sent | Outcome::Unsure | Outcome::Received | Outcome::Left | Outcome::Called | Outcome::Served => Next::Rest(access.again),
             Outcome::Refused(2 | 3 | 6) => Next::Never,
             Outcome::Refused(11) => Next::OtherNetwork,
             Outcome::Refused(12 | 13 | 15) => Next::OtherArea,
@@ -818,6 +883,8 @@ mod tests {
         closed: bool,
         /// Messages to hear before it says the next one.
         due: usize,
+        /// What is left of a message longer than a frame.
+        rest: std::vec::Vec<u8>,
     }
     impl Cell {
         fn hear(&mut self, f: &[u8; FRAME]) {
@@ -878,14 +945,20 @@ mod tests {
                 o[1] = self.vr << 5 | 0x10 | self.vs << 1;
                 return Some(*o);
             }
-            if self.heard.len() < self.due || self.script.is_empty() {
-                return None;
+            if self.rest.is_empty() {
+                if self.heard.len() < self.due || self.script.is_empty() {
+                    return None;
+                }
+                self.rest = self.script.remove(0);
+                // all but a refusal, an acknowledgement, a plain yes and the end of a code want a reply
+                self.due += !matches!(self.rest[1], 4 | 0x21 | 0x2a) as usize;
+                // ours comes by itself after the cipher
+                self.due += (self.rest[0] == 6 && self.script.first().is_some_and(|n| n[0] & 15 == 0xb)) as usize;
             }
-            let m = self.script.remove(0);
-            // all but a refusal, an acknowledgement and a plain yes want a reply
-            self.due += !matches!(m[1], 4 | 0x21) as usize;
+            let m: std::vec::Vec<u8> = self.rest.drain(..self.rest.len().min(20)).collect();
+            let more = (!self.rest.is_empty() as u8) << 1;
             let mut o = [0x2b; FRAME];
-            (o[0], o[1], o[2]) = (self.sapi << 2 | 3, self.vr << 5 | self.vs << 1, (m.len() as u8) << 2 | 1);
+            (o[0], o[1], o[2]) = (self.sapi << 2 | 3, self.vr << 5 | self.vs << 1, (m.len() as u8) << 2 | more | 1);
             o[3..3 + m.len()].copy_from_slice(&m);
             self.open = Some(o);
             Some(o)
@@ -1110,6 +1183,86 @@ mod tests {
         // numbered in turn, whatever the protocol
         let numbers: std::vec::Vec<_> = cell.heard.iter().filter(|m| m[0] != 6).map(|m| m[1] >> 6).collect();
         assert_eq!(numbers, [0, 1, 0, 1, 0]);
+    }
+
+    /// The cell's side of a code: the menu `ask`, our answer "2", the last text; `lost` in 100 blocks do not arrive.
+    fn code(seed: u32, lost: u16) -> (Connection, Cell) {
+        use crate::ss::Phase;
+        let (mut dice, mut p) = (Dice(seed), phone());
+        let ask = [0x8b, 0x3a, 0x11, 0xa1, 0x0f, 2, 1, 7, 2, 1, 60, 0x30, 7, 4, 1, 0x0f, 4, 2, 0x31, 0x1a].to_vec();
+        let mut end = std::vec![0x8b, 0x2a, 0x1c, 0x49, 0xa2, 0x47, 2, 1, 1, 0x30, 0x42, 2, 1, 59, 0x30, 0x3d, 4, 1, 0x48, 4, 0x38];
+        "Баланс 12.50 грн, до 24.12.26".encode_utf16().take(28).for_each(|u| end.extend(u.to_be_bytes()));
+        let script = std::vec![CIPHER.to_vec(), ask, end, std::vec![6, 0x0d, 0]];
+        let mut cell = Cell { script, due: 1, ..Default::default() };
+        let first = p.services();
+        let c = Channel { kind: 9, ..Default::default() };
+        let mut k = Connection::services(c, &access(), &first, 0, Dialogue::new("*111*22222222222222222222222222#").unwrap());
+        let (mut down, mut up) = (None, None);
+        for f in 1.. {
+            k.clock(&mut p, f);
+            if let Step::Done(_) = k.tick(f) {
+                return (k, cell);
+            }
+            let d = k.dialogue.as_mut().unwrap();
+            if d.phase == Phase::Menu {
+                // the user thinks longer than any clock of a connection
+                assert!(f < frames(60_000) || d.answer("2"));
+            }
+            let main = |u: Option<(Use, u8)>, part| u == Some((Use::Main, part));
+            if main(c.up(f), 0) {
+                up = k.next(f);
+            }
+            if main(c.down(f), 0) {
+                down = cell.say();
+            }
+            if main(c.up(f), 3) {
+                up.take().filter(|_| dice.roll() % 100 >= lost).iter().for_each(|b| cell.hear(b));
+            }
+            if main(c.down(f), 3) {
+                let Some(b) = down.take().filter(|_| dice.roll() % 100 >= lost) else { continue };
+                if let Step::Done(_) = k.receive(&mut p, f, &b) {
+                    return (k, cell);
+                }
+            }
+        }
+        unreachable!()
+    }
+
+    #[test]
+    fn a_code_goes_out_and_a_menu_is_answered() {
+        for (seed, lost) in [(1, 0), (2, 10), (3, 25)] {
+            let (k, cell) = code(seed, lost);
+            let kinds: std::vec::Vec<_> = cell.heard.iter().map(|m| (m[0], m[1] & 0x3f, m[1] >> 6)).collect();
+            assert_eq!(kinds, [(5, 0x24, 0), (6, 0x32, 0), (0x0b, 0x3b, 1), (0x0b, 0x3a, 0)], "{seed}");
+            // longer than the messages of the queue
+            assert!(cell.heard[2].len() > 40 && cell.heard[2].ends_with(&[0x7f, 1, 0]));
+            let mut text = std::string::String::new();
+            k.dialogue.as_ref().unwrap().text(&mut |c| text.push(c));
+            assert_eq!((k.cut(), k.dialogue.unwrap().phase, &text[..]), (Outcome::Served, ss::Phase::Done, "Баланс 12.50 грн, до 24.12.2"));
+        }
+    }
+
+    #[test]
+    fn a_code_is_given_up_or_refused() {
+        let (mut p, a, c) = (phone(), access(), Channel { kind: 8, ..Default::default() });
+        let mut open = |p: &mut Phone| {
+            let mut k = Connection::services(c, &a, &p.services(), 0, Dialogue::new("*111#").unwrap());
+            let mut cell = Cell::default();
+            cell.hear(&k.block(15));
+            k.receive(p, 40, &cell.say().unwrap());
+            (k, cell)
+        };
+        let (mut k, mut cell) = open(&mut p);
+        k.dialogue.as_mut().unwrap().stop();
+        k.clock(&mut p, 41);
+        cell.hear(&k.block(66));
+        assert_eq!(cell.heard[1], [5, 0x23 | 0x40]);
+        assert_eq!(k.tick(42 + RELEASE), Step::Done(Outcome::Served));
+        let (mut k, mut cell) = open(&mut p);
+        cell.script = std::vec![std::vec![5, 0x22, 32]];
+        k.receive(&mut p, 80, &cell.say().unwrap());
+        assert_eq!(k.dialogue.as_ref().unwrap().phase, ss::Phase::Refused(0));
+        assert_eq!(k.cut(), Outcome::Served);
     }
 
     #[test]

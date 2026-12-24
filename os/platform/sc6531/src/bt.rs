@@ -218,6 +218,11 @@ pub fn headset() -> bool {
     pairing::headset()
 }
 
+/// A button of the headset, once.
+pub fn button() -> Option<u16> {
+    pairing::button()
+}
+
 /// Serve the headset while an application plays.
 pub fn sound_poll() {
     if sound::active() {

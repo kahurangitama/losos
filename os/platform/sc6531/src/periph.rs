@@ -201,6 +201,15 @@ impl Platform for Sc6531ePlatform {
             crate::dsp::service::command(order)
         }
     }
+    fn gsm_ussd(&mut self, text: &str) -> bool {
+        crate::dsp::service::ussd(text)
+    }
+    fn gsm_ussd_stop(&mut self) {
+        crate::dsp::service::ussd_stop()
+    }
+    fn gsm_ussd_text(&self, to: &mut [u8; sc_hal::dsp::Ussd::TEXT]) -> usize {
+        crate::dsp::service::ussd_text(to)
+    }
     fn gsm_message(&mut self) -> Option<sc_hal::dsp::Tpdu> {
         crate::dsp::service::message()
     }
@@ -256,6 +265,9 @@ impl Platform for Sc6531ePlatform {
     }
     fn bt_indicator(&mut self) -> Option<bool> {
         crate::bt::indicator()
+    }
+    fn bt_button(&mut self) -> Option<u16> {
+        crate::bt::button()
     }
     fn bt_visible(&mut self, on: bool) -> Option<Result<(), u16>> {
         Some(crate::bt::visible(on))

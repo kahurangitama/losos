@@ -9,7 +9,20 @@ pub const H: u16 = 320;
 const MIN_KHZ: u32 = 87_500;
 
 /// Table of host-native apps; `.cvr` entry_offset indexes into it.
-pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_counter::app_main, tone_app, app_radio::app_main, app_files::app_main, mic_app, app_recorder::app_main, app_video::app_main, app_camera::app_main];
+pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_counter::app_main, tone_app, app_radio::app_main, app_files::app_main, mic_app, app_recorder::app_main, app_video::app_main, app_camera::app_main, media_app];
+
+/// Test app: logs the buttons of the headphones until End.
+extern "C" fn media_app(api: *const SysApi) -> i32 {
+    let Some(sys) = (unsafe { sc_sdk::Sys::from_raw(api) }) else { return -1 };
+    while let Some(e) = sys.poll_event(u32::MAX) {
+        match e.kind {
+            sc_sdk::EV_QUIT => break,
+            sc_sdk::EV_MEDIA => sys.log(&format!("button {}", e.key)),
+            _ => {}
+        }
+    }
+    0
+}
 
 /// Test app: plays one second of a 500 Hz square wave at 8 kHz through the System API and returns WITHOUT
 /// closing audio (the OS must do that).
@@ -83,6 +96,8 @@ pub enum Step {
     /// Press or release, for keys that are held.
     Hold(u16, bool),
     Snap,
+    /// A button of the headphones, `key::MEDIA_*`.
+    Media(u16),
     /// `n` keypad polls that return nothing (lets virtual time pass without finishing the script).
     Wait(u32),
 }
@@ -103,6 +118,7 @@ pub fn parse_script(s: &str) -> Result<Vec<Step>, String> {
                 _ => return Err(format!("bad key in '{t}'")),
             },
             w if w.starts_with("wait") => Step::Wait(w[4..].parse().map_err(|_| format!("bad wait '{t}'"))?),
+            "next" => Step::Media(key::MEDIA_NEXT),
             "up" => Step::Key(key::UP),
             "down" => Step::Key(key::DOWN),
             "left" => Step::Key(key::LEFT),
@@ -158,6 +174,7 @@ impl Keypad for SimKeypad {
             match sh.script.remove(0) {
                 Step::Snap => { let f = sh.fb.clone(); sh.snapshots.push(f); }
                 Step::Wait(n) => { if n > 1 { sh.script.insert(0, Step::Wait(n - 1)); } return None; }
+                Step::Media(k) => { sh.script.insert(0, Step::Media(k)); return None; }
                 Step::Hold(key, pressed) => return Some(KeyEvent { key, pressed }),
                 Step::Key(k) => { self.held = Some(k); return Some(KeyEvent { key: k, pressed: true }); }
             }
@@ -224,7 +241,21 @@ pub const RADIO_STATIONS: [u32; 7] = [88_400, 91_200, 95_100, 98_000, 101_500, 1
 
 /// Virtual clock: `idle` advances time instantly. Exits the idle loop of the OS once the
 /// key script is exhausted (there is nothing left that could wake the system).
-pub struct SimPlatform { pub sh: Handle, pub now: u32, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>>, pub radio: Option<(u32, bool, u32)>, pub radio_volume: u8, pub bt: SimBt, pub mic: Option<(u32, u32, u32)>, pub rings: std::ops::Range<u32>, pub blind: bool, pub offer: SimOffer }
+pub struct SimPlatform { pub sh: Handle, pub now: u32, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>>, pub radio: Option<(u32, bool, u32)>, pub radio_volume: u8, pub bt: SimBt, pub mic: Option<(u32, u32, u32)>, pub rings: std::ops::Range<u32>, pub blind: bool, pub offer: SimOffer, pub ussd: Option<SimUssd> }
+
+/// A network that knows the code `*111#`: when something was last sent to it, the changes before that, and what comes 2 s later.
+#[derive(Default)]
+pub struct SimUssd { at: u32, turn: u8, next: sc_hal::dsp::UssdState, text: String }
+impl SimUssd {
+    fn now(&self, now: u32) -> sc_hal::dsp::Ussd {
+        use sc_hal::dsp::{Ussd, UssdState};
+        match self.next {
+            UssdState::None => Ussd { state: UssdState::None, turn: self.turn },
+            _ if now < self.at + 2000 => Ussd { state: UssdState::Asking, turn: self.turn },
+            next => Ussd { state: next, turn: self.turn + 1 },
+        }
+    }
+}
 
 /// A file of `size` ones from the paired device: when it is offered, the bytes given so far once it was accepted.
 #[derive(Default)]
@@ -255,7 +286,42 @@ impl Platform for SimPlatform {
             net.call = PhoneCall { state, incoming: true, len: 3, ..Default::default() };
             net.call.number[..3].copy_from_slice(b"555");
         }
+        if let Some(u) = &self.ussd {
+            net.state = sc_hal::dsp::NetState::Home;
+            net.ussd = u.now(self.now);
+        }
         net
+    }
+    fn gsm_ussd(&mut self, text: &str) -> bool {
+        use sc_hal::dsp::UssdState;
+        let now = self.now;
+        let Some(u) = &mut self.ussd else { return false };
+        let before = u.now(now);
+        self.log.borrow_mut().push(format!("ussd {text}"));
+        let (next, says) = match (before.state, text) {
+            (UssdState::Asking, _) => return false,
+            (UssdState::Menu, "1") => (UssdState::Done, "Тариф діє до 31.12\nЗалишок: 0,00 грн\n100 хвилин\n50 SMS\n500 МБ\n".repeat(4)),
+            (UssdState::Menu, _) => (UssdState::Refused(36), String::new()),
+            (_, "*111#") => (UssdState::Menu, "Мої послуги\n1 Залишок\n2 Тариф\n0 Вихід".into()),
+            (_, "*112#") => (UssdState::Silent, String::new()),
+            _ => (UssdState::Refused(18), String::new()),
+        };
+        *u = SimUssd { at: now, turn: before.turn + 1, next, text: says };
+        true
+    }
+    fn gsm_ussd_stop(&mut self) {
+        let now = self.now;
+        self.log.borrow_mut().push("ussd stop".into());
+        if let Some(u) = &mut self.ussd {
+            *u = SimUssd { turn: u.now(now).turn + 1, ..Default::default() };
+        }
+    }
+    fn gsm_ussd_text(&self, out: &mut [u8; sc_hal::dsp::Ussd::TEXT]) -> usize {
+        let Some(u) = self.ussd.as_ref().filter(|u| u.now(self.now).state == u.next) else { return 0 };
+        // whole letters only
+        let n = u.text.char_indices().map(|(i, c)| i + c.len_utf8()).take_while(|n| *n <= out.len()).last().unwrap_or(0);
+        out[..n].copy_from_slice(&u.text.as_bytes()[..n]);
+        n
     }
     fn idle(&mut self, ms: u32) {
         self.now = self.now.wrapping_add(ms);
@@ -356,6 +422,12 @@ impl Platform for SimPlatform {
         self.radio.is_some()
     }
     fn bt_status(&mut self) -> Option<sc_hal::BtStatus> { Some(sc_hal::BtStatus { stage: 12, controller: Some(sc_hal::BtController { address_ok: true, ..Default::default() }), ..Default::default() }) }
+    fn bt_button(&mut self) -> Option<u16> {
+        let script = &mut self.sh.borrow_mut().script;
+        let Some(&Step::Media(k)) = script.first() else { return None };
+        script.remove(0);
+        Some(k)
+    }
     fn bt_pair_poll(&mut self) -> Option<sc_hal::BtPair> { Some(sc_hal::BtPair::Paired) }
     fn bt_file_offer(&mut self) -> Option<(&[u8], Option<u32>)> {
         let o = &self.offer;
@@ -441,7 +513,16 @@ pub fn run_offered(sdcard: PathBuf, script: Vec<Step>, at: u32, size: usize, rin
     start(sdcard, script, rings, false, SimOffer { at, size, ..Default::default() })
 }
 
+/// The phone is in a network that answers codes.
+pub fn run_in_network(sdcard: PathBuf, script: Vec<Step>) -> Sim {
+    start_with(sdcard, script, 0..0, false, SimOffer::default(), Some(SimUssd::default()))
+}
+
 fn start(sdcard: PathBuf, script: Vec<Step>, rings: std::ops::Range<u32>, blind: bool, offer: SimOffer) -> Sim {
+    start_with(sdcard, script, rings, blind, offer, None)
+}
+
+fn start_with(sdcard: PathBuf, script: Vec<Step>, rings: std::ops::Range<u32>, blind: bool, offer: SimOffer, ussd: Option<SimUssd>) -> Sim {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let sh = new_shared(script);
     let log = Rc::new(RefCell::new(vec![]));
@@ -449,7 +530,7 @@ fn start(sdcard: PathBuf, script: Vec<Step>, rings: std::ops::Range<u32>, blind:
     let arena: &'static mut [u32] = Box::leak(vec![0u32; 256 * 1024].into_boxed_slice());
     let mut sys: SimSystem = sc_kernel::System::new(
         SimDisplay::new(sh.clone()), SimKeypad::new(sh.clone()), SimStorage(sdcard),
-        SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone(), radio: None, radio_volume: 0, bt: SimBt::default(), mic: None, rings, blind, offer }, arena);
+        SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone(), radio: None, radio_volume: 0, bt: SimBt::default(), mic: None, rings, blind, offer, ussd }, arena);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sc_shell::run(&mut sys, sc_shell::Hooks { backlight: |_| {}, ram_exec: |_| false, cpu_info: || [0; 3], version: env!("CARGO_PKG_VERSION") })));
     let Err(p) = r;
     if p.downcast_ref::<ScriptDone>().is_none() { std::panic::resume_unwind(p) }

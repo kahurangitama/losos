@@ -19,6 +19,8 @@ pub struct Layer<'a> {
     pub y: u16,
     /// Quarter turns clockwise, 0..=3.
     pub turn: u8,
+    /// Spread what 16-bit pixels cannot show over the neighbours. For the image only, and of use only when it is YUV.
+    pub dither: bool,
 }
 
 /// How the upper picture covers the image.
@@ -65,7 +67,7 @@ mod tests {
         #[repr(align(4))]
         struct Aligned([u8; 64]);
         let b = Aligned([0; 64]);
-        let layer = |luma, chroma, halved, h| Layer { pixels: Pixels::Yuv { luma, chroma, halved }, stride: 8, w: 6, h, x: 0, y: 0, turn: 1 };
+        let layer = |luma, chroma, halved, h| Layer { pixels: Pixels::Yuv { luma, chroma, halved }, stride: 8, w: 6, h, x: 0, y: 0, turn: 1, dither: false };
         assert!(layer(&b.0[..30], &b.0[32..46], true, 4).valid());
         assert!(!layer(&b.0[..30], &b.0[32..46], false, 4).valid());
         assert!(!layer(&b.0[..29], &b.0[32..46], true, 4).valid());

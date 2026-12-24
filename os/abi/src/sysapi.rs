@@ -12,6 +12,8 @@ pub const EV_KEY_UP: u16 = 2;
 pub const EV_TIMER: u16 = 3;
 /// OS asks the app to return from its entry point (End key / low memory).
 pub const EV_QUIT: u16 = 4;
+/// A button of Bluetooth headphones, `key::MEDIA_*`. Comes once per press, there is no release.
+pub const EV_MEDIA: u16 = 5;
 
 pub mod key {
     pub const UP: u16 = 1;
@@ -30,6 +32,12 @@ pub mod key {
     pub const EXT_B: u16 = 13;
     /// Digits '0'..='9' are DIGIT0 + n.
     pub const DIGIT0: u16 = 16;
+    /// Only with `EV_MEDIA`.
+    pub const MEDIA_PLAY: u16 = 32;
+    pub const MEDIA_PAUSE: u16 = 33;
+    pub const MEDIA_STOP: u16 = 34;
+    pub const MEDIA_NEXT: u16 = 35;
+    pub const MEDIA_PREV: u16 = 36;
 }
 
 #[repr(C)]

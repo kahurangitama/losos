@@ -42,6 +42,8 @@ pub enum Control {
     /// The flow is over.
     Release { flow: u8 },
     Receive(Order),
+    /// A channel to send on, as asked for with `down_ack`.
+    Send(Grant),
     /// Are you there? To be answered with an ordinary block, or with four access bursts.
     Poll { to: To, block: bool },
     Other(u8),
@@ -110,6 +112,7 @@ pub fn read(b: &[u8]) -> Option<Down<'_>> {
         // the flow is named globally: 0 = up, 10 = down
         0b00_1000 if !r.flag() => Control::Release { flow: r.take(5) as u8 },
         0b00_0100 => whom(&mut r).map_or(Control::Other(kind), |to| Control::Poll { to, block: r.flag() }),
+        0b00_1010 => grant(&mut r).map_or(Control::Other(kind), Control::Send),
         0b00_0010 => order(&mut r).map_or(Control::Other(kind), Control::Receive),
         _ => Control::Other(kind),
     }))
@@ -137,6 +140,75 @@ pub struct Order {
     /// What follows the slots, for the test page.
     pub rest: u64,
     pub flow: Option<u8>,
+}
+
+/// Leave to send, given on a packet channel (TS 44.060, 11.2.29).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Grant {
+    pub to: To,
+    pub advance: Option<u8>,
+    /// Training sequence and frequency, when they are told.
+    pub fixed: Option<(u8, u16)>,
+    pub coding: u8,
+    pub four: bool,
+    pub flow: Option<u8>,
+    pub alpha: Option<u8>,
+    /// In each slot: the turn the network calls us with, and gamma.
+    pub turns: [Option<(u8, Option<u8>)>; 8],
+    /// The first frame, as T1 mod 32, T3 and T2.
+    pub start: Option<(u8, u8, u8)>,
+}
+
+fn grant(r: &mut Bits) -> Option<Grant> {
+    if r.flag() {
+        r.take(16);
+    }
+    let to = whom(r)?;
+    // the form for EDGE and later
+    if r.flag() {
+        return None;
+    }
+    let coding = r.take(2) as u8;
+    r.take(1);
+    let advance = r.flag().then(|| r.take(6) as u8);
+    if r.flag() {
+        r.take(7);
+    }
+    let fixed = if r.flag() {
+        let training = r.take(3) as u8;
+        // hopping told anew is not followed
+        if r.take(2) != 0 {
+            return None;
+        }
+        Some((training, r.take(10) as u16))
+    } else {
+        None
+    };
+    // whenever the network calls; all slots at once is for other phones
+    if r.take(2) != 1 || r.flag() {
+        return None;
+    }
+    if r.flag() {
+        r.take(5);
+    }
+    let four = r.flag();
+    let flow = r.flag().then(|| r.take(5) as u8);
+    if r.flag() {
+        r.take(8);
+    }
+    let mut start = None;
+    if r.flag() {
+        // told as a distance: the network calls us when it is time
+        if r.flag() {
+            r.take(13);
+        } else {
+            start = Some((r.take(5) as u8, r.take(6) as u8, r.take(5) as u8));
+        }
+    }
+    let power = r.flag();
+    let alpha = power.then(|| r.take(4) as u8);
+    let turns = core::array::from_fn(|_| r.flag().then(|| (r.take(3) as u8, power.then(|| r.take(5) as u8))));
+    r.within().then_some(Grant { to, advance, fixed, coding, four, flow, alpha, turns, start })
 }
 
 fn whom(r: &mut Bits) -> Option<To> {
@@ -630,5 +702,32 @@ mod tests {
         let b = up.next().unwrap();
         assert!(up.open(&b));
         assert!(up.acks(&Acks { done: false, next: 1, bitmap: 1 }, Some(NAME)) && !up.open(&b));
+    }
+    #[test]
+    fn reads_leave_to_send() {
+        // power told: flow 9, turn 5 and gamma 12 in slot 2
+        let mut w = Writer::new(0b00_1010);
+        for (v, n) in [(0, 2), (0, 1), (1, 2), (7, 5), (0, 1), (0, 2), (1, 1), (1, 1), (33, 6), (0, 1), (0, 1), (1, 2), (0, 1), (0, 1), (0, 1), (1, 1), (9, 5), (0, 1), (0, 1), (1, 1), (6, 4), (0, 2), (1, 1), (5, 3), (12, 5), (0, 5)] {
+            w.put(v, n);
+        }
+        let Some(Down::Control(Control::Send(g))) = read(&w.block) else { panic!() };
+        assert_eq!((g.to, g.advance, g.fixed, g.four, g.flow, g.alpha), (To::Down(7), Some(33), None, false, Some(9), Some(6)));
+        assert_eq!(g.turns, [None, None, Some((5, Some(12))), None, None, None, None, None]);
+        // by name, with a frequency, a start and no power
+        let mut w = Writer::new(0b00_1010);
+        for (v, n) in [(0, 2), (0, 1), (2, 2), (0xc123_4567, 32), (0, 1), (0, 2), (1, 1), (0, 1), (0, 1), (1, 1), (3, 3), (0, 2), (32, 10), (1, 2), (0, 1), (0, 1), (1, 1), (1, 1), (4, 5), (0, 1), (1, 1), (0, 1), (3, 5), (40, 6), (7, 5), (0, 1), (0, 6), (1, 1), (2, 3), (0, 1)] {
+            w.put(v, n);
+        }
+        let Some(Down::Control(Control::Send(g))) = read(&w.block) else { panic!() };
+        assert_eq!((g.to, g.fixed, g.four, g.flow, g.start), (To::Name(0xc123_4567), Some((3, 32)), true, Some(4), Some((3, 40, 7))));
+        assert_eq!(g.turns[6], Some((2, None)));
+    }
+    #[test]
+    fn asks_to_send_along_with_the_report() {
+        let b = down_ack(9, &Acks { done: false, next: 4, bitmap: 15 }, Some(0));
+        let mut r = Bits::new(&b[1..]);
+        assert_eq!((r.take(6), r.take(5), r.flag(), r.take(7)), (2, 9, false, 4));
+        r.take(64);
+        assert_eq!((r.flag(), r.take(8), r.take(16)), (true, 1, 0));
     }
 }

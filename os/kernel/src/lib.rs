@@ -9,7 +9,7 @@ mod shims;
 
 pub use loader::LoadError;
 
-use sc_abi::{key, Event, EV_KEY_DOWN, EV_KEY_UP, EV_QUIT, RADIO_VOLUME_MAX, VOLUME_MAX};
+use sc_abi::{key, Event, EV_KEY_DOWN, EV_KEY_UP, EV_MEDIA, EV_QUIT, RADIO_VOLUME_MAX, VOLUME_MAX};
 use sc_hal::{Display, Keypad, Platform, Rows, Storage};
 use sc_image::Planar;
 
@@ -384,6 +384,10 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
                 } else {
                     Event { kind: if k.pressed { EV_KEY_DOWN } else { EV_KEY_UP }, key: k.key, arg: 0 }
                 });
+            }
+            // taken in the shell too, or an old press would reach the next app
+            if let Some(key) = self.platform.bt_button().filter(|_| self.app_runs()) {
+                return Some(Event { kind: EV_MEDIA, key, arg: 0 });
             }
             if timeout_ms == 0 {
                 return None;
