@@ -943,7 +943,11 @@ fn serve(p: &mut DspProbe, sim: &mut Card, imsi: sc_gsm::bcd::Digits, centre: Op
         let shun = fails == 2;
         if shun {
             fails = 0;
-            unsafe { attach::SHUNNED = c.radio & 0x3ff };
+            let (bad, all) = (c.radio & 0x3ff, unsafe { &mut *(&raw mut attach::SHUNNED) });
+            if !all.contains(&bad) {
+                all.rotate_right(1);
+                all[0] = bad;
+            }
         }
         let next = match (register, outcome) {
             (false, Outcome::Refused(cause)) if why == Why::Short => {

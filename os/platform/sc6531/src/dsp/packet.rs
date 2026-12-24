@@ -56,6 +56,52 @@ pub(super) fn spent() -> bool {
     unsafe { core::ptr::read_volatile(&raw const OPENED) >= OPENS }
 }
 
+/// What a connection did, for the console of a trial build: how many words, then four for each round or packet.
+#[cfg(feature = "ram-trial")]
+static mut TRACE: ([[u32; 4]; 1024], usize) = ([[0; 4]; 1024], 0);
+
+#[cfg(feature = "ram-trial")]
+pub(crate) fn trace_word(i: usize) -> Option<u32> {
+    // SAFETY: words, only for looking at
+    let (rows, n) = unsafe { &*(&raw const TRACE) };
+    if i == 0 { Some(*n as u32 * 4) } else { rows.as_flattened().get(i - 1).copied() }
+}
+
+/// What the DSP says about a block beside its data.
+pub(super) fn trace_block(kind: u32, w: &[u16], gain: u8) {
+    trace([
+        millis(),
+        kind | (w[0] as u32 & 0xff) << 8 | ((w[1] != 0) as u32) << 7 | (w[4] as u32 & 0xff) << 16 | (gain as u32) << 24,
+        (w[5] as u32) << 16 | w[6] as u32,
+        (w[7] as u32) << 16 | w[8] as u32,
+    ]);
+}
+
+/// Our power and timing on a line change: the cell's order, what we use, the timing advance.
+pub(super) fn trace_settings(order: u8, power: u8, advance: u8, kind: u8) {
+    trace([millis(), 8 | (kind as u32) << 8, (order as u32) << 16 | (power as u32) << 8 | advance as u32, 0]);
+}
+
+fn trace(_row: [u32; 4]) {
+    #[cfg(feature = "ram-trial")]
+    // SAFETY: in the job, the only writer
+    unsafe {
+        let t = &mut *(&raw mut TRACE);
+        if let Some(to) = t.0.get_mut(t.1) {
+            *to = _row;
+            t.1 += 1;
+        }
+    }
+}
+
+/// A packet by its size and, for TCP, the low halves of its numbers and its flags. Nothing of what it says.
+fn trace_packet(ms: u32, came: bool, p: &[u8]) {
+    let half = |at: usize| p.get(at..at + 2).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]) as u32);
+    let tcp = p.get(9) == Some(&6);
+    let (numbers, flags) = if tcp { (half(26) << 16 | half(30), p.get(33).copied().unwrap_or(0) as u32) } else { (0, 0) };
+    trace([ms, 2 + came as u32, (p.len() as u32) << 16 | flags, numbers]);
+}
+
 /// Frames of the network that came in one stay, whole.
 struct Inbox {
     bytes: [u8; 7_000],
@@ -328,6 +374,7 @@ impl Session<'_> {
         if n == packet.len() + 4 && self.queue(|out| llc::write(llc::DATA, number & 0x1ff, &part[..n], out)) {
             self.next_data = (number + 1) & 0xfff;
             self.d.way.sent += packet.len() as u32;
+            trace_packet(millis(), false, packet);
         }
     }
 
@@ -340,6 +387,10 @@ impl Session<'_> {
             }
             OPENED += 1;
             ASKED = 0;
+            #[cfg(feature = "ram-trial")]
+            {
+                TRACE.1 = 0;
+            }
         }
         self.d.way = Way { step: 1, ..Way::default() };
         self.len = [0; 3];
@@ -359,7 +410,16 @@ impl Session<'_> {
             if service::stopping() {
                 return;
             }
+            let (sends, carried) = (self.len[0] > 0, self.carried.is_some());
             let round = self.round(access);
+            let s = self.d.stays[3];
+            let (good, bad, ours) = if round.is_some() { (s.good, s.bad, s.ours) } else { (0, 0, 0) };
+            trace([
+                millis(),
+                (what as u32) << 8 | (sends as u32) << 4 | (carried as u32) << 5 | (s.up as u32) << 6 | round.map_or(0, |e| e as u32 + 1) << 16,
+                (good as u32) << 16 | (bad as u32) << 8 | ours.min(255) as u32,
+                (self.d.orders.0 as u32) << 24 | (self.d.orders.2 as u32) << 16 | (self.d.grants.0 as u32) << 8 | self.d.grants.1 as u32,
+            ]);
             if round.is_none() && self.d.end != 2 {
                 fails += 1;
                 if fails >= 3 {
@@ -441,6 +501,7 @@ impl Session<'_> {
                     continue;
                 };
                 self.d.way.got += packet.len() as u32;
+                trace_packet(at, true, packet);
                 if what == 4 {
                     if let Some(n) = file.take(packet) {
                         more = true;
@@ -493,13 +554,20 @@ impl Session<'_> {
             }
             quiet = if news { 0 } else { quiet + 1 };
             // the network has up to 30 s to open (T3380); the rest is asked for again
-            let patient = if what == 0 { 6 } else if what == 4 { 1 } else { 2 };
+            // one round to say it, at least one only to listen
+            let patient = if what == 0 { 6 } else { 2 };
             if !news && quiet < patient {
                 continue;
             }
             tries = if news { 0 } else { tries + 1 };
             quiet = 0;
-            if !news && tries >= if what == 4 { 6 } else { 2 } {
+            let given_up = !news && tries >= if what == 4 { 6 } else { 2 };
+            if what == 4 && file.connected() && (news || given_up) {
+                let mut packet = [0; 60];
+                let n = file.stop(&mut packet);
+                self.send_packet(&packet[..n]);
+            }
+            if given_up {
                 match what {
                     0 | 5 => {
                         self.d.way.end = 2;
@@ -508,11 +576,6 @@ impl Session<'_> {
                     _ => (what, tries) = (what + 1, 0),
                 }
             } else if news {
-                if what == 4 && file.connected() {
-                    let mut packet = [0; 60];
-                    let n = file.stop(&mut packet);
-                    self.send_packet(&packet[..n]);
-                }
                 what += 1;
             }
             asked = millis();
@@ -668,7 +731,7 @@ impl Session<'_> {
         }
         let offset = self.cell.offset;
         let net = |ours: u32| (ours + offset) % HYPERFRAME;
-        let gain = (self.cell.radio >> 10) as u8;
+        let mut gain = attach::Gain::new(self.cell.radio);
         let began = *self.number;
         self.d.stays.rotate_left(1);
         self.d.stays[3] = sc_hal::dsp::Stay { up: up.is_some(), slot: c.slot, flow, channel: (if let Hop::Fixed(a) = c.hop { a } else { 0xffff }, c.training, a.gamma, c.advance), ..Default::default() };
@@ -714,6 +777,10 @@ impl Session<'_> {
                 let ours = w[2] as u32 | (w[3] as u32 & 0xff) << 16;
                 if w[0] == PACKET {
                     let good = w[1] == 0;
+                    if self.d.stays[3].good.wrapping_add(self.d.stays[3].bad) % 8 == 0 {
+                        trace_block(7, &w, gain.now);
+                    }
+                    gain.heard(good);
                     *(if good { &mut self.d.blocks.0 } else { &mut self.d.blocks.1 }) += 1;
                     *(if good { &mut self.d.stays[3].good } else { &mut self.d.stays[3].bad }) += 1;
                     let at = slot::part(net(ours));
@@ -811,6 +878,12 @@ impl Session<'_> {
                                         for_us = true;
                                         self.d.orders.0 = self.d.orders.0.saturating_add(1);
                                         (self.d.orders.1, self.d.order) = (o.slots, o.rest);
+                                        trace([
+                                            millis(),
+                                            4 | (o.flow.map_or(0xff, u32::from)) << 8 | (o.slots as u32) << 16 | (c.slot as u32) << 24 | (*sent_all as u32) << 28 | (receiver.done() as u32) << 29,
+                                            down.map_or(0xff, u32::from) << 24 | (o.elsewhere as u32) << 17 | o.fixed.map_or(0, |(t, a)| 1 << 16 | (t as u32) << 12 | a as u32),
+                                            (o.rest >> 32) as u32,
+                                        ]);
                                         match o.flow {
                                             Some(f) if o.fixed.is_none_or(|(t, a)| t == c.training && c.hop == Hop::Fixed(a)) && o.slots & 0x80 >> c.slot != 0 => {
                                                 if down != Some(f) || receiver.done() {
@@ -880,6 +953,16 @@ impl Session<'_> {
                 // the last answer is out; the network may still say something for a moment after a flow down
                 let wait = if down.is_none() { 0 } else { linger };
                 let ended = over.is_some_and(|o| due.is_none() && number >= last_answer + 4 && number > o + wait);
+                let why = [ended, number > heard + SILENCE, number > noticed + UNNOTICED, number > began + LONGEST];
+                if why.contains(&true) {
+                    let s = &self.d.stays[3];
+                    trace([
+                        millis(),
+                        5 | (why.iter().position(|w| *w).unwrap_or(0) as u32) << 8 | (*sent_all as u32) << 16 | (receiver.done() as u32) << 17 | down.map_or(0xff, u32::from) << 24,
+                        (s.asked as u32) << 24 | (s.answered as u32) << 16 | self.d.acks as u32,
+                        (s.when.0 as u32) << 16 | s.when.1 as u32,
+                    ]);
+                }
                 if ended || number > heard + SILENCE || number > noticed + UNNOTICED || number > began + LONGEST || service::stopping() {
                     until(60, || queued() == 0);
                     return if ended { result } else if up.is_some() && self.d.acks > 0 { End::Lost } else { End::Failed };
@@ -929,7 +1012,7 @@ impl Session<'_> {
             match part.filter(|_| number >= start) {
                 Some(part) => {
                     let radio = dsp_number(sequence.channel(&c.hop, frame)).unwrap_or(0);
-                    let mut r = uplink::packet_record(what, number, frame, part, c.slot, c.training, radio, gain, four);
+                    let mut r = uplink::packet_record(what, number, frame, part, c.slot, c.training, radio, gain.now, four);
                     if core::mem::take(&mut fresh) {
                         // timing place 0, and that a flow begins
                         r[5] |= 0x40 | (four.is_some() as u16) << 15;

@@ -1,5 +1,28 @@
 # Platform coverage: what the OS uses of the SC6531E, and what is next
 
+## Coverage now (2026-12-24)
+"phone" = seen working on the E281. Numbers are the tickets in `.scratch/platform-coverage/issues/`.
+
+| Part | State | Still missing |
+|---|---|---|
+| Display, layers, rotation, hardware dithering | phone | owner's eye on dithering (12) |
+| Keys, keypad light, vibration, torch | phone | - |
+| SD card, USB storage | phone | - |
+| Interrupts, light sleep, watchdog | phone | - |
+| Speaker, microphone, recorder | phone | speech level of the recorder (04) |
+| FM radio, also into a Bluetooth headset | phone | clock in the status bar to be checked (02) |
+| Camera, JPEG both ways, films with sound (AVI) | phone | MPEG-4/H.263 (23), choice of format (24) |
+| Bluetooth: pairing, files, music | phone | headset buttons: code ready (07); keyboards (11); calls (19) |
+| GSM 900: network, SMS both ways, incoming calls with voice | phone | outgoing call (05); keypad tones: code ready (09); AMR and half rate (21); handover (22) |
+| Codes to the network (USSD) | phone, one code | menus, refusals, Cyrillic (10) |
+| GPRS | partly: attaches 10 of 10, one 10 KB file in 53 s | steady speed (15); internet for apps (16); USB modem (17); Class 12 (18) |
+| GSM 1800 | not working: the cell is read, the line dies after 2 s | cause unknown (14) |
+| RTC alarm, power off | partly: the alarm works with the phone on | power-on from off fails (03) |
+| Deep sleep | not started, stock code read | (08) |
+| CPU frequency | not used; stock's own switch is empty | proposed to close (13) |
+| LZMA unpacker | not started | (20) |
+| MIDI (software) | not started | consent to download the synthesizer (06) |
+
 ## Interrupts, sleep, RTC alarm, power off (2026-12-22)
 Phone results are from RAM trials 20261222-091216-ae41c013 and 20261222-091516-2df132c0.
 | Item | State |
@@ -44,10 +67,10 @@ on the first idle). Test: service menu (dial `#*56767*#`) > Light sleep. The pho
 | 5 | FM radio | trace of stock `<Fm Sts>` path | **phone**: works, also into a Bluetooth headset (2026-12-24, E-BT-39); a wired headset is the antenna, without it a little crackle |
 | 6 | Microphone / headset audio | audio-in path trace | no |
 | 7 | ~~JPEG decoder~~ works on the phone (docs/JPEG_HW.md); ~~LCDC layers, rotation, dithering, writing the frame to memory~~ work (docs/LCD_LAYERS.md); ~~Motion-JPEG films~~ play with sound (apps/video); ~~JPEG encoder~~ films from the camera with sound (docs/CAMERA.md) | - | no |
-| 8 | USB mass storage | first run on the phone (USB LDO and clock registers unknown) | draft exists |
+| 8 | ~~USB mass storage~~ works on the phone | - | no |
 | 9 | Deep sleep; RTC wake from off written, see above | phone | no |
-| 10 | GSM/GPRS, SIM, DSP | very large; RF calibration, reception | on the phone the DSP finds real cells and stays on them reading the broadcast and one paging block (receive only); a SIM card is read in both slots; registers in the card's own network with key check and ciphering, sends SMS and receives them (shown, not stored), from test pages only (docs/GSM.md) |
-| 11 | Bluetooth (Cortex-M4) | no M4 image found in stock flash | no |
+| 10 | GSM/GPRS, SIM, DSP: calls in, SMS and GPRS work on 900 MHz (docs/GSM.md) | see the table at the top | protocol tests |
+| 11 | ~~Bluetooth (Cortex-M4)~~ works on the phone (docs/BLUETOOTH.md) | see the table at the top | protocol tests |
 
 Watchdog first flash: boot loop means a blocking step (SD scan, flash save, picture decode) is longer than 20 s, or the vendor left a shorter period running; switch it off in Tests. Test the reset itself with Tests > Watchdog reset test.
 

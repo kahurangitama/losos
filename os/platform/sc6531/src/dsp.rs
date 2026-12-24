@@ -13,6 +13,8 @@ use sc_hal::dsp::{DspProbe, DspState};
 pub mod attach;
 pub mod service;
 mod packet;
+#[cfg(feature = "ram-trial")]
+pub(crate) use packet::trace_word;
 mod voice;
 
 static PATCH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dsp_patch.bin"));

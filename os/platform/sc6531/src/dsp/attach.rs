@@ -38,8 +38,9 @@ static mut FOLLOW: bool = false;
 const ROUNDS: u8 = 20;
 /// Channels where the card's network was heard since the phone started: looked at first.
 static mut KNOWN: [u16; 8] = [0; 8];
-/// A cell of ours whose channels came to nothing twice: looked at last.
-pub(super) static mut SHUNNED: u16 = 0;
+/// Cells of ours whose channels came to nothing twice, the latest first: looked at last. With only one kept, two such
+/// cells took turns and the phone never got to a third.
+pub(super) static mut SHUNNED: [u16; 4] = [0; 4];
 /// Channels searched, strongest first: up to two minutes when all are.
 const LOOK_AT: usize = 240;
 /// System Information 1 and 3 come at least every 8 multiframes.
@@ -259,7 +260,7 @@ pub(super) fn home(p: &mut DspProbe, a: &mut Attach, imsi: &str, number: &mut u3
     let mut seen = 0;
     let first = strongest.iter().filter(|s| known.contains(&s.0));
     let rest = strongest.iter().filter(|s| !known.contains(&s.0) && !drowned(&strongest, s));
-    for &(channel, level) in first.chain(rest).filter(|s| s.0 != shunned).chain(strongest.iter().filter(|s| s.0 == shunned)).filter(|s| s.0 != 0) {
+    for &(channel, level) in first.chain(rest).filter(|s| !shunned.contains(&s.0)).chain(strongest.iter().filter(|s| shunned.contains(&s.0))).filter(|s| s.0 != 0) {
         feed_watchdog();
         if service::stopping() {
             return None;
@@ -490,6 +491,43 @@ fn answer() -> Option<(u16, bool, u32, [u8; 23])> {
     Some((w[0], w[1] == 0, w[2] as u32 | (w[3] as u32 & 0xff) << 16, block))
 }
 
+/// The receive gain on a channel of our own. The cell may send weaker there than on its first channel, by which the
+/// gain was chosen: when nothing can be read, others are tried in turn.
+pub(super) struct Gain {
+    first: u8,
+    pub now: u8,
+    bad: u8,
+    tried: u8,
+    /// The last 8 blocks, a bit set for each bad one.
+    past: u8,
+}
+
+impl Gain {
+    /// Lower is more gain (docs/GSM.md E-042).
+    const TRY: [i8; 5] = [0, -4, -8, 4, -12];
+
+    pub fn new(radio: u16) -> Self {
+        let first = (radio >> 10) as u8;
+        Self { first, now: first, bad: 0, tried: 0, past: 0 }
+    }
+
+    /// What we tell the cell: the level measured on its first channel, and the quality by the blocks lost. The DSP is
+    /// not known to give either for a channel of our own. Cells that got "not measured" went silent for us after 2 s.
+    fn report(&self) -> (u8, u8) {
+        (self.first + super::GAIN_BELOW as u8, [0, 3, 5, 7][self.past.count_ones().min(3) as usize])
+    }
+
+    pub fn heard(&mut self, good: bool) {
+        self.past = self.past << 1 | !good as u8;
+        self.bad = if good { 0 } else { self.bad + 1 };
+        if self.bad == 3 {
+            self.bad = 0;
+            self.tried = (self.tried + 1) % Self::TRY.len() as u8;
+            self.now = self.first.saturating_add_signed(Self::TRY[self.tried as usize]).min(super::GAIN_MAX as u8);
+        }
+    }
+}
+
 /// The same with all its words.
 fn answer_words() -> Option<([u16; 21], [u8; 23])> {
     let w = burst::<21>()?;
@@ -522,7 +560,7 @@ pub(super) struct Line<'a> {
     connection: Connection,
     sequence: Sequence,
     offset: u32,
-    gain: u8,
+    gain: Gain,
     band: u16,
     pub number: u32,
     /// Where nothing is cut in the middle, both directions start.
@@ -585,7 +623,7 @@ impl<'a> Line<'a> {
             power: uplink::level(band, access.power, used.saturating_sub(5)),
             p, a, phone, sequence, band, number,
             offset: cell.offset,
-            gain: (cell.radio >> 10) as u8,
+            gain: Gain::new(cell.radio),
             live: false,
             ready: false,
             slow_ready: false,
@@ -777,7 +815,11 @@ impl<'a> Line<'a> {
             service::heard(e);
             note(self.p, e);
         }
-        if let Some((kind, good, ours, b)) = answer() {
+        if let Some((mut w, b)) = answer_words() {
+            w[8] = letter(&b) as u16;
+            super::packet::trace_block(6, &w, self.gain.now);
+            let (kind, good, ours) = (w[0], w[1] == 0, w[2] as u32 | (w[3] as u32 & 0xff) << 16);
+            self.gain.heard(good);
             self.block(kind, good, (ours + self.offset) % HYPERFRAME, &b);
         }
         // after the end nothing more goes out
@@ -928,7 +970,7 @@ impl<'a> Line<'a> {
         self.slow_live |= matches!(down, Some((Use::Slow, 0)));
         let whole = !channel.speech() || self.slow_live || !matches!(down, Some((Use::Slow, _)));
         let radio = dsp_number(self.sequence.channel(&channel.hop, frame)).unwrap_or(0);
-        let r = channel.record(frame, self.number, radio, self.gain, 0, transmit).filter(|_| self.live && whole);
+        let r = channel.record(frame, self.number, radio, self.gain.now, 0, transmit).filter(|_| self.live && whole);
         self.traffic.frames += channel.speech() as u32;
         match r {
             Some(mut r) => {
@@ -976,7 +1018,7 @@ impl<'a> Line<'a> {
                     self.a.talk[1][31] = letter(&b);
                     b
                 }
-                Use::Slow => self.connection.report(self.power, None),
+                Use::Slow => self.connection.report(self.power, Some(self.gain.report())),
             };
             let given = hand_over(&uplink::block(on, &data));
             *if on == Use::Slow { &mut self.slow_ready } else { &mut self.ready } = given;
@@ -1015,6 +1057,9 @@ impl<'a> Line<'a> {
             word |= 0x40 | (self.places.1 as u16) << 7;
             self.places.1 ^= 1;
             self.timing_set = Some(advance);
+        }
+        if word != 0 {
+            super::packet::trace_settings(self.connection.power.unwrap_or(255), self.power, advance, self.connection.channel.kind);
         }
         word
     }

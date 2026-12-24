@@ -270,6 +270,11 @@ impl Console {
                     while crate::hw::millis().wrapping_sub(t) < arg {}
                 })).is_some() as u8;
             }
+            #[cfg(feature = "ram-trial")]
+            18 => match crate::dsp::trace_word(arg as usize) {
+                Some(v) => reply[8..12].copy_from_slice(&v.to_le_bytes()),
+                None => reply[5] = 1,
+            },
             #[cfg(any(feature = "ram-resident", feature = "ram-trial"))]
             7 => {
                 reply[8..12].copy_from_slice(b"RAM1");
