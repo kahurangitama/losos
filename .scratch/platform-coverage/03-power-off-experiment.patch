@@ -1,0 +1,116 @@
+diff --git a/os/platform/sc6531/src/power.rs b/os/platform/sc6531/src/power.rs
+index 81254d4..9715bca 100644
+--- a/os/platform/sc6531/src/power.rs
++++ b/os/platform/sc6531/src/power.rs
+@@ -62,6 +62,8 @@ pub fn rtc_alarm(at: Option<u32>) {
+     for (i, v) in fields.into_iter().enumerate() {
+         adi_write(ALM_UPD + 4 * i as u32, v);
+     }
++    // until the new time arrives the old one still matches, and a status set by it would hide the next alarm
++    delay_ms(RTC_UPDATE_MS);
+     adi_write(RTC_INT_CLR, ALM);
+     if at.is_some() {
+         adi_write_or(RTC_INT_EN, ALM);
+@@ -90,12 +92,91 @@ pub fn alarm_test() -> u32 {
+     took
+ }
+ 
++/// How far [`power_off`] came: HWRST_RTC keeps every bit written until the RTC loses power.
++fn crumb(_bit: u32) {
++    #[cfg(feature = "ram-trial")]
++    adi_write(0x8200_157c, _bit);
++}
++
++/// The board has no 32 kHz crystal: while the phone is off, the RTC and the power-on logic run from the chip's RC oscillator.
++/// Measure it and set its divider, like the stock firmware does right before switching off (0x97a). Without this nothing but
++/// the 7 s reset starts the phone again. False if the measurement did not finish.
++fn calibrate_rc32k() -> bool {
++    const RC_CTRL: u32 = 0x8200_151c; // CLK32KLESS_CTRL0, bit 0: RC oscillator on
++    const CAL: u32 = 0x8200_1080;
++    let write = |reg, v| {
++        adi_write(reg, v);
++        delay_ms(3);
++    };
++    let wait = |reg, bit| {
++        let t = millis();
++        while adi_read(reg) & 1 != bit {
++            if millis().wrapping_sub(t) > 3000 {
++                return false;
++            }
++        }
++        true
++    };
++    write(RC_CTRL, adi_read(RC_CTRL) | 1);
++    write(MODULE_EN, adi_read(MODULE_EN) | 1);
++    write(CLOCK_EN, adi_read(CLOCK_EN) | 4);
++    write(ADC_POWER, adi_read(ADC_POWER) | 0x100);
++    write(CAL + 0x08, 0);
++    write(CAL + 0x04, 0xffff);
++    write(CAL + 0x24, 3);
++    write(CAL, 1);
++    delay_ms(17);
++    let mut ok = wait(CAL + 0x28, 1);
++    let count = adi_read(CAL + 0x10) << 16 | adi_read(CAL + 0x0c);
++    if let Some((whole, part)) = rc32k_divider(count).filter(|_| ok) {
++        ok = wait(CAL + 0x14, 0);
++        write(CAL + 0x1c, adi_read(CAL + 0x1c) & !0xf);
++        write(CAL + 0x18, 0);
++        write(CAL + 0x1c, adi_read(CAL + 0x1c) | whole);
++        write(CAL + 0x18, part);
++        write(CAL + 0x14, 1);
++        ok &= wait(CAL + 0x14, 0);
++    } else {
++        ok = false;
++    }
++    write(RC_CTRL, adi_read(RC_CTRL) & !1);
++    ok
++}
++
++/// Whole part less one (4 bits) and 16-bit fraction of 6 500 000 / count.
++fn rc32k_divider(count: u32) -> Option<(u32, u32)> {
++    const CLOCK: u32 = 203_125 << 5;
++    let whole = CLOCK.checked_div(count).filter(|w| (1..=16).contains(w))?;
++    let (mut rest, mut part) = (CLOCK % count, 0);
++    for _ in 0..16 {
++        rest <<= 1;
++        part <<= 1;
++        if rest >= count {
++            rest -= count;
++            part |= 1;
++        }
++    }
++    Some((whole - 1, part))
++}
++
+ /// Switch the phone off, in the order of the stock firmware (0xa14, 0x99e). The power key, a charger or the RTC alarm start it again.
+ /// Returns only if the power stays on.
+ pub fn power_off() {
+     const LDO: u32 = 0x8200_1404;
+     const WR_PROT: u32 = 0x8200_1588;
+     const POWER_PD_SW: u32 = 0x8200_1418;
++    #[cfg(feature = "ram-trial")]
++    {
++        // the experiment without a cable: go off 3 s after it is pulled
++        let t = millis();
++        while adi_read(CHARGER_STATUS) & CHARGER_PRESENT != 0 && millis().wrapping_sub(t) < 240_000 {
++            crate::watchdog::feed();
++            delay_ms(50);
++        }
++        delay_ms(3000);
++        crate::watchdog::set_enabled(false);
++    }
++    calibrate_rc32k();
+     rtc_settle();
+     adi_write(RTC_SPARE_UPD, adi_read(RTC_SPARE) & 0xff | 0xbb00);
+     delay_ms(RTC_UPDATE_MS);
+@@ -115,6 +196,10 @@ pub fn power_off() {
+                 return;
+             }
+         }
++        // POWER_PD_HW: the chip's own power-off sequence
++        adi_write_or(0x8200_141c, 1);
++        delay_ms(1000);
++        crumb(0x40);
+         // band gap, VDD28, VDD18, flash, core
+         adi_write_or(POWER_PD_SW, 0x1f);
+         delay_ms(1000);
