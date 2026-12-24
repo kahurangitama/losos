@@ -27,7 +27,8 @@ Primary stack: **Rust (`no_std`)**, **C** (vendor HALs / external libraries), an
 ---
 
 ## 3. Progressive Disclosure (Task-Specific Docs)
-Do not preload all docs. Read these **only** when the task requires them:
+- Follow [Documentation Guide](docs2/DOCS.md) when writing or editing documentation.
+- Do not preload all docs. Read these **only** when the task requires them:
 - **Hardware, Flashing & Emulation:** Before running anything in `tools/` (flashing, lab console, emulator, `mkapp`), read `docs/for_agents/AGENT_TOOLS.md`.
 - **UI & Screen Flows:** Before modifying UI code, layouts, or keypad navigation, read `docs/for_agents/AGENT_UI_NAVIGATION.md`.
 
