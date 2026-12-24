@@ -104,6 +104,7 @@ loop {
 | `EV_KEY_DOWN` | `ev.key` was pressed |
 | `EV_KEY_UP` | `ev.key` was released |
 | `EV_QUIT` | The OS wants you to return from `app_main` **promptly**. Sent when End is pressed. Treat it as the user leaving: save and return. |
+| `EV_MEDIA` | A button of Bluetooth headphones was pressed: `ev.key` is `MEDIA_PLAY`, `MEDIA_PAUSE`, `MEDIA_STOP`, `MEDIA_NEXT` or `MEDIA_PREV` (32 to 36). There is no release |
 | `EV_NONE`, `EV_TIMER` | Not generated today. Ignore unknown kinds. |
 
 The OS does not generate key repeat: a held key gives one `EV_KEY_DOWN` and later one `EV_KEY_UP`. Implement repeat yourself with `millis()` if you need it.

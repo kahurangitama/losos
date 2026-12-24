@@ -111,7 +111,7 @@ Recommended: dithering first. Test RGB666 on the phone before committing.
 ## 7. Open questions
 
 1. How the LCM packs 18-bit pixels on an 8-bit bus in practice: the datasheet lists the modes, but we have not run `COLMOD = 0x06` with 3 bytes per pixel on the phone.
-2. Whether LCDC dithering applies when its output is RGB565, and what it does for a 666 output.
+2. What LCDC dithering does for a 666 output. For RGB565 it works (docs/LCD_LAYERS.md); it needs a source with more bits, such as YUV, so it does nothing for frames the shell draws in RGB565.
 3. Whether the EMC contention with the CPU matters at 3 bytes per pixel (our 19 ms frame already shares it).
 4. FMARK is supported by the LCDC; whether the E281 routes the panel's TE line to it, which would allow tear-free full-frame updates.
 

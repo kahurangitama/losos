@@ -1,6 +1,6 @@
 # GSM: SIM card, SMS, calls
 
-State 2026-12-23. **The phone registers in the card's own network, stays there in the background, and sends and receives SMS (E-066 to E-076, E-080, E-081).** **Incoming calls work with voice both ways (E-110, 1 call).** Outgoing calls are written, not tried on the air. The phone attaches to packet data (GPRS) in one slot (E-116); a data connection opened in 2 of 4 attempts and carried a few hundred bytes each time, not reliably yet (E-117, E-120).
+State 2026-12-23. **The phone registers in the card's own network, stays there in the background, and sends and receives SMS (E-066 to E-076, E-080, E-081).** **Incoming calls work with voice both ways (E-110, 1 call).** Outgoing calls are written, not tried on the air. The phone attaches to packet data (GPRS) in one slot (E-116); a data connection opened in 3 of 5 attempts and carried a few hundred bytes each time, not reliably yet (E-117, E-120, E-124). The cause found since then is mended but not tried on the internet (E-125).
 
 | Step | Part | State |
 |---|---|---|
@@ -154,6 +154,10 @@ The DSP runs from its own ROM plus a patch the ARM loads. `tools/dsp_extract.py`
 | E-121 | The empty file is the server's answer to a request without a `User-Agent` line; the same request from the Mac with one gets 10,240 bytes. The driver sends one now, not yet tried on the air. The speed has not been measured | cause inferred from the Mac's test | `REQUEST` in `os/platform/sc6531/src/dsp/packet.rs` |
 | E-122 | **Interrupts masked for 60 ms, eight times 1.5 s apart (about what a flash sector erase does), while the phone was in the network: the state went to NoNetwork and was still that about 35 s later**; it was Home again when looked at minutes later. One run on the phone (build 20261223-081250-4c66500d), without a control run. |
 | E-123 | The same 60 ms with the DSP held in reset first (`service::quiet`): each wait took 0.09 to 0.10 s, and after four of them 6 s apart the phone showed Home (build 20261223-081701-7b99d40d). A real flash write in this way has not been tried: RAM test builds do not write flash. |
+| E-124 | The fifth and last allowed internet attempt, level 39 to 44, card in slot 2 (the service now tries the other slot when the first is silent): the connection opened in 2.1 s, the name was found at 3.9 s, echoes took 1.0 and 5.8 s, the server answered 206, but only 456 bytes of the 10 KB file came in 14.4 s; the network confirmed the closing. IP bytes: 977 sent, 1,840 received. The same request from a computer brings the whole file. 96 LLC filler frames arrived in that time. |
+| E-125 | Cause of E-124, inferred from the code and the count of 96 = 3 x 32, not yet confirmed by another download: fillers (`43 c0 01 2b`) took all 32 places of the inbox of a stay, and the data behind them was dropped without a word; besides, the TCP acknowledgement waited until the network closed the down channel. Now fillers are only counted, and dropped frames are counted too. |
+| E-126 | An uplink channel asked for in the acknowledgement of a down flow is given inside that flow: the network answered with a Packet Uplink Assignment (message 001010) on two cells. The driver uses it without going back to the common channel. Asking again before the answer came brought a second, unused grant, so it now asks once per T3168. |
+| E-127 | GPRS attach, one 900 MHz cell, receive levels 32 to 38, network switched off and on again before each: 10 of 10 (2026-12-24, RAM build). In two of them the uplink channel was granted inside the down flow at the first ask, and the attach then needed 2 requests of its own in place of 3 or 4. In the other eight 3 or 4 asks went unanswered and the usual way was taken. No internet connection was opened. Weak cells and 1800 MHz are not covered. |
 
 Phone, 2026-12-22, builds run from RAM, Tests → "Modem DSP": 26 blocks loaded in 9 ms, 49 of 49 ROM fixes confirmed (four runs), 14 of 14 NV tables confirmed (one run), command 16 taken from the queue, no other event in 1 s, no error message. NV is only read, and nothing from it is shown. That test then receives only (E-020 to E-034): the DSP gets no transmit or sound command, and the test leaves it in reset.
 
@@ -181,6 +185,7 @@ On failure the two lines at the bottom matter: the answer to reset, and the regi
 
 ## Limits of calls
 - No handover to another cell, no half rate, no AMR; emergency numbers are refused; codes (`*...#`) are not sent.
+- Tones of the keys (DTMF) go out one after another during a call and the keys are shown; host tests only, not tried on the air.
 - An SMS during a call is ignored. While music plays the phone does not answer the network's calls.
 - An incoming call ends a running app, as the End key does (`System::next_event`, looked at every 500 ms), and then shows, vibrates and rings. The app is not opened again afterwards. Checked in the simulator only.
 - Loudspeaker: the left soft key in a call. It uses the amplifier and mixer that music uses, begins at the quietest of the nine gains each time and only 300 ms after the DSP was told so; the earpiece keeps its own loudness. The DSP keeps the parameter table of "Handset", so an echo for the other side is possible. Not heard yet.
@@ -198,3 +203,12 @@ Host tests pass; on the phone only the pause of the radio is checked (E-123).
 - **Sound.** `os/shell/src/ringer.rs`: a chime for a new message and a repeating tune for an incoming call. Both follow the system volume and are silent at 0. Any key stops the tune.
 - **Without a card** messages are kept in flash, record slot `MESSAGES` (0x39c000 to 0x39ffff, 4 sectors), and go to the card when there is one. The stock firmware's unused resources in these sectors are overwritten at the first such save.
 - **Flash writes with the network on** go through `service::quiet`: the job stops between two connections, holds the DSP in reset, the record is written, then the job loads the DSP again and finds the same cell. During a call or another connection `save_record` answers `Busy`; settings and messages try again at the next tick, contacts and power off wait up to 10 s.
+
+## Codes for the network, USSD (2026-12-24)
+
+Host and simulator tests only; no code has been sent on the air.
+
+- **Protocol:** `os/gsm/src/ss.rs`, one dialogue in one connection (CM service type 8). Message types, the SS version element and the error numbers are from 3GPP TS 24.080; the protocol discriminator, coding schemes and the service type are from general knowledge of GSM 04.08 and 03.38 and still need the air to confirm them.
+- **Path:** Phone page → `gsm_ussd` → `dsp/service.rs` → `Why::Services` in `register.rs`. The screen is `os/shell/src/ussd.rs`; it follows `Net::ussd`, whose `turn` changes with every state or text.
+- **Not sent on purpose:** `*#06#` and the codes that change a PIN or PUK.
+- **Known gap:** supplementary service codes such as `*#21#` go as plain USSD, not as the operations TS 22.030 maps them to.

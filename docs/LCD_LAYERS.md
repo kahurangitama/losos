@@ -13,6 +13,7 @@ and can write the result to memory instead of the panel. Driver: `compose` in `o
 | Colour key | every pixel right |
 | Layer alpha 0 / 64 / 128, white over green | red 0 / 8 / 16 of 31: linear, 255 covers |
 | Turn 1, 2, 3 | 90, 180, 270 degrees clockwise |
+| Dithering, grey slope of 48 levels over 240 pixels, YUV into RGB565 memory (2026-12-24, one run) | works: mean of 8 x 8 pixels off by 0.6 of 255 with it, 1.0 without; 51,918 of 76,560 pixels unlike the one above, 0 without; 5 ms, no slower |
 | YUV 240 x 180 to the panel | 11 ms (the time of the 8-bit bus); the picture on the glass has not been looked at |
 
 ## Registers (base 0x20d00000)
@@ -40,7 +41,7 @@ Layers: +0x20 image, +0x50 over it; the vendor code also has setters for +0x80 a
 
 | Register | Meaning | |
 |---|---|---|
-| +0x00 bit 4 | dithering; the vendor switches it off when a layer is RGB565 | |
+| +0x00 bit 4 | dithering; the vendor switches it off when a layer is RGB565 | tried, YUV in, RGB565 out |
 | +0x00 bits 17:16 | how 565 is widened: 0 repeat the top bits, 1 zeroes, 2 repeat the lowest bit | 0 tried |
 | +0xe0 bit 0 | write to memory instead of the panel | tried |
 | +0xe0 bits 2:1, 4:3 | its format (0 RGB888, 1 RGB666, 2 RGB565) and byte order (2 for RGB565) | 565 tried |

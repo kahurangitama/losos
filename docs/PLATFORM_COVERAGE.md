@@ -13,7 +13,8 @@ Phone results are from RAM trials 20261222-091216-ae41c013 and 20261222-091516-2
 | Vibration, torch (Tests) | **phone**: both work (owner). |
 | SD card, Tests > SD card speed | **phone**, KB/s read: 1-bit 374, 4-bit 429, 1-bit DMA 1347, 4-bit DMA 4266, 4-bit high-speed DMA 6736; writes through FAT with multi-block commands (2026-12-23, one run): 4-bit DMA 542, 4-bit high-speed DMA 571, without DMA 61 to 164; data equal in every mode. The fastest one is the default at mount, with fallback. |
 
-Deep sleep is not started (`SLP_CTRL` 0x820014dc and neighbours).
+Deep sleep is not started. The stock sequence is read from its code (`ps.bin` `0x31f94`; the `WFI` itself runs from internal RAM, `0x40000050`),
+nothing of it tried on the phone: `.scratch/platform-coverage/issues/`, ticket 08.
 
 Spec: `docs/sc6531/SC6531E-platform-capabilities.md`. Status 2026-12-19. "emu" = checked in the sc6531efm emulator only;
 "phone" = checked on the E281.
@@ -42,7 +43,7 @@ on the first idle). Test: service menu (dial `#*56767*#`) > Light sleep. The pho
 | 4 | ~~Vibration motor~~ and keypad light: done, both work on the phone | - | no |
 | 5 | FM radio | trace of stock `<Fm Sts>` path | **phone**: works, also into a Bluetooth headset (2026-12-24, E-BT-39); a wired headset is the antenna, without it a little crackle |
 | 6 | Microphone / headset audio | audio-in path trace | no |
-| 7 | ~~JPEG decoder~~ works on the phone (docs/JPEG_HW.md); ~~LCDC layers, rotation~~ work (docs/LCD_LAYERS.md); ~~Motion-JPEG films~~ play with sound (apps/video); ~~JPEG encoder~~ films from the camera with sound (docs/CAMERA.md) | - | no |
+| 7 | ~~JPEG decoder~~ works on the phone (docs/JPEG_HW.md); ~~LCDC layers, rotation, dithering, writing the frame to memory~~ work (docs/LCD_LAYERS.md); ~~Motion-JPEG films~~ play with sound (apps/video); ~~JPEG encoder~~ films from the camera with sound (docs/CAMERA.md) | - | no |
 | 8 | USB mass storage | first run on the phone (USB LDO and clock registers unknown) | draft exists |
 | 9 | Deep sleep; RTC wake from off written, see above | phone | no |
 | 10 | GSM/GPRS, SIM, DSP | very large; RF calibration, reception | on the phone the DSP finds real cells and stays on them reading the broadcast and one paging block (receive only); a SIM card is read in both slots; registers in the card's own network with key check and ciphering, sends SMS and receives them (shown, not stored), from test pages only (docs/GSM.md) |
