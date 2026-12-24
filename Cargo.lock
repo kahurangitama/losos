@@ -389,6 +389,7 @@ dependencies = [
  "sc-abi",
  "sc-fat",
  "sc-hal",
+ "sc-lzma",
  "sc-nui",
  "serde_json",
 ]
@@ -503,6 +504,7 @@ dependencies = [
  "sc-gfx",
  "sc-hal",
  "sc-image",
+ "sc-lzma",
 ]
 
 [[package]]

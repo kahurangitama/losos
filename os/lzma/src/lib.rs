@@ -154,6 +154,7 @@ impl Reader<'_> {
 }
 
 /// Unpack all of `packed` to the start of `out`. `None` = not this variant, damaged, or `out` is too small.
+#[inline(never)] // 3 KB of stack, only while it runs
 pub fn unpack(packed: &[u8], out: &mut [u8]) -> Option<usize> {
     let size = unpacked_len(packed)?;
     let out = out.get_mut(..size)?;

@@ -41,7 +41,11 @@ unpacks fully with these rules. That the chip accepts other data of this kind is
 The first three together: 273,232 -> 140,377, so **about 133 KB of flash**. No RAM is saved: they run from RAM unpacked.
 
 ## Decision (provisional, until the phone has run the test)
-Not used in the firmware now: flash is not short. If it gets short, start with the three images above. Costs: the Bluetooth driver
+Apps: `.cvr` files are packed in this format (`docs/CAVIAR.md`). The loader tries the block first and unpacks in software when it
+fails or the CRC-32 does not match, so a wrong result cannot start. Not covered: a block that writes outside its output; the test
+page looks for that ("BEYOND"), so run it on the phone before packed apps.
+
+Images inside the firmware are not packed now: flash is not short. If it gets short, start with the three images above. Costs: the Bluetooth driver
 re-reads single pages of its image from flash (`fresh()`), which would become unpacking all of it again; the DSP patch is used in
 place from flash and would need 52 KB of RAM while it is loaded.
 

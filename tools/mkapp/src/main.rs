@@ -32,8 +32,8 @@ fn main() {
             let spec = spec();
             mkapp::elf_app(&spec, &read(elf)).map(|(b, r)| {
                 eprintln!(
-                    "{}: code {} data {} bss {} relocs {} resources {} total {} bytes; RAM for image {}; arch ARMv5TE, format v1, PIE (loader relocates)",
-                    spec.id, r.code, r.data, r.bss, r.relocs, r.resources, r.total, r.ram
+                    "{}: code {} data {} (in the file {}: {} holes{}) bss {} relocs {} resources {} total {} bytes; RAM for image {}; arch ARMv5TE, format v1, PIE (loader relocates)",
+                    spec.id, r.code, r.data, r.stored, r.holes, if r.lzma { ", LZMA" } else { "" }, r.bss, r.relocs, r.resources, r.total, r.ram
                 );
                 b
             })

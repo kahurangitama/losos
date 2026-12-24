@@ -3,7 +3,8 @@
 //! ```text
 //! [0, 32)                 Header
 //! [32, 32+M)              Metadata (M = metadata_size)
-//! [E, E+C+D)              Executable: code then initialized data, linked at address 0 (PIE)
+//! [.., +12+8*H)           Packing: stored size, CRC-32, H and the H holes (iff FLAG_HOLES or FLAG_LZMA)
+//! [E, E+C+D)              Executable: code then initialized data, linked at address 0 (PIE); shorter when packed
 //! [R, R+4*reloc_count)    Relocation table: u32 offsets (into the executable) of words to which the
 //!                         loader adds the load base
 //! [S, total_size)         Resources (iff FLAG_RESOURCES)
@@ -16,10 +17,18 @@ const MAGIC: [u8; 4] = *b"CAVR";
 
 /// Header flag: a resource section follows the relocation table.
 pub const FLAG_RESOURCES: u8 = 1;
+/// Header flag: long runs of zeros in the executable are left out and listed in a table.
+pub const FLAG_HOLES: u8 = 2;
+/// Header flag: the executable (without its holes) is packed with the chip's variant of LZMA (`sc-lzma`).
+pub const FLAG_LZMA: u8 = 4;
 /// Simulator-only flag (never valid on a device build of the loader's callers that run ARM images):
 /// no executable, `entry_offset` indexes a host-native app table.
 pub const FLAG_SIM_NATIVE: u8 = 0x80;
-const KNOWN_FLAGS: u8 = FLAG_RESOURCES | FLAG_SIM_NATIVE;
+const KNOWN_FLAGS: u8 = FLAG_RESOURCES | FLAG_HOLES | FLAG_LZMA | FLAG_SIM_NATIVE;
+
+/// Fixed part of the packing section: stored size, CRC-32 of the executable without its holes, number of holes.
+pub const PACK_FIXED: usize = 12;
+pub const MAX_HOLES: usize = 32;
 
 /// Metadata flag: a `u32` permission mask follows the scheme list (the last 4 bytes of the metadata).
 pub const META_FLAG_PERMS: u8 = 1;
@@ -124,15 +133,74 @@ pub struct Header {
     pub reloc_count: u32,
 }
 
+/// CRC-32 (IEEE), continued from `crc`; start with 0.
+pub fn crc32(mut crc: u32, data: &[u8]) -> u32 {
+    const NIBBLE: [u32; 16] = {
+        let mut t = [0; 16];
+        let mut i = 0;
+        while i < 16 {
+            let (mut c, mut k) = (i as u32, 0);
+            while k < 4 {
+                c = c >> 1 ^ (0xedb8_8320 & (c & 1).wrapping_neg());
+                k += 1;
+            }
+            t[i] = c;
+            i += 1;
+        }
+        t
+    };
+    crc = !crc;
+    for &b in data {
+        crc ^= b as u32;
+        crc = crc >> 4 ^ NIBBLE[crc as usize & 15];
+        crc = crc >> 4 ^ NIBBLE[crc as usize & 15];
+    }
+    !crc
+}
+
+/// A run of zeros that is not in the file. Both fields are multiples of 4.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hole {
+    /// Where it is in the executable in memory.
+    pub at: u32,
+    pub len: u32,
+}
+
 /// Absolute file offsets of every section, produced by [`Header::layout`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
     pub exec_off: u32,
+    /// Bytes of the executable in the file.
+    pub stored: u32,
+    /// Bytes of the executable without its holes; the same as `stored` unless it is LZMA.
+    pub body: u32,
+    /// Of the body; `None` in a package that is not packed.
+    pub crc: Option<u32>,
+    holes: [Hole; MAX_HOLES],
+    hole_count: usize,
     /// `code_size + data_size`.
     pub image_size: u32,
     pub reloc_off: u32,
     /// Start of the resource section (== `total_size` if there is none).
     pub res_off: u32,
+}
+
+impl Layout {
+    pub fn holes(&self) -> &[Hole] {
+        &self.holes[..self.hole_count]
+    }
+
+    /// The body is at the start of `image`: move its parts to their places and clear the holes.
+    pub fn spread(&self, image: &mut [u8]) {
+        let (mut end, mut from) = (self.image_size as usize, self.body as usize);
+        for h in self.holes().iter().rev() {
+            let (at, after) = (h.at as usize, (h.at + h.len) as usize);
+            from -= end - after;
+            image.copy_within(from..from + end - after, after);
+            image[at..after].fill(0);
+            end = at;
+        }
+    }
 }
 
 impl Header {
@@ -184,11 +252,46 @@ impl Header {
     }
 
     /// Resolve section offsets once the metadata size is known; everything checked for overflow.
-    pub fn layout(&self, metadata_size: u32) -> Result<Layout, HeaderError> {
+    /// `read(offset, buf)` fills `buf` from the file, false = it cannot; it is only called for a packed executable.
+    pub fn layout(&self, metadata_size: u32, mut read: impl FnMut(u32, &mut [u8]) -> bool) -> Result<Layout, HeaderError> {
         let bad = HeaderError::BadLayout;
-        let exec_off = (HEADER_SIZE as u32).checked_add(metadata_size).ok_or(bad)?;
+        let mut exec_off = (HEADER_SIZE as u32).checked_add(metadata_size).ok_or(bad)?;
         let image_size = self.code_size.checked_add(self.data_size).ok_or(bad)?;
-        let reloc_off = exec_off.checked_add(image_size).ok_or(bad)?;
+        let (mut stored, mut body, mut crc) = (image_size, image_size, None);
+        let (mut holes, mut hole_count) = ([Hole::default(); MAX_HOLES], 0);
+        if self.flags & (FLAG_HOLES | FLAG_LZMA) != 0 {
+            let mut fixed = [0; PACK_FIXED];
+            if self.is_sim() || !read(exec_off, &mut fixed) {
+                return Err(bad);
+            }
+            stored = u32le(&fixed, 0);
+            crc = Some(u32le(&fixed, 4));
+            hole_count = u32le(&fixed, 8) as usize;
+            if hole_count > MAX_HOLES || (hole_count > 0) != (self.flags & FLAG_HOLES != 0) {
+                return Err(bad);
+            }
+            let mut table = [0; MAX_HOLES * 8];
+            let table = &mut table[..hole_count * 8];
+            if !read(exec_off + PACK_FIXED as u32, table) {
+                return Err(bad);
+            }
+            let mut end = 0;
+            for (h, t) in holes.iter_mut().zip(table.chunks_exact(8)) {
+                *h = Hole { at: u32le(t, 0), len: u32le(t, 4) };
+                let after = h.at.checked_add(h.len).ok_or(bad)?;
+                if h.at % 4 != 0 || h.len % 4 != 0 || h.len == 0 || h.at < end || after > image_size {
+                    return Err(bad);
+                }
+                end = after;
+                body -= h.len;
+            }
+            // LZMA is only used when it saves something
+            if (self.flags & FLAG_LZMA != 0) != (stored < body) || stored > body {
+                return Err(bad);
+            }
+            exec_off += (PACK_FIXED + table.len()) as u32;
+        }
+        let reloc_off = exec_off.checked_add(stored).ok_or(bad)?;
         let res_off = self.reloc_count.checked_mul(4).and_then(|r| reloc_off.checked_add(r)).ok_or(bad)?;
         if res_off > self.total_size {
             return Err(bad);
@@ -198,7 +301,7 @@ impl Header {
         if self.has_resources() != has_bytes || (has_bytes && (self.total_size - res_off) < RES_DIR_HEADER as u32) {
             return Err(bad);
         }
-        Ok(Layout { exec_off, image_size, reloc_off, res_off })
+        Ok(Layout { exec_off, stored, body, crc, holes, hole_count, image_size, reloc_off, res_off })
     }
 
     /// Bytes of RAM needed for the executable + BSS (BSS rounded up to a word).
@@ -457,6 +560,62 @@ mod tests {
         Header { flags: 0, total_size: 0, entry_offset: 1, code_size: 16, data_size: 8, bss_size: 5, reloc_count: 2 }
     }
 
+    /// For packages that are not packed.
+    fn plain(_: u32, _: &mut [u8]) -> bool {
+        panic!("nothing to read")
+    }
+
+    #[test]
+    fn crc_is_the_usual_one() {
+        assert_eq!(crc32(0, b"123456789"), 0xcbf4_3926);
+        assert_eq!(crc32(crc32(0, b"1234"), b"56789"), 0xcbf4_3926);
+    }
+
+    /// Layout of an executable of 64 bytes with this packing section.
+    fn packed(flags: u8, stored: u32, holes: &[(u32, u32)]) -> Result<Layout, HeaderError> {
+        let mut s: std::vec::Vec<u8> = [stored, 7, holes.len() as u32].iter().flat_map(|v| v.to_le_bytes()).collect();
+        s.extend(holes.iter().flat_map(|h| [h.0, h.1]).flat_map(|v| v.to_le_bytes()));
+        let total = 32 + 40 + s.len() as u32 + stored.min(1000) + 8;
+        let h = Header { flags, total_size: total, code_size: 40, data_size: 24, ..hdr() };
+        h.layout(40, |at, b| s.get(at as usize - 72..at as usize - 72 + b.len()).map(|x| b.copy_from_slice(x)).is_some())
+    }
+
+    #[test]
+    fn holes_are_checked_and_filled() {
+        let l = packed(FLAG_HOLES, 40, &[(0, 4), (12, 16), (60, 4)]).unwrap();
+        assert_eq!((l.exec_off, l.stored, l.body, l.reloc_off, l.res_off, l.crc), (108, 40, 40, 148, 156, Some(7)));
+        let mut image = [0xEE; 70];
+        (0..40).for_each(|i| image[i] = i as u8 + 1);
+        l.spread(&mut image);
+        let mut want = std::vec![0; 4];
+        want.extend(1..=8);
+        want.extend([0; 16]);
+        want.extend(9..=40);
+        want.extend([0; 4]);
+        want.extend([0xEE; 6]);
+        assert_eq!(image[..], want[..]);
+
+        assert!(packed(FLAG_LZMA, 63, &[]).is_ok() && packed(FLAG_LZMA | FLAG_HOLES, 30, &[(8, 8)]).is_ok());
+        for (flags, stored, holes) in [
+            (FLAG_HOLES, 64, &[][..]),                 // the flag without holes
+            (FLAG_LZMA, 30, &[(8, 8)]),                // holes without the flag
+            (FLAG_HOLES, 52, &[(8, 8)]),               // another size than what is left
+            (FLAG_LZMA, 64, &[]),                      // LZMA that saves nothing
+            (FLAG_LZMA, u32::MAX, &[]),
+            (FLAG_HOLES, 56, &[(6, 8)]),               // not on words
+            (FLAG_HOLES, 58, &[(8, 6)]),
+            (FLAG_HOLES, 64, &[(8, 0)]),
+            (FLAG_HOLES, 56, &[(60, 8)]),              // past the end
+            (FLAG_HOLES, 60, &[(u32::MAX - 3, 4)]),
+            (FLAG_HOLES, 48, &[(16, 8), (8, 8)]),      // out of order, overlapping
+            (FLAG_HOLES, 48, &[(8, 8), (12, 8)]),
+            (FLAG_HOLES, 0, &[(0, 4); MAX_HOLES + 1]),
+            (FLAG_HOLES | FLAG_SIM_NATIVE, 56, &[(8, 8)]),
+        ] {
+            assert!(packed(flags, stored, holes).is_err(), "{flags} {stored} {holes:?}");
+        }
+    }
+
     /// A complete valid package: header + meta + 24 exec + 2 relocs (+ optional resources).
     fn package(res: Option<&[u8]>) -> std::vec::Vec<u8> {
         let meta = Meta::build("com.x.app", "App", "X", &["sms", "tel"]).unwrap();
@@ -509,7 +668,7 @@ mod tests {
         let m = Meta::parse(&p[HEADER_SIZE..HEADER_SIZE + meta_size([p[32], p[33]]).unwrap() as usize]).unwrap();
         assert_eq!((m.id, m.name, m.vendor), ("com.x.app", "App", "X"));
         assert_eq!(m.schemes().collect::<std::vec::Vec<_>>(), ["sms", "tel"]);
-        let l = h.layout(m.size as u32).unwrap();
+        let l = h.layout(m.size as u32, plain).unwrap();
         assert_eq!(l.exec_off as usize, HEADER_SIZE + m.size as usize);
         assert_eq!(l.res_off, h.total_size);
         assert_eq!(h.mem_size(), Some(24 + 8));
@@ -526,7 +685,7 @@ mod tests {
         bad[4] = 2;
         assert_eq!(Header::parse(&bad, n), Err(HeaderError::BadVersion));
         let mut bad = p.clone();
-        bad[5] = 2; // reserved flag
+        bad[5] = 8; // reserved flag
         assert_eq!(Header::parse(&bad, n), Err(HeaderError::BadFlags));
         let mut bad = p.clone();
         bad[6] = 28;
@@ -539,18 +698,18 @@ mod tests {
         let mut bad = p.clone();
         bad[16..20].copy_from_slice(&0xFFFF_FFFCu32.to_le_bytes()); // code_size overflow
         let h = Header::parse(&bad, n);
-        assert!(h.is_err() || h.unwrap().layout(40).is_err());
+        assert!(h.is_err() || h.unwrap().layout(40, plain).is_err());
     }
 
     #[test]
     fn layout_rejects_overflow_and_mismatches() {
         let p = package(None);
         let h = Header::parse(&p, p.len() as u32).unwrap();
-        assert!(Header { reloc_count: u32::MAX, ..h }.layout(40).is_err());
-        assert!(Header { data_size: u32::MAX - 3, ..h }.layout(40).is_err());
-        assert!(h.layout(u32::MAX).is_err());
-        assert!(Header { flags: FLAG_RESOURCES, ..h }.layout(meta_size([p[32], p[33]]).unwrap()).is_err());
-        assert!(Header { total_size: h.total_size + 8, ..h }.layout(meta_size([p[32], p[33]]).unwrap()).is_err());
+        assert!(Header { reloc_count: u32::MAX, ..h }.layout(40, plain).is_err());
+        assert!(Header { data_size: u32::MAX - 3, ..h }.layout(40, plain).is_err());
+        assert!(h.layout(u32::MAX, plain).is_err());
+        assert!(Header { flags: FLAG_RESOURCES, ..h }.layout(meta_size([p[32], p[33]]).unwrap(), plain).is_err());
+        assert!(Header { total_size: h.total_size + 8, ..h }.layout(meta_size([p[32], p[33]]).unwrap(), plain).is_err());
     }
 
     #[test]
@@ -580,7 +739,7 @@ mod tests {
         let res = build_resources(&[(id, RES_BITMAP, &icon), (7, RES_TEXT, b"hello")]).unwrap();
         let p = package(Some(&res));
         let h = Header::parse(&p, p.len() as u32).unwrap();
-        let l = h.layout(meta_size([p[32], p[33]]).unwrap()).unwrap();
+        let l = h.layout(meta_size([p[32], p[33]]).unwrap(), plain).unwrap();
         let sect = &p[l.res_off as usize..];
         let rd = |o: u32, b: &mut [u8]| match sect.get(o as usize..o as usize + b.len()) {
             Some(s) => {

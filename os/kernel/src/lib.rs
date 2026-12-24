@@ -1,5 +1,5 @@
 //! Kernel/core. Single core, cooperative, no heap: one fixed app arena, one foreground app.
-#![no_std]
+#![cfg_attr(not(test), no_std)]
 
 pub mod bluetooth;
 mod incoming;

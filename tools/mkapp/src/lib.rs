@@ -7,7 +7,7 @@ pub mod flash;
 pub mod pinmap;
 pub mod plan;
 
-use sc_abi::{build_resources, Header, Meta, FLAG_RESOURCES, FLAG_SIM_NATIVE, HEADER_SIZE, ICON_RES_BASE, ICON_SIDES, icon_bytes, RES_AUDIO, RES_BINARY, RES_BITMAP, RES_FONT, RES_TEXT};
+use sc_abi::{build_resources, crc32, Header, Hole, Meta, FLAG_HOLES, FLAG_LZMA, FLAG_RESOURCES, FLAG_SIM_NATIVE, HEADER_SIZE, MAX_HOLES, PACK_FIXED, ICON_RES_BASE, ICON_SIDES, icon_bytes, RES_AUDIO, RES_BINARY, RES_BITMAP, RES_FONT, RES_TEXT};
 use std::path::Path;
 
 pub use img::png_to_icon;
@@ -129,6 +129,10 @@ pub struct Report {
     pub relocs: u32,
     pub resources: u32,
     pub total: u32,
+    /// Bytes of the executable in the file, holes in it, and whether it is LZMA.
+    pub stored: u32,
+    pub holes: u32,
+    pub lzma: bool,
     /// Executable + BSS: RAM the app image needs (heap/stack are OS policy).
     pub ram: u32,
 }
@@ -140,6 +144,52 @@ struct Exec {
     entry: u32,
     relocs: Vec<u32>,
     flags: u8,
+}
+
+/// Shorter runs of zeros stay in the file.
+const HOLE_MIN: usize = 256;
+/// RAM for an app on the phone: the packed and the unpacked executable must fit in it together.
+const ARENA: usize = 1 << 20;
+
+/// The longest runs of zeros, in order.
+fn holes(image: &[u8]) -> Vec<Hole> {
+    let mut found: Vec<Hole> = vec![];
+    let mut at = 0usize;
+    for run in image.chunk_by(|a, b| (*a == 0) == (*b == 0)) {
+        let (from, to) = (at.next_multiple_of(4), (at + run.len()) & !3);
+        if run[0] == 0 && to >= from + HOLE_MIN {
+            found.push(Hole { at: from as u32, len: (to - from) as u32 });
+        }
+        at += run.len();
+    }
+    found.sort_by_key(|h| std::cmp::Reverse(h.len));
+    found.truncate(MAX_HOLES);
+    found.sort_by_key(|h| h.at);
+    found
+}
+
+/// The executable as it goes into the file, with the packing section before it; the holes; the flags.
+fn squeeze(image: &[u8]) -> (Vec<u8>, Vec<Hole>, u8) {
+    let holes = holes(image);
+    let (mut body, mut at) = (vec![], 0);
+    for h in &holes {
+        body.extend_from_slice(&image[at..h.at as usize]);
+        at = (h.at + h.len) as usize;
+    }
+    body.extend_from_slice(&image[at..]);
+    let mut packed = vec![0; body.len()];
+    let n = sc_lzma::pack(&body, &mut packed, &mut vec![0; 1 << 16], &mut vec![0; sc_lzma::WINDOW], 1000);
+    // the packing section must pay for itself too
+    let n = n.filter(|n| n + PACK_FIXED < body.len() && body.len().next_multiple_of(32) + n.next_multiple_of(32) <= ARENA);
+    let flags = if holes.is_empty() { 0 } else { FLAG_HOLES } | if n.is_some() { FLAG_LZMA } else { 0 };
+    if flags == 0 {
+        return (body, holes, 0);
+    }
+    let stored = n.map_or(&body[..], |n| &packed[..n]);
+    let mut out: Vec<u8> = [stored.len() as u32, crc32(0, &body), holes.len() as u32].iter().flat_map(|v| v.to_le_bytes()).collect();
+    out.extend(holes.iter().flat_map(|h| [h.at, h.len]).flat_map(|v| v.to_le_bytes()));
+    out.extend_from_slice(stored);
+    (out, holes, flags)
 }
 
 fn pack(spec: &AppSpec, x: Exec) -> Result<(Vec<u8>, Report), String> {
@@ -162,8 +212,9 @@ fn pack(spec: &AppSpec, x: Exec) -> Result<(Vec<u8>, Report), String> {
     }
     // No resources at all: no section, flag clear.
     let res = if items.is_empty() { vec![] } else { build_resources(&items).map_err(|e| format!("resources: {e:?}"))? };
+    let (exec, holes, packing) = squeeze(&x.image);
     let hdr = Header {
-        flags: x.flags | if items.is_empty() { 0 } else { FLAG_RESOURCES },
+        flags: x.flags | packing | if items.is_empty() { 0 } else { FLAG_RESOURCES },
         total_size: 0,
         entry_offset: x.entry,
         code_size: x.code,
@@ -171,20 +222,21 @@ fn pack(spec: &AppSpec, x: Exec) -> Result<(Vec<u8>, Report), String> {
         bss_size: x.bss,
         reloc_count: x.relocs.len() as u32,
     };
-    let total = HEADER_SIZE + meta_bytes.len() + x.image.len() + x.relocs.len() * 4 + res.len();
+    let total = HEADER_SIZE + meta_bytes.len() + exec.len() + x.relocs.len() * 4 + res.len();
     let hdr = Header { total_size: u32::try_from(total).map_err(|_| "package larger than 4 GiB")?, ..hdr };
     let mut hb = [0u8; HEADER_SIZE];
     hdr.write(&mut hb);
     let mut out = hb.to_vec();
     out.extend_from_slice(&meta_bytes);
-    out.extend_from_slice(&x.image);
+    out.extend_from_slice(&exec);
     for r in &x.relocs {
         out.extend_from_slice(&r.to_le_bytes());
     }
     out.extend_from_slice(&res);
     // Validate our own output with the exact code the device runs.
     let h = Header::parse(&out, out.len() as u32).map_err(|e| format!("self-check: {e:?}"))?;
-    h.layout(meta_bytes.len() as u32).map_err(|e| format!("self-check: {e:?}"))?;
+    let read = |at: u32, b: &mut [u8]| out.get(at as usize..at as usize + b.len()).map(|s| b.copy_from_slice(s)).is_some();
+    let lay = h.layout(meta_bytes.len() as u32, read).map_err(|e| format!("self-check: {e:?}"))?;
     let rep = Report {
         code: hdr.code_size,
         data: hdr.data_size,
@@ -192,6 +244,9 @@ fn pack(spec: &AppSpec, x: Exec) -> Result<(Vec<u8>, Report), String> {
         relocs: hdr.reloc_count,
         resources: res.len() as u32,
         total: out.len() as u32,
+        stored: lay.stored,
+        holes: holes.len() as u32,
+        lzma: packing & FLAG_LZMA != 0,
         ram: h.mem_size().unwrap_or(0),
     };
     Ok((out, rep))

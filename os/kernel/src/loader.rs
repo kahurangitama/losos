@@ -1,5 +1,5 @@
 use crate::System;
-use sc_abi::{meta_size, Header, HeaderError, Layout, SysApi, HEADER_SIZE, META_MAX};
+use sc_abi::{crc32, meta_size, Header, HeaderError, Layout, SysApi, HEADER_SIZE, META_MAX};
 use sc_hal::{Display, Keypad, Platform, Storage};
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -9,8 +9,46 @@ pub enum LoadError {
     /// Image + bss larger than the app arena.
     TooBig,
     BadReloc,
+    /// The executable is not what was packed.
+    Damaged,
     /// Relocations need a 32-bit address space.
     Unsupported,
+}
+
+fn read_exact(st: &mut impl Storage, path: &str, off: u32, buf: &mut [u8]) -> Result<(), LoadError> {
+    match st.read(path, off, buf) {
+        Ok(n) if n == buf.len() => Ok(()),
+        _ => Err(LoadError::Io),
+    }
+}
+
+/// Code + data of the package to the start of `arena`, which has room for them; what is after them is working memory.
+#[inline(never)] // so that its stack is free again while the app runs
+fn load(st: &mut impl Storage, platform: &mut impl Platform, path: &str, lay: &Layout, arena: &mut [u8]) -> Result<(), LoadError> {
+    let (stored, body) = (lay.stored as usize, lay.body as usize);
+    if stored == body {
+        read_exact(st, path, lay.exec_off, &mut arena[..body])?;
+        if lay.crc.is_some_and(|c| c != crc32(0, &arena[..body])) {
+            return Err(LoadError::Damaged);
+        }
+    } else {
+        // the hardware wants both on 32 bytes
+        let at = arena.len().checked_sub(stored).ok_or(LoadError::TooBig)? & !31;
+        let room = body.next_multiple_of(32);
+        if room > at {
+            return Err(LoadError::TooBig);
+        }
+        let (out, packed) = arena.split_at_mut(at);
+        let (out, packed) = (&mut out[..room], &mut packed[..stored]);
+        read_exact(st, path, lay.exec_off, packed)?;
+        // software when the hardware is missing, refuses or makes something else of it
+        let good = |n: Option<usize>, out: &[u8]| n == Some(body) && lay.crc == Some(crc32(0, &out[..body]));
+        if !good(platform.lzma_unpack(packed, out).ok(), out) && !good(sc_lzma::unpack(packed, out), out) {
+            return Err(LoadError::Damaged);
+        }
+    }
+    lay.spread(arena);
+    Ok(())
 }
 
 impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
@@ -36,20 +74,19 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         let mut meta = [0u8; META_MAX];
         self.read_exact(path, HEADER_SIZE as u32, &mut meta[..msize as usize])?;
         let requested = sc_abi::Meta::parse(&meta[..msize as usize]).map_err(LoadError::Header)?.permissions;
-        let lay = hdr.layout(msize).map_err(LoadError::Header)?;
+        let lay = hdr.layout(msize, |o, b| self.storage.read(path, o, b) == Ok(b.len())).map_err(LoadError::Header)?;
 
         let mem = hdr.mem_size().ok_or(LoadError::TooBig)? as usize;
         if mem > self.arena_bytes() {
             return Err(LoadError::TooBig);
         }
 
-        // 2. Copy code + data, zero BSS, relocate.
+        // 2. Code + data to their places, zero BSS, relocate.
         let base = self.arena.as_mut_ptr() as *mut u8;
-        // SAFETY: arena is exclusively owned by `self`; `mem` was bounds-checked above.
-        let mem_slice = unsafe { core::slice::from_raw_parts_mut(base, mem) };
-        let img = lay.image_size as usize;
-        self.read_exact(path, lay.exec_off, &mut mem_slice[..img])?;
-        mem_slice[img..].fill(0);
+        // SAFETY: arena is exclusively owned by `self`; these are all of its bytes.
+        let all = unsafe { core::slice::from_raw_parts_mut(base, self.arena.len() * 4) };
+        load(&mut self.storage, &mut self.platform, path, &lay, all)?;
+        all[lay.image_size as usize..mem].fill(0);
         if hdr.reloc_count > 0 {
             self.relocate(path, &hdr, &lay, base)?;
         }
@@ -84,10 +121,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
     }
 
     fn read_exact(&mut self, path: &str, off: u32, buf: &mut [u8]) -> Result<(), LoadError> {
-        match self.storage.read(path, off, buf) {
-            Ok(n) if n == buf.len() => Ok(()),
-            _ => Err(LoadError::Io),
-        }
+        read_exact(&mut self.storage, path, off, buf)
     }
 
     fn relocate(&mut self, path: &str, hdr: &Header, lay: &Layout, base: *mut u8) -> Result<(), LoadError> {
@@ -111,5 +145,164 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             done += n as u32;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_hal::Error;
+
+    struct Card(Vec<u8>);
+    impl Storage for Card {
+        fn list(&mut self, _: &str, _: &mut dyn FnMut(&str, u32)) -> Result<(), Error> {
+            Ok(())
+        }
+        fn read(&mut self, _: &str, at: u32, buf: &mut [u8]) -> Result<usize, Error> {
+            let d = &self.0[(at as usize).min(self.0.len())..];
+            let n = d.len().min(buf.len());
+            buf[..n].copy_from_slice(&d[..n]);
+            Ok(n)
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Chip {
+        Missing,
+        Good,
+        /// Reports success and leaves something else.
+        Wrong,
+        Fails,
+    }
+    struct Board(Chip, usize);
+    impl Platform for Board {
+        fn millis(&self) -> u32 {
+            0
+        }
+        fn idle(&mut self, _: u32) {}
+        fn log(&mut self, _: &str) {}
+        unsafe fn call_app(_: *mut u8, _: &Header, _: *const SysApi, _: *const u8) -> i32 {
+            0
+        }
+        fn lzma_unpack(&mut self, packed: &[u8], out: &mut [u8]) -> Result<usize, u32> {
+            self.1 += 1;
+            assert!(packed.as_ptr() as usize % 32 == 0 && out.as_ptr() as usize % 32 == 0 && out.len() % 32 == 0);
+            if self.0 == Chip::Missing {
+                return Err(0);
+            }
+            let n = sc_lzma::unpack(packed, out).ok_or(2u32)?;
+            match self.0 {
+                Chip::Good => Ok(n),
+                Chip::Wrong => {
+                    out[n / 2] ^= 1;
+                    Ok(n)
+                }
+                _ => {
+                    out.fill(0x55);
+                    Err(3)
+                }
+            }
+        }
+    }
+
+    #[repr(C, align(32))]
+    #[derive(Clone, Copy)]
+    struct Line([u8; 32]);
+    fn arena(of: &mut Vec<Line>) -> &mut [u8] {
+        of.resize(1 << 15, Line([0xAA; 32]));
+        // SAFETY: the lines are plain bytes without gaps.
+        unsafe { core::slice::from_raw_parts_mut(of.as_mut_ptr() as *mut u8, of.len() * 32) }
+    }
+
+    /// The smallest ELF with one executable segment.
+    fn elf(image: &[u8]) -> Vec<u8> {
+        let mut e = vec![0; 84];
+        e[..6].copy_from_slice(b"\x7fELF\x01\x01");
+        let mut put = |at: usize, v: u32| e[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        put(0x10, 40 << 16);
+        put(0x1c, 52);
+        put(0x28, 32 << 16);
+        put(0x2c, 1);
+        let n = image.len() as u32;
+        [1, 84, 0, 0, n, n, 5].iter().enumerate().for_each(|(i, v)| put(52 + i * 4, *v));
+        e.extend_from_slice(image);
+        e
+    }
+    fn package(image: &[u8]) -> (Vec<u8>, mkapp::Report) {
+        let spec = mkapp::AppSpec { id: "com.x.app".into(), name: "App".into(), ..Default::default() };
+        mkapp::elf_app(&spec, &elf(image)).unwrap()
+    }
+    fn noise(n: usize) -> Vec<u8> {
+        let mut s = 9u32;
+        std::iter::repeat_with(|| {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            ((s >> 9) as u8).max(1)
+        })
+        .take(n)
+        .collect()
+    }
+    fn layout(p: &[u8]) -> Layout {
+        let h = Header::parse(p, p.len() as u32).unwrap();
+        let mut card = Card(p.to_vec());
+        h.layout(meta_size([p[32], p[33]]).unwrap(), |o, b| card.read("", o, b) == Ok(b.len())).unwrap()
+    }
+    fn run(p: &[u8], lay: &Layout, chip: Chip, arena: &mut [u8]) -> (Result<(), LoadError>, usize) {
+        let mut board = Board(chip, 0);
+        (load(&mut Card(p.to_vec()), &mut board, "", lay, arena), board.1)
+    }
+
+    #[test]
+    fn packed_executables_come_back() {
+        let mut lines = vec![];
+        let arena = arena(&mut lines);
+        let (hard, soft) = (noise(10_000), b"the same words again ".repeat(400));
+        let gap = |n| vec![0u8; n];
+        for (image, holes, lzma) in [
+            (noise(4000), 0, false),
+            ([&hard[..5000], &gap(300_000), &hard[5000..]].concat(), 1, false),
+            ([&gap(1000)[..], &hard[..5000], &gap(9000), &hard[5000..], &gap(700)].concat(), 3, false),
+            (soft.clone(), 0, true),
+            ([&soft[..], &gap(400_000), &soft, &gap(600)].concat(), 2, true),
+            // more runs than the table holds: the longest are left out, LZMA takes the rest
+            ((0..40).flat_map(|i| [&hard[..100], &gap(300 + i * 8)[..]].concat()).collect(), 32, true),
+        ] {
+            let mut image = image;
+            image.resize(image.len().next_multiple_of(4), 7);
+            let (p, r) = package(&image);
+            assert_eq!((r.holes, r.lzma), (holes, lzma), "{} of {}", r.stored, image.len());
+            assert!(p.len() < image.len() + 100);
+            let lay = layout(&p);
+            for chip in [Chip::Good, Chip::Missing, Chip::Wrong, Chip::Fails] {
+                arena.fill(0xAA);
+                assert_eq!(run(&p, &lay, chip, arena), (Ok(()), lzma as usize), "{chip:?}");
+                assert!(arena[..image.len()] == image[..]);
+            }
+            // damage in a packed executable is seen by the checksum
+            if holes > 0 || lzma {
+                for at in [0, 5, lay.stored / 2, lay.stored - 9] {
+                    let mut bad = p.clone();
+                    bad[(lay.exec_off + at) as usize] ^= 4;
+                    assert_eq!(run(&bad, &lay, Chip::Good, arena).0, Err(LoadError::Damaged), "{at}");
+                }
+                let mut bad = p.clone();
+                bad.truncate((lay.exec_off + lay.stored - 1) as usize);
+                assert_eq!(run(&bad, &lay, Chip::Good, arena).0, Err(LoadError::Io));
+            }
+        }
+    }
+
+    #[test]
+    fn no_room_to_unpack_is_an_error() {
+        let image = b"the same words again ".repeat(400);
+        let (p, r) = package(&image);
+        let lay = layout(&p);
+        let mut lines = vec![];
+        let arena = arena(&mut lines);
+        let room = image.len().next_multiple_of(32);
+        assert!(r.lzma && image.len() % 4 == 0);
+        assert_eq!(run(&p, &lay, Chip::Good, &mut arena[..room]).0, Err(LoadError::TooBig));
+        assert_eq!(run(&p, &lay, Chip::Good, &mut arena[..room + (r.stored as usize).next_multiple_of(32)]).0, Ok(()));
     }
 }

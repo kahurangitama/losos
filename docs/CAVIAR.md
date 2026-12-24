@@ -2,17 +2,31 @@
 
 Status: DRAFT, supersedes the SCAP `.app` format (`os/abi/src/header.rs`) once implemented.
 Extension `.cvr`, directory `/apps/*.cvr`. Little-endian, fixed-width fields. Target ARM926EJ-S (ARMv5TE, Thumb-1 + ARM, soft float).
-Non-goals for v1: dynamic linking, relocations, signatures, compression, multitasking, sandboxing (apps are trusted native code).
+Non-goals for v1: dynamic linking, signatures, multitasking, sandboxing (apps are trusted native code).
 
 ## 1. Package layout
 
     [0, 32)               Header
     [32, 32+M)            Metadata            (M = metadata_size, first u16 of the metadata)
-    [E, E+C+D)            Executable: code then data, linked PIE at address 0 (E = 32+M)
+    [P, P+12+8*H)         Packing section     (present iff flags bit 1 or 2; P = 32+M)
+    [E, E+stored)         Executable: code then data, linked PIE at address 0; without a packing section stored = C+D
     [R, R+4*N)            Relocation table: N u32 offsets into the executable; loader adds the load base
     [S, total)            Resources           (present iff flags bit 0)
 
 All sections are implied by sizes; there are no section offsets. `total_size` MUST equal the file size.
+
+### Packing section
+
+    u32 stored            bytes of the executable in the file
+    u32 crc               CRC-32 (the zip one) of the body
+    u32 H                 number of holes (0..=32)
+    H * { u32 at; u32 len }
+
+A hole is a run of zeros that the file leaves out: "`len` zero bytes at `at` of the executable". Holes are multiples of 4, not
+empty, ascending, do not overlap and lie inside code+data. The body is the executable without its holes. Flag bit 1 is set exactly
+when H > 0. With flag bit 2 the body is stored as LZMA in the chip's variant (`docs/LZMA_HW.md`) and `stored` is smaller than the
+body; otherwise `stored` equals it. `code_size` and `data_size` always describe the unpacked executable. Relocations and resources
+are never packed, so icons are read straight from the file.
 
 ## 2. Header (32 bytes) - implemented in `os/abi/src/header.rs`
 
@@ -20,7 +34,7 @@ All sections are implied by sizes; there are no section offsets. `total_size` MU
 |-----|------|-------|
 | 0  | 4 | magic `CAVR` |
 | 4  | 1 | format version = 1. Version 1 == System API v1 (no separate API version field; an API break bumps this) |
-| 5  | 1 | flags: bit0 resources present; bit7 simulator-native (host simulator only); others MUST be 0 |
+| 5  | 1 | flags: bit0 resources present; bit1 holes; bit2 LZMA; bit7 simulator-native (host simulator only, never with bits 1-2); others MUST be 0. An OS older than bits 1-2 refuses such a file |
 | 6  | 2 | header_size = 32 |
 | 8  | 4 | total_size (== file size) |
 | 12 | 4 | entry_offset: relative to start of executable, inside code; bit 0 set = Thumb |
@@ -70,6 +84,9 @@ In `metadata.json`: `"permissions": ["display.direct"]`.
 Executable = code then data, copied to the start of the app arena, then relocated in place. BSS follows data
 (zeroed by the loader), then heap, then stack (sizes are OS policy). Apps are linked `-pie` at address 0; only
 `R_ARM_RELATIVE` relocations are accepted (decision: relocations kept, no fixed load address).
+A packed executable is read to the end of the arena, unpacked to its start (by the chip; in software if the chip fails or the
+CRC does not match), checked against the CRC, then its pieces move to their places and the holes are zeroed. A CRC mismatch in the
+end is an error, the app does not start. Packed bytes and body must fit the arena together; the packer checks this.
 After copying the loader MUST clean the D-cache and invalidate the I-cache over the image before jumping.
 Toolchain: `-march=armv5te`, soft-float, Thumb optional per function (Thumb-1 only), AAPCS, no libc (compiler builtins linked statically).
 
@@ -129,8 +146,9 @@ States: NOT_LOADED -> LOADING -> RUNNING -> EXITING -> NOT_LOADED.
 ## 9. caviar-pack (host tool, replaces `tools/mkapp`)
 
 Input: PIE ELF + the app's `apps/<app>/metadata.json`.
-Rejects any relocation sections, unaligned sizes or entry outside code. Prints: code/data/bss/resource/total sizes,
-required RAM, arch, format version, load address. Re-parses its own output with the loader's validator.
+Rejects relocations other than `R_ARM_RELATIVE`, unaligned sizes or entry outside code. Prints: code/data/bss/resource/total sizes,
+required RAM, arch, format version, load address, and what packing left in the file. Packing is automatic:
+holes from 256 zero bytes (the 32 longest), LZMA when it makes the file smaller. Re-parses its own output with the loader's validator.
 
 ### metadata.json
 
@@ -160,5 +178,5 @@ as the second entry argument (empty for menu launches), simulator end-to-end tes
 Not yet implemented:
 1. `intent_open`, intent resolution via metadata schemes, resource System API calls, `launch_uri` helper in `sc-sdk`.
 2. Renaming `mkapp` to `caviar-pack`.
-3. Emulator run (`make emu-test`) of the new packages: needs the sc6531efm checkout; only host tests + `make apps` were run.
-4. Optional CRC32 (SD cards do corrupt data).
+3. Packed apps start in the emulator, with its model of the LZMA block and with the software fallback; not run on the phone yet.
+4. CRC-32 covers the executable only, not relocations and resources.

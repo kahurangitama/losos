@@ -32,16 +32,7 @@ pub const fn capacity(slot: usize) -> usize {
     SLOTS[slot].1 * SECTOR - HEAD
 }
 
-pub fn crc32(mut crc: u32, data: &[u8]) -> u32 {
-    crc = !crc;
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            crc = crc >> 1 ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
-        }
-    }
-    !crc
-}
+pub use sc_abi::crc32;
 
 /// Generation and length of the bank at `at`, if it holds a complete record.
 fn bank(nor: &mut impl Nor, at: usize, sectors: usize) -> Option<(u32, usize)> {

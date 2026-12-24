@@ -9,6 +9,7 @@ sc-abi.workspace = true
 sc-hal.workspace = true
 sc-gfx.workspace = true
 sc-image.workspace = true
+sc-lzma = { path = "../lzma" }
 
 [dev-dependencies]
 mkapp = { path = "../../tools/mkapp" }

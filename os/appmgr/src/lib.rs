@@ -97,7 +97,7 @@ fn read_info<S: Storage>(st: &mut S, f: &FileName, file_size: u32) -> Option<App
         return None;
     }
     let m = Meta::parse(meta).ok()?;
-    let lay = hdr.layout(msize).ok()?;
+    let lay = hdr.layout(msize, |o, b| st.read(path, o, b) == Ok(b.len())).ok()?;
     let mut info = AppInfo::EMPTY;
     info.file = *f;
     info.name[..m.name.len()].copy_from_slice(m.name.as_bytes());

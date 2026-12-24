@@ -32,7 +32,7 @@ SECTIONS
 
   /* App arena: sized per device in memory.x. Everything not used by stack/bss goes to apps if
      the device sets _arena_size accordingly. */
-  .arena (NOLOAD) : ALIGN(4) {
+  .arena (NOLOAD) : ALIGN(32) { /* the LZMA unpacker works on whole cache lines */
     _arena_start = .;
     . += _arena_size;
     _arena_end = .;

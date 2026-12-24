@@ -51,7 +51,7 @@ impl Fake {
             let h = Header::parse(&b, b.len() as u32).unwrap();
             let msize = sc_abi::meta_size([b[HEADER_SIZE], b[HEADER_SIZE + 1]]).unwrap();
             let name = Meta::parse(&b[HEADER_SIZE..HEADER_SIZE + msize as usize]).unwrap().name.to_string();
-            let res = h.layout(msize).unwrap().res_off as usize;
+            let res = h.layout(msize, |o, out| b.get(o as usize..o as usize + out.len()).map(|x| out.copy_from_slice(x)).is_some()).unwrap().res_off as usize;
             apps.push((name, b[res..].to_vec()));
         }
         apps.sort();
