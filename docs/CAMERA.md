@@ -76,10 +76,24 @@ are kept in `/CAMERA.CFG`. Zoom and exposure are digital (nearest-neighbour crop
 white balance and ISO are shown but not available. The flash setting is stored and shown, but the torch is not fired yet.
 
 Video (landing or Mode): OK or the camera side key starts and ends a film, `/DCIM/VID_nnnn.AVI` in the kind of file chosen in
-Settings → Video format. So far AVI: Motion-JPEG 240x320, 15 pictures a second, 16 kHz mono sound (`apps/camera/src/film.rs`). The sound
+Settings → Video format. So far AVI: Motion-JPEG 240x320, 15 places for pictures a second of which about 7.5 are filled, 16 kHz mono sound (`apps/camera/src/film.rs`). The sound
 is the clock: late pictures leave the one before standing. Whole 32 KB blocks are appended while filming, the index and the final head
 come at the end; a film that was cut off plays without them. Zoom and exposure do not act on films. A new format is one more entry in
 `FORMATS`, with its own writer.
+
+Sound level (2026-12-24): at the amplifier's step 4 speech reached only about 140 of 32767 and was not heard. The app now takes step 6 and
+raises the sound itself (`apps/camera/src/level.rs`: up to 14 times, 4 times when there is only noise, down at once for claps). The user
+hears the sound of a new film; its level was not measured.
+
+On the phone (2026-12-23, RAM build `20261223-234733-8301d542`): a film of 34 s has 251 pictures and 33.9 s of sound, no broken picture, no
+stop. Two faults had ended every film after about 4 s:
+- The encoder was given a width of 320 for the 240x320 frame and refused it (`BAD_INPUT`), so no picture was ever encoded.
+- After the DCAM's reset the low four bits of +0x104 are 15. With them cleared the first frame arrives at once; without it none came
+  within 500 ms, while opening the camera, which waits up to 5 s, worked. Inferred: the number of frames to pass over (1 s at 15 fps).
+
+The restart also no longer pulses `0x8b000068` bit 18. In the audio path that is the VBC reset (docs/AUDIO.md), so the pulse seen
+in the stock's camera trace probably belongs to its key click. Opening the camera still pulses it. Every other sensor frame is lost: the
+next one has begun before the DCAM runs again (inferred from 134 ms between pictures at a frame time of 67 ms).
 
 MP4/3GP would need an encoder in software. The datasheet lists MPEG-4 and H.263 under decoding only. The stock encoder (`mpeg4_enc`,
 one frame: `user.bin` 0x0807baf8, P frames 0x0807e08c) goes through the macroblocks on the CPU with helpers in internal RAM, and no
@@ -299,6 +313,12 @@ emulator's reset value leaks into the "stock" value, so single bits there are no
 - [x] Changed: `sensor_pins_on()` (pad 0x128 to GPIO, then the stock sequence, replacing the plain 160 ms wait) in
   Camera frame and app preview; `sensor_pins_off()` (PD 1, RST 0) on every power-down. Confirmed in the snapshot of
   20261220-212536-a43d14b3: pad 0x128 = 0x102033, bank 3 DATA 0x20 / DMSK 0x30 / DIR 0x30.
+- [x] Corrected 2026-12-24: the switch of pad 0x128 to GPIO is gone. Observed on the phone, step by step (builds
+  20261224-005358-4a7c0d3b and 20261224-005610-ad890c31): the flash reads normally before that one write and as ffffffff
+  right after it, everywhere, until the next reset; Bluetooth then failed with e5. The stock pinmap (ps.bin 0x968c4) sets
+  0x124, 0x12c and 0x130 and leaves 0x128 out. Without the write the flash stays readable and the camera still delivers
+  frames (20261224-005836-1d62009b). Build 20261224-010049-a7cdad55: normal picture and a film (user), Bluetooth on 10 of 10
+  after a photo and 10 of 10 after a film. Not checked in a build that runs from flash. Why this pad reaches the flash is not known.
 - [x] Observed: with the pins as the stock drives them, still no DCAM interrupt, no Y data, no sensor register change,
   no pad toggles (build/debug/20261220-212536-a43d14b3/017.png).
 - [x] Ruled out (no change, 20261220-212311-8c67210a): releasing soft reset bit 16, APB enable bit 2 and AHB enables

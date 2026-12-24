@@ -7,6 +7,7 @@
 #![cfg_attr(not(test), no_std)]
 
 mod film;
+mod level;
 mod scene;
 
 use film::{Film, FORMATS};
@@ -56,8 +57,8 @@ const SHADE: u8 = 110;
 const PHOTO_MAX: usize = 640 * 480;
 const JPEG_MAX: usize = 112 * 1024;
 const DCIM: &str = "/DCIM";
-/// The middle of the amplifier's range.
-const MIC_GAIN: u8 = 144;
+/// The amplifier's step 6 of 7: above it there is more noise but no more voice.
+const MIC_GAIN: u8 = 208;
 const CFG_PATH: &str = "/CAMERA.CFG";
 
 // ---------------------------------------------------------------------------------------------------- settings
@@ -663,6 +664,7 @@ impl App<'_> {
 
         let sound = sys.mic_open(film::RATE, MIC_GAIN);
         let mut film = Film::new(buf, parts, pcm, sound);
+        let mut level = level::Level::new();
         let mut head = [0; film::HEAD];
         film.head(0, &mut head);
         let mut card = Card { sys, path };
@@ -674,7 +676,10 @@ impl App<'_> {
             while let (true, true) = (sound, ok) {
                 match sys.mic_read(&mut heard) {
                     Some(0) => break,
-                    Some(n) => ok = film.sound(&heard[..n], &mut card),
+                    Some(n) => {
+                        level.run(&mut heard[..n]);
+                        ok = film.sound(&heard[..n], &mut card);
+                    }
                     None => {
                         lost = true;
                         break;

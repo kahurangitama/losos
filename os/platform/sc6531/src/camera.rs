@@ -152,15 +152,12 @@ fn read_reg(addr: u8, reg: u8) -> Option<u8> {
 /// Sensor power-down and reset lines (E-012): GPIO_52 = CAM_PD (ball A6, active high), GPIO_53 = sensor reset (ball B6,
 /// active low). The stock boot makes both outputs with PD = 1, RST = 0 (emulator, 0.068 s, pc 0x31316), and before the
 /// preview runs: RST 1, 20 ms RST 0, 20 ms RST 1, 100 ms PD 1, 10 ms PD 0 (20.0428..20.1931 s), then the sensor table.
+/// The pad register 0x8c00_0128 stays as the boot left it, like in the stock: after a switch to GPIO there the whole flash
+/// reads as ffffffff until the next reset.
 const CAM_PD: usize = 52;
 const CAM_RST: usize = 53;
 
-/// CCIRRST pad (ball B6): datasheet reset value 0x5E070 = function 4 (GPIO_53); the handset reads 0x102003 (function 1)
-/// at this point, so the GPIO would not reach the pin. CCIRPD0 (0x130) is already GPIO from the boot pinmap.
-const CCIRRST_PAD: usize = 0x8c00_0128;
-
 fn sensor_pins_on() {
-    wr(CCIRRST_PAD, rd(CCIRRST_PAD) | 0x30);
     gpio_out(CAM_PD, false);
     gpio_out(CAM_RST, true);
     delay_ms(20);
@@ -492,6 +489,14 @@ const AHB_EB_SET: usize = 0x2050_1080;
 const AHB_RST_SET: usize = 0x2050_1040;
 const AHB_RST_CLR: usize = 0x2050_2040;
 const AHB_CAM_CLK: usize = 0x2050_0160;
+
+/// Start the DCAM again while the sensor keeps running.
+fn dcam_restart(base: *mut u8) {
+    dcam_ahb_on();
+    dcam_start(base as u32, base.wrapping_add(PLANE) as u32);
+    // The reset leaves 15 in the low bits, the number of frames passed over before the first one is stored (1 s).
+    dcam_rmw(0x104, |v| v & !0xf);
+}
 
 /// Switch the DCAM's AHB clock on and pulse its reset, as the stock open does right before the DCAM set-up.
 fn dcam_ahb_on() {
@@ -942,19 +947,16 @@ impl Preview {
             dcam_rmw(0x04, |v| v & !2);
             // the last burst may still be on its way
             delay_ms(1);
-            wr(GLB_SOFT_RST_SET, DCAM_RST_BIT);
-            wr(GLB_SOFT_RST_CLR, DCAM_RST_BIT);
             // SAFETY: `take` hands out FRAME while the DMA rests
             let (mut luma, mut chroma) = unsafe { core::slice::from_raw_parts(base, PLANE * 2) }.split_at(PLANE);
-            size = crate::jpeg::encode(TEST_W, SRC_H, quant, work, &mut |l, c| {
+            size = crate::jpeg::encode(sc_hal::camera::SRC_W, SRC_H, quant, work, &mut |l, c| {
                 let (a, b);
                 (a, luma) = luma.split_at(l.len());
                 (b, chroma) = chroma.split_at(c.len());
                 l.copy_from_slice(a);
                 c.copy_from_slice(b);
             }, out).unwrap_or(0);
-            dcam_ahb_on();
-            dcam_start(base as u32, base.wrapping_add(PLANE) as u32);
+            dcam_restart(base);
         });
         (r >= 0).then_some(size)
     }
@@ -1006,11 +1008,8 @@ impl Preview {
                 dcam_rmw(0, |v| v & !0x20);
                 dcam_rmw(0x04, |v| v & !2);
                 delay_ms(1);
-                wr(GLB_SOFT_RST_SET, DCAM_RST_BIT);
-                wr(GLB_SOFT_RST_CLR, DCAM_RST_BIT);
-                dcam_ahb_on();
                 arm_markers(base);
-                dcam_start(base as u32, base.add(PLANE) as u32);
+                dcam_restart(base);
                 if !wait(300, || frame_done(base)) {
                     if stats()[11] == 1 {
                         stats()[20] |= lines_written(base);
