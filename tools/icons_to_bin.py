@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack the icons of the OS's own launcher tiles (Phone, Contacts, Messages, Settings) into raw files the shell embeds.
+"""Pack the icons of the OS's own launcher tiles (Phone, Contacts, Messages, Settings, Caviar) into raw files the shell embeds.
 
 Usage: tools/icons_to_bin.py    (after tools/icons.swift, which draws os/shell/assets/icons/<tile>_{24,48}.png)
 
@@ -8,7 +8,7 @@ Standard library only.
 """
 import os, struct, zlib
 
-TILES = ("phone", "contacts", "messages", "settings")
+TILES = ("phone", "contacts", "messages", "settings", "caviar")
 SIDES = (24, 48)
 
 

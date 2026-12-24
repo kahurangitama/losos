@@ -1,6 +1,8 @@
 //! Home screen and launcher. [`Shell`] holds the screens and reacts to keys; [`run`] connects it to a [`System`].
 #![no_std]
 
+#[cfg(feature = "store")]
+mod caviar;
 mod appui;
 mod call;
 mod bluetooth;
@@ -51,6 +53,9 @@ pub trait Host {
     /// The app's unique id, shown on its info page.
     fn app_id(&self, _index: usize) -> &str {
         ""
+    }
+    fn app_version(&self, _index: usize) -> sc_abi::Version {
+        sc_abi::Version(0)
     }
     fn contacts(&self) -> &Contacts;
     fn messages(&self) -> Option<&Messages> {
@@ -206,6 +211,13 @@ pub enum Screen {
     /// A file offered over Bluetooth: accept or decline.
     /// Choose a picture to send over Bluetooth.
     BtSend,
+    /// The store: its list, one app, and the question before one is deleted.
+    #[cfg(feature = "store")]
+    Caviar,
+    #[cfg(feature = "store")]
+    CaviarApp,
+    #[cfg(feature = "store")]
+    CaviarRemove,
 }
 
 /// Outcome of the last attempt to load or save settings and contacts.
@@ -430,11 +442,16 @@ pub struct Shell {
     tests_sel: usize,
     last_test: usize,
     test_values: [Text; tests::TESTS.len()],
+    #[cfg(feature = "store")]
+    caviar: caviar::Caviar,
 }
 
 /// Entries every phone has. Anything that depends on hardware (a camera, a radio) is an app.
 /// The launcher entries that are part of the OS; every app on the SD card gets a tile of its own after them.
+#[cfg(not(feature = "store"))]
 const BUILTIN: [&str; 4] = ["Phone", "Contacts", "Messages", "Settings"];
+#[cfg(feature = "store")]
+const BUILTIN: [&str; 5] = ["Phone", "Contacts", "Messages", "Settings", "Caviar"];
 const MAX_TILES: usize = MAX_ROWS;
 /// The character a keypad key types, if it is one that can be dialled.
 fn dial_char(k: u16) -> Option<u8> {
@@ -566,6 +583,8 @@ impl Shell {
             star_at: 0,
             net_line: "Off",
             signal: None,
+            #[cfg(feature = "store")]
+            caviar: caviar::Caviar::new(),
             tests_sel: 0,
             last_test: 0,
             test_values: core::array::from_fn(|i| {
@@ -707,6 +726,12 @@ impl Shell {
             Screen::AudioTune => self.tune_screen(root),
             Screen::Tests => self.tests_screen(root),
             Screen::Table => self.table_screen(root),
+            #[cfg(feature = "store")]
+            Screen::Caviar => self.caviar_screen(root, host),
+            #[cfg(feature = "store")]
+            Screen::CaviarApp => self.caviar_app_screen(root, host),
+            #[cfg(feature = "store")]
+            Screen::CaviarRemove => self.caviar_remove_screen(root),
         }
         draw::set_signs(self.signs());
         self.mark = self.row_obj(self.sel).filter(|_| self.count > 0).map(|r| r.under().fill(draw::sel(), 6).border(draw::sel_line(), 1));
@@ -880,6 +905,8 @@ impl Shell {
             }
             "Contacts" => self.open_contacts(ui, host),
             "Messages" => self.show(ui, host, Screen::Messages, 0),
+            #[cfg(feature = "store")]
+            "Caviar" => self.open_caviar(ui, host),
             _ => self.show(ui, host, Screen::Settings, 0),
         }
         Action::None
@@ -999,6 +1026,12 @@ impl Shell {
             },
             Call => return self.call_key(ui, host, k),
             Code => return self.code_key(ui, host, k),
+            #[cfg(feature = "store")]
+            Caviar => return self.caviar_key(ui, host, k),
+            #[cfg(feature = "store")]
+            CaviarApp => return self.caviar_app_key(ui, host, k),
+            #[cfg(feature = "store")]
+            CaviarRemove => return self.caviar_remove_key(ui, host, k),
             Dial => match dial_char(k) {
                 Some(b'*') if self.number_len == 1 && self.number[0] == b'*' && self.now.wrapping_sub(self.star_at) < 1500 => {
                     self.number[0] = b'+';

@@ -2,6 +2,9 @@
 #   make test            host tests (ABI, FAT, packaging, end-to-end in the host simulator)
 #   make sim             host simulator (PNG frames in build/sim)
 #   make apps            build all apps for the device -> build/apps/*.cvr
+#   make store           the app store from build/apps, signed (CAVIAR_KEY) -> build/store (docs/STORE.md)
+#   make store-sim       the same with the apps the simulator can run -> build/store-sim
+#   make store-serve     serve STORE (build/store-sim) on http://127.0.0.1:8017, for the simulator
 #   make sdimg           FAT32 SD card image with /apps/*.cvr -> build/sd.img
 #   make pinmap          pin-mux table from YOUR stock dump -> vendor/ergo/e281/src/pinmap.rs (gitignored)
 #   make fw              e281 firmware -> build/e281.bin (+ size)
@@ -30,7 +33,7 @@ BRINGUP_STOP_US ?= 120000000
 APPS         = books calculator calendar clock keys files radio
 FAST_APPS    = nes gb music gallery video demo3d racer camera recorder
 
-.PHONY: lang input fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot
+.PHONY: store store-sim store-serve lang input fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot
 test:
 	$(CARGO) test
 
@@ -57,6 +60,22 @@ apps:
 	for a in $(APPS) $(FAST_APPS); do \
 	  $(CARGO) run -q -p mkapp -- elf --meta apps/$$a/metadata.json build/apps/$$a.elf -o build/apps/$$a.cvr || exit 1; \
 	done
+
+# The app store (docs/STORE.md). The key stays outside the repository.
+CAVIAR_KEY  ?= $(HOME)/.config/caviar/main.pem
+STORE       ?= build/store-sim
+store:
+	$(CARGO) run -q -p mkapp -- store --key $(CAVIAR_KEY) --meta apps $(foreach a,$(APPS) $(FAST_APPS),build/apps/$(a).cvr) -o build/store
+# app=its place in NATIVE_APPS of the simulator
+SIM_APPS     = keys=0 radio=2 files=3 recorder=5 video=6 camera=7
+store-sim:
+	mkdir -p build/store-sim/cvr
+	for a in $(SIM_APPS); do \
+	  $(CARGO) run -q -p mkapp -- sim --meta apps/$${a%=*}/metadata.json --index $${a#*=} -o build/store-sim/cvr/$${a%=*}.cvr || exit 1; \
+	done
+	$(CARGO) run -q -p mkapp -- store --key $(CAVIAR_KEY) --meta apps $(foreach a,$(SIM_APPS),build/store-sim/cvr/$(firstword $(subst =, ,$(a))).cvr) -o build/store-sim
+store-serve:
+	$(CARGO) run -q -p mkapp -- serve $(STORE)
 
 # Interface languages: every lang/*.txt becomes a pack for /lang on the card (docs/LANGUAGES.md).
 LANGS        = $(basename $(notdir $(wildcard lang/*.txt)))

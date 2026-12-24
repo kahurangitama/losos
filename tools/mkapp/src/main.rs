@@ -3,6 +3,8 @@ use std::{env, fs, process::exit};
 const USAGE: &str = "usage:
   mkapp sim   --meta apps/X/metadata.json --index I -o out.cvr
   mkapp elf   --meta apps/X/metadata.json app.elf -o out.cvr
+  mkapp store --key KEY.pem --meta apps a.cvr b.cvr ... -o DIR   (signs the apps and makes the folder of the store, docs/STORE.md)
+  mkapp serve DIR [--port 8017]   (hands it out to this computer only)
   mkapp image -o sd.img  a.cvr b.cvr ... [--rom f.nes[=NAME.NES]]  (FAT32 image with /apps/* and /roms/*)
   mkapp lang  lang/uk.txt -o uk.lng   (interface language, docs/LANGUAGES.md)
   mkapp input lang/input/uk.txt [-w words.txt] -o uk.inp   (text entry and T9, docs/LANGUAGES.md)
@@ -19,6 +21,12 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let get = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
     let Some(mode) = args.first() else { die(USAGE) };
+    if mode == "serve" {
+        let port = get("--port").map_or(Ok(8017), |p| p.parse()).unwrap_or_else(|_| die(USAGE));
+        let at = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|e| die(&format!("port {port}: {e}")));
+        println!("http://127.0.0.1:{port}/");
+        return mkapp::store::serve(std::path::Path::new(args.get(1).unwrap_or_else(|| die(USAGE))), at);
+    }
     let Some(out) = get("-o") else { die(USAGE) };
     let read = |p: &str| fs::read(p).unwrap_or_else(|e| die(&format!("{p}: {e}")));
     let spec = || mkapp::AppSpec::load(std::path::Path::new(&get("--meta").unwrap_or_else(|| die(USAGE)))).unwrap_or_else(|e| die(&e));
@@ -37,6 +45,23 @@ fn main() {
                 );
                 b
             })
+        }
+        "store" => {
+            let key = String::from_utf8(read(&get("--key").unwrap_or_else(|| die(USAGE)))).unwrap_or_default();
+            let key = mkapp::store::read_key(&key).unwrap_or_else(|e| die(&e));
+            if !sc_store::KEYS.contains(key.verifying_key().as_bytes()) {
+                die("phones do not know this key (os/store/keys)");
+            }
+            let dir = get("--meta").unwrap_or_else(|| die(USAGE));
+            let metas = fs::read_dir(&dir).unwrap_or_else(|e| die(&format!("{dir}: {e}"))).flatten().map(|d| d.path().join("metadata.json"));
+            let specs: Vec<_> = metas.filter(|p| p.exists()).map(|p| mkapp::AppSpec::load(&p).unwrap_or_else(|e| die(&format!("{}: {e}", p.display())))).collect();
+            let apps: Vec<_> = args.iter().filter(|a| a.ends_with(".cvr")).map(|a| read(a)).collect();
+            let files = mkapp::store::build(&apps, &specs, &key).unwrap_or_else(|e| die(&e));
+            for f in mkapp::store::write(std::path::Path::new(&out), &files).unwrap_or_else(|e| die(&e)) {
+                eprintln!("warning: {f} changed, its version did not: phones that have it will not update");
+            }
+            eprintln!("{out}: {} apps, {} bytes", apps.len(), files.iter().map(|f| f.1.len()).sum::<usize>());
+            return;
         }
         "lang" => {
             let text = args.iter().find(|a| a.ends_with(".txt")).unwrap_or_else(|| die(USAGE));

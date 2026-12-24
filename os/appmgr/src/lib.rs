@@ -1,6 +1,6 @@
 #![no_std]
 
-use sc_abi::{find_resource, meta_size, Header, Meta, HEADER_SIZE, ICON_RES_BASE, ICON_SIDES, icon_bytes, META_MAX, STR_MAX};
+use sc_abi::{find_resource, meta_size, Header, Meta, Version, HEADER_SIZE, ICON_RES_BASE, ICON_SIDES, icon_bytes, META_MAX, STR_MAX};
 use sc_hal::{Display, Keypad, Platform, Storage};
 use sc_kernel::{LoadError, System};
 
@@ -9,7 +9,7 @@ pub const APP_EXT: &str = ".cvr";
 const NAME_LEN: usize = STR_MAX;
 pub const MAX_APPS: usize = 32;
 const MAX_FILE: usize = 32;
-const PATH_CAP: usize = APPS_DIR.len() + 1 + MAX_FILE;
+pub const PATH_CAP: usize = APPS_DIR.len() + 1 + MAX_FILE;
 
 /// File name (without directory), fixed capacity, no allocation.
 #[derive(Clone, Copy)]
@@ -56,10 +56,11 @@ pub struct AppInfo {
     id_len: u8,
     file: FileName,
     permissions: u32,
+    version: Version,
 }
 
 impl AppInfo {
-    const EMPTY: Self = Self { name: [0; NAME_LEN], icon_off: [0; ICON_SIDES.len()], id: [0; NAME_LEN], id_len: 0, file: FileName::EMPTY, permissions: 0 };
+    const EMPTY: Self = Self { name: [0; NAME_LEN], icon_off: [0; ICON_SIDES.len()], id: [0; NAME_LEN], id_len: 0, file: FileName::EMPTY, permissions: 0, version: Version(0) };
 
     pub fn name(&self) -> &str {
         let end = self.name.iter().position(|&c| c == 0).unwrap_or(NAME_LEN);
@@ -69,6 +70,16 @@ impl AppInfo {
     /// `perm::*` bits the app asks for.
     pub fn permissions(&self) -> u32 {
         self.permissions
+    }
+
+    /// 0 if the package does not say.
+    pub fn version(&self) -> Version {
+        self.version
+    }
+
+    /// Path of the package.
+    pub fn path<'a>(&self, out: &'a mut [u8; PATH_CAP]) -> &'a str {
+        self.file.path(out)
     }
 
     /// Unique application id (reverse-DNS style).
@@ -104,10 +115,11 @@ fn read_info<S: Storage>(st: &mut S, f: &FileName, file_size: u32) -> Option<App
     info.id[..m.id.len()].copy_from_slice(m.id.as_bytes());
     info.id_len = m.id.len() as u8;
     info.permissions = m.permissions;
+    info.version = m.version;
     if hdr.has_resources() {
         let section = lay.res_off;
         for (i, side) in ICON_SIDES.into_iter().enumerate() {
-            let found = find_resource(hdr.total_size - section, ICON_RES_BASE + i as u16, |o, b| st.read(path, section + o, b) == Ok(b.len())).ok()?;
+            let found = find_resource(hdr.content_end() - section, ICON_RES_BASE + i as u16, |o, b| st.read(path, section + o, b) == Ok(b.len())).ok()?;
             if let Some((off, size)) = found {
                 if size as usize != icon_bytes(side) {
                     return None;
@@ -167,15 +179,23 @@ impl AppManager {
             }
         });
 
-        // Pass 2: read and validate each package. Duplicate ids: first file in directory order wins.
+        // Pass 2: read and validate each package. Of files with the same id the newest version wins, then the first file.
         for (f, size) in &files[..n] {
             match read_info(st, f, *size) {
-                Some(info) if !self.apps[..self.len].iter().any(|a| a.id() == info.id()) => {
-                    self.apps[self.len] = info;
-                    self.len += 1;
-                    rep.registered += 1;
-                }
-                _ => rep.rejected += 1,
+                Some(info) => match self.apps[..self.len].iter_mut().find(|a| a.id() == info.id()) {
+                    Some(twin) => {
+                        if info.version > twin.version {
+                            *twin = info;
+                        }
+                        rep.rejected += 1;
+                    }
+                    None => {
+                        self.apps[self.len] = info;
+                        self.len += 1;
+                        rep.registered += 1;
+                    }
+                },
+                None => rep.rejected += 1,
             }
         }
         self.apps[..self.len].sort_unstable_by(|a, b| a.name().cmp(b.name()));

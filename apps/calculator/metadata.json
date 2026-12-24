@@ -2,5 +2,11 @@
   "id": "com.sc6531e.calculator",
   "name": "Calculator",
   "vendor": "sc6531e",
+  "version": "1.0.0",
+  "min_os": "0.4.0",
+  "about": {
+    "en": "Calculator.",
+    "uk": "Калькулятор."
+  },
   "icons": "icons"
 }

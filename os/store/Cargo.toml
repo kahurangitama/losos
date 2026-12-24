@@ -1,0 +1,15 @@
+[package]
+name = "sc-store"
+version.workspace = true
+edition.workspace = true
+description = "The app store without its screens: list of apps, download that can be continued, signature, installation"
+
+[dependencies]
+sc-abi.workspace = true
+sc-hal.workspace = true
+ed25519-dalek = { version = "2.2", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+
+[dev-dependencies]
+ed25519-dalek = { version = "2.2", default-features = false }
+mkapp = { path = "../../tools/mkapp" }

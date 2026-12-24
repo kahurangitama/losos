@@ -53,6 +53,7 @@ Supporting modules: `loader.py` (two-stage UniFlash adapter; pins FDL hashes; ne
 ### mkapp (Rust, `cargo run -q -p mkapp -- ...`)
 - `sim --meta apps/X/metadata.json --index I -o out.cvr` — host-sim app
 - `elf --meta M app.elf -o out.cvr` — device app (PIE ARMv5TE); format in `docs/CAVIAR.md`
+- `store --key KEY.pem --meta apps a.cvr ... -o DIR` — signed app store; `serve DIR [--port 8017]` — serves it on this computer only (`docs/STORE.md`, `make store store-sim store-serve`)
 - `image -o sd.img a.cvr ... [--rom f.nes[=NAME.NES]] [--pic src=DIR/NAME]` — FAT32 SD image
 - `pinmap --orig flash.bin -o pinmap.rs` — pin-mux table from the user's stock dump (gitignored output)
 - `plan --orig stock --new patched -o dir` — sector plan, no flashing

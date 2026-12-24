@@ -2,5 +2,11 @@
   "id": "com.sc6531e.music",
   "name": "Music",
   "vendor": "sc6531e",
+  "version": "1.0.0",
+  "min_os": "0.4.0",
+  "about": {
+    "en": "Plays music from the card.",
+    "uk": "Грає музику з картки."
+  },
   "icons": "icons"
 }

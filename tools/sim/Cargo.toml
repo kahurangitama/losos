@@ -12,7 +12,8 @@ sc-abi.workspace = true
 sc-sdk.workspace = true
 sc-hal.workspace = true
 sc-kernel.workspace = true
-sc-shell = { path = "../../os/shell" }
+sc-shell = { path = "../../os/shell", features = ["store"] }
+sc-store = { path = "../../os/store" }
 sc-appmgr.workspace = true
 app-keys = { path = "../../apps/keys" }
 app-radio = { path = "../../apps/radio" }
@@ -24,3 +25,4 @@ png = "0.17"
 
 [dev-dependencies]
 mkapp = { path = "../mkapp" }
+ed25519-dalek = { version = "2.2", default-features = false }

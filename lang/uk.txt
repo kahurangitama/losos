@@ -522,3 +522,24 @@ The network refused the code = Мережа не прийняла код
 This service is not available = Ця послуга недоступна
 Wait for the last code to end = Зачекайте, поки завершиться попередній код
 This number cannot be called = На цей номер не подзвонити
+
+# Caviar, the app store
+Caviar = Caviar
+Available updates = Доступні оновлення
+Other apps = Інші застосунки
+Installed = Встановлено
+Installed: {} = Встановлено: {}
+Install = Встановити
+Update = Оновити
+Try again = Ще раз
+Version {}, {} KB = Версія {}, {} КБ
+Needs a newer system: {} = Потрібна новіша система: {}
+Something unknown = невідоме
+Checking... = Перевірка...
+Delete app? = Видалити застосунок?
+The app's data stays on the card. = Дані застосунку залишаться на карті.
+Deleted = Видалено
+Card error = Помилка карти
+Not enough space on the card = На карті бракує місця
+The file is damaged = Файл пошкоджено
+No connection, the list may be old = Немає з'єднання, список може бути старий

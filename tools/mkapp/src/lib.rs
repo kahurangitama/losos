@@ -6,8 +6,10 @@ pub mod fatimg;
 pub mod flash;
 pub mod pinmap;
 pub mod plan;
+pub mod store;
 
-use sc_abi::{build_resources, crc32, Header, Hole, Meta, FLAG_HOLES, FLAG_LZMA, FLAG_RESOURCES, FLAG_SIM_NATIVE, HEADER_SIZE, MAX_HOLES, PACK_FIXED, ICON_RES_BASE, ICON_SIDES, icon_bytes, RES_AUDIO, RES_BINARY, RES_BITMAP, RES_FONT, RES_TEXT};
+use sc_abi::{build_resources, crc32, Header, Hole, Meta, FLAG_HOLES, FLAG_LZMA, FLAG_RESOURCES, FLAG_SIM_NATIVE, HEADER_SIZE, MAX_HOLES, PACK_FIXED, ICON_RES_BASE, ICON_SIDES, icon_bytes, RES_AUDIO, RES_BINARY, RES_BITMAP, RES_FONT, RES_TEXT, Version};
+use std::collections::HashMap;
 use std::path::Path;
 
 pub use img::png_to_icon;
@@ -19,6 +21,9 @@ pub use img::png_to_icon;
 ///   "id": "com.example.calculator",      // required, [a-z0-9._-], 1..=47
 ///   "name": "Calculator",                // required, 1..=47 bytes
 ///   "vendor": "example",                 // optional
+///   "version": "1.0.0",                 // optional, needed for the store; raise it with every change
+///   "min_os": "0.4.0",                  // optional: the oldest OS it runs on
+///   "about": { "en": "...", "uk": "..." }, // optional: what it is, for the store
 ///   "schemes": ["calc"],                 // optional: intent schemes the app handles
 ///   "permissions": ["display.direct"],   // optional: serious abilities the user is asked to allow
 ///   "icons": "icons",                    // optional directory with 24.png and 48.png, RGBA, transparent outside the shape
@@ -31,6 +36,10 @@ pub struct AppSpec {
     pub id: String,
     pub name: String,
     pub vendor: String,
+    pub version: Version,
+    pub min_os: Version,
+    /// Language to text. Not part of the package.
+    pub about: HashMap<String, String>,
     pub schemes: Vec<String>,
     /// `perm::*` bits the app asks for (manifest: `"permissions": ["display.direct"]`).
     pub permissions: u32,
@@ -57,7 +66,7 @@ impl AppSpec {
         use serde_json::Value;
         let v: Value = serde_json::from_str(text).map_err(|e| format!("metadata.json: {e}"))?;
         let obj = v.as_object().ok_or("metadata.json: top level must be an object")?;
-        const KNOWN: [&str; 7] = ["id", "name", "vendor", "schemes", "permissions", "icons", "resources"];
+        const KNOWN: [&str; 10] = ["id", "name", "vendor", "version", "min_os", "about", "schemes", "permissions", "icons", "resources"];
         if let Some(k) = obj.keys().find(|k| !KNOWN.contains(&k.as_str())) {
             return Err(format!("metadata.json: unknown key '{k}'"));
         }
@@ -70,6 +79,18 @@ impl AppSpec {
             }
         };
         let mut spec = AppSpec { id: string("id", true)?, name: string("name", true)?, vendor: string("vendor", false)?, ..Default::default() };
+        for (key, to) in [("version", &mut spec.version), ("min_os", &mut spec.min_os)] {
+            let s = string(key, false)?;
+            if !s.is_empty() {
+                *to = Version::parse(&s).ok_or_else(|| format!("metadata.json: '{key}' must be like 1.2.3"))?;
+            }
+        }
+        if let Some(a) = obj.get("about") {
+            for (lang, text) in a.as_object().ok_or("metadata.json: 'about' must be an object")? {
+                let text = text.as_str().filter(|t| !t.chars().any(|c| c.is_control())).ok_or("metadata.json: 'about' must be one line of text per language")?;
+                spec.about.insert(lang.clone(), text.to_string());
+            }
+        }
         if let Some(sc) = obj.get("schemes") {
             for s in sc.as_array().ok_or("metadata.json: 'schemes' must be an array")? {
                 spec.schemes.push(s.as_str().ok_or("metadata.json: schemes must be strings")?.to_string());
@@ -106,7 +127,7 @@ impl AppSpec {
             }
         }
         // Validate identity now so errors point at the JSON, not at the packer.
-        Meta::build_with(&spec.id, &spec.name, &spec.vendor, &spec.scheme_refs(), spec.permissions).map_err(|e| format!("metadata.json: {e:?} (check lengths and character sets)"))?;
+        Meta::build_with(&spec.id, &spec.name, &spec.vendor, &spec.scheme_refs(), spec.permissions, (spec.version, spec.min_os)).map_err(|e| format!("metadata.json: {e:?} (check lengths and character sets)"))?;
         Ok(spec)
     }
 
@@ -194,7 +215,7 @@ fn squeeze(image: &[u8]) -> (Vec<u8>, Vec<Hole>, u8) {
 
 fn pack(spec: &AppSpec, x: Exec) -> Result<(Vec<u8>, Report), String> {
     let merr = |e| format!("metadata: {e:?}");
-    let meta_bytes = Meta::build_with(&spec.id, &spec.name, &spec.vendor, &spec.scheme_refs(), spec.permissions).map_err(merr)?;
+    let meta_bytes = Meta::build_with(&spec.id, &spec.name, &spec.vendor, &spec.scheme_refs(), spec.permissions, (spec.version, spec.min_os)).map_err(merr)?;
     let mut items: Vec<(u16, u8, &[u8])> = vec![];
     if let Some(icons) = &spec.icons {
         if icons.len() != ICON_SIDES.len() {

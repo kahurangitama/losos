@@ -14,6 +14,7 @@ let tiles = [
     Tile(out: own + "contacts_", glyph: "person", top: 0x5179ff, bottom: 0x283cae),
     Tile(out: own + "phone_", glyph: "phone", top: 0x30c39e, bottom: 0x107561),
     Tile(out: own + "settings_", glyph: "settings", top: 0x9e5dff, bottom: 0x4924a6),
+    Tile(out: own + "caviar_", glyph: "download", top: 0xff7a3c, bottom: 0xa82a1c),
     app("music", "note", 0xff51be, 0x8e28a6),
     app("radio", "radio", 0xff8a38, 0xae3820),
     app("calendar", "calendar", 0xff5969, 0xa62049),

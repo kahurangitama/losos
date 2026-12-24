@@ -2,5 +2,11 @@
   "id": "com.sc6531e.clock",
   "name": "Clock",
   "vendor": "sc6531e",
+  "version": "1.0.0",
+  "min_os": "0.4.0",
+  "about": {
+    "en": "Stopwatch, timer and world clock.",
+    "uk": "Секундомір, таймер і світовий час."
+  },
   "icons": "icons"
 }

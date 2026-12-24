@@ -2,7 +2,7 @@
 
 Status: DRAFT, supersedes the SCAP `.app` format (`os/abi/src/header.rs`) once implemented.
 Extension `.cvr`, directory `/apps/*.cvr`. Little-endian, fixed-width fields. Target ARM926EJ-S (ARMv5TE, Thumb-1 + ARM, soft float).
-Non-goals for v1: dynamic linking, signatures, multitasking, sandboxing (apps are trusted native code).
+Non-goals for v1: dynamic linking, multitasking, sandboxing (apps are trusted native code).
 
 ## 1. Package layout
 
@@ -11,9 +11,15 @@ Non-goals for v1: dynamic linking, signatures, multitasking, sandboxing (apps ar
     [P, P+12+8*H)         Packing section     (present iff flags bit 1 or 2; P = 32+M)
     [E, E+stored)         Executable: code then data, linked PIE at address 0; without a packing section stored = C+D
     [R, R+4*N)            Relocation table: N u32 offsets into the executable; loader adds the load base
-    [S, total)            Resources           (present iff flags bit 0)
+    [S, end)              Resources           (present iff flags bit 0; end = total, or total-64 with bit 3)
+    [total-64, total)     Signature           (present iff flags bit 3)
 
 All sections are implied by sizes; there are no section offsets. `total_size` MUST equal the file size.
+
+### Signature
+
+Ed25519 (`verify_strict`) over the SHA-256 of `"caviar app 1\0"` followed by every byte of the file before the signature, so it is
+made last, over the finished package. Only the store checks it (`os/store`); an app copied to the card starts with or without one.
 
 ### Packing section
 
@@ -34,7 +40,7 @@ are never packed, so icons are read straight from the file.
 |-----|------|-------|
 | 0  | 4 | magic `CAVR` |
 | 4  | 1 | format version = 1. Version 1 == System API v1 (no separate API version field; an API break bumps this) |
-| 5  | 1 | flags: bit0 resources present; bit1 holes; bit2 LZMA; bit7 simulator-native (host simulator only, never with bits 1-2); others MUST be 0. An OS older than bits 1-2 refuses such a file |
+| 5  | 1 | flags: bit0 resources present; bit1 holes; bit2 LZMA; bit3 signed; bit7 simulator-native (host simulator only, never with bits 1-2); others MUST be 0. An OS older than bits 1-3 refuses such a file |
 | 6  | 2 | header_size = 32 |
 | 8  | 4 | total_size (== file size) |
 | 12 | 4 | entry_offset: relative to start of executable, inside code; bit 0 set = Thumb |
@@ -55,10 +61,11 @@ offsets, sections fit `total_size`, resources flag agrees with the layout (no hi
     u8  name_len          (1..=47)
     u8  vendor_len        (0..=47)
     u8  scheme_count      (0..=8)
-    u8  flags             (bit0: a u32 permission mask follows the scheme list; others MUST be 0)
+    u8  flags             (bit0: a u32 permission mask follows the scheme list; bit1: versions; others MUST be 0)
     id, name, vendor      UTF-8, not NUL-terminated
     scheme_count * { u8 len (1..=16); lowercase ASCII bytes }   // intent schemes this app handles
     [u32 permissions]     (iff flags bit0; little endian; bits the OS does not know make the package invalid)
+    [u32 version; u32 min_os]   (iff flags bit1; major << 24 | minor << 16 | patch; 0 = not stated)
 
 ### Permissions
 
@@ -76,7 +83,7 @@ needs a permission it does not hold fails (for example returns null), so an app 
 In `metadata.json`: `"permissions": ["display.direct"]`.
 
 - id charset `[a-z0-9._-]`. Scheme charset `[a-z0-9+.-]`. Name/vendor: no control characters.
-- Duplicate id across files: first file in directory order wins, the rest are rejected.
+- Duplicate id across files: the newest version wins (the first file in directory order if equal), the rest are rejected.
 - Intent priority: if several apps claim a scheme, the lexicographically smallest app id wins.
 
 ## 4. Executable and memory

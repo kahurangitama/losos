@@ -2,6 +2,12 @@
   "id": "com.sc6531e.racer",
   "name": "Racer",
   "vendor": "sc6531e",
+  "version": "1.0.0",
+  "min_os": "0.4.0",
+  "about": {
+    "en": "A 3D racing game.",
+    "uk": "Гра: перегони в 3D."
+  },
   "icons": "icons",
   "permissions": ["display.direct"]
 }

@@ -239,6 +239,18 @@ pub trait Storage {
     }
 }
 
+/// What has come of a download since the last look at it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Http {
+    Waiting,
+    /// This many bytes were put into the buffer.
+    Data(usize),
+    /// Everything the server announced has been handed over.
+    End,
+    /// No network, no such file, or the connection broke.
+    Failed,
+}
+
 /// Command/data bus an LCD controller is attached to (SPI, 8080 parallel, SoC LCM block...).
 /// Panel drivers are written against this so they work on any SoC bus. Pixels do not travel
 /// through here: the SoC's display DMA moves the framebuffer.
@@ -497,6 +509,15 @@ pub trait Platform {
         false
     }
     fn gsm_call(&mut self, _order: dsp::Order) {}
+    /// Start fetching `url` from byte `from` on; an earlier download is dropped. False = there is no network.
+    fn http_get(&mut self, _url: &str, _from: u32) -> bool {
+        false
+    }
+    /// Never waits. After `End` and `Failed` the download is over.
+    fn http_poll(&mut self, _buf: &mut [u8]) -> Http {
+        Http::Failed
+    }
+    fn http_stop(&mut self) {}
     /// Send a code (USSD) to the network, or the answer to its menu; `gsm_net().ussd` tells how it goes. **Codes may cost money or
     /// change services.** False = not registered, a call or another code is going on, or too long.
     fn gsm_ussd(&mut self, _text: &str) -> bool {

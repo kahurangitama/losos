@@ -9,3 +9,9 @@ Words this project uses with one meaning.
 **Offer**: a file the paired device wants to send, before the user has answered. _Avoid_: request.
 
 **Incoming file**: an offer and what became of it: asked, moving, received or not received. It lasts until the user has seen the end, in one window over the shell or the running app, which stands still meanwhile.
+
+**Caviar**: the app store, a built-in page of the shell. Also the name of the package format (`.cvr`).
+
+**Repository** (репозиторій): the folder on a server that Caviar installs from: the list, the icons, the signed packages. _Avoid_: catalogue, market.
+
+**Update**: an app in the repository's list with a higher version than the one installed under the same id.

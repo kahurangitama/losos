@@ -28,6 +28,9 @@ pub struct Hooks {
     pub cpu_info: fn() -> [u32; 3],
     /// Version of the operating system for the About page.
     pub version: &'static str,
+    /// Where the store gets its apps.
+    #[cfg(feature = "store")]
+    pub store: sc_store::Source,
 }
 
 struct Board<'a, S: Storage> {
@@ -53,6 +56,9 @@ impl<S: Storage> Host for Board<'_, S> {
     }
     fn app_id(&self, index: usize) -> &str {
         self.apps.apps()[index].id()
+    }
+    fn app_version(&self, index: usize) -> sc_abi::Version {
+        self.apps.apps()[index].version()
     }
     fn contacts(&self) -> &Contacts {
         self.contacts
@@ -321,9 +327,29 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             }
             ui.invalidate();
         }
+        #[cfg(feature = "store")]
+        {
+            use crate::caviar::Outcome;
+            match crate::caviar::serve(sys, &mgr, &mut shell, hooks.store) {
+                Outcome::Nothing => {}
+                Outcome::Progress => shell.caviar_progress(),
+                Outcome::Show(toast) => shell.caviar_again(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), toast),
+                Outcome::Rescan(toast) => {
+                    let recent = shell.recent_names(&mgr);
+                    mgr.scan(&mut sys.storage);
+                    shell.keep_recent(&mgr, recent);
+                    shell.info.card = sys.storage.space("/");
+                    shell.caviar_again(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), toast);
+                }
+            }
+        }
+        #[cfg(feature = "store")]
+        let loading = shell.caviar_busy();
+        #[cfg(not(feature = "store"))]
+        let loading = false;
         ui.run(&mut sys.display, now);
         // `next_event` presents what was just drawn.
-        let ev = sys.next_event(if ui.animating() || held.is_some() || shell.bt.state.sending.is_some() { 4 } else if moving.is_some() { 10 } else { 30 });
+        let ev = sys.next_event(if loading || ui.animating() || held.is_some() || shell.bt.state.sending.is_some() { 4 } else if moving.is_some() { 10 } else { 30 });
         let now = sys.platform.millis();
         let mut pressed = None;
         // any key silences the phone, and whatever it opens finds the audio output free

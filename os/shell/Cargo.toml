@@ -15,6 +15,7 @@ sc-gsm = { path = "../gsm" }
 sc-lzma = { path = "../lzma", optional = true }
 sc-nui = { path = "../nui" }
 losos-wallpaper = { path = "../wallpaper" }
+sc-store = { path = "../store", optional = true }
 
 [dev-dependencies]
 mkapp = { path = "../../tools/mkapp" }
@@ -23,5 +24,7 @@ mkapp = { path = "../../tools/mkapp" }
 # The page that compares the LZMA unpacker with software (docs/LZMA_HW.md)
 lzma-test = ["dep:sc-lzma"]
 sleep-test = []
+# Caviar, the app store (docs/STORE.md). Not in the release until there is HTTPS
+store = ["dep:sc-store", "dep:sc-lzma"]
 # Emulator measurements: run the UI benchmark by itself a few seconds after boot (see tools/os_bench.sh)
 autobench = []

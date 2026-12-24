@@ -35,7 +35,10 @@ macro_rules! builtin_icons {
     };
 }
 /// In the order of `BUILTIN`; inside, the sides 24 and 48.
+#[cfg(not(feature = "store"))]
 pub(crate) static BUILTIN_ICONS: [[&[u8]; 2]; 4] = builtin_icons!("phone", "contacts", "messages", "settings");
+#[cfg(feature = "store")]
+pub(crate) static BUILTIN_ICONS: [[&[u8]; 2]; 5] = builtin_icons!("phone", "contacts", "messages", "settings", "caviar");
 
 /// The icon of `side` x `side` pixels of tile `id` (an app's own, or the OS's), as `icon_bytes(side)` bytes. For an app it
 /// is read into slot `slot` of the pool; the UI draws straight from memory, so the pixels stay there until the screen is
@@ -60,6 +63,25 @@ fn app_icon<H: Host>(host: &H, id: u8, slot: usize, side: usize) -> Option<&'sta
     } else {
         None
     }
+}
+
+/// The whole pool, for the store's list (its pages show no icons of the launcher).
+#[cfg(feature = "store")]
+pub(crate) fn icon_pool() -> &'static mut [u8] {
+    // SAFETY: as in `app_icon`.
+    unsafe { core::slice::from_raw_parts_mut(core::ptr::addr_of_mut!(ICON_POOL) as *mut u8, ICON_POOL_BYTES) }
+}
+
+/// The 24x24 tile of an app that need not be installed: its icon, or a letter.
+#[cfg(feature = "store")]
+pub(crate) fn app_tile(p: Obj, x: i32, y: i32, name: &str, icon: Option<&'static [u8]>) {
+    if let Some(px) = icon {
+        p.icon_image(24, 24, px).set_pos(x, y);
+        return;
+    }
+    let (top, bottom) = APP_COLORS[tile_hash(name) as usize % APP_COLORS.len()];
+    let t = p.rect(x, y, 24, 24).fill(top, 5).gradient(bottom);
+    t.label(0, 3, 24, Font::Body, WHITE, Align::Center, first_letter(tr(name), &mut [0; 4]));
 }
 
 /// The logo of the boot splash without its black background, as an icon image with its size. It uses the icon pool, so
@@ -140,7 +162,9 @@ impl Shell {
             let h = tile_hash(self.tile_name(host, id as u8));
             rank[id] = self.saved_order[..self.saved_len].iter().position(|&x| x == h).unwrap_or_else(|| {
                 let name = self.tile_name(host, id as u8);
-                self.saved_len + FIRST.iter().position(|&f| f == name && self.saved_len == 0).unwrap_or(FIRST.len())
+                // the store comes after the apps
+                let last = FIRST.len() + (name == "Caviar") as usize;
+                self.saved_len + FIRST.iter().position(|&f| f == name && self.saved_len == 0).unwrap_or(last)
             });
         }
         // stable insertion sort by saved position

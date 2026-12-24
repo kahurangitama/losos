@@ -7,7 +7,8 @@
 //! [E, E+C+D)              Executable: code then initialized data, linked at address 0 (PIE); shorter when packed
 //! [R, R+4*reloc_count)    Relocation table: u32 offsets (into the executable) of words to which the
 //!                         loader adds the load base
-//! [S, total_size)         Resources (iff FLAG_RESOURCES)
+//! [S, end)                Resources (iff FLAG_RESOURCES)
+//! [total_size-64, ..)     Ed25519 signature of everything before it (iff FLAG_SIGNED), see `sc-store`
 //! ```
 //! BSS is not stored; the loader zero-fills `bss_size` bytes after the data.
 
@@ -21,17 +22,45 @@ pub const FLAG_RESOURCES: u8 = 1;
 pub const FLAG_HOLES: u8 = 2;
 /// Header flag: the executable (without its holes) is packed with the chip's variant of LZMA (`sc-lzma`).
 pub const FLAG_LZMA: u8 = 4;
+/// Header flag: the last `SIGN_SIZE` bytes of the file are a signature. Only the store checks it.
+pub const FLAG_SIGNED: u8 = 8;
+pub const SIGN_SIZE: usize = 64;
 /// Simulator-only flag (never valid on a device build of the loader's callers that run ARM images):
 /// no executable, `entry_offset` indexes a host-native app table.
 pub const FLAG_SIM_NATIVE: u8 = 0x80;
-const KNOWN_FLAGS: u8 = FLAG_RESOURCES | FLAG_HOLES | FLAG_LZMA | FLAG_SIM_NATIVE;
+const KNOWN_FLAGS: u8 = FLAG_RESOURCES | FLAG_HOLES | FLAG_LZMA | FLAG_SIGNED | FLAG_SIM_NATIVE;
 
 /// Fixed part of the packing section: stored size, CRC-32 of the executable without its holes, number of holes.
 pub const PACK_FIXED: usize = 12;
 pub const MAX_HOLES: usize = 32;
 
-/// Metadata flag: a `u32` permission mask follows the scheme list (the last 4 bytes of the metadata).
+/// Metadata flag: a `u32` permission mask follows the scheme list.
 pub const META_FLAG_PERMS: u8 = 1;
+/// Metadata flag: the last 8 bytes are the app's version and the oldest OS version it runs on.
+pub const META_FLAG_VERSION: u8 = 2;
+
+/// `major.minor.patch`, 8 + 8 + 16 bits, so that numbers compare like versions. 0 = not stated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version(pub u32);
+
+impl Version {
+    pub fn parse(s: &str) -> Option<Self> {
+        let mut parts = s.split('.');
+        let mut next = |max: u32| {
+            let p = parts.next()?;
+            let digits = !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit());
+            p.parse::<u32>().ok().filter(|&n| digits && n <= max)
+        };
+        let v = next(255)? << 24 | next(255)? << 16 | next(65535)?;
+        parts.next().is_none().then_some(Self(v))
+    }
+}
+
+impl core::fmt::Display for Version {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}.{}.{}", self.0 >> 24, self.0 >> 16 & 255, self.0 & 0xffff)
+    }
+}
 
 /// Permissions an app can ask for in its metadata. Calls that can hurt the user or other software are only answered when the
 /// app asked for the permission *and* the OS granted it (the shell asks the user the first time the app starts).
@@ -231,7 +260,8 @@ impl Header {
             bss_size: u32le(b, 24),
             reloc_count: u32le(b, 28),
         };
-        if h.total_size != file_size || (h.total_size as usize) < HEADER_SIZE + META_FIXED {
+        let least = HEADER_SIZE + META_FIXED + if flags & FLAG_SIGNED != 0 { SIGN_SIZE } else { 0 };
+        if h.total_size != file_size || (h.total_size as usize) < least {
             return Err(HeaderError::BadLayout);
         }
         if h.code_size % 4 != 0 || h.data_size % 4 != 0 {
@@ -249,6 +279,12 @@ impl Header {
 
     pub fn has_resources(&self) -> bool {
         self.flags & FLAG_RESOURCES != 0
+    }
+
+    /// Where the signature starts, or the end of an unsigned file.
+    pub fn content_end(&self) -> u32 {
+        // `parse` checked that a signed file is longer than its signature
+        self.total_size - if self.flags & FLAG_SIGNED != 0 { SIGN_SIZE as u32 } else { 0 }
     }
 
     /// Resolve section offsets once the metadata size is known; everything checked for overflow.
@@ -293,12 +329,13 @@ impl Header {
         }
         let reloc_off = exec_off.checked_add(stored).ok_or(bad)?;
         let res_off = self.reloc_count.checked_mul(4).and_then(|r| reloc_off.checked_add(r)).ok_or(bad)?;
-        if res_off > self.total_size {
+        let end = self.content_end();
+        if res_off > end {
             return Err(bad);
         }
         // The resources flag must agree with the layout: no hidden trailing bytes.
-        let has_bytes = res_off < self.total_size;
-        if self.has_resources() != has_bytes || (has_bytes && (self.total_size - res_off) < RES_DIR_HEADER as u32) {
+        let has_bytes = res_off < end;
+        if self.has_resources() != has_bytes || (has_bytes && (end - res_off) < RES_DIR_HEADER as u32) {
             return Err(bad);
         }
         Ok(Layout { exec_off, stored, body, crc, holes, hole_count, image_size, reloc_off, res_off })
@@ -330,8 +367,9 @@ impl Header {
 /// ```text
 /// u16 metadata_size (incl. these 7 bytes, <= 512) | u8 id_len | u8 name_len | u8 vendor_len
 /// | u8 scheme_count | u8 flags | id | name | vendor | scheme_count * { u8 len; bytes } | [u32 permissions]
+/// | [u32 version | u32 min_os]
 /// ```
-/// `flags` bit 0 says the permission mask is present; all other bits must be 0.
+/// `flags` bit 0 says the permission mask is present, bit 1 the versions; all other bits must be 0.
 #[derive(Clone, Copy, Debug)]
 pub struct Meta<'a> {
     pub size: u16,
@@ -341,6 +379,8 @@ pub struct Meta<'a> {
     pub scheme_count: u8,
     /// `perm::*` bits the app asks for (0 if the package has no permission field).
     pub permissions: u32,
+    pub version: Version,
+    pub min_os: Version,
     schemes: &'a [u8],
 }
 
@@ -364,7 +404,7 @@ impl<'a> Meta<'a> {
     /// `b` must be exactly the metadata section.
     pub fn parse(b: &'a [u8]) -> Result<Self, HeaderError> {
         let bad = HeaderError::BadMeta;
-        if b.len() < META_FIXED || meta_size([b[0], b[1]])? as usize != b.len() || b[6] & !META_FLAG_PERMS != 0 {
+        if b.len() < META_FIXED || meta_size([b[0], b[1]])? as usize != b.len() || b[6] & !(META_FLAG_PERMS | META_FLAG_VERSION) != 0 {
             return Err(bad);
         }
         let (il, nl, vl, sc) = (b[2] as usize, b[3] as usize, b[4] as usize, b[5]);
@@ -385,22 +425,25 @@ impl<'a> Meta<'a> {
         if name.chars().any(|c| c.is_control()) || vendor.chars().any(|c| c.is_control()) {
             return Err(bad);
         }
-        let has_perms = b[6] & META_FLAG_PERMS != 0;
-        let tail = &b[end_strs..];
-        if has_perms && tail.len() < 4 {
-            return Err(bad);
-        }
-        let (schemes, permissions) = if has_perms {
-            let (s, p) = tail.split_at(tail.len() - 4);
-            (s, u32::from_le_bytes([p[0], p[1], p[2], p[3]]))
-        } else {
-            (tail, 0)
+        let mut tail = &b[end_strs..];
+        // the optional numbers, from the end of the section
+        let mut number = |flag: u8| -> Result<u32, HeaderError> {
+            if b[6] & flag == 0 {
+                return Ok(0);
+            }
+            let (rest, n) = tail.split_last_chunk::<4>().ok_or(bad)?;
+            tail = rest;
+            Ok(u32::from_le_bytes(*n))
         };
+        let min_os = Version(number(META_FLAG_VERSION)?);
+        let version = Version(number(META_FLAG_VERSION)?);
+        let permissions = number(META_FLAG_PERMS)?;
+        let schemes = tail;
         // a package that wants something this OS does not have is refused rather than run without it
         if permissions & !perm::KNOWN != 0 {
             return Err(bad);
         }
-        let meta = Meta { size: b.len() as u16, id: s(id_b)?, name, vendor, scheme_count: sc, permissions, schemes };
+        let meta = Meta { size: b.len() as u16, id: s(id_b)?, name, vendor, scheme_count: sc, permissions, version, min_os, schemes };
         // Walk the scheme list: it must fill the rest of the section exactly.
         let mut n = 0usize;
         let mut rest = meta.schemes;
@@ -426,14 +469,16 @@ impl<'a> Meta<'a> {
     /// Serialize into `out` (cleared first). Fails if anything exceeds the format limits.
     #[cfg(any(feature = "std", test))]
     pub fn build(id: &str, name: &str, vendor: &str, schemes: &[&str]) -> Result<std::vec::Vec<u8>, HeaderError> {
-        Self::build_with(id, name, vendor, schemes, 0)
+        Self::build_with(id, name, vendor, schemes, 0, Default::default())
     }
 
-    /// Like [`Meta::build`], asking for the `perm::*` bits in `permissions` (no permission field when 0).
+    /// Like [`Meta::build`], asking for the `perm::*` bits in `permissions` (no permission field when 0);
+    /// `versions` are the app's own and the oldest OS (no field when both are 0).
     #[cfg(any(feature = "std", test))]
-    pub fn build_with(id: &str, name: &str, vendor: &str, schemes: &[&str], permissions: u32) -> Result<std::vec::Vec<u8>, HeaderError> {
+    pub fn build_with(id: &str, name: &str, vendor: &str, schemes: &[&str], permissions: u32, versions: (Version, Version)) -> Result<std::vec::Vec<u8>, HeaderError> {
         let mut v = std::vec![0u8; 2];
-        v.extend_from_slice(&[id.len() as u8, name.len() as u8, vendor.len() as u8, schemes.len() as u8, if permissions != 0 { META_FLAG_PERMS } else { 0 }]);
+        let flags = if permissions != 0 { META_FLAG_PERMS } else { 0 } | if versions != Default::default() { META_FLAG_VERSION } else { 0 };
+        v.extend_from_slice(&[id.len() as u8, name.len() as u8, vendor.len() as u8, schemes.len() as u8, flags]);
         v.extend_from_slice(id.as_bytes());
         v.extend_from_slice(name.as_bytes());
         v.extend_from_slice(vendor.as_bytes());
@@ -443,6 +488,10 @@ impl<'a> Meta<'a> {
         }
         if permissions != 0 {
             v.extend_from_slice(&permissions.to_le_bytes());
+        }
+        if flags & META_FLAG_VERSION != 0 {
+            v.extend_from_slice(&versions.0 .0.to_le_bytes());
+            v.extend_from_slice(&versions.1 .0.to_le_bytes());
         }
         if v.len() > META_MAX {
             return Err(HeaderError::BadMeta);
@@ -635,7 +684,7 @@ mod tests {
 
     #[test]
     fn permissions_round_trip_and_unknown_ones_are_refused() {
-        let m = Meta::build_with("com.x.app", "App", "X", &["sms"], perm::DISPLAY_DIRECT).unwrap();
+        let m = Meta::build_with("com.x.app", "App", "X", &["sms"], perm::DISPLAY_DIRECT, Default::default()).unwrap();
         let p = Meta::parse(&m).unwrap();
         assert_eq!((p.permissions, p.schemes().collect::<std::vec::Vec<_>>()), (perm::DISPLAY_DIRECT, std::vec!["sms"]));
         // none asked: no field, mask 0, and the old layout still parses
@@ -662,6 +711,38 @@ mod tests {
     }
 
     #[test]
+    fn versions_compare_and_round_trip() {
+        let v = |s| Version::parse(s);
+        assert!(v("1.10.0") > v("1.9.65535") && v("2.0.0") > v("1.255.0"));
+        assert_eq!(std::format!("{}", v("1.2.3").unwrap()), "1.2.3");
+        for bad in ["", "1", "1.2", "1.2.3.4", "1..3", "+1.2.3", "256.0.0", "1.0.65536", "1.0.x"] {
+            assert_eq!(v(bad), None, "{bad}");
+        }
+        let both = (v("1.2.3").unwrap(), v("0.4.0").unwrap());
+        for perms in [0, perm::DISPLAY_DIRECT] {
+            let b = Meta::build_with("a.b", "A", "", &["sms"], perms, both).unwrap();
+            let m = Meta::parse(&b).unwrap();
+            assert_eq!((m.version, m.min_os, m.permissions, m.schemes().count()), (both.0, both.1, perms, 1));
+        }
+    }
+
+    #[test]
+    fn a_signature_is_not_part_of_the_content() {
+        let mut h = Header { flags: FLAG_SIGNED, total_size: 32 + 7 + 24 + 8 + 64, ..hdr() };
+        let mut b = [0; HEADER_SIZE];
+        h.write(&mut b);
+        assert_eq!(Header::parse(&b, h.total_size), Ok(h));
+        assert_eq!(h.content_end(), 71);
+        assert_eq!(h.layout(7, |_, _| false).unwrap().res_off, 71);
+        // one byte between the relocations and the signature is refused
+        h.total_size += 1;
+        assert!(h.layout(7, |_, _| false).is_err());
+        h.total_size = 64 + 38;
+        h.write(&mut b);
+        assert_eq!(Header::parse(&b, h.total_size), Err(HeaderError::BadLayout));
+    }
+
+    #[test]
     fn header_roundtrip_and_layout() {
         let p = package(None);
         let h = Header::parse(&p, p.len() as u32).unwrap();
@@ -685,7 +766,7 @@ mod tests {
         bad[4] = 2;
         assert_eq!(Header::parse(&bad, n), Err(HeaderError::BadVersion));
         let mut bad = p.clone();
-        bad[5] = 8; // reserved flag
+        bad[5] = 0x10; // reserved flag
         assert_eq!(Header::parse(&bad, n), Err(HeaderError::BadFlags));
         let mut bad = p.clone();
         bad[6] = 28;
