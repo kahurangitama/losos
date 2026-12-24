@@ -4,7 +4,7 @@ State 2026-12-23. **The phone registers in the card's own network, stays there i
 
 | Step | Part | State |
 |---|---|---|
-| 1 | SIM card: controller driver, T=0, files, PIN | works on the phone in slot 1 (E-059); slot 2 is untested with a card |
+| 1 | SIM card: controller driver, T=0, files, PIN | works on the phone in both slots (slot 1 E-059; slot 2 on 2026-12-24, Tests page, 1.8 V) |
 | 2 | SMS formats: GSM 7-bit and UCS-2 text, long messages, DELIVER/SUBMIT, CP/RP envelopes | code done, host-tested |
 | 3 | Layer 1: DSP and RF (find cells, receive, then transmit) | started: the DSP runs its patch on the phone and has taken its whole set-up with the calibration tables; it measures all channels, finds a cell and reads its broadcast channel (System Information 1-4: network, area, cell) and its common channels (pages, channel assignments). It stays on a cell; one channel request was sent and answered (E-057) |
 | 4 | LAPDm, RR, MM (register with the network) | registered in a real network in 6 runs, with key check and ciphering A5/1 (E-066, E-068); weak cells often fail (E-065) |

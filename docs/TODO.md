@@ -80,10 +80,10 @@ Done: ADC reading on the E281 (docs in `os/platform/sc6531/src/power.rs`); conve
 ## Apps and launcher (status 2026-12-18)
 Done: UI animations (screen slide, selection fade, toast); Calculator, Calendar on the widget toolkit; new Clock (stopwatch with laps, countdown timer) and Books (.txt reader, `/books` on the SD card, ASCII only) apps.
 - [ ] Music: redesign on the widget toolkit (`apps/music/src/app.rs`, 687 lines, still draws pixels).
-- [ ] Clock: alarm (needs the OS to wake the phone at a time and play a sound: RTC alarm registers + a System API call + the audio buzzing fix, see `docs/HARDWARE_RESEARCH.md`), world time (needs a wall-clock call in the app API), timer sound.
+- [ ] Clock: the alarm does not start a phone that is switched off (cause open, `docs/PLATFORM_COVERAGE.md`); timer sound.
 - [ ] Calendar: open on today's date (no wall-clock call in the app API; `START` is a fixed date), events.
 - [ ] Books: remember the page (needs SD write), UTF-8/Cyrillic (font has no glyphs), bookmarks, font size.
-- [ ] Camera video recording: Motion-JPEG AVI with sound is written (`apps/camera/src/film.rs`), not yet tried on the phone. The "Video format" row in the camera settings lists only formats that work.
+- [ ] Camera video recording: Motion-JPEG AVI with sound is written (`apps/camera/src/film.rs`), works on the phone at about 7.5 pictures a second (docs/CAMERA.md); the sound still has to be judged by ear. The "Video format" row in the camera settings lists only formats that work.
 - [ ] After it: MP4/3GP recording. Stock strings (`mpeg4_enc`, `Mpeg4_H263_Module_Mutex`) suggest a hardware MPEG-4/H.263 encoder; not proven. The player would need a decoder too.
 - [ ] Video player: Motion-JPEG AVI plays, with PCM sound (apps/video, docs/JPEG_HW.md; the sound is not yet tried on the phone). MP4 needs the MPEG4/H.263 decoder block (datasheet 1.2.3.4) or a software decoder, plus audio sync and the audio buzzing fix. Research first.
 - [ ] Browser: needs data (GPRS) from the cellular work, or Wi-Fi which this phone lacks; nothing to build before that. A local HTML/Markdown viewer for files on the SD card could come first.
@@ -95,7 +95,7 @@ Done: UI animations (screen slide, selection fade, toast); Calculator, Calendar 
 ## Status 2026-12-18 (second part)
 - Done: SD writing (FAT32 + CMD24, emulator-verified only), screenshots (`*`+OK on Home), Files delete (`#`), Music on widgets, launcher Move/Info, large-icon layout, Books reads .html.
 - Open: FSInfo free count is not updated after writes (fsck warns, harmless); long file names cannot be created (8.3 only); Books does not remember the page yet; FAT16 cards are read-only.
-- Open: Video player, real browser, alarm (needs an RTC alarm and working audio), USB mass storage, power bank, FM, Bluetooth, camera, cellular, IrDA (see docs/HARDWARE_RESEARCH.md).
+- Open: Video player, real browser, USB mass storage, power bank, FM, Bluetooth, camera, cellular, IrDA (see docs/HARDWARE_RESEARCH.md).
 - Open: shortcuts inside apps (system layer in the kernel event loop), real app switcher (apps only start and end).
 
 ## App icons

@@ -7,8 +7,8 @@ Phone results are from RAM trials 20261222-091216-ae41c013 and 20261222-091516-2
 | Interrupts (`os/platform/sc6531/src/irq.rs`): high vectors, handlers per INTC line, IRQs open only while a handler is attached | **phone**: Tests > Interrupts gives Software 3 of 3, Timer 5 of 5, 50 ms for 5 x 10 ms, no stray lines. The timer is the system-timer alarm (INTC0 line 24): general-purpose timer 0 has no clock on the E281 and reads 0. |
 | Crash screen: registers, or file and line of a panic | emu: undefined instruction and panic shown correctly. The data abort path is untested (all 4 GiB is mapped, so stray accesses do not fault). |
 | Light sleep: up to 30 ms with the screen off, a key wakes it; not while USB, audio, FM, vibration, camera or Bluetooth run | **phone**: `WFI` returns on time (10.0 ms for 10, 50.0 ms for 50); about 40 s dark with light sleep and the watchdog on passed without a reset, and a key injected over USB lit the screen. A real key lights it at once (owner). emu: with the screen dark a key wakes the phone and the next keys work; time asleep not measured. On at boot. |
-| RTC alarm (`power.rs` `rtc_alarm`): the next Clock alarm is written to the RTC, also meant to switch the phone on | **phone**: the status comes 2.9-3.0 s after an alarm set 3 s ahead. Power-on from off not tested. The emulator has no RTC alarm, so the test shows FAILED there. |
-| Power off (Control panel, OK twice) | **phone**: switches off and stays off (owner, 2026-12-22). From stock code, without the charger part of the stock sequence. emu: the confirmation, and "Power off failed" when the power stays on. |
+| RTC alarm (`power.rs` `rtc_alarm`): the next Clock alarm is written to the RTC, also meant to switch the phone on | **phone**: the status comes 2.9-3.0 s after an alarm set 3 s ahead. Power-on from off fails (2026-12-24, several runs without a cable). The emulator has no RTC alarm, so the test shows FAILED there. |
+| Power off (Control panel, OK twice) | **phone**: the screen goes dark and stays dark (owner, 2026-12-22). **Open fault, 2026-12-24:** switched off without a cable, nothing starts the phone again, neither the power key held 5 s, nor plugging in the cable, nor the alarm; only the reset by holding the red key 8-12 s does. With the cable in it restarts at once. The same with `POWER_PD_HW` instead of `POWER_PD_SW` and with the stock's RC oscillator calibration before it. The analog registers `0x82001400..0x15cf` have their reset values except enabled modules, SD, `148c`, `1534` and the lights (sound not used in that run). From stock code, without the charger part of the stock sequence. emu: the confirmation, and "Power off failed" when the power stays on. |
 | Keypad light, on and off with the screen; Tests switch | **phone**: the keys light up (owner). |
 | Vibration, torch (Tests) | **phone**: both work (owner). |
 | SD card, Tests > SD card speed | **phone**, KB/s read: 1-bit 374, 4-bit 429, 1-bit DMA 1347, 4-bit DMA 4266, 4-bit high-speed DMA 6736; writes through FAT with multi-block commands (2026-12-23, one run): 4-bit DMA 542, 4-bit high-speed DMA 571, without DMA 61 to 164; data equal in every mode. The fastest one is the default at mount, with fallback. |
@@ -23,7 +23,7 @@ Spec: `docs/sc6531/SC6531E-platform-capabilities.md`. Status 2026-12-19. "emu" =
 |---|---|
 | Light sleep (`os/platform/sc6531/src/sleep.rs`, switch in service menu (dial `#*56767*#`)) | emu: same screen after 15 s, 25.4 M instructions instead of 45.0 M. Superseded by the section above. |
 
-| Hardware watchdog (`watchdog.rs`, switch in service menu (dial `#*56767*#`), `Platform::watchdog_feed`, fed by the kernel event loop) | Builds, emulator boots with it and shows the same screen (the emulator has no watchdog, so the reset itself is untested). `make test` passes. Not on the phone. Off by default. |
+| Hardware watchdog (`watchdog.rs`, switch in service menu (dial `#*56767*#`), `Platform::watchdog_feed`, fed by the kernel event loop) | Builds, emulator boots with it and shows the same screen (the emulator has no watchdog). **phone**: the reset test restarted it after 19.8 s (2026-12-24). Off by default, absent from RAM test builds. |
 
 | SD 4-bit bus (`periph.rs` `try_4bit`, switch "SD bus mode") | emu: ACMD6 is issued, block 0 reads back equal, screen unchanged. The emulator ignores the bus width, so only the sequence is checked. Not on the phone. Off by default. Falls back to 1 bit if the read-back differs or errors (DAT1-3 not wired or not muxed). Gain is small until SD uses DMA: PIO is CPU-bound. |
 
@@ -37,15 +37,15 @@ on the first idle). Test: service menu (dial `#*56767*#`) > Light sleep. The pho
 | # | Item | Blocked on | Can be built and checked without the phone |
 |---|---|---|---|
 | 1 | ~~Interrupt vector + handler~~ written, see above; then IRQ-driven audio ring buffer (fixes the DMA-restart buzz) | needs a full DMA channel; `dma_full_channels` probe result from the phone | handler and tests in the emulator |
-| 2 | ~~Watchdog~~ written, see above; needs the phone to prove the 20 s period is safe | phone | no |
+| 2 | ~~Watchdog~~ written, the reset works on the phone (19.8 s); long runs with it on still have to prove the 20 s period is safe | phone | no |
 | 3 | SD 4-bit bus and high-speed, then SD DMA | none for 4-bit (SDHCI standard bits) | emulator SD model |
 | 4 | ~~Vibration motor~~ and keypad light: done, both work on the phone | - | no |
-| 5 | FM radio | trace of stock `<Fm Sts>` path | no |
+| 5 | FM radio | trace of stock `<Fm Sts>` path | **phone**: works, also into a Bluetooth headset (2026-12-24, E-BT-39); a wired headset is the antenna, without it a little crackle |
 | 6 | Microphone / headset audio | audio-in path trace | no |
-| 7 | ~~JPEG decoder~~ works on the phone (docs/JPEG_HW.md); ~~LCDC layers, rotation~~ work (docs/LCD_LAYERS.md); ~~Motion-JPEG films~~ play without sound (apps/video); JPEG encoder | - | no |
+| 7 | ~~JPEG decoder~~ works on the phone (docs/JPEG_HW.md); ~~LCDC layers, rotation~~ work (docs/LCD_LAYERS.md); ~~Motion-JPEG films~~ play with sound (apps/video); ~~JPEG encoder~~ films from the camera with sound (docs/CAMERA.md) | - | no |
 | 8 | USB mass storage | first run on the phone (USB LDO and clock registers unknown) | draft exists |
 | 9 | Deep sleep; RTC wake from off written, see above | phone | no |
-| 10 | GSM/GPRS, SIM, DSP | very large; RF calibration, reception | on the phone the DSP finds real cells and stays on them reading the broadcast and one paging block (receive only); a SIM card is read in slot 1 (slot 2 untested); registers in the card's own network with key check and ciphering, sends SMS and receives them (shown, not stored), from test pages only (docs/GSM.md) |
+| 10 | GSM/GPRS, SIM, DSP | very large; RF calibration, reception | on the phone the DSP finds real cells and stays on them reading the broadcast and one paging block (receive only); a SIM card is read in both slots; registers in the card's own network with key check and ciphering, sends SMS and receives them (shown, not stored), from test pages only (docs/GSM.md) |
 | 11 | Bluetooth (Cortex-M4) | no M4 image found in stock flash | no |
 
 Watchdog first flash: boot loop means a blocking step (SD scan, flash save, picture decode) is longer than 20 s, or the vendor left a shorter period running; switch it off in Tests. Test the reset itself with Tests > Watchdog reset test.
@@ -61,7 +61,7 @@ The features are runtime switches now (all off at boot), so one flash exercises 
 | Display speed | ms per flush for full / half / 1/8 / 1/32 of the screen in 565, 666 and 565 with the transfer fix off |
 | Idle and sleep | asked vs measured ms for busy-wait and WFI sleep, watchdog state |
 | Light sleep, Watchdog, SD bus mode | switches; the state is shown on the right |
-| Watchdog reset test | stops feeding the watchdog; the phone must restart within about 20 s (gives up after 40 s and says so) |
+| Watchdog reset test | stops feeding the watchdog; the phone must restart within about 20 s (gives up after 40 s and says so). Only in flash builds: RAM test builds (`ram-trial`) leave the switch out and answer "No watchdog on this phone" |
 | Audio test, UI benchmark, Display test, Colour gradients, Hardware readings | the existing tests, moved here from Settings |
 
 Checked in the emulator: all four tables fill with real measurements, switches change state. The emulator cannot do CMD24 writes or

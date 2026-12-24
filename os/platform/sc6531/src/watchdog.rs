@@ -7,7 +7,8 @@
 //! WDG_LOCK locks; locked means no control register can be written, which also protects against stray writes.
 //!
 //! Off at boot; `Platform::set_watchdog` (Tests page) starts it. Once started the hardware cannot be stopped (the control register
-//! is rewritten with run cleared, which the datasheet allows, but that is untested). Not verified in the emulator (it has no watchdog) or on the phone.
+//! is rewritten with run cleared, which the datasheet allows, but that is untested). On the phone the Tests page's reset test restarted it after
+//! 19.8 s (2026-12-24, flash build 20261223-074947-84287963); the emulator has no watchdog.
 //! The risks to check on the first flash: the period must be longer than any blocking step of the OS (SD scan, flash save,
 //! picture decode); and the vendor boot may already have the watchdog running with its own period (then the first `feed`
 //! simply takes it over). A boot loop would mean a blocking step is longer than the period: remove the feature.

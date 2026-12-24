@@ -62,6 +62,8 @@ pub fn rtc_alarm(at: Option<u32>) {
     for (i, v) in fields.into_iter().enumerate() {
         adi_write(ALM_UPD + 4 * i as u32, v);
     }
+    // until the new time arrives the old one still matches, and a status set by it would hide the next alarm
+    delay_ms(RTC_UPDATE_MS);
     adi_write(RTC_INT_CLR, ALM);
     if at.is_some() {
         adi_write_or(RTC_INT_EN, ALM);

@@ -10,8 +10,8 @@ confirmed with you; all of it is easy to change.
 2. **World clock treats the phone's clock as the local time of a "home" city** (pick it with OK; it is not saved, apps have
    no storage yet) and shows other cities by their standard-time offset. Daylight saving is **not** applied: a table of
    rules per city is a data maintenance job. Question: do you want DST rules for a few regions?
-3. **Alarm clock is not built.** It needs the OS to wake the phone from the RTC alarm and play a sound; the audio path still
-   buzzes (see `docs/HARDWARE_RESEARCH.md`). Wrong to ship an alarm that might not ring.
+3. **The alarm rings only while the phone is on.** The RTC alarm is set, but it does not start a phone that is switched off
+   (tried on the phone 2026-12-24, cause open).
 4. **Home screens implemented as proposed in `docs/UX.md`**: Left = widget screen (clock, battery, SD card), Right = menu,
    Up/Down = notifications, OK opens one, End clears the selected one. Sources so far: low battery (<= 15 %, cleared above 20 % or on
    charge) and "clock not set". Question: which other events should post notices (SD card inserted/removed, USB
@@ -48,7 +48,7 @@ confirmed with you; all of it is easy to change.
 
 ## 12. Alarm (2026-12-18)
 - Settings > Alarm: set hour and minute, OK turns it on, `*` in the editor turns it off. Saved with the settings (3 more bytes; old saves load).
-- When the clock reaches the time, once: an "Alarm HH:MM" notice appears on Home and the screen lights up. **No sound yet**: audio still buzzes (see HARDWARE_RESEARCH.md). It only rings while the phone is running (no RTC wake from power-off). Not tested with a real clock: the emulator has none, only the editor was checked.
+- When the clock reaches the time, once: an "Alarm HH:MM" notice appears on Home and the screen lights up. It only rings while the phone is running: the RTC alarm does not start a phone that is switched off (tried 2026-12-24).
 - Question: should the alarm also play a tone as soon as the buzzing is fixed, or vibrate? The board has no vibration motor that I know of.
 
 ## 13. Not done, and why (2026-12-18)
