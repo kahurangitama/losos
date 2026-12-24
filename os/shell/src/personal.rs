@@ -148,6 +148,7 @@ impl Shell {
             DateTime => match k {
                 key::LEFT | key::RIGHT => {
                     self.field_fresh = true;
+                    settle(&mut self.edit, self.sel);
                     let n = if self.alarm_edit { 2 } else { 5 };
                     self.show(ui, host, DateTime, (self.sel + if k == key::RIGHT { 1 } else { n - 1 }) % n)
                 }
@@ -159,7 +160,7 @@ impl Shell {
                 }
                 _ if ok && self.alarm_edit => {
                     self.alarm_edit = false;
-                    (self.alarm_h, self.alarm_m) = (self.edit.hour.min(23), self.edit.minute.min(59));
+                    (self.alarm_h, self.alarm_m) = (self.edit.hour, self.edit.minute);
                     self.alarm_on = true;
                     self.alarm_last = None;
                     self.show_group(ui, host);
@@ -171,17 +172,14 @@ impl Shell {
                 }
                 key::UP | key::DOWN => {
                     adjust(&mut self.edit, self.sel, k == key::UP);
+                    settle(&mut self.edit, self.sel);
                     self.field_fresh = true;
                     self.show(ui, host, DateTime, self.sel)
                 }
                 _ if back => self.show_group(ui, host),
                 _ if ok => {
-                    let mut t = self.edit;
-                    t.month = t.month.clamp(1, 12);
-                    t.day = t.day.clamp(1, clock::days_in_month(t.year, t.month));
-                    t.hour = t.hour.min(23);
-                    t.minute = t.minute.min(59);
-                    clock::set(t, self.now);
+                    settle(&mut self.edit, YEAR);
+                    clock::set(self.edit, self.now);
                     self.show_group(ui, host);
                     self.toast(ui, "Clock set")
                 }
@@ -352,15 +350,73 @@ fn adjust(t: &mut DateTime, field: usize, up: bool) {
     }
 }
 
-/// Typing into a field shifts digits in from the right; the first digit after selecting the field replaces its value.
-/// Out-of-range results are clamped when the clock is saved.
+/// Field numbers of the Date & time editor; 0 and 1 are the hour and the minute.
+const DAY: usize = 2;
+const MONTH: usize = 3;
+const YEAR: usize = 4;
+
+/// Typing into a field shifts digits in from the right; the first digit after selecting the field, or one that would make
+/// the value too large, starts it again. The day goes up to 31 here: the month may be chosen after it, see [`settle`].
 fn type_digit(t: &mut DateTime, field: usize, d: u16, fresh: bool) {
-    let push = |v: u16| if fresh { d } else { (v % 10) * 10 + d };
+    let push = |v: u16, max: u16| match (v % 10) * 10 + d {
+        both if !fresh && both <= max => both,
+        _ => d,
+    };
     match field {
-        0 => t.hour = push(t.hour as u16) as u8,
-        1 => t.minute = push(t.minute as u16) as u8,
-        2 => t.day = push(t.day as u16) as u8,
-        3 => t.month = push(t.month as u16) as u8,
-        _ => t.year = 2000 + push(t.year % 100),
+        0 => t.hour = push(t.hour as u16, 23) as u8,
+        1 => t.minute = push(t.minute as u16, 59) as u8,
+        DAY => t.day = push(t.day as u16, 31) as u8,
+        MONTH => t.month = push(t.month as u16, 12) as u8,
+        _ => t.year = 2000 + push(t.year % 100, 99),
+    }
+}
+
+/// Make the date a real one when `field` is left: no day or month 0, and no 31 February once the month or the year is chosen.
+fn settle(t: &mut DateTime, field: usize) {
+    t.month = t.month.max(1);
+    let last = if field == DAY { 31 } else { clock::days_in_month(t.year, t.month) };
+    t.day = t.day.clamp(1, last);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn typed(t: &mut DateTime, field: usize, digits: &[u16]) {
+        for (i, d) in digits.iter().enumerate() {
+            type_digit(t, field, *d, i == 0);
+        }
+    }
+
+    #[test]
+    fn typed_fields_stay_in_range() {
+        for field in 0..=YEAR {
+            for n in 0..1000u16 {
+                let mut t = clock::DEFAULT;
+                typed(&mut t, field, &[n / 100, n / 10 % 10, n % 10]);
+                assert!(t.hour < 24 && t.minute < 60 && t.day <= 31 && t.month <= 12 && t.year < 2100, "{field} {n}");
+                settle(&mut t, field);
+                assert!(t.month >= 1 && (1..=clock::days_in_month(t.year, t.month)).contains(&t.day), "{field} {n}");
+            }
+        }
+        let mut t = clock::DEFAULT;
+        typed(&mut t, 0, &[2, 3]);
+        typed(&mut t, 1, &[9, 9]);
+        assert_eq!((t.hour, t.minute), (23, 9));
+    }
+
+    #[test]
+    fn day_fits_the_month_and_the_year() {
+        let mut t = DateTime { month: 2, ..clock::DEFAULT };
+        typed(&mut t, DAY, &[3, 1]);
+        settle(&mut t, DAY);
+        assert_eq!(t.day, 31);
+        typed(&mut t, MONTH, &[0, 3]);
+        settle(&mut t, MONTH);
+        assert_eq!((t.day, t.month), (31, 3));
+        typed(&mut t, MONTH, &[0, 2]);
+        typed(&mut t, YEAR, &[2, 0, 2, 8]);
+        settle(&mut t, YEAR);
+        assert_eq!((t.day, t.month, t.year), (29, 2, 2028));
     }
 }
