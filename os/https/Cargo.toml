@@ -1,0 +1,31 @@
+[package]
+name = "sc-https"
+version.workspace = true
+edition.workspace = true
+description = "HTTPS downloads: TLS 1.3 only, certificates always checked, polled, allocation-free"
+
+[features]
+# A recorded download with its own root certificate, to measure the phone without a network (`trial`). Never in a release.
+trial = []
+
+[dependencies]
+sc-hal.workspace = true
+embedded-tls = { path = "embedded-tls" }
+embedded-io-async = "0.7"
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false }
+pki-types = { package = "rustls-pki-types", version = "1", default-features = false }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+rand_core = { version = "0.6", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+
+# The CPU has no atomic instructions; these are made of masked interrupts.
+[target.'cfg(target_os = "none")'.dependencies]
+heapless = { version = "0.9", default-features = false, features = ["portable-atomic-unsafe-assume-single-core"] }
+
+[dev-dependencies]
+rsa = { version = "0.9", default-features = false }
+webpki-roots = "1"
+hkdf = "0.12"
+hmac = "0.12"
+aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }

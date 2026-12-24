@@ -1,0 +1,16 @@
+[package]
+name = "app-browser"
+version.workspace = true
+edition.workspace = true
+description = "Offline HTML browser for the LosOS SD card"
+
+[dependencies]
+sc-sdk.workspace = true
+
+[features]
+device = []
+
+[[bin]]
+name = "browser"
+path = "src/bin/browser.rs"
+required-features = ["device"]

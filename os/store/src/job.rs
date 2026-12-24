@@ -3,7 +3,7 @@
 use crate::{hasher, Entry, Line, List, Source};
 use ed25519_dalek::{Signature, VerifyingKey};
 use sc_abi::{crc32, meta_size, Header, Meta, Version, FLAG_SIGNED, HEADER_SIZE, META_MAX, SIGN_SIZE, STR_MAX};
-use sc_hal::{Http, Platform, Storage};
+use sc_hal::{Http, HttpProblem, Platform, Storage};
 use sha2::{Digest, Sha256};
 
 const DIR: &str = "/apps";
@@ -18,9 +18,23 @@ const CLUSTER_KIB: u32 = 32;
 pub enum Problem {
     NoRoom,
     Network,
+    /// The server's certificate does not fit the date of the phone.
+    Date,
+    /// The server could not prove who it is.
+    Untrusted,
     Card,
     /// Not the app of the list, or not signed by us.
     Damaged,
+}
+
+impl From<HttpProblem> for Problem {
+    fn from(p: HttpProblem) -> Self {
+        match p {
+            HttpProblem::Date => Problem::Date,
+            HttpProblem::Untrusted => Problem::Untrusted,
+            HttpProblem::Network | HttpProblem::Answer(_) | HttpProblem::Address => Problem::Network,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,7 +208,7 @@ impl Job {
                 }
                 return self.loaded(st);
             }
-            Http::Failed => return Err(Problem::Network),
+            Http::Failed(p) => return Err(p.into()),
         }
         Ok(Step::Loading(self.saved + self.held as u32))
     }

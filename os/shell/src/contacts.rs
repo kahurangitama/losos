@@ -51,6 +51,11 @@ impl Contacts {
     }
 
     /// Add a contact. `number` keeps only what can be dialled.
+    pub fn clear(&mut self) {
+        while !self.is_empty() {
+            self.remove(self.len() - 1);
+        }
+    }
     pub fn add(&mut self, name: &str, number: &str) {
         if self.count == MAX {
             return;

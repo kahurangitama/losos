@@ -245,11 +245,18 @@ impl<B: BlockDevice> Fat<B> {
         Ok((cluster, name))
     }
 
+    /// Like `parent_of`, for an entry that exists: its short name may be another one than the path looks like.
+    fn entry_of(&mut self, path: &str) -> Result<(u32, [u8; 11]), Error> {
+        let (dir, short) = self.parent_of(path)?;
+        let name = path.rsplit('/').next().unwrap_or("");
+        Ok((dir, self.named(dir, name)?.unwrap_or(short)))
+    }
+
     /// The 8.3 name of the entry with this name, long or short.
     fn named(&mut self, dir: u32, name: &str) -> Result<Option<[u8; 11]>, Error> {
         let short = to_83(name);
         let mut found = None;
-        self.walk_dir(dir, &mut |n, long, _, _, _| {
+        self.walk_dir(dir, &mut |n, long, _, _, _, _| {
             let same = Some(*n) == short || long.is_some_and(|l| crate::same_name(l, name));
             if same {
                 found = Some(*n);
@@ -461,7 +468,7 @@ impl<B: BlockDevice> Fat<B> {
         if units == 0 || new.len() > crate::NAME_CAP || new.contains(bad) || new.ends_with(['.', ' ']) || new.starts_with(' ') {
             return Err(Error::Unsupported);
         }
-        let (dir, short) = self.parent_of(path)?;
+        let (dir, short) = self.entry_of(path)?;
         if self.named(dir, new)?.is_some_and(|n| n != short) {
             return Err(Error::Unsupported);
         }
@@ -473,6 +480,9 @@ impl<B: BlockDevice> Fat<B> {
         self.dev.read_block(old.lba, &mut s)?;
         let mut entry = [0u8; 32];
         entry.copy_from_slice(&s[old.off..old.off + 32]);
+        // a program that asks for short names must find the new one, not the name before
+        let short = crate::plain_83(new).unwrap_or(short);
+        entry[..11].copy_from_slice(&short);
         let sum = short.iter().fold(0u8, |s, &b| s.rotate_right(1).wrapping_add(b));
         for (i, slot) in slots[..=parts].iter().enumerate() {
             let mut d = [0u8; 32];
@@ -505,11 +515,11 @@ impl<B: BlockDevice> Fat<B> {
 
     pub(crate) fn remove_at(&mut self, path: &str) -> Result<(), Error> {
         self.writable()?;
-        let (dir, name) = self.parent_of(path)?;
+        let (dir, name) = self.entry_of(path)?;
         let e = self.search(dir, &name)?.found.ok_or(Error::NotFound)?;
         if e.is_dir {
             let mut empty = true;
-            self.walk_dir(e.cluster, &mut |n, _, _, _, _| {
+            self.walk_dir(e.cluster, &mut |n, _, _, _, _, _| {
                 empty &= n[0] == b'.';
                 false
             })?;
@@ -656,6 +666,45 @@ mod tests {
         let mut v = vec![];
         f.list_long(dir, &mut |n, _, _| v.push(n.into())).unwrap();
         v
+    }
+
+    #[test]
+    fn a_finished_download_is_listed_by_its_new_name() {
+        let mut f = empty(200);
+        f.mkdir("/apps").unwrap();
+        f.write_file("/apps/1A2B3C4D.PRT", b"app").unwrap();
+        f.rename("/apps/1A2B3C4D.PRT", "clock.cvr").unwrap();
+        let mut names = Vec::new();
+        f.list("/apps", &mut |n, _| names.push(std::string::String::from(n))).unwrap();
+        assert_eq!(names, ["CLOCK.CVR"]);
+        // the next download of the same app is a file of its own
+        f.write_file("/apps/1A2B3C4D.PRT", b"newer").unwrap();
+        assert_eq!(read_all(&mut f, "/apps/clock.cvr"), b"app");
+    }
+
+    #[test]
+    fn a_name_that_older_systems_left_behind_is_not_listed() {
+        let mut f = empty(200);
+        f.mkdir("/apps").unwrap();
+        f.write_file("/apps/1A2B3C4D.PRT", b"app").unwrap();
+        f.rename("/apps/1A2B3C4D.PRT", "clock.cvr").unwrap();
+        // the entry as it was written before: the old short name, and long name parts with its checksum
+        let old = b"1A2B3C4DPRT";
+        let sum = old.iter().fold(0u8, |s, &b| s.rotate_right(1).wrapping_add(b));
+        for d in f.dev.0.chunks_exact_mut(32) {
+            if &d[..11] == b"CLOCK   CVR" {
+                d[..11].copy_from_slice(old);
+            } else if d[11] == 0x0f && d[0] == 0x41 {
+                d[13] = sum;
+            }
+        }
+        f.cache_ok = false;
+        let mut names = Vec::new();
+        f.list("/apps", &mut |n, _| names.push(std::string::String::from(n))).unwrap();
+        assert_eq!(names, ["CLOCK.CVR"]);
+        assert_eq!(read_all(&mut f, "/apps/CLOCK.CVR"), b"app");
+        f.remove("/apps/CLOCK.CVR").unwrap();
+        assert!(long_names(&mut f, "/apps").is_empty());
     }
 
     #[test]

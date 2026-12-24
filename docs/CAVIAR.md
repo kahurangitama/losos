@@ -8,8 +8,8 @@ Non-goals for v1: dynamic linking, multitasking, sandboxing (apps are trusted na
 
     [0, 32)               Header
     [32, 32+M)            Metadata            (M = metadata_size, first u16 of the metadata)
-    [P, P+12+8*H)         Packing section     (present iff flags bit 1 or 2; P = 32+M)
-    [E, E+stored)         Executable: code then data, linked PIE at address 0; without a packing section stored = C+D
+    [P, P+12+8*H)         Packing section     (P = 32+M)
+    [E, E+stored)         Executable: code then data, linked PIE at address 0; packed
     [R, R+4*N)            Relocation table: N u32 offsets into the executable; loader adds the load base
     [S, end)              Resources           (present iff flags bit 0; end = total, or total-64 with bit 3)
     [total-64, total)     Signature           (present iff flags bit 3)
@@ -30,8 +30,8 @@ made last, over the finished package. Only the store checks it (`os/store`); an 
 
 A hole is a run of zeros that the file leaves out: "`len` zero bytes at `at` of the executable". Holes are multiples of 4, not
 empty, ascending, do not overlap and lie inside code+data. The body is the executable without its holes. Flag bit 1 is set exactly
-when H > 0. With flag bit 2 the body is stored as LZMA in the chip's variant (`docs/LZMA_HW.md`) and `stored` is smaller than the
-body; otherwise `stored` equals it. `code_size` and `data_size` always describe the unpacked executable. Relocations and resources
+when H > 0. The body is always stored as LZMA in the chip's variant (`docs/LZMA_HW.md`), and flag bit 2 is always set: the system
+refuses files without it, so apps made before packing must be made anew. Simulator packages have no executable and no packing section. `code_size` and `data_size` always describe the unpacked executable. Relocations and resources
 are never packed, so icons are read straight from the file.
 
 ## 2. Header (32 bytes) - implemented in `os/abi/src/header.rs`
@@ -40,7 +40,7 @@ are never packed, so icons are read straight from the file.
 |-----|------|-------|
 | 0  | 4 | magic `CAVR` |
 | 4  | 1 | format version = 1. Version 1 == System API v1 (no separate API version field; an API break bumps this) |
-| 5  | 1 | flags: bit0 resources present; bit1 holes; bit2 LZMA; bit3 signed; bit7 simulator-native (host simulator only, never with bits 1-2); others MUST be 0. An OS older than bits 1-3 refuses such a file |
+| 5  | 1 | flags: bit0 resources present; bit1 holes; bit2 LZMA, always set; bit3 signed; bit7 simulator-native (host simulator only, then never bits 1-2); others MUST be 0. An OS older than bits 1-3 refuses such a file |
 | 6  | 2 | header_size = 32 |
 | 8  | 4 | total_size (== file size) |
 | 12 | 4 | entry_offset: relative to start of executable, inside code; bit 0 set = Thumb |
@@ -148,6 +148,12 @@ The target reads the URI via the `launch_uri` argument.
 
 Discovery: for each `/apps/*.cvr` read header + metadata (+ icon if flagged), validate, register {file, id, name, icon,
 schemes}; never load code. Loading follows section 2's validation, allocates, copies, zeroes BSS, syncs caches, calls `app_main`.
+The list is kept in `/apps/MENU.IDX` in the order of the menu, 160 bytes an app; memory holds the page on show and its neighbours (36 tiles).
+It is a cache: made again when the files in `/apps` changed, and then only new and changed packages are read. Room to make it: about 3,200 apps.
+Without a writable card the menu has at most 36 tiles.
+
+Some apps are in the firmware itself (`BUNDLED` in the `Makefile`; now Files): the same package, read from flash, so they work without a card.
+Of several packages with one id the newest is used, and of equal ones the one in the firmware.
 States: NOT_LOADED -> LOADING -> RUNNING -> EXITING -> NOT_LOADED.
 
 ## 9. caviar-pack (host tool, replaces `tools/mkapp`)
@@ -155,7 +161,7 @@ States: NOT_LOADED -> LOADING -> RUNNING -> EXITING -> NOT_LOADED.
 Input: PIE ELF + the app's `apps/<app>/metadata.json`.
 Rejects relocations other than `R_ARM_RELATIVE`, unaligned sizes or entry outside code. Prints: code/data/bss/resource/total sizes,
 required RAM, arch, format version, load address, and what packing left in the file. Packing is automatic:
-holes from 256 zero bytes (the 32 longest), LZMA when it makes the file smaller. Re-parses its own output with the loader's validator.
+holes from 256 zero bytes (the 32 longest), the rest as LZMA. Re-parses its own output with the loader's validator.
 
 ### metadata.json
 

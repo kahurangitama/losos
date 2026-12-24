@@ -1,14 +1,13 @@
 //! Caviar, the store: the list of apps in the repository, the page of one app, and the work behind them (`serve`, called by
 //! the shell's loop). Installing itself is `sc-store`. See `docs/STORE.md`.
-use crate::home::RECENT;
 use crate::launcher::{app_tile, icon_pool};
 use crate::{draw::*, Action, Host, Screen, Shell, MAX_ROWS};
 use sc_abi::{crc32, icon_bytes, key, Version, STR_MAX};
-use sc_appmgr::{AppManager, PATH_CAP};
+use sc_appmgr::{AppManager, Kind, Tile, PATH_CAP};
 use sc_hal::{Display, Http, Keypad, Platform, Storage};
 use sc_kernel::System;
 use sc_nui::{Align, Font, Obj, Ui};
-use sc_store::{clean, Entry, Job, Line, List, Problem, Source, Step, LIST_MAX};
+use sc_store::{clean, Entry, Job, Line, List, Problem, Source, Step, LIST_MAX, MAX_APPS};
 
 const DIR: &str = "/STORE";
 const PART: &str = "NEW.PRT";
@@ -58,6 +57,8 @@ pub(crate) struct Caviar {
     /// What each row of the list shows: an entry of the list, or a heading.
     rows: [u8; MAX_ROWS],
     row_count: usize,
+    /// The version of each entry of the list that the phone has.
+    have: [Option<Version>; MAX_APPS],
     wish: Option<Wish>,
     /// How the installation goes, while there is one.
     step: Option<Step>,
@@ -83,8 +84,8 @@ fn list(len: usize) -> Option<List<'static>> {
     List::parse(&text[..len])
 }
 
-fn installed<H: Host>(host: &H, id: &str) -> Option<(usize, Version)> {
-    (0..host.app_count()).find(|&i| host.app_id(i) == id).map(|i| (i, host.app_version(i)))
+fn installed<H: Host>(host: &H, id: &str) -> Option<(usize, Version, Tile)> {
+    host.find_app(id).map(|(i, t)| (i, t.version(), t))
 }
 
 impl Caviar {
@@ -97,6 +98,7 @@ impl Caviar {
             id: Line::new(format_args!("")),
             rows: [0; MAX_ROWS],
             row_count: 0,
+            have: [None; MAX_APPS],
             wish: None,
             step: None,
             bar: None,
@@ -112,13 +114,25 @@ impl Caviar {
     fn arrange<H: Host>(&mut self, host: &H, os: Version) {
         self.row_count = 0;
         let Some(list) = list(self.len) else { return };
-        let update = |e: &Entry| e.fits(os) && installed(host, e.id).is_some_and(|(_, v)| v < e.version);
-        let updates = list.iter().filter(|e| update(e)).count();
+        let mut ids = [""; MAX_APPS];
+        for (at, e) in ids.iter_mut().zip(list.iter()) {
+            *at = e.id;
+        }
+        let mut have = [None; MAX_APPS];
+        host.each_tile(&mut |_, t| {
+            if let Some(i) = ids.iter().position(|id| !id.is_empty() && *id == t.id()) {
+                have[i] = Some(t.version());
+            }
+            false
+        });
+        self.have = have;
+        let update = |i: usize, e: &Entry| e.fits(os) && have[i].is_some_and(|v| v < e.version);
+        let updates = list.iter().enumerate().filter(|(i, e)| update(*i, e)).count();
         for (heading, wanted) in [(UPDATES, true), (OTHERS, false)] {
             if updates > 0 && (wanted || updates < list.len()) {
                 self.push(heading);
             }
-            for (i, _) in list.iter().enumerate().filter(|(_, e)| update(e) == wanted) {
+            for (i, _) in list.iter().enumerate().filter(|(i, e)| update(*i, e) == wanted) {
                 self.push(i as u8);
             }
         }
@@ -184,8 +198,8 @@ impl Shell {
             app_tile(r, 6, 1, e.name, self.caviar.icon(self.caviar.rows[slot] as usize));
             r.label(38, 5, 104, Font::Body, ink(), Align::Left, tr(e.name)).ellipsis(17);
             let mut t = Text::new();
-            match installed(host, e.id) {
-                Some((_, v)) if v >= e.version => row_value(r, tr("Installed"), false),
+            match self.caviar.have.get(self.caviar.rows[slot] as usize).copied().flatten() {
+                Some(v) if v >= e.version => row_value(r, tr("Installed"), false),
                 _ => {
                     t.say(tr("{} KB"), &[&e.size.div_ceil(1024)]);
                     row_value(r, t.as_str(), false)
@@ -246,7 +260,7 @@ impl Shell {
         t.say(tr("Version {}, {} KB"), &[&e.version, &e.size.div_ceil(1024)]);
         l.label(44, 22, 172, Font::Small, ink2(), Align::Left, t.as_str());
         let mut y = 44;
-        if let Some((_, v)) = have.filter(|(_, v)| *v < e.version) {
+        if let Some((_, v, _)) = have.filter(|(_, v, _)| *v < e.version) {
             let mut t = Text::new();
             t.say(tr("Installed: {}"), &[&v]);
             l.label(10, y, 204, Font::Small, ink2(), Align::Left, t.as_str());
@@ -281,12 +295,12 @@ impl Shell {
             return;
         }
         let main = match have {
-            Some((_, v)) if v >= e.version => "Open",
+            Some((_, v, _)) if v >= e.version => "Open",
             _ if !e.fits(self.os_version()) => "",
             Some(_) => "Update",
             None => "Install",
         };
-        keys(root, if have.is_some() { "Delete" } else { "" }, main, "Back");
+        keys(root, if have.is_some_and(|(.., t)| t.kind() == Kind::Card) { "Delete" } else { "" }, main, "Back");
     }
 
     /// Bring the progress on the page of the app up to date.
@@ -323,9 +337,9 @@ impl Shell {
             // leaving the page stops the download, see `serve`
             key::SOFT_R => self.open_caviar(ui, host),
             key::OK | key::SOFT_L if self.caviar.step.is_some() => self.caviar.wish = Some(Wish::Stop),
-            key::SOFT_L if have.is_some() => self.show(ui, host, Screen::CaviarRemove, 0),
+            key::SOFT_L if have.is_some_and(|(.., t)| t.kind() == Kind::Card) => self.show(ui, host, Screen::CaviarRemove, 0),
             key::OK | key::CALL => match have {
-                Some((i, v)) if v >= e.version => return Action::Launch(i),
+                Some((i, v, _)) if v >= e.version => return Action::Launch(i),
                 _ if !e.fits(self.os_version()) || self.caviar.step.is_some() => {}
                 _ => self.caviar.wish = Some(Wish::Install),
             },
@@ -353,21 +367,6 @@ impl Shell {
             _ => {}
         }
         Action::None
-    }
-
-    /// The recent apps by their ids: a scan of the card changes the order of the apps.
-    pub(crate) fn recent_names(&self, mgr: &AppManager) -> [u32; RECENT] {
-        core::array::from_fn(|i| mgr.apps().get(self.recent[i]).filter(|_| i < self.recent_len).map_or(0, |a| crc32(0, a.id().as_bytes())))
-    }
-
-    pub(crate) fn keep_recent(&mut self, mgr: &AppManager, ids: [u32; RECENT]) {
-        self.recent_len = 0;
-        for id in ids.into_iter().filter(|&id| id != 0) {
-            if let Some(i) = mgr.apps().iter().position(|a| crc32(0, a.id().as_bytes()) == id) {
-                self.recent[self.recent_len] = i;
-                self.recent_len += 1;
-            }
-        }
     }
 
     /// Draw the page on show again after `serve` changed something.
@@ -431,8 +430,8 @@ impl Fetch {
         }
     }
 
-    /// `Some(true)` when the whole file is on the card, `Some(false)` if it will not be.
-    fn step<S: Storage, P: Platform>(&mut self, st: &mut S, net: &mut P) -> Option<bool> {
+    /// `Ok` when the whole file is on the card.
+    fn step<S: Storage, P: Platform>(&mut self, st: &mut S, net: &mut P) -> Option<Result<(), Problem>> {
         let max = if self.icons { icon_pool().len() } else { LIST_MAX } as u32;
         let end = match net.http_poll(&mut self.buf[self.held..]) {
             Http::Waiting => return None,
@@ -441,7 +440,7 @@ impl Fetch {
                 false
             }
             Http::End => true,
-            Http::Failed => return Some(false),
+            Http::Failed(p) => return Some(Err(p.into())),
         };
         if end || self.held == self.buf.len() {
             let data = &self.buf[..core::mem::take(&mut self.held)];
@@ -449,10 +448,10 @@ impl Fetch {
             self.saved += data.len() as u32;
             if done.is_err() || self.saved > max {
                 net.http_stop();
-                return Some(false);
+                return Some(Err(if done.is_err() { Problem::Card } else { Problem::Damaged }));
             }
         }
-        end.then_some(true)
+        end.then_some(Ok(()))
     }
 }
 
@@ -502,7 +501,7 @@ pub(crate) fn serve<D: Display, K: Keypad, S: Storage, P: Platform>(
             let _ = sys.storage.mkdir(DIR);
             *work = Fetch::start(&mut sys.platform, source, name);
             if matches!(work, Work::None) {
-                return no_list(c);
+                return no_list(c, Problem::Network);
             }
         }
         Some(Wish::Install) => {
@@ -511,14 +510,16 @@ pub(crate) fn serve<D: Display, K: Keypad, S: Storage, P: Platform>(
             }
             let Some((_, e)) = c.entry() else { return Outcome::Nothing };
             let mut path = [0; PATH_CAP];
-            let old = mgr.apps().iter().find(|a| a.id() == e.id).map(|a| a.path(&mut path));
+            let have = mgr.find(&mut sys.storage, e.id);
+            let old = have.as_ref().and_then(|(_, t)| t.path(&mut path));
             *work = Work::App(Job::new(&e, old, source));
             c.step = Some(Step::Loading(0));
             return Outcome::Show("");
         }
         Some(Wish::Remove) => {
             let mut path = [0; PATH_CAP];
-            let old = mgr.apps().iter().find(|a| a.id() == &*c.id).map(|a| a.path(&mut path));
+            let have = mgr.find(&mut sys.storage, &c.id);
+            let old = have.as_ref().and_then(|(_, t)| t.path(&mut path));
             return if old.is_some_and(|p| sys.storage.remove(p).is_ok()) { Outcome::Rescan("Deleted") } else { Outcome::Show("Card error") };
         }
         None => {}
@@ -535,24 +536,19 @@ pub(crate) fn serve<D: Display, K: Keypad, S: Storage, P: Platform>(
                     return if moved { Outcome::Progress } else { Outcome::Nothing };
                 }
                 Step::Done => Outcome::Rescan("Installed"),
-                Step::Failed(p) => Outcome::Show(match p {
-                    Problem::NoRoom => "Not enough space on the card",
-                    Problem::Network => "No connection",
-                    Problem::Card => "Card error",
-                    Problem::Damaged => "The file is damaged",
-                }),
+                Step::Failed(p) => Outcome::Show(says(p)),
             };
             (*work, c.step) = (Work::None, None);
             end
         }
         Work::File(fetch) => {
             sys.touch();
-            let Some(whole) = fetch.step(&mut sys.storage, &mut sys.platform) else { return Outcome::Nothing };
+            let Some(end) = fetch.step(&mut sys.storage, &mut sys.platform) else { return Outcome::Nothing };
             let icons = fetch.icons;
             *work = Work::None;
             if icons {
                 // without them the tiles are letters
-                let known = list(c.len).filter(|_| whole && keep(&mut sys.storage, ICONS));
+                let known = list(c.len).filter(|_| end.is_ok() && keep(&mut sys.storage, ICONS));
                 c.icons = known.is_some_and(|l| read_icons(sys, &l));
                 return if c.icons { Outcome::Show("") } else { Outcome::Nothing };
             }
@@ -563,10 +559,10 @@ pub(crate) fn serve<D: Display, K: Keypad, S: Storage, P: Platform>(
                     c.id = Line::new(format_args!("{}", e.id));
                 }
             }
-            let len = if whole { read_list(&mut sys.storage, &file(PART)) } else { 0 };
+            let len = if end.is_ok() { read_list(&mut sys.storage, &file(PART)) } else { 0 };
             if len == 0 {
                 c.len = read_list(&mut sys.storage, &file(saved));
-                return no_list(c);
+                return no_list(c, end.err().unwrap_or(Problem::Damaged));
             }
             c.len = len;
             keep(&mut sys.storage, saved);
@@ -582,7 +578,22 @@ pub(crate) fn serve<D: Display, K: Keypad, S: Storage, P: Platform>(
     }
 }
 
-fn no_list(c: &mut Caviar) -> Outcome {
-    c.trouble = "No connection";
-    Outcome::Show(if c.len > 0 { "No connection, the list may be old" } else { "" })
+fn says(p: Problem) -> &'static str {
+    match p {
+        Problem::NoRoom => "Not enough space on the card",
+        Problem::Network => "No connection",
+        Problem::Date => "Check the date and time",
+        Problem::Untrusted => "The server is not trusted",
+        Problem::Card => "Card error",
+        Problem::Damaged => "The file is damaged",
+    }
+}
+
+fn no_list(c: &mut Caviar, p: Problem) -> Outcome {
+    c.trouble = says(p);
+    Outcome::Show(match p {
+        _ if c.len == 0 => "",
+        Problem::Network => "No connection, the list may be old",
+        _ => c.trouble,
+    })
 }

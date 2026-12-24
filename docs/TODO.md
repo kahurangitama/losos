@@ -86,7 +86,8 @@ Done: UI animations (screen slide, selection fade, toast); Calculator, Calendar 
 - [ ] Camera video recording: Motion-JPEG AVI with sound is written (`apps/camera/src/film.rs`), works on the phone at about 7.5 pictures a second (docs/CAMERA.md); the sound still has to be judged by ear. The "Video format" row in the camera settings lists only formats that work.
 - [ ] After it: MP4/3GP recording. Stock strings (`mpeg4_enc`, `Mpeg4_H263_Module_Mutex`) suggest a hardware MPEG-4/H.263 encoder; not proven. The player would need a decoder too.
 - [ ] Video player: Motion-JPEG AVI plays, with PCM sound (apps/video, docs/JPEG_HW.md; the sound is not yet tried on the phone). MP4 needs the MPEG4/H.263 decoder block (datasheet 1.2.3.4) or a software decoder, plus audio sync and the audio buzzing fix. Research first.
-- [ ] Browser: needs data (GPRS) from the cellular work, or Wi-Fi which this phone lacks; nothing to build before that. A local HTML/Markdown viewer for files on the SD card could come first.
+- [x] Offline Browser: opens HTML pages and follows local links under `/www` on the SD card.
+- [ ] Web access in Browser: needs a network transport exposed through the app API.
 - [ ] Launcher: layout setting, reordering, app info on hold OK, see `docs/UX.md`.
 - [ ] Navigation: Home Left/Right screens, notifications, global chords, control panel, app switcher: `docs/UX.md` (proposal).
 - [ ] Hardware items (SD write, USB storage, power bank, audio buzzing, FM, Bluetooth, camera, cellular, IrDA): `docs/HARDWARE_RESEARCH.md`.

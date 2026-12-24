@@ -77,6 +77,7 @@ English is built in, other languages are packs on the card, Ukrainian included (
 | App | What it does |
 |---|---|
 | `books` | reads `.txt` files from `/books` (ASCII) |
+| `browser` | browses local UTF-8 HTML files and links in `/www` on the SD card |
 | `calculator`, `calendar`, `clock` | calculator; month view; stopwatch and countdown timer |
 | `camera`, `gallery` | photos to `/DCIM`; picture viewer ([docs](docs/GALLERY.md)) |
 | `files` | file browser with hex viewer, read-only |

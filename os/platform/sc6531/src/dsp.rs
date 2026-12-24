@@ -12,6 +12,7 @@ use sc_hal::dsp::{DspProbe, DspState};
 
 pub mod attach;
 pub mod service;
+pub mod line;
 mod packet;
 #[cfg(feature = "ram-trial")]
 pub(crate) use packet::trace_word;

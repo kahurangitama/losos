@@ -19,13 +19,19 @@ _arena_size = 1M;   /* max RAM an app (image + bss) may use */
 _stack_size = 64K;
 
 /* Code that may be slow, executed in place, so the megabyte has room for the rest: the hidden service pages, and the USB
-   loader of a resident image (feature ram-resident) with its signature check. Nothing that runs while the flash is
-   being written may be here. */
+   loader of a resident image (feature ram-resident) with its signature check, HTTPS and the store's page (feature
+   store), the list of the apps. Nothing that runs while the flash is being written may be here. The big built-in icons are only data. */
 SECTIONS
 {
   .cold ORIGIN(COLD) : {
     *(.text*8sc_shell7testrun*)
     *(.text*sc_ramboot* .text*ed25519_dalek* .text*curve25519_dalek* .text*4sha2* .text*6digest*)
     *(.rodata*sc_ramboot* .rodata*ed25519_dalek* .rodata*curve25519_dalek* .rodata*4sha2*)
+    *(.text*sc_https* .text*embedded_tls* .text*4p256* .text*4p384* .text*10primeorder* .text*14elliptic_curve* .text*13crypto_bigint* .text*5ecdsa* .text*3aes* .text*7aes_gcm* .text*5ghash* .text*7polyval* .text*6webpki*)
+    *(.rodata*sc_https* .rodata*embedded_tls* .rodata*4p256* .rodata*4p384* .rodata*10primeorder* .rodata*14elliptic_curve* .rodata*13crypto_bigint* .rodata*5ecdsa* .rodata*3aes* .rodata*7aes_gcm* .rodata*5ghash* .rodata*7polyval* .rodata*6webpki*)
+    *(.text*6caviar* .text*8sc_store* .text*_3der* .text*16rustls_pki_types* .text*9const_oid*)
+    *(.text*9sc_appmgr*)
+    *(.rodata.bundled_app)
+    *(.rodata*8sc_shell8launcher13BUILTIN_ICONS*3S48*)
   } > COLD
 }

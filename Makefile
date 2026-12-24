@@ -30,10 +30,10 @@ EMU         ?= $(HOME)/sc6531efm/target/release/sc6531efm
 KEYS        ?= 8:60000000:300000,15:62000000:300000,8:64000000:300000
 STOP_US     ?= 70000000
 BRINGUP_STOP_US ?= 120000000
-APPS         = books calculator calendar clock keys files radio
+APPS         = books browser calculator calendar clock keys files radio
 FAST_APPS    = nes gb music gallery video demo3d racer camera recorder
 
-.PHONY: store store-sim store-serve lang input fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot
+.PHONY: bundled store store-sim store-serve lang input fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot
 test:
 	$(CARGO) test
 
@@ -61,13 +61,18 @@ apps:
 	  $(CARGO) run -q -p mkapp -- elf --meta apps/$$a/metadata.json build/apps/$$a.elf -o build/apps/$$a.cvr || exit 1; \
 	done
 
+# The apps that are in the firmware itself (vendor/ergo/e281/build.rs) and work without a card.
+BUNDLED      = files
+bundled:
+	$(MAKE) apps APPS="$(BUNDLED)" FAST_APPS=
+
 # The app store (docs/STORE.md). The key stays outside the repository.
 CAVIAR_KEY  ?= $(HOME)/.config/caviar/main.pem
 STORE       ?= build/store-sim
 store:
 	$(CARGO) run -q -p mkapp -- store --key $(CAVIAR_KEY) --meta apps $(foreach a,$(APPS) $(FAST_APPS),build/apps/$(a).cvr) -o build/store
 # app=its place in NATIVE_APPS of the simulator
-SIM_APPS     = keys=0 radio=2 files=3 recorder=5 video=6 camera=7
+SIM_APPS     = keys=0 radio=2 files=3 recorder=5 video=6 camera=7 browser=9
 store-sim:
 	mkdir -p build/store-sim/cvr
 	for a in $(SIM_APPS); do \
@@ -102,17 +107,18 @@ vendor/ergo/e281/src/pinmap.rs:
 TAG ?=
 export OS_TAG = $(TAG)
 
-fw: vendor/ergo/e281/src/pinmap.rs
+# The release firmware: with Caviar, without the USB console
+fw: vendor/ergo/e281/src/pinmap.rs bundled
 	./tools/next_build.sh
 	mkdir -p build
-	$(CARGO) build -p dev-e281 --release --target $(TARGET) $(BUILD_STD)
+	$(CARGO) build -p dev-e281 --features store --release --target $(TARGET) $(BUILD_STD)
 	arm-none-eabi-objcopy -O binary build/target/$(TARGET)/release/e281 build/e281.bin
 	arm-none-eabi-objcopy -O binary build/target/$(TARGET)/release/bringup build/bringup.bin
 	arm-none-eabi-size build/target/$(TARGET)/release/e281 build/target/$(TARGET)/release/bringup
 
 # Debug artifact: separate target dir so the release build is never contaminated by the feature.
 DEBUG_DIR = build/target/debug-console
-fw-debug: vendor/ergo/e281/src/pinmap.rs
+fw-debug: vendor/ergo/e281/src/pinmap.rs bundled
 	./tools/next_build.sh
 	mkdir -p build
 	OS_TAG=dbg $(CARGO) build -p dev-e281 --bin e281 --features usb-debug --release --target $(TARGET) $(BUILD_STD) --target-dir $(DEBUG_DIR)
@@ -126,7 +132,7 @@ flash: fw
 	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw build/e281.bin --at 0x100000 -o build/flash_e281.bin
 
 fw-emu: export OS_TAG = emu
-fw-emu:
+fw-emu: bundled
 	mkdir -p build
 	$(CARGO) build -p dev-e281 --bin e281 --features emu-end --release --target $(TARGET) $(BUILD_STD) --target-dir build/target/emu
 	arm-none-eabi-objcopy -O binary build/target/emu/$(TARGET)/release/e281 build/e281_emu.bin

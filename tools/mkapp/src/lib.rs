@@ -8,7 +8,7 @@ pub mod pinmap;
 pub mod plan;
 pub mod store;
 
-use sc_abi::{build_resources, crc32, Header, Hole, Meta, FLAG_HOLES, FLAG_LZMA, FLAG_RESOURCES, FLAG_SIM_NATIVE, HEADER_SIZE, MAX_HOLES, PACK_FIXED, ICON_RES_BASE, ICON_SIDES, icon_bytes, RES_AUDIO, RES_BINARY, RES_BITMAP, RES_FONT, RES_TEXT, Version};
+use sc_abi::{build_resources, crc32, Header, Hole, Meta, FLAG_HOLES, FLAG_LZMA, FLAG_RESOURCES, FLAG_SIM_NATIVE, HEADER_SIZE, MAX_HOLES, ICON_RES_BASE, ICON_SIDES, icon_bytes, RES_AUDIO, RES_BINARY, RES_BITMAP, RES_FONT, RES_TEXT, Version};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -150,10 +150,9 @@ pub struct Report {
     pub relocs: u32,
     pub resources: u32,
     pub total: u32,
-    /// Bytes of the executable in the file, holes in it, and whether it is LZMA.
+    /// Bytes of the executable in the file, and holes in it.
     pub stored: u32,
     pub holes: u32,
-    pub lzma: bool,
     /// Executable + BSS: RAM the app image needs (heap/stack are OS policy).
     pub ram: u32,
 }
@@ -190,7 +189,10 @@ fn holes(image: &[u8]) -> Vec<Hole> {
 }
 
 /// The executable as it goes into the file, with the packing section before it; the holes; the flags.
-fn squeeze(image: &[u8]) -> (Vec<u8>, Vec<Hole>, u8) {
+fn squeeze(image: &[u8]) -> Result<(Vec<u8>, Vec<Hole>, u8), String> {
+    if image.is_empty() {
+        return Ok((vec![], vec![], 0)); // for the simulator
+    }
     let holes = holes(image);
     let (mut body, mut at) = (vec![], 0);
     for h in &holes {
@@ -198,19 +200,17 @@ fn squeeze(image: &[u8]) -> (Vec<u8>, Vec<Hole>, u8) {
         at = (h.at + h.len) as usize;
     }
     body.extend_from_slice(&image[at..]);
-    let mut packed = vec![0; body.len()];
-    let n = sc_lzma::pack(&body, &mut packed, &mut vec![0; 1 << 16], &mut vec![0; sc_lzma::WINDOW], 1000);
-    // the packing section must pay for itself too
-    let n = n.filter(|n| n + PACK_FIXED < body.len() && body.len().next_multiple_of(32) + n.next_multiple_of(32) <= ARENA);
-    let flags = if holes.is_empty() { 0 } else { FLAG_HOLES } | if n.is_some() { FLAG_LZMA } else { 0 };
-    if flags == 0 {
-        return (body, holes, 0);
+    let mut packed = vec![0; body.len() + body.len() / 8 + 64];
+    let n = sc_lzma::pack(&body, &mut packed, &mut vec![0; 1 << 16], &mut vec![0; sc_lzma::WINDOW], 1000).ok_or("the executable cannot be packed")?;
+    if body.len().next_multiple_of(32) + n.next_multiple_of(32) > ARENA {
+        return Err("the packed and the unpacked executable do not fit the phone's memory together".into());
     }
-    let stored = n.map_or(&body[..], |n| &packed[..n]);
+    let flags = FLAG_LZMA | if holes.is_empty() { 0 } else { FLAG_HOLES };
+    let stored = &packed[..n];
     let mut out: Vec<u8> = [stored.len() as u32, crc32(0, &body), holes.len() as u32].iter().flat_map(|v| v.to_le_bytes()).collect();
     out.extend(holes.iter().flat_map(|h| [h.at, h.len]).flat_map(|v| v.to_le_bytes()));
     out.extend_from_slice(stored);
-    (out, holes, flags)
+    Ok((out, holes, flags))
 }
 
 fn pack(spec: &AppSpec, x: Exec) -> Result<(Vec<u8>, Report), String> {
@@ -233,7 +233,7 @@ fn pack(spec: &AppSpec, x: Exec) -> Result<(Vec<u8>, Report), String> {
     }
     // No resources at all: no section, flag clear.
     let res = if items.is_empty() { vec![] } else { build_resources(&items).map_err(|e| format!("resources: {e:?}"))? };
-    let (exec, holes, packing) = squeeze(&x.image);
+    let (exec, holes, packing) = squeeze(&x.image)?;
     let hdr = Header {
         flags: x.flags | packing | if items.is_empty() { 0 } else { FLAG_RESOURCES },
         total_size: 0,
@@ -267,7 +267,6 @@ fn pack(spec: &AppSpec, x: Exec) -> Result<(Vec<u8>, Report), String> {
         total: out.len() as u32,
         stored: lay.stored,
         holes: holes.len() as u32,
-        lzma: packing & FLAG_LZMA != 0,
         ram: h.mem_size().unwrap_or(0),
     };
     Ok((out, rep))

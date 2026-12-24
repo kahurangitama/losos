@@ -2,6 +2,7 @@
 //! the top) and the recent apps. See `docs/UX.md`.
 use crate::draw::*;
 use crate::{clock, Host, Shell, PROFILES};
+use sc_abi::crc32;
 use core::fmt::Write;
 use sc_nui::{sym, Align, Font, Obj};
 
@@ -296,7 +297,8 @@ impl Shell {
     }
 
     /// Remember a launched app, most recent first.
-    pub(crate) fn push_recent(&mut self, app: usize) {
+    pub(crate) fn push_recent<H: Host>(&mut self, host: &H, tile: usize) {
+        let Some(app) = host.tile(tile).map(|t| crc32(0, t.id().as_bytes())) else { return };
         let at = self.recent[..self.recent_len].iter().position(|&a| a == app).unwrap_or(self.recent_len.min(RECENT - 1));
         self.recent.copy_within(0..at, 1);
         self.recent[0] = app;
@@ -305,13 +307,26 @@ impl Shell {
 
     pub(crate) fn recents_screen<H: Host>(&mut self, root: Obj, host: &H) {
         title(root, "Recent apps");
-        let n = self.recent_len.min(host.app_count().max(self.recent_len));
+        // the apps that are still there
+        let mut found = [None; RECENT];
+        let recent = &self.recent[..self.recent_len];
+        if !recent.is_empty() {
+            host.each_tile(&mut |i, t| {
+                let id = crc32(0, t.id().as_bytes());
+                if let Some(at) = recent.iter().position(|&r| r == id) {
+                    found[at] = Some((i, *t));
+                }
+                found[..recent.len()].iter().all(|f| f.is_some())
+            });
+        }
+        let mut n = 0;
+        for (i, tile) in found.iter().flatten() {
+            self.rows[n] = Some(row(root, 42 + n as i32 * ROW, None, tr(tile.name())));
+            self.recent_tiles[n] = *i;
+            n += 1;
+        }
         if n == 0 {
             root.label(0, 130, 240, Font::S14, ink2(), Align::Center, tr("No recent apps"));
-        }
-        for i in 0..n {
-            let r = row(root, 42 + i as i32 * ROW, None, tr(host.app_name(self.recent[i])));
-            self.rows[i] = Some(r);
         }
         self.count = n;
         softkeys(root, if n > 0 { "Open" } else { "" }, "Back");

@@ -28,6 +28,9 @@ const POWER_BANK_ACTIVE_HIGH: bool = true;
 #[derive(Default)]
 pub struct Sc6531ePlatform {
     preview: Option<crate::camera::Preview>,
+    /// Lives in the camera's memory: gone before a camera opens.
+    #[cfg(feature = "https")]
+    load: Option<crate::net::Load>,
 }
 static mut TORCH: bool = false;
 static mut USB: crate::usb::UsbMsc = crate::usb::UsbMsc::new();
@@ -84,6 +87,8 @@ impl Platform for Sc6531ePlatform {
         let usb = unsafe { USB_OPEN };
         let busy = usb || crate::audio::active() || crate::audio::voice::active() || crate::fm::status().is_some() || crate::vibra::is_on() || self.preview.is_some();
         let busy = busy || crate::bt::indicator().is_some();
+        #[cfg(feature = "https")]
+        let busy = busy || self.load.is_some();
         if busy || !crate::sleep::enabled() { 4 } else { 30 }
     }
     fn rtc_alarm(&mut self, at: Option<u32>) {
@@ -120,6 +125,7 @@ impl Platform for Sc6531ePlatform {
     }
     fn camera_open(&mut self) -> Option<sc_hal::camera::CameraInfo> {
         use sc_hal::camera::{CameraInfo, SRC_H, SRC_W};
+        self.http_stop();
         self.camera_close();
         self.preview = Some(crate::camera::Preview::open()?);
         // the sensor's portrait frame; `camera_frame` also gives 4:3 views cut from its middle
@@ -191,6 +197,31 @@ impl Platform for Sc6531ePlatform {
     }
     fn gsm_internet(&mut self) -> bool {
         crate::dsp::service::internet()
+    }
+    #[cfg(feature = "https")]
+    fn http_get(&mut self, url: &str, from: u32) -> bool {
+        self.http_stop();
+        if self.preview.is_none() {
+            self.load = crate::net::Load::start(url, from);
+        }
+        self.load.is_some()
+    }
+    #[cfg(feature = "https")]
+    fn http_poll(&mut self, buf: &mut [u8]) -> sc_hal::Http {
+        use sc_hal::{Http, HttpProblem};
+        let r = self.load.as_mut().map_or(Http::Failed(HttpProblem::Network), |l| l.poll(buf));
+        if matches!(r, Http::End | Http::Failed(_)) {
+            self.load = None;
+        }
+        r
+    }
+    #[cfg(feature = "https")]
+    fn http_stop(&mut self) {
+        self.load = None;
+    }
+    #[cfg(feature = "https")]
+    fn tell_time(&mut self, seconds: u64) {
+        crate::net::tell_time(seconds)
     }
     fn gsm_net(&self) -> sc_hal::dsp::Net {
         let mut net = crate::dsp::service::net();

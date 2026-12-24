@@ -10,7 +10,7 @@ use sc_hal::dsp::{CallState, NetState, Sending};
 use sc_hal::records as store;
 use sc_hal::sim::SimState;
 use sc_abi::{key, EV_KEY_DOWN, EV_KEY_UP, EV_QUIT};
-use sc_appmgr::AppManager;
+use sc_appmgr::{AppManager, Tile};
 use sc_hal::{Display, Error, Keypad, Platform, Storage};
 use sc_kernel::bluetooth::{Event, NotPaired, Refusal, Wish};
 use sc_kernel::{input, System};
@@ -28,6 +28,8 @@ pub struct Hooks {
     pub cpu_info: fn() -> [u32; 3],
     /// Version of the operating system for the About page.
     pub version: &'static str,
+    /// Apps that are in the firmware itself, as packages.
+    pub bundled: &'static [&'static [u8]],
     /// Where the store gets its apps.
     #[cfg(feature = "store")]
     pub store: sc_store::Source,
@@ -48,17 +50,20 @@ impl<'a, S: Storage> Board<'a, S> {
 }
 
 impl<S: Storage> Host for Board<'_, S> {
-    fn app_count(&self) -> usize {
-        self.apps.apps().len()
+    fn tile_count(&self) -> usize {
+        self.apps.count()
     }
-    fn app_name(&self, index: usize) -> &str {
-        self.apps.apps()[index].name()
+    fn tile(&self, index: usize) -> Option<Tile> {
+        match &self.storage {
+            Some(st) => self.apps.get(&mut **st.borrow_mut(), index),
+            None => self.apps.get(&mut input::NoCard, index),
+        }
     }
-    fn app_id(&self, index: usize) -> &str {
-        self.apps.apps()[index].id()
-    }
-    fn app_version(&self, index: usize) -> sc_abi::Version {
-        self.apps.apps()[index].version()
+    fn each_tile(&self, f: &mut dyn FnMut(usize, &Tile) -> bool) {
+        match &self.storage {
+            Some(st) => self.apps.each(&mut **st.borrow_mut(), f),
+            None => self.apps.each(&mut input::NoCard, f),
+        }
     }
     fn contacts(&self) -> &Contacts {
         self.contacts
@@ -83,9 +88,9 @@ impl<S: Storage> Host for Board<'_, S> {
             None => input::get().key(&mut input::NoCard, k, text, len, now),
         }
     }
-    fn app_icon(&self, index: usize, side: usize, out: &mut [u8]) -> bool {
+    fn tile_icon(&self, tile: &Tile, side: usize, out: &mut [u8]) -> bool {
         match &self.storage {
-            Some(st) => self.apps.read_icon(&mut **st.borrow_mut(), index, side, out),
+            Some(st) => self.apps.read_icon(&mut **st.borrow_mut(), tile, side, out),
             None => false,
         }
     }
@@ -97,10 +102,9 @@ static mut CALLS: Calls = Calls::new();
 static mut PICTURES: Pictures = Pictures::new();
 /// The wallpaper in use, unless it is the one in flash.
 static mut WALLPAPER: Frame = [0; W * H];
-/// Scratch for reading the vCard files when contacts are imported.
+/// Scratch for reading the vCard files when contacts are imported, and stand-ins for the contact-list timings, so that they do
+/// not depend on what is on the card.
 static mut IMPORTED: Contacts = Contacts::new();
-/// Stand-ins for the contact-list timings, so that they do not depend on what is on the card.
-static mut BENCH_CONTACTS: Contacts = Contacts::new();
 
 /// The app the FM side key opens.
 const RADIO_ID: &str = "com.sc6531e.radio";
@@ -115,8 +119,7 @@ const LONG_PRESS_MS: u32 = 600;
 
 /// Home screen loop. Never returns.
 pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, hooks: Hooks) -> ! {
-    let mut mgr = AppManager::new();
-    mgr.scan(&mut sys.storage);
+    let mut mgr = AppManager::new(&crate::BUILTIN, hooks.bundled);
     let mut saving = Saving::Ready;
     // Contacts that were ever edited are the saved book; until then they are whatever the vCard files say.
     // SAFETY: `run` is entered once, single-threaded, and this reference ends before any other is made.
@@ -150,6 +153,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         Ok(n) => shell.decode_settings(&record[..n]),
         Err(e) => saving = saving_after(Err(e)),
     }
+    rescan(sys, &mut mgr, &shell);
     sc_nui::set_large_text(shell.font_is_large());
     shell.version = hooks.version;
     input::get().want(shell.input_method);
@@ -164,6 +168,8 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     let mut saver = Saver::new(&shell);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
     shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Home, 0);
+    // the page of the menu whose neighbours are in memory
+    let mut near: Option<usize> = None;
     // (key, time of the next auto-repeat)
     let mut held: Option<(u16, u32)> = None;
     #[cfg(feature = "autobench")]
@@ -199,6 +205,9 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         shell.tick(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), now);
         let rtc = sys.platform.rtc_seconds();
         shell.note_clock(rtc);
+        if let Some(t) = crate::clock::unix(now) {
+            sys.platform.tell_time(t);
+        }
         if rtc.is_some() {
             sys.platform.rtc_alarm(shell.alarm_rtc(rtc));
         }
@@ -213,6 +222,16 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 s @ (Screen::Home | Screen::Lock | Screen::Menu) => shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), s, shell.redraw_sel()),
                 s @ (Screen::Messages | Screen::Message | Screen::Group) => shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), s, shell.sel),
                 _ => {}
+            }
+        }
+        if post.pin_pending {
+            let net = sys.platform.gsm_net();
+            if net.state != NetState::Starting {
+                post.pin_pending = false;
+                if let Some(message) = Post::pin_prompt(net).filter(|_| shell.on_mobile_network()) {
+                    shell.net_line = message;
+                    shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::SimPin, 0);
+                }
             }
         }
         if post.ring(sys, &mut shell, now) {
@@ -335,9 +354,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 Outcome::Progress => shell.caviar_progress(),
                 Outcome::Show(toast) => shell.caviar_again(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), toast),
                 Outcome::Rescan(toast) => {
-                    let recent = shell.recent_names(&mgr);
-                    mgr.scan(&mut sys.storage);
-                    shell.keep_recent(&mgr, recent);
+                    rescan(sys, &mut mgr, &shell);
                     shell.info.card = sys.storage.space("/");
                     shell.caviar_again(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), toast);
                 }
@@ -447,7 +464,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             // emulator measurements: run the UI benchmark once, a few seconds after boot, without driving the menus by key
             autobench_done = true;
             // SAFETY: single-threaded, only used here and in `Action::Benchmark`.
-            let fake = unsafe { &mut *core::ptr::addr_of_mut!(BENCH_CONTACTS) };
+            let fake = unsafe { &mut *core::ptr::addr_of_mut!(IMPORTED) };
             for _ in 0..40 {
                 fake.add("Benchmark contact", "5550100");
             }
@@ -455,12 +472,18 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             sys.touch();
             continue;
         }
+        // the pages of the menu beside the one on show
+        if shell.screen() != Screen::Menu {
+            near = None;
+        } else if pressed.is_none() && near != Some(shell.sel / crate::launcher::PAGE) && !mgr.preload(&mut sys.storage, shell.sel) {
+            near = Some(shell.sel / crate::launcher::PAGE);
+        }
         let Some(k) = pressed else { continue };
         let before = shell.screen();
         // the FM side key opens the radio, except on the lock screen
-        let radio = (k == key::EXT_A && before != Screen::Lock).then(|| mgr.apps().iter().position(|a| a.id() == RADIO_ID)).flatten();
+        let radio = (k == key::EXT_A && before != Screen::Lock).then(|| mgr.find(&mut sys.storage, RADIO_ID)).flatten();
         let action = match radio {
-            Some(i) => Action::Launch(i),
+            Some((i, _)) => Action::Launch(i),
             None => shell.key(&mut ui, &mut Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), k),
         };
         // No card at boot: look again when the launcher is opened (at most every 20 s, the search takes about a second)
@@ -494,16 +517,20 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             Action::Launch(i) => {
                 held = None;
                 saver.flush(sys, &mut shell, false);
-                let wanted = mgr.apps().get(i).map_or(0, |a| a.permissions());
+                let Some(tile) = mgr.get(&mut sys.storage, i) else {
+                    shell.toast(&ui, "Card error");
+                    continue;
+                };
+                let wanted = tile.permissions();
                 if wanted != 0 {
-                    let granted = permission_check(sys, &mut ui, mgr.apps()[i].id(), mgr.apps()[i].name(), wanted);
+                    let granted = permission_check(sys, &mut ui, tile.id(), tile.name(), wanted);
                     // the question took the place of the shell's page
                     shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), shell.screen(), shell.redraw_sel());
                     sys.grant_next_app(granted);
                 }
                 shell.zoom_in(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), i);
                 play(sys, &mut ui);
-                if mgr.launch(sys, i).is_err() {
+                if mgr.launch(sys, &tile).is_err() {
                     sys.log("launch failed");
                 }
                 shell.set_volume(sys.volume());
@@ -517,14 +544,17 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 shell.zoom_out(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)));
                 ui.invalidate();
             }
+            Action::MoveTile(from, to) => {
+                let moved = mgr.swap(&mut sys.storage, from, to);
+                shell.tile_moved(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), to, moved);
+            }
             Action::Benchmark => {
                 held = None;
                 // SAFETY: single-threaded, only used here.
-                let fake = unsafe { &mut *core::ptr::addr_of_mut!(BENCH_CONTACTS) };
-                if fake.is_empty() {
-                    for _ in 0..40 {
-                        fake.add("Benchmark contact", "5550100");
-                    }
+                let fake = unsafe { &mut *core::ptr::addr_of_mut!(IMPORTED) };
+                fake.clear();
+                for _ in 0..40 {
+                    fake.add("Benchmark contact", "5550100");
                 }
                 benchmark(sys, &mut ui, &mut shell, &mut Board::<S>::new(&mgr, fake, pictures, None), hooks);
                 sys.touch();
@@ -564,6 +594,9 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 (_, look) = wallpaper::parse("");
                 motion.start(look);
                 built_in_wallpaper(sys, &mut shell, 0, look);
+                // the settings were reset: the tiles go back to their first places
+                mgr.forget(&mut sys.storage);
+                rescan(sys, &mut mgr, &shell);
             }
             Action::SetWallpaper(n) => {
                 held = None;
@@ -676,7 +709,21 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             }
             Action::Network => {
                 held = None;
-                post.switch(sys, &shell);
+                if let Some(message) = Post::pin_prompt(sys.platform.gsm_net()) {
+                    shell.net_line = message;
+                    shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::SimPin, 0);
+                } else {
+                    post.switch(sys);
+                }
+            }
+            Action::SubmitSimPin => {
+                held = None;
+                let (mut digits, len) = core::mem::take(&mut shell.sim_pin);
+                if Post::pin_prompt(sys.platform.gsm_net()).is_some() {
+                    post.pin_pending = sys.platform.gsm_on(0, core::str::from_utf8(&digits[..len]).unwrap_or(""));
+                }
+                digits.fill(0);
+                shell.show_group(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)));
             }
             Action::ImportContacts => {
                 held = None;
@@ -934,10 +981,15 @@ impl Saver {
     }
 }
 
-/// Read the battery and the RTC. Returns whether the status bar has something new to show.
+/// Look for the apps again, in the firmware and on the card. No app may be running: its memory is used.
+fn rescan<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, mgr: &mut AppManager, shell: &Shell) {
+    let (st, scratch) = sys.storage_and_scratch();
+    mgr.scan(st, scratch, &|name| shell.rank(name));
+}
+
 /// A card was inserted after boot: list its apps and pictures and tell the Info screens about it.
 fn card_appeared<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, mgr: &mut AppManager, shell: &mut Shell) {
-    mgr.scan(&mut sys.storage);
+    rescan(sys, mgr, shell);
     // SAFETY: single-threaded; nothing holds the list while the shell loop calls this.
     unsafe { (*core::ptr::addr_of_mut!(PICTURES)).scan(&mut sys.storage) };
     load_language(sys, shell);
@@ -951,6 +1003,7 @@ fn load_language<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Syste
     input::get().scan(&mut sys.storage);
 }
 
+/// Read the battery and the RTC. Returns whether the status bar has something new to show.
 fn measure<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell) -> bool {
     shell.hardware.battery = sys.platform.battery();
     shell.hardware.charge.update(shell.hardware.battery);
@@ -1341,7 +1394,7 @@ fn usb_session<D: Display, K: Keypad, S: Storage, P: Platform>(
     sys.platform.usb_close();
     // the host may have changed anything: start over with the card
     sys.storage.remount();
-    mgr.scan(&mut sys.storage);
+    rescan(sys, mgr, shell);
     load_language(sys, shell);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
     shell.show_group(ui, &Board::<S>::new(mgr, book_ref(), pictures, None));
@@ -1576,6 +1629,7 @@ fn messages() -> &'static mut Messages {
 #[derive(Default)]
 struct Post {
     looked_at: Option<u32>,
+    pin_pending: bool,
     tried_at: Option<u32>,
     warned: bool,
     sending: Option<u16>,
@@ -1655,9 +1709,10 @@ impl Post {
                 redraw = true;
             }
         }
-        let line = match n.state {
+        let line = Self::pin_prompt(n).unwrap_or(match n.state {
             NetState::Off => "Off",
-            NetState::NoCard if matches!(n.card, SimState::PinNeeded | SimState::PinWrong) => "PIN needed",
+            NetState::Starting => "Starting",
+            NetState::NoCard if n.card == SimState::Blocked => "PIN blocked",
             NetState::NoCard => "No SIM card",
             NetState::Home => "On",
             NetState::NoNetwork => "No network",
@@ -1665,7 +1720,7 @@ impl Post {
             NetState::Broken => "Failed",
             NetState::Leaving => "Switching off",
             _ => "Searching",
-        };
+        });
         let signal = match n.state {
             NetState::Off | NetState::Broken | NetState::NoCard => None,
             NetState::Home => Some((n.level / 10).clamp(1, 4)),
@@ -1781,13 +1836,23 @@ impl Post {
         None
     }
 
-    fn switch<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, shell: &Shell) {
+    fn pin_prompt(net: sc_hal::dsp::Net) -> Option<&'static str> {
+        match (net.state, net.card) {
+            (NetState::NoCard, SimState::PinNeeded) => Some("PIN needed"),
+            (NetState::NoCard, SimState::PinWrong) => Some("Wrong PIN"),
+            _ => None,
+        }
+    }
+
+    fn switch<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>) {
         match sys.platform.gsm_net().state {
             NetState::Off | NetState::NoCard | NetState::Broken | NetState::Refused(_) => {
-                let (pin, n) = &shell.pin;
-                sys.platform.gsm_on(0, core::str::from_utf8(&pin[..*n]).unwrap_or(""));
+                self.pin_pending = sys.platform.gsm_on(0, "");
             }
-            _ => sys.platform.gsm_off(),
+            _ => {
+                self.pin_pending = false;
+                sys.platform.gsm_off();
+            }
         }
         self.looked_at = None;
     }

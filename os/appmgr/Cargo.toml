@@ -8,3 +8,6 @@ description = "Application manager: scans /apps on the SD card, registers apps, 
 sc-abi.workspace = true
 sc-hal.workspace = true
 sc-kernel.workspace = true
+
+[dev-dependencies]
+mkapp = { path = "../../tools/mkapp" }

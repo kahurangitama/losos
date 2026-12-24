@@ -44,6 +44,11 @@ const NAME: &str = "fsn1-speed.hetzner.com";
 const REQUEST: &[u8] = b"GET /100MB.bin HTTP/1.1\r\nHost: fsn1-speed.hetzner.com\r\nUser-Agent: phone\r\nRange: bytes=0-10239\r\nConnection: close\r\n\r\n";
 /// The most of the answer that is taken, with its head.
 const FILE: u32 = 11_000;
+/// What one stay in the internet for the main program (`line`) may use.
+const LOAD_BYTES: u32 = 1_000_000;
+const LOAD_TIME: u32 = 900_000;
+/// Rounds of listening after a connection, in which the next one starts without opening the way again.
+const LINGER: u8 = 2;
 
 static mut RECEIVER: Receiver = Receiver::new(0);
 static mut INBOX: Inbox = Inbox { bytes: [0; 7_000], used: 0, list: [(0, 0, 0); 32], len: 0, fillers: 0, lost: 0 };
@@ -191,8 +196,11 @@ pub(super) fn attach(p: &mut DspProbe, sim: &mut Card, phone: &Phone, cell: &mut
     let first = s.me.attach();
     s.say(&first);
     s.run(sim, access);
-    if s.d.attached && s.settle(access) && internet {
+    if s.d.attached && s.settle(access) && (internet || line::wanted()) {
         s.internet(access);
+        line::listen_for_orders(false);
+        let refused = matches!(s.d.way.end, 3 | 4 | 6 | 7);
+        line::ended(!refused);
     }
     s.d
 }
@@ -378,14 +386,18 @@ impl Session<'_> {
         }
     }
 
-    /// Open a connection, ask for a name, wait for echoes, load a little file, close. **May cost money.**
+    /// Open the way, ask for a name, then either carry connections for the main program, or wait for echoes and load a
+    /// little file; close. **May cost money.**
     fn internet(&mut self, access: Access) {
+        let order = line::accept();
+        let load = order.is_some();
+        let (mut host, mut host_len) = order.unwrap_or(([0; line::HOST], 0));
         // SAFETY: in the job
         unsafe {
-            if spent() {
+            if !load && spent() {
                 return;
             }
-            OPENED += 1;
+            OPENED += !load as u8;
             ASKED = 0;
             #[cfg(feature = "ram-trial")]
             {
@@ -400,10 +412,15 @@ impl Session<'_> {
         let began = millis();
         let id = (began as u16) ^ (*self.number as u16) | 1;
         let (mut us, mut server, mut far) = ([0; 4], [8, 8, 8, 8], None);
-        // what is asked now: 0 to open, 1 the name, 2 and 3 echoes, 4 the file, 5 to close
+        // what is asked now: 0 to open, 1 the name, 2 and 3 echoes, 4 the file or a connection, 5 to close; 6 nothing, waiting
+        // for the next order
         let (mut what, mut tries, mut asked, mut quiet, mut fails) = (0u8, 0u8, began, 0u8, 0u8);
         let mut open = false;
         let mut file = tcp::Fetch::new(us, server, 0, 0, REQUEST, FILE);
+        let mut stream = tcp::Stream::new(us, server, (0, 0), 0);
+        // connections so far: each has a port of its own
+        let mut streams = 0u16;
+        let (most_bytes, most_time) = if load { (LOAD_BYTES, LOAD_TIME) } else { (MOST_BYTES, MOST_TIME) };
         // when the file was asked for
         let mut wanted = began;
         loop {
@@ -434,7 +451,7 @@ impl Session<'_> {
             let mut news = false;
             // of the file in this round: when the first packet came, bytes after it, when the last one came
             let mut flow: Option<(u32, u32, u32)> = None;
-            let mut more = false;
+            let (mut more, mut heard) = (false, false);
             // SAFETY: in the job; only `round` changes the inbox
             for (f, at) in unsafe { &*(&raw const INBOX) }.frames() {
                 let mut reply = [0; 160];
@@ -502,7 +519,13 @@ impl Session<'_> {
                 };
                 self.d.way.got += packet.len() as u32;
                 trace_packet(at, true, packet);
-                if what == 4 {
+                if what == 4 && load {
+                    if let Some(speak) = line::take(&mut stream, packet) {
+                        more |= speak;
+                        heard = true;
+                        continue;
+                    }
+                } else if what == 4 {
                     if let Some(n) = file.take(packet) {
                         more = true;
                         flow = Some(flow.map_or((at, 0, at), |(first, all, _)| (first, all + n as u32, at)));
@@ -533,18 +556,64 @@ impl Session<'_> {
             }
             // too much or too long: only close, and that not for ever
             let late = millis().wrapping_sub(began);
-            let much = self.d.way.sent + self.d.way.got > MOST_BYTES;
-            if what < 5 && (much || late > MOST_TIME) {
+            let much = self.d.way.sent + self.d.way.got > most_bytes;
+            if what != 5 && (much || late > most_time) {
                 self.d.way.end = if much { 6 } else { 7 };
                 if !open {
                     return;
                 }
                 (what, news) = (4, true);
+            } else if load && what < 4 && line::left() {
+                if !open {
+                    return;
+                }
+                (what, news) = (4, true);
+            } else if load && what == 4 {
+                if stream.over() || line::left() {
+                    // a word to a server that said its last one keeps it from saying it again
+                    if stream.connected() {
+                        let mut packet = [0; 60];
+                        let n = stream.stop(&mut packet);
+                        self.send_packet(&packet[..n]);
+                    }
+                    line::ended(false);
+                    line::listen_for_orders(true);
+                    (what, quiet, tries) = (6, 0, 0);
+                    continue;
+                }
+                if stream.connected() && (more || line::calls()) {
+                    (quiet, tries) = (0, 0);
+                    let mut packet = [0; 496];
+                    let n = line::say(&stream, false, &mut packet);
+                    self.send_packet(&packet[..n]);
+                    continue;
+                }
+                if heard {
+                    // only a confirmation
+                    (quiet, tries) = (0, 0);
+                    continue;
+                }
+            } else if what == 6 {
+                if let Some((next, len)) = line::accept() {
+                    line::listen_for_orders(false);
+                    let same = next[..len] == host[..host_len] && far.is_some();
+                    (host, host_len) = (next, len);
+                    far = far.filter(|_| same);
+                    // as if the step before had just been answered
+                    (what, news) = (if same { 3 } else { 0 }, true);
+                } else {
+                    quiet += !sends as u8;
+                    if quiet < LINGER {
+                        continue;
+                    }
+                    line::listen_for_orders(false);
+                    (what, news) = (4, true);
+                }
             }
-            if what == 4 && file.over() {
+            if !load && what == 4 && file.over() {
                 (news, self.d.way.step) = (true, 5);
             }
-            if what == 4 && more && !news {
+            if !load && what == 4 && more && !news {
                 // the next word to the server at once
                 (quiet, tries) = (0, 0);
                 let mut packet = [0; 200];
@@ -562,10 +631,18 @@ impl Session<'_> {
             tries = if news { 0 } else { tries + 1 };
             quiet = 0;
             let given_up = !news && tries >= if what == 4 { 6 } else { 2 };
-            if what == 4 && file.connected() && (news || given_up) {
+            if what == 4 && (news || given_up) {
                 let mut packet = [0; 60];
-                let n = file.stop(&mut packet);
-                self.send_packet(&packet[..n]);
+                let n = match load {
+                    true if stream.connected() && !stream.over() => stream.stop(&mut packet),
+                    false if file.connected() => file.stop(&mut packet),
+                    _ => 0,
+                };
+                if n > 0 {
+                    self.send_packet(&packet[..n]);
+                }
+                line::listen_for_orders(false);
+                line::ended(given_up);
             }
             if given_up {
                 match what {
@@ -578,8 +655,20 @@ impl Session<'_> {
             } else if news {
                 what += 1;
             }
+            if load && what == 2 {
+                // no echoes
+                what = if far.is_some() { 4 } else { 5 };
+            }
             asked = millis();
-            if what == 4 && tries == 0 {
+            if load && what == 4 && tries == 0 {
+                match far {
+                    Some(them) => {
+                        streams += 1;
+                        stream = tcp::Stream::new(us, them, (0xc000 | (id >> 2).wrapping_add(streams) & 0x3fff, 443), asked ^ (id as u32) << 16);
+                    }
+                    None => what = 5,
+                }
+            } else if what == 4 && tries == 0 {
                 wanted = asked;
                 match far {
                     Some(them) => file = tcp::Fetch::new(us, them, 0xc000 | id >> 2, asked ^ (id as u32) << 16, REQUEST, FILE),
@@ -595,7 +684,8 @@ impl Session<'_> {
             }
             let mut packet = [0; 496];
             let n = match what {
-                1 => ip::ask(us, server, 0xc000 | id >> 2, id, NAME, &mut packet),
+                1 => ip::ask(us, server, 0xc000 | id >> 2, id, if load { core::str::from_utf8(&host[..host_len]).unwrap_or("") } else { NAME }, &mut packet),
+                4 if load => line::say(&stream, true, &mut packet),
                 4 => file.say(&mut packet),
                 // the second one is long
                 2 | 3 => ip::ping(us, far.unwrap_or(server), id, what as u16, if what == 3 { 460 } else { 32 }, &mut packet),
@@ -680,7 +770,7 @@ impl Session<'_> {
             if given.is_none() && b[1] == 6 && b[2] == 0x3f && b[3] & 0x10 != 0 {
                 *others = others.saturating_add(1);
             }
-            given.is_some() || p.asked.answered != 0
+            given.is_some() || p.asked.answered != 0 || !sends && line::calls()
         }, |p, ours, frame| {
             let mut q = requests.borrow_mut();
             sends && frame % 51 == 20 && ours >= q.next && p.asked.sent < access.tries && q.send(p, ours, frame, radio, &sync)

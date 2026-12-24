@@ -37,6 +37,8 @@ digits are for typing), so a **modifier** is cleaner than overloading keys:
 hold; released alone it is the normal `*` key. The shell decides this at key-up, so text input is unaffected.
 
 ## Launcher
+
+Any number of apps: the page on show and its neighbours are in memory, the order is in `/apps/MENU.IDX`. The list layout ends at 1170 rows, the grid does not.
 - **Layout setting** (Settings > Display > Menu layout): 3x4 grid (default) or list.
 - **Reordering**: in the grid hold OK > "Move", then the arrows move the icon, OK drops it, End cancels. The order is a list of app ids stored in
   the records store (`sc_hal::records`, a new slot), unknown ids are appended at the end so a new app

@@ -45,6 +45,9 @@ impl<D: BlockDevice> Storage for Removable<D> {
     fn list(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32)) -> Result<(), Error> {
         on_card!(self, v => v.list(dir, f))
     }
+    fn list_marked(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, u32)) -> Result<(), Error> {
+        on_card!(self, v => v.list_marked(dir, f))
+    }
     fn list_ex(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, bool)) -> Result<(), Error> {
         on_card!(self, v => v.list_ex(dir, f))
     }

@@ -7,7 +7,7 @@ pub mod input;
 mod loader;
 mod shims;
 
-pub use loader::LoadError;
+pub use loader::{LoadError, Package};
 
 use sc_abi::{key, Event, EV_KEY_DOWN, EV_KEY_UP, EV_MEDIA, EV_QUIT, RADIO_VOLUME_MAX, VOLUME_MAX};
 use sc_hal::{Display, Keypad, Platform, Rows, Storage};

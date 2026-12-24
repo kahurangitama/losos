@@ -183,12 +183,6 @@ mod tests {
 
     struct Bare(Contacts);
     impl Host for Bare {
-        fn app_count(&self) -> usize {
-            0
-        }
-        fn app_name(&self, _: usize) -> &str {
-            ""
-        }
         fn contacts(&self) -> &Contacts {
             &self.0
         }

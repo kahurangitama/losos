@@ -1,8 +1,9 @@
 //! Render the shell's screens on the host: `cargo run -p sc-shell --example preview -- <outdir> [pack.lng]` writes PPM files.
+use sc_appmgr::{AppManager, Tile};
 use sc_hal::Display;
 use sc_nui::Ui;
 use sc_shell::{Contacts, Host, Messages, Screen, Shell};
-use std::{env, fs};
+use std::{cell::RefCell, env, fs};
 
 struct Fb {
     px: Vec<u16>,
@@ -35,27 +36,14 @@ impl Display for Fb {
 }
 
 /// The apps of `build/apps/*.cvr` with the icons they ship, so that the screens show the real pictures.
-struct Fake(Box<Contacts>, Vec<(String, Vec<u8>)>, Option<Box<Messages>>);
+struct Fake(Box<Contacts>, AppManager, Option<Box<Messages>>, RefCell<Dir>);
 
 impl Fake {
-    fn load_apps() -> Vec<(String, Vec<u8>)> {
-        use sc_abi::{Header, Meta, HEADER_SIZE};
-        let mut apps = vec![];
-        let Ok(dir) = fs::read_dir("build/apps") else { return apps };
-        for e in dir.flatten() {
-            let p = e.path();
-            if p.extension().is_none_or(|x| x != "cvr") {
-                continue;
-            }
-            let b = fs::read(&p).unwrap();
-            let h = Header::parse(&b, b.len() as u32).unwrap();
-            let msize = sc_abi::meta_size([b[HEADER_SIZE], b[HEADER_SIZE + 1]]).unwrap();
-            let name = Meta::parse(&b[HEADER_SIZE..HEADER_SIZE + msize as usize]).unwrap().name.to_string();
-            let res = h.layout(msize, |o, out| b.get(o as usize..o as usize + out.len()).map(|x| out.copy_from_slice(x)).is_some()).unwrap().res_off as usize;
-            apps.push((name, b[res..].to_vec()));
-        }
-        apps.sort();
-        apps
+    fn new() -> Self {
+        let mut apps = AppManager::new(&sc_shell::BUILTIN, &[]);
+        let mut dir = Dir("build/apps".into());
+        apps.scan(&mut dir, &mut vec![0; 256 * 1024], &|_| 0);
+        Fake(Box::new(Contacts::new()), apps, None, RefCell::new(dir))
     }
 }
 
@@ -63,32 +51,20 @@ impl Host for Fake {
     fn messages(&self) -> Option<&Messages> {
         self.2.as_deref()
     }
-    fn app_count(&self) -> usize {
-        self.1.len()
+    fn tile_count(&self) -> usize {
+        self.1.count()
     }
-    fn app_name(&self, i: usize) -> &str {
-        &self.1[i].0
+    fn tile(&self, i: usize) -> Option<Tile> {
+        self.1.get(&mut *self.3.borrow_mut(), i)
+    }
+    fn each_tile(&self, f: &mut dyn FnMut(usize, &Tile) -> bool) {
+        self.1.each(&mut *self.3.borrow_mut(), f)
     }
     fn contacts(&self) -> &Contacts {
         &self.0
     }
-    fn app_icon(&self, i: usize, side: usize, out: &mut [u8]) -> bool {
-        let sect = &self.1[i].1;
-        let rd = |o: u32, b: &mut [u8]| match sect.get(o as usize..o as usize + b.len()) {
-            Some(s) => {
-                b.copy_from_slice(s);
-                true
-            }
-            None => false,
-        };
-        let Some(id) = sc_abi::icon_res_id(side) else { return false };
-        match sc_abi::find_resource(sect.len() as u32, id, rd) {
-            Ok(Some((o, n))) if n as usize == out.len() => {
-                out.copy_from_slice(&sect[o as usize..(o + n) as usize]);
-                true
-            }
-            _ => false,
-        }
+    fn tile_icon(&self, tile: &Tile, side: usize, out: &mut [u8]) -> bool {
+        self.1.read_icon(&mut *self.3.borrow_mut(), tile, side, out)
     }
 }
 
@@ -97,14 +73,14 @@ struct Dir(String);
 
 impl sc_hal::Storage for Dir {
     fn list(&mut self, _: &str, f: &mut dyn FnMut(&str, u32)) -> Result<(), sc_hal::Error> {
-        for e in fs::read_dir(&self.0).unwrap().flatten() {
-            f(e.file_name().to_str().unwrap(), 0);
+        for e in fs::read_dir(&self.0).map_err(|_| sc_hal::Error::Io)?.flatten() {
+            f(e.file_name().to_str().unwrap(), e.metadata().unwrap().len() as u32);
         }
         Ok(())
     }
     fn read(&mut self, path: &str, at: u32, buf: &mut [u8]) -> Result<usize, sc_hal::Error> {
         use std::os::unix::fs::FileExt;
-        let f = fs::File::open(format!("{}/{}", self.0, path.rsplit('/').next().unwrap())).unwrap();
+        let f = fs::File::open(format!("{}/{}", self.0, path.rsplit('/').next().unwrap())).map_err(|_| sc_hal::Error::Io)?;
         Ok(f.read_at(buf, at as u64).unwrap())
     }
 }
@@ -112,12 +88,6 @@ impl sc_hal::Storage for Dir {
 struct Typing<'a>(&'a Fake, &'a Dir);
 
 impl Host for Typing<'_> {
-    fn app_count(&self) -> usize {
-        0
-    }
-    fn app_name(&self, _: usize) -> &str {
-        ""
-    }
     fn contacts(&self) -> &Contacts {
         self.0.contacts()
     }
@@ -130,7 +100,7 @@ fn main() {
     let dir = env::args().nth(1).expect("usage: preview <outdir>");
     let mut ui = unsafe { Ui::init() };
     let mut fb = Fb { px: vec![0; 240 * 320], win: (0, 0, 239, 319), at: (0, 0) };
-    let mut fake = Fake(Box::new(Contacts::new()), Fake::load_apps(), None);
+    let mut fake = Fake::new();
     for (name, number) in [("Alex Chen", "5550101"), ("Anna Li", "5550102"), ("Daniel Wu", "5550103"), ("Maria Gomez", "5550104"), ("Support", "5550105")] {
         fake.0.add(name, number);
     }

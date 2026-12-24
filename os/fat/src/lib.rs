@@ -234,8 +234,8 @@ impl<B: BlockDevice> Fat<B> {
         c >= 2 && c < self.clusters + 2 && c < EOC
     }
 
-    /// Visit directory entries; `f(name83, long_name, is_dir, first_cluster, size)` returns true to stop.
-    fn walk_dir(&mut self, dir: u32, f: &mut dyn FnMut(&[u8; 11], Option<&str>, bool, u32, u32) -> bool) -> Result<(), Error> {
+    /// Visit directory entries; `f(name83, long_name, is_dir, first_cluster, size, written)` returns true to stop.
+    fn walk_dir(&mut self, dir: u32, f: &mut dyn FnMut(&[u8; 11], Option<&str>, bool, u32, u32, u32) -> bool) -> Result<(), Error> {
         let mut long = LongName { units: [0; 260], checksum: 0, next: 0xff, len: 0 };
         let fixed = self.fat12 && dir == 0;
         let mut c = dir;
@@ -265,9 +265,9 @@ impl<B: BlockDevice> Fat<B> {
                     }
                     let name: [u8; 11] = d[0..11].try_into().unwrap();
                     let cl = (u16le(d, 20) << 16) | u16le(d, 26);
-                    let size = u32le(d, 28);
+                    let (written, size) = (u32le(d, 22), u32le(d, 28));
                     let mut nb = [0u8; NAME_CAP];
-                    let stop = f(&name, long.finish(&name, &mut nb), attr & 0x10 != 0, cl, size);
+                    let stop = f(&name, long.finish(&name, &mut nb), attr & 0x10 != 0, cl, size, written);
                     long.next = 0xff;
                     if stop {
                         return Ok(());
@@ -295,7 +295,7 @@ impl<B: BlockDevice> Fat<B> {
             }
             let want = to_83(comp);
             let mut found = None;
-            self.walk_dir(cur.0, &mut |n, long, dir, cl, sz| {
+            self.walk_dir(cur.0, &mut |n, long, dir, cl, sz, _| {
                 if Some(*n) == want || long.is_some_and(|l| same_name(l, comp)) {
                     found = Some((if cl == 0 { 0 } else { cl }, sz, dir));
                     true
@@ -331,13 +331,21 @@ fn to_83(s: &str) -> Option<[u8; 11]> {
     Some(out)
 }
 
+/// The 8.3 form of a name that is one apart from the case of its letters.
+fn plain_83(s: &str) -> Option<[u8; 11]> {
+    let plain = |c: u8| c.is_ascii_alphanumeric() || b"_-~!#$%&'()@^`{}".contains(&c);
+    let base = s.rsplit_once('.').map_or(s, |(b, _)| b);
+    let ext = s.rsplit_once('.').map_or("", |(_, e)| e);
+    (base.bytes().all(plain) && ext.bytes().all(plain)).then(|| to_83(s)).flatten()
+}
+
 impl<B: BlockDevice> Fat<B> {
-    fn list_with(&mut self, dir: &str, long_names: bool, f: &mut dyn FnMut(&str, u32, bool)) -> Result<(), Error> {
+    fn list_with(&mut self, dir: &str, long_names: bool, f: &mut dyn FnMut(&str, u32, bool, u32)) -> Result<(), Error> {
         let (cl, _, is_dir) = self.lookup(dir)?;
         if !is_dir {
             return Err(Error::NotFound);
         }
-        self.walk_dir(cl, &mut |n, long, d, _, size| {
+        self.walk_dir(cl, &mut |n, long, d, cluster, size, written| {
             if d && (n[0] == b'.') {
                 return false; // "." and ".."
             }
@@ -345,9 +353,11 @@ impl<B: BlockDevice> Fat<B> {
             if !long_names && long.is_some_and(|l| l.starts_with("._")) {
                 return false;
             }
+            // Systems up to 0.7.0 kept the old short name in a rename: "clock.cvr" could still be "1A2B3C4D.PRT".
+            let n = &long.and_then(plain_83).filter(|l| l[8..] != n[8..]).unwrap_or(*n);
             let mut buf = [0u8; 12];
             if let Some(s) = long.filter(|_| long_names).or_else(|| short_name(n, &mut buf)) {
-                f(s, size, d);
+                f(s, size, d, written.rotate_left(7) ^ cluster);
             }
             false
         })
@@ -378,11 +388,20 @@ impl<B: BlockDevice> Storage for Fat<B> {
     }
 
     fn list_ex(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, bool)) -> Result<(), Error> {
-        self.list_with(dir, false, f)
+        self.list_with(dir, false, &mut |n, s, d, _| f(n, s, d))
     }
 
     fn list_long(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, bool)) -> Result<(), Error> {
-        self.list_with(dir, true, f)
+        self.list_with(dir, true, &mut |n, s, d, _| f(n, s, d))
+    }
+
+    // The time alone is not enough: there may be no clock, and copies keep the time of their original.
+    fn list_marked(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, u32)) -> Result<(), Error> {
+        self.list_with(dir, false, &mut |n, s, d, mark| {
+            if !d {
+                f(n, s, mark)
+            }
+        })
     }
 
     fn space(&mut self, _path: &str) -> Option<(u32, Option<u32>)> {

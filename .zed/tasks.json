@@ -1,25 +1,20 @@
 // Zed tasks. Run with: cmd-shift-p -> "task: spawn".
-// Flashing writes the whole 4 MiB image at offset 0 (never a partial range, see docs/BRINGUP.md).
-// Power the phone off, hold the boot key, plug in USB, THEN start a "Flash" task.
-// Override the tool location with UNIFLASH_DIR and the stock dump with STOCK_FLASH.
+// build: the release image, with Caviar, without the USB console -> build/flash_e281.bin
+// flash: writes the image of the last "build". Start it, then (phone off) hold the green CALL key and plug in USB within 90 s.
+//        It saves a backup to debug-backups/, keeps the settings and messages, writes 4 MiB at 0 and reads everything back.
+//        After an uncertain write do not start it again: use the "verify" command it prints.
 [
   {
-    "label": "Build firmware image (native UI) -> build/flash_e281.bin",
-    "command": "export PATH=$HOME/.rustup/toolchains/nightly-aarch64-apple-darwin/bin:$PATH && make flash",
+    "label": "build",
+    "command": "export PATH=/opt/homebrew/bin:$HOME/.rustup/toolchains/nightly-aarch64-apple-darwin/bin:$PATH && make check-release flash",
     "use_new_terminal": false,
     "allow_concurrent_runs": false,
     "reveal": "always",
     "hide": "never"
   },
   {
-    "label": "Flash phone: build native-UI image, then write it (4 MiB at 0)",
-    "command": "export PATH=$HOME/.rustup/toolchains/nightly-aarch64-apple-darwin/bin:$PATH && make flash && ./tools/flash.sh build/flash_e281.bin",
-    "allow_concurrent_runs": false,
-    "reveal": "always"
-  },
-  {
-    "label": "Flash phone: write an existing image (build/flash_e281.bin)",
-    "command": "./tools/flash.sh build/flash_e281.bin",
+    "label": "flash",
+    "command": "tools/e281 flash --write",
     "allow_concurrent_runs": false,
     "reveal": "always"
   },

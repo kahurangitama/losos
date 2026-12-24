@@ -20,6 +20,7 @@ app-radio = { path = "../../apps/radio" }
 app-recorder = { path = "../../apps/recorder" }
 app-camera = { path = "../../apps/camera" }
 app-video = { path = "../../apps/video" }
+app-browser = { path = "../../apps/browser" }
 app-files = { path = "../../apps/files" }
 png = "0.17"
 

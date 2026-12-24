@@ -33,6 +33,12 @@ impl<A: Storage, B: Storage> Storage for Mounted<A, B> {
             _ => self.main.list(dir, f),
         }
     }
+    fn list_marked(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, u32)) -> Result<(), Error> {
+        match (self.inner(dir), &mut self.extra) {
+            (Some(p), Some(e)) => e.list_marked(p, f),
+            _ => self.main.list_marked(dir, f),
+        }
+    }
     fn list_ex(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, bool)) -> Result<(), Error> {
         match (self.inner(dir), &mut self.extra) {
             (Some(p), Some(e)) => e.list_ex(p, f),

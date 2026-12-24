@@ -293,8 +293,11 @@ def validate(steps):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="op", required=True)
-    for cmd in ("build", "ram-resident", "ram-build", "ram-cycle", "info", "reboot", "probe-rom", "run", "backup", "cycle", "verify", "hook-write"):
+    for cmd in ("build", "ram-resident", "ram-build", "ram-cycle", "info", "reboot", "probe-rom", "run", "backup", "cycle", "verify", "hook-write", "flash"):
         q = sub.add_parser(cmd)
+        if cmd == "flash":
+            q.add_argument("--write", action="store_true", required=True)
+            continue
         if cmd == "hook-write":
             q.add_argument("--manual", action="store_true", help="wait for manual BootROM entry instead of a watchdog reset")
             q.add_argument("--image", required=True, help="stock-hook image from make flash-camhook")
@@ -338,6 +341,19 @@ def main():
         deploy(out, STOCK, UF, args.manual, connect, discover, location, write=True, hooked=hooked)
         print(f"Stock firmware with hook written ({tag}). Reconnect without CALL; the phone boots the stock firmware.")
         return
+    if args.op == "flash":
+        # The release image from `make flash`, on the same path as cycle: backup, saved records kept, full readback.
+        # It has no console, so BootROM entry is manual and nothing is asked of the phone afterwards.
+        fw, template = ((ROOT / "build" / name).read_bytes() for name in ("e281.bin", "flash_e281.bin"))
+        (out / "firmware.bin").write_bytes(fw)
+        (out / "template.bin").write_bytes(template)
+        (out / "manifest.json").write_text(json.dumps(dict(build=tag, kind="release", stock=sha(STOCK.read_bytes()),
+                                                           firmware=sha(fw), template=sha(template)), indent=2))
+        from loader import deploy
+        print(f"Release image, write ID {tag}", flush=True)
+        deploy(out, STOCK, UF, True, connect, discover, location, write=True)
+        print("Release firmware written and verified. Unplug, take the battery out for 5 s, then power on.")
+        return
     if args.op.startswith("ram-"):
         import ram
         if args.op == "ram-cycle":
@@ -367,6 +383,9 @@ def main():
                       write=args.op == "cycle", verify=args.op == "verify", hub=args.hub, hooked=hooked)
         if hooked is not None:
             print("Stock-hook image verified. The phone boots the stock firmware (no debug console).")
+            return
+        if args.op == "verify" and json.loads((source / "manifest.json").read_text()).get("kind") == "release":
+            print("Release image verified. It has no debug console.")
             return
         if args.op == "backup":
             if args.manual or args.hub:

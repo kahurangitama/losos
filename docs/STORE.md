@@ -2,7 +2,7 @@
 
 A built-in page of the shell that installs, updates and deletes apps from a repository on the internet. The repository is a folder of plain files; the phone compares its list with the apps in `/apps`.
 
-**State:** works in the simulator over plain HTTP from `localhost`. Never run on the phone: there is neither HTTPS nor a general download over GPRS yet. The shell feature `store` turns the page on; only the simulator enables it, and **a release must not have it before there is HTTPS**.
+**State:** works on the phone over GPRS with HTTPS (test build with the feature `store`, 2026-12-24) and in the simulator over plain HTTP from `localhost`. The feature is off by default; the release build does not have it yet.
 
 ## The repository
 
@@ -18,6 +18,8 @@ A list is `CAVIAR 1 <CRC-32 of icons.bin, hex>`, then a line per app with tabs b
 
 The list is not signed. A false list can hide an app or describe it wrongly, but cannot install anything: the package has its own signature.
 
+**Published:** <https://kahurangitama.github.io/caviar/>, from the repository `kahurangitama/caviar` (GitHub Pages, branch `main`). To publish: `make apps store`, copy `build/store` over a clone of it, commit, push; it is live in about a minute. No firmware reads it yet.
+
 ## Keys
 
 Packages carry an Ed25519 signature over the whole file (`docs/CAVIAR.md`). The firmware knows two public keys, `os/store/keys/main.pub` and `spare.pub`. The private ones are outside the repository (`~/.config/caviar`, `CAVIAR_KEY=` chooses another); the spare one belongs on another medium. Packages copied to the card by hand need no signature.
@@ -28,7 +30,7 @@ Packages carry an Ed25519 signature over the whole file (`docs/CAVIAR.md`). The 
 - A package is downloaded to `/apps/<CRC>.PRT`. Free space is checked first; signature, id, version and size are checked before it replaces the installed file.
 - `/STORE` on the card keeps the last list and the icons, for when there is no network.
 - An app for a later system says so and cannot be installed.
-- Deleting removes the package only; the app's data stays on the card.
+- Deleting removes the package only; the app's data stays on the card. An app of the firmware cannot be deleted; a newer version from the store goes to the card and is used instead.
 
 ## Code
 

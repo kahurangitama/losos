@@ -7,6 +7,17 @@ fn main() {
     let memory = if trial { "trial.x" } else { "memory.x" };
     let memory = fs::read_to_string(memory).unwrap() + &fs::read_to_string("layout.x").unwrap();
     fs::write(out.join("memory.x"), memory).unwrap();
+    // The packages of the apps that are in the firmware (`make bundled`), and the list of them for `main.rs`.
+    let (mut code, mut list) = (String::new(), String::new());
+    for (i, app) in ["files"].iter().enumerate() {
+        let from = Path::new("../../../build/apps").join(format!("{app}.cvr"));
+        let from = fs::canonicalize(&from).unwrap_or_else(|_| panic!("{} is missing: run `make bundled`", from.display()));
+        println!("cargo:rerun-if-changed={}", from.display());
+        let size = fs::metadata(&from).unwrap().len();
+        code += &format!("#[link_section = \".rodata.bundled_app\"]\nstatic APP{i}: [u8; {size}] = *include_bytes!({from:?});\n");
+        list += &format!("&APP{i}, ");
+    }
+    fs::write(out.join("bundled.rs"), format!("{code}static BUNDLED: &[&[u8]] = &[{list}];\n")).unwrap();
     println!("cargo:rerun-if-changed=trial.x");
     println!("cargo:rerun-if-changed=layout.x");
     println!("cargo:rustc-link-arg-bins=--enable-non-contiguous-regions");

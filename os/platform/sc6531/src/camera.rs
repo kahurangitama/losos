@@ -286,6 +286,13 @@ const MCLK_AUX: usize = 0x8d20_0040;
 struct FrameBuf([u8; TEST_W * TEST_H * 2 + 64]);
 static mut FRAME: FrameBuf = FrameBuf([0; TEST_W * TEST_H * 2 + 64]);
 
+/// The picture buffer for another use of `len` bytes, while no camera is open.
+#[cfg(feature = "https")]
+pub(crate) fn spare(len: usize) -> *mut u8 {
+    assert!(len <= size_of::<FrameBuf>());
+    (&raw mut FRAME).cast()
+}
+
 pub fn test_frame() -> &'static [u8] {
     // SAFETY: only read after the capture has finished and the DMA is stopped.
     unsafe { core::slice::from_raw_parts(core::ptr::addr_of!(FRAME) as *const u8, TEST_W * TEST_H) }

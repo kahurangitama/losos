@@ -1,19 +1,21 @@
+cargo-features = ["profile-rustflags"]
+
 [workspace]
 resolver = "2"
-members = ["os/bluetooth", "os/gsm", "os/lzma", "os/ramboot", "os/store", "os/nui", "os/shell", "os/wallpaper", "os/image",
+members = ["os/bluetooth", "os/gsm", "os/https", "os/lzma", "os/ramboot", "os/store", "os/nui", "os/shell", "os/wallpaper", "os/image",
   "os/abi", "os/sdk", "os/engine3d", "apps/nes/core", "apps/gb/core", "apps/gb", "apps/demo3d", "apps/racer", "apps/nes", "apps/files", "os/usb-msc", "os/hal", "os/fat", "os/gfx", "os/kernel", "os/appmgr",
   "os/platform/sc6531",
   "os/drivers/lcd/st7789", "os/drivers/lcd/gc9307",
   "tools/sim", "vendor/ergo/e281", "vendor/ergo/e281-hook",
-  "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/books", "apps/music", "apps/gallery", "apps/video", "apps/camera", "apps/paint", "apps/radio", "apps/recorder",
+  "apps/browser", "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/books", "apps/music", "apps/gallery", "apps/video", "apps/camera", "apps/paint", "apps/radio", "apps/recorder",
   "tools/mkapp",
 ]
 # Firmware crates cross-compile; host tools/tests use the host target.
-default-members = ["os/bluetooth", "os/gsm", "os/lzma", "os/store", "os/wallpaper", "os/image", "os/nui", "os/shell", "os/image", "os/shell", "os/fat", "os/usb-msc", "apps/nes/core", "apps/gb/core", "apps/gb", "apps/demo3d", "apps/racer", "os/engine3d", "apps/nes", "apps/files", "os/abi", "os/sdk", "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/books", "apps/music", "apps/gallery", "apps/video", "apps/camera", "apps/paint", "apps/radio", "apps/recorder", "os/hal", "os/gfx", "os/kernel", "os/appmgr", "tools/sim", "tools/mkapp"]
+default-members = ["os/bluetooth", "os/gsm", "os/https", "os/lzma", "os/store", "os/wallpaper", "os/image", "os/nui", "os/shell", "os/image", "os/shell", "os/fat", "os/usb-msc", "apps/nes/core", "apps/gb/core", "apps/gb", "apps/demo3d", "apps/racer", "os/engine3d", "apps/nes", "apps/files", "os/abi", "os/sdk", "apps/browser", "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/books", "apps/music", "apps/gallery", "apps/video", "apps/camera", "apps/paint", "apps/radio", "apps/recorder", "os/hal", "os/gfx", "os/kernel", "os/appmgr", "tools/sim", "tools/mkapp"]
 
 [workspace.package]
 edition = "2021"
-version = "0.7.0"
+version = "0.8.0"
 
 [workspace.dependencies]
 sc-abi = { path = "os/abi" }
@@ -35,8 +37,35 @@ codegen-units = 1
 debug = false
 strip = false
 
-# Speed-critical apps (the NES core) are built for speed, not size.
+# The secret arithmetic of HTTPS: three times as fast in ARM instructions, Thumb has no long multiplication.
+[profile.release.package.sc-https]
+rustflags = ["-C", "target-feature=-thumb-mode"]
+[profile.release.package.embedded-tls]
+rustflags = ["-C", "target-feature=-thumb-mode"]
+[profile.release.package.p256]
+rustflags = ["-C", "target-feature=-thumb-mode"]
+[profile.release.package.p384]
+rustflags = ["-C", "target-feature=-thumb-mode"]
+[profile.release.package.primeorder]
+rustflags = ["-C", "target-feature=-thumb-mode"]
+[profile.release.package.elliptic-curve]
+rustflags = ["-C", "target-feature=-thumb-mode"]
+[profile.release.package.crypto-bigint]
+rustflags = ["-C", "target-feature=-thumb-mode"]
+[profile.release.package.ecdsa]
+rustflags = ["-C", "target-feature=-thumb-mode"]
+[profile.release.package.aes]
+rustflags = ["-C", "target-feature=-thumb-mode"]
+[profile.release.package.aes-gcm]
+rustflags = ["-C", "target-feature=-thumb-mode"]
+[profile.release.package.ghash]
+rustflags = ["-C", "target-feature=-thumb-mode"]
+[profile.release.package.polyval]
+rustflags = ["-C", "target-feature=-thumb-mode"]
+[profile.release.package.rustls-webpki]
+rustflags = ["-C", "target-feature=-thumb-mode"]
 # The SBC encoder runs in real time, and the UI draws every frame.
+# Built for speed, not size.
 [profile.release.package.sc-bluetooth]
 opt-level = 3
 [profile.release.package.sc-lzma]
@@ -46,6 +75,10 @@ opt-level = 3
 [profile.release.package.losos-wallpaper]
 opt-level = 3
 [profile.release.package.sc-nui]
+opt-level = 3
+
+# Makes RSA keys in the tests of sc-https: half a minute without this.
+[profile.dev.package.num-bigint-dig]
 opt-level = 3
 
 [profile.fast]

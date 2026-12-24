@@ -9,7 +9,7 @@ pub const H: u16 = 320;
 const MIN_KHZ: u32 = 87_500;
 
 /// Table of host-native apps; `.cvr` entry_offset indexes into it.
-pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_keys::app_main, tone_app, app_radio::app_main, app_files::app_main, mic_app, app_recorder::app_main, app_video::app_main, app_camera::app_main, media_app];
+pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_keys::app_main, tone_app, app_radio::app_main, app_files::app_main, mic_app, app_recorder::app_main, app_video::app_main, app_camera::app_main, media_app, app_browser::app_main];
 
 /// Test app: logs the buttons of the headphones until End.
 extern "C" fn media_app(api: *const SysApi) -> i32 {
@@ -195,6 +195,22 @@ impl Storage for SimStorage {
         }
         Ok(())
     }
+    fn list_marked(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, u32)) -> Result<(), Error> {
+        let dir = self.resolve(dir);
+        SimStorage(dir.clone()).list("/", &mut |n, size| {
+            let at = std::fs::metadata(dir.join(n)).and_then(|m| m.modified()).unwrap();
+            f(n, size, at.duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as u32)
+        })
+    }
+    fn list_ex(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, bool)) -> Result<(), Error> {
+        let mut all: Vec<_> = std::fs::read_dir(self.resolve(dir)).map_err(|_| Error::NotFound)?.flatten().collect();
+        all.sort_by_key(|e| e.file_name());
+        for e in all {
+            let md = e.metadata().map_err(|_| Error::Io)?;
+            if let Some(n) = e.file_name().to_str() { f(n, if md.is_dir() { 0 } else { md.len() as u32 }, md.is_dir()); }
+        }
+        Ok(())
+    }
     fn read(&mut self, path: &str, offset: u32, buf: &mut [u8]) -> Result<usize, Error> {
         use std::io::{Read, Seek, SeekFrom};
         let mut f = std::fs::File::open(self.resolve(path)).map_err(|_| Error::NotFound)?;
@@ -241,7 +257,7 @@ pub const RADIO_STATIONS: [u32; 7] = [88_400, 91_200, 95_100, 98_000, 101_500, 1
 
 /// Virtual clock: `idle` advances time instantly. Exits the idle loop of the OS once the
 /// key script is exhausted (there is nothing left that could wake the system).
-pub struct SimPlatform { pub sh: Handle, pub now: u32, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>>, pub radio: Option<(u32, bool, u32)>, pub radio_volume: u8, pub bt: SimBt, pub mic: Option<(u32, u32, u32)>, pub rings: std::ops::Range<u32>, pub blind: bool, pub offer: SimOffer, pub ussd: Option<SimUssd>, pub http: Option<SimHttp> }
+pub struct SimPlatform { pub sh: Handle, pub now: u32, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>>, pub radio: Option<(u32, bool, u32)>, pub radio_volume: u8, pub bt: SimBt, pub mic: Option<(u32, u32, u32)>, pub rings: std::ops::Range<u32>, pub blind: bool, pub offer: SimOffer, pub ussd: Option<SimUssd>, pub http: Option<SimHttp>, locked_sim: Option<sc_hal::dsp::Net> }
 
 /// A download over plain HTTP from this computer, and the bytes still to come.
 pub struct SimHttp { stream: std::io::BufReader<std::net::TcpStream>, left: usize }
@@ -300,12 +316,12 @@ impl Platform for SimPlatform {
     /// At most 1 KB at a time, so that a download takes a while in simulated time.
     fn http_poll(&mut self, buf: &mut [u8]) -> sc_hal::Http {
         use std::io::Read;
-        let Some(h) = &mut self.http else { return sc_hal::Http::Failed };
+        let Some(h) = &mut self.http else { return sc_hal::Http::Failed(sc_hal::HttpProblem::Network) };
         if h.left == 0 { self.http = None; return sc_hal::Http::End; }
         let n = buf.len().min(1024).min(h.left);
         match h.stream.read(&mut buf[..n]) {
             Ok(n) if n > 0 => { h.left -= n; sc_hal::Http::Data(n) }
-            _ => { self.http = None; sc_hal::Http::Failed }
+            _ => { self.http = None; sc_hal::Http::Failed(sc_hal::HttpProblem::Network) }
         }
     }
     fn http_stop(&mut self) { self.http = None; }
@@ -319,9 +335,20 @@ impl Platform for SimPlatform {
         assert!(self.now < 600_000, "nobody can leave the camera");
         0
     }
+    fn gsm_on(&mut self, _: u8, pin: &str) -> bool {
+        use sc_hal::{dsp::NetState, sim::SimState};
+        let Some(net) = self.locked_sim.as_mut() else { return false };
+        (net.state, net.card) = match pin {
+            "" => (NetState::NoCard, SimState::PinNeeded),
+            "0123" => (NetState::Home, SimState::Ready),
+            _ => (NetState::NoCard, SimState::PinWrong),
+        };
+        self.log.borrow_mut().push(format!("sim {:?}", net.card));
+        true
+    }
     fn gsm_net(&self) -> sc_hal::dsp::Net {
         use sc_hal::dsp::{CallState, Net, PhoneCall};
-        let mut net = Net::default();
+        let mut net = self.locked_sim.unwrap_or_else(Net::default);
         if !self.rings.is_empty() && self.now >= self.rings.start {
             let state = if self.now < self.rings.end { CallState::Incoming } else { CallState::Over };
             net.call = PhoneCall { state, incoming: true, len: 3, ..Default::default() };
@@ -556,7 +583,12 @@ pub fn run_offered(sdcard: PathBuf, script: Vec<Step>, at: u32, size: usize, rin
 
 /// The phone is in a network that answers codes.
 pub fn run_in_network(sdcard: PathBuf, script: Vec<Step>) -> Sim {
-    start_with(sdcard, script, 0..0, false, SimOffer::default(), Some(SimUssd::default()), STORE)
+    start_with(sdcard, script, 0..0, false, SimOffer::default(), Some(SimUssd::default()), STORE, &[], false)
+}
+
+/// The SIM requires PIN 0123 before the simulated network becomes available.
+pub fn run_with_locked_sim(sdcard: PathBuf, script: Vec<Step>) -> Sim {
+    start_with(sdcard, script, 0..0, false, SimOffer::default(), None, STORE, &[], true)
 }
 
 /// The store of `make store-serve`.
@@ -564,14 +596,19 @@ pub const STORE: sc_store::Source = sc_store::Source { url: "http://127.0.0.1:80
 
 /// Caviar gets its apps from `store`; somebody may call as well.
 pub fn run_with_store(sdcard: PathBuf, script: Vec<Step>, store: sc_store::Source, rings: std::ops::Range<u32>) -> Sim {
-    start_with(sdcard, script, rings, false, SimOffer::default(), None, store)
+    start_with(sdcard, script, rings, false, SimOffer::default(), None, store, &[], false)
+}
+
+/// With `bundled` packages in the firmware itself.
+pub fn run_with_bundled(sdcard: PathBuf, script: Vec<Step>, bundled: &'static [&'static [u8]]) -> Sim {
+    start_with(sdcard, script, 0..0, false, SimOffer::default(), None, STORE, bundled, false)
 }
 
 fn start(sdcard: PathBuf, script: Vec<Step>, rings: std::ops::Range<u32>, blind: bool, offer: SimOffer) -> Sim {
-    start_with(sdcard, script, rings, blind, offer, None, STORE)
+    start_with(sdcard, script, rings, blind, offer, None, STORE, &[], false)
 }
 
-fn start_with(sdcard: PathBuf, script: Vec<Step>, rings: std::ops::Range<u32>, blind: bool, offer: SimOffer, ussd: Option<SimUssd>, store: sc_store::Source) -> Sim {
+fn start_with(sdcard: PathBuf, script: Vec<Step>, rings: std::ops::Range<u32>, blind: bool, offer: SimOffer, ussd: Option<SimUssd>, store: sc_store::Source, bundled: &'static [&'static [u8]], locked_sim: bool) -> Sim {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let sh = new_shared(script);
     let log = Rc::new(RefCell::new(vec![]));
@@ -579,8 +616,8 @@ fn start_with(sdcard: PathBuf, script: Vec<Step>, rings: std::ops::Range<u32>, b
     let arena: &'static mut [u32] = Box::leak(vec![0u32; 256 * 1024].into_boxed_slice());
     let mut sys: SimSystem = sc_kernel::System::new(
         SimDisplay::new(sh.clone()), SimKeypad::new(sh.clone()), SimStorage(sdcard),
-        SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone(), radio: None, radio_volume: 0, bt: SimBt::default(), mic: None, rings, blind, offer, ussd, http: None }, arena);
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sc_shell::run(&mut sys, sc_shell::Hooks { backlight: |_| {}, ram_exec: |_| false, cpu_info: || [0; 3], version: env!("CARGO_PKG_VERSION"), store })));
+        SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone(), radio: None, radio_volume: 0, bt: SimBt::default(), mic: None, rings, blind, offer, ussd, http: None, locked_sim: locked_sim.then(sc_hal::dsp::Net::default) }, arena);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sc_shell::run(&mut sys, sc_shell::Hooks { backlight: |_| {}, ram_exec: |_| false, cpu_info: || [0; 3], version: env!("CARGO_PKG_VERSION"), bundled, store })));
     let Err(p) = r;
     if p.downcast_ref::<ScriptDone>().is_none() { std::panic::resume_unwind(p) }
     Sim { sh, log, audio }

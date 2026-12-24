@@ -43,19 +43,32 @@ pub use runner::{run, Hooks};
 use core::fmt::Write;
 use draw::*;
 use sc_abi::key;
+use sc_appmgr::Tile;
 use sc_kernel::input::{self, Used};
 use sc_nui::{icons, sym, Align, Font, Obj, Ui};
 
 /// What the shell needs from the outside world.
 pub trait Host {
-    fn app_count(&self) -> usize;
-    fn app_name(&self, index: usize) -> &str;
-    /// The app's unique id, shown on its info page.
-    fn app_id(&self, _index: usize) -> &str {
-        ""
+    /// How many tiles the launcher has: the entries of the shell and the apps, in the order they are shown.
+    fn tile_count(&self) -> usize {
+        0
     }
-    fn app_version(&self, _index: usize) -> sc_abi::Version {
-        sc_abi::Version(0)
+    /// Tile `index`; `None` when the card does not give it.
+    fn tile(&self, _index: usize) -> Option<Tile> {
+        None
+    }
+    /// Every tile in turn, until `f` returns true. One pass over the card: for a search, not for a row of a list.
+    fn each_tile(&self, _f: &mut dyn FnMut(usize, &Tile) -> bool) {}
+    /// The app with this id and its place.
+    fn find_app(&self, id: &str) -> Option<(usize, Tile)> {
+        let mut found = None;
+        self.each_tile(&mut |i, t| {
+            if t.id() == id {
+                found = Some((i, *t));
+            }
+            found.is_some()
+        });
+        found
     }
     fn contacts(&self) -> &Contacts;
     fn messages(&self) -> Option<&Messages> {
@@ -75,9 +88,9 @@ pub trait Host {
     fn type_key(&self, k: u16, text: &mut [u8], len: &mut usize, now: u32) -> Used {
         input::get().key(&mut input::NoCard, k, text, len, now)
     }
-    /// Read the icon of app `index` whose side is `side` (24 or 48) into `out`, which is exactly
+    /// Read the icon of an app whose side is `side` (24 or 48) into `out`, which is exactly
     /// `sc_abi::icon_bytes(side)` bytes: `side * side` RGB565 pixels (little-endian), then `side * side` alpha bytes. False if the app ships no icons; its tile is then a letter.
-    fn app_icon(&self, _index: usize, _side: usize, _out: &mut [u8]) -> bool {
+    fn tile_icon(&self, _tile: &Tile, _side: usize, _out: &mut [u8]) -> bool {
         false
     }
 }
@@ -99,7 +112,10 @@ const MENU_LAYOUTS: [&str; 2] = ["Grid 3x4", "List"];
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
     None,
+    /// Start the app of this tile.
     Launch(usize),
+    /// Let two tiles change places, then [`Shell::tile_moved`].
+    MoveTile(usize, usize),
     Benchmark,
     PowerOff,
     DisplayTest,
@@ -130,6 +146,7 @@ pub enum Action {
     CallsSeen,
     /// Switch the mobile network on or off.
     Network,
+    SubmitSimPin,
     /// Add the contacts from the vCard files that are not in the book yet.
     ImportContacts,
     /// Give the SD card to a computer over USB until the user stops it; the host shows progress with
@@ -177,6 +194,7 @@ pub enum Screen {
     Settings,
     /// A page of rows: entry `settings_sel` of `menus::GROUPS`.
     Group,
+    SimPin,
     Brightness,
     Volume,
     Dial,
@@ -321,9 +339,6 @@ pub struct Shell {
     font_size: usize,
     /// Index into `MENU_LAYOUTS`: 0 = grid 3x4, 1 = list
     menu_layout: usize,
-    /// Launcher tiles in display order. An id below `BUILTIN.len()` is a built-in entry, above it an app of the host's list.
-    tiles: [u8; MAX_TILES],
-    tile_count: usize,
     /// The saved launcher order as name hashes (`tile_hash`); tiles that are not in it follow in the default order.
     saved_order: [u16; MAX_TILES],
     saved_len: usize,
@@ -346,9 +361,8 @@ pub struct Shell {
     alarm_last: Option<u32>,
     /// Set when the alarm goes off; the runner lights the screen and clears it.
     alarm_ring: bool,
-    /// What Info shows: a `BUILTIN` entry, or an app (index into the host's list).
-    info_entry: Option<usize>,
-    info_app: Option<usize>,
+    /// What Info shows.
+    info_tile: Option<Tile>,
     wallpaper: Wallpaper,
     wallpaper_name: Text,
     wallpaper_moves: bool,
@@ -410,8 +424,10 @@ pub struct Shell {
     toast_until: u32,
     notices: [Option<home::Notice>; home::NOTICES],
     notice_sel: Option<usize>,
-    /// launched apps, most recent first
-    recent: [usize; home::RECENT],
+    /// CRC-32 of the ids of the launched apps, most recent first
+    recent: [u32; home::RECENT],
+    /// The tile of each row of the recent apps.
+    recent_tiles: [usize; home::RECENT],
     recent_len: usize,
     /// the low-battery notice was posted and the battery has not recovered since
     low_battery_posted: bool,
@@ -423,6 +439,7 @@ pub struct Shell {
     pub(crate) table: tests::Table,
     /// PIN typed on a SIM test's table, kept until the phone is switched off or the card refuses it.
     pub(crate) pin: ([u8; 8], usize),
+    sim_pin: ([u8; 8], usize),
     /// Digits of a phone number typed for a test, without the +; forgotten when used.
     pub(crate) sms_to: ([u8; 15], usize),
     sms: sms::Sms,
@@ -449,9 +466,9 @@ pub struct Shell {
 /// Entries every phone has. Anything that depends on hardware (a camera, a radio) is an app.
 /// The launcher entries that are part of the OS; every app on the SD card gets a tile of its own after them.
 #[cfg(not(feature = "store"))]
-const BUILTIN: [&str; 4] = ["Phone", "Contacts", "Messages", "Settings"];
+pub const BUILTIN: [&str; 4] = ["Phone", "Contacts", "Messages", "Settings"];
 #[cfg(feature = "store")]
-const BUILTIN: [&str; 5] = ["Phone", "Contacts", "Messages", "Settings", "Caviar"];
+pub const BUILTIN: [&str; 5] = ["Phone", "Contacts", "Messages", "Settings", "Caviar"];
 const MAX_TILES: usize = MAX_ROWS;
 /// The character a keypad key types, if it is one that can be dialled.
 fn dial_char(k: u16) -> Option<u8> {
@@ -498,8 +515,6 @@ impl Shell {
             lock_time: 2,
             font_size: 0,
             menu_layout: 0,
-            tiles: [0; MAX_TILES],
-            tile_count: 0,
             saved_order: [0; MAX_TILES],
             saved_len: 0,
             moving: false,
@@ -515,8 +530,7 @@ impl Shell {
             alarm_m: 0,
             alarm_last: None,
             alarm_ring: false,
-            info_entry: None,
-            info_app: None,
+            info_tile: None,
             wallpaper: Wallpaper::PLAIN,
             wallpaper_name: {
                 let mut t = Text::new();
@@ -564,6 +578,7 @@ impl Shell {
             notices: [None; home::NOTICES],
             notice_sel: None,
             recent: [0; home::RECENT],
+            recent_tiles: [0; home::RECENT],
             recent_len: 0,
             low_battery_posted: false,
             clock_notice_posted: false,
@@ -572,6 +587,7 @@ impl Shell {
             bench: Bench::default(),
             table: tests::Table::new(),
             pin: ([0; 8], 0),
+            sim_pin: ([0; 8], 0),
             sms_to: ([0; 15], 0),
             sms: sms::Sms::new(),
             call: Default::default(),
@@ -657,6 +673,9 @@ impl Shell {
 
     pub fn show<H: Host>(&mut self, ui: &mut Ui, host: &H, screen: Screen, sel: usize) {
         let from = core::mem::replace(&mut self.screen, screen);
+        if from == Screen::SimPin && screen != Screen::SimPin {
+            self.sim_pin = ([0; 8], 0);
+        }
         self.sel = sel;
         self.rows = [None; MAX_ROWS];
         self.count = 0;
@@ -717,11 +736,12 @@ impl Shell {
             Screen::Language => self.language_screen(root),
             Screen::Settings => self.settings(root),
             Screen::Group => self.group_screen(root),
+            Screen::SimPin => self.sim_pin_screen(root),
             Screen::Brightness => self.brightness_screen(root),
             Screen::About => self.about(root, host),
             Screen::Results => self.results(root),
             Screen::MenuOptions => self.menu_options_screen(root),
-            Screen::AppInfo => self.app_info_screen(root, host),
+            Screen::AppInfo => self.app_info_screen(root),
             Screen::Usb => self.usb_screen(root),
             Screen::AudioTune => self.tune_screen(root),
             Screen::Tests => self.tests_screen(root),
@@ -806,8 +826,12 @@ impl Shell {
                 continue;
             }
             self.shown[slot] = i;
-            if let (Some(r), Some(t)) = (self.rows[slot], self.row_text[slot]) {
-                r.set_y(i as i32 * self.row_h + 1);
+            let Some(r) = self.rows[slot] else { continue };
+            r.set_y(i as i32 * self.row_h + 1);
+            if self.screen == Screen::Menu {
+                r.clear();
+                self.menu_row(host, r, i, slot);
+            } else if let Some(t) = self.row_text.get(slot).copied().flatten() {
                 t.set_text(contact_label(host, self.found[i]));
             }
             self.style_row(i);
@@ -885,7 +909,7 @@ impl Shell {
     pub fn key<H: Host>(&mut self, ui: &mut Ui, host: &mut H, k: u16) -> Action {
         let action = self.key_inner(ui, host, k);
         if let Action::Launch(i) = action {
-            self.push_recent(i);
+            self.push_recent(host, i);
         }
         action
     }
@@ -893,11 +917,9 @@ impl Shell {
     /// Open what the selected tile of the launcher stands for.
     fn open_tile<H: Host>(&mut self, ui: &mut Ui, host: &H) -> Action {
         self.menu_sel = self.sel;
-        let id = self.tiles[self.sel.min(self.tile_count.saturating_sub(1))] as usize;
-        if id >= BUILTIN.len() {
-            return Action::Launch(id - BUILTIN.len());
-        }
-        match BUILTIN[id] {
+        let Some(tile) = host.tile(self.sel) else { return Action::None };
+        let Some(entry) = tile.system().and_then(|n| BUILTIN.get(n)) else { return Action::Launch(self.sel) };
+        match *entry {
             "Phone" => {
                 self.number_len = 0;
                 self.dial_from_home = false;
@@ -1009,7 +1031,7 @@ impl Shell {
                 _ if back => {
                     self.show(ui, host, Home, 0)
                 }
-                _ if ok && self.count > 0 => return Action::Launch(self.recent[self.sel]),
+                _ if ok && self.count > 0 => return Action::Launch(self.recent_tiles[self.sel]),
                 _ => {}
             },
             Lock => match k {
@@ -1070,12 +1092,7 @@ impl Shell {
                     _ => None,
                 };
                 match to {
-                    Some(t) if t < self.tile_count => {
-                        self.tiles.swap(self.sel, t);
-                        self.remember_order(host);
-                        self.menu_sel = t;
-                        self.show(ui, host, Menu, t);
-                    }
+                    Some(t) if t < self.count => return Action::MoveTile(self.sel, t),
                     Some(_) => {}
                     None if ok || back => {
                         self.moving = false;
@@ -1204,6 +1221,7 @@ impl Shell {
                 _ => {}
             },
             Group => return self.group_key(ui, host, k),
+            SimPin => return self.sim_pin_key(ui, host, k),
             Volume => match k {
                 key::LEFT | key::DOWN | key::RIGHT | key::UP => {
                     let up = k == key::RIGHT || k == key::UP;
@@ -1431,7 +1449,7 @@ impl Shell {
             }
         }
         let mut apps = Text::new();
-        let _ = write!(apps, "{}", host.app_count());
+        let _ = write!(apps, "{}", host.tile_count().saturating_sub(BUILTIN.len()));
         let space = |v: Option<(u32, Option<u32>)>| {
             let mut t = Text::new();
             match v {

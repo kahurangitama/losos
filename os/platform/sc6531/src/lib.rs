@@ -22,6 +22,8 @@ pub mod lzma;
 pub mod mem;
 #[cfg(not(feature = "camhook"))]
 mod nor;
+#[cfg(feature = "https")]
+mod net;
 #[cfg(feature = "camhook")]
 pub mod nor;
 pub mod periph;

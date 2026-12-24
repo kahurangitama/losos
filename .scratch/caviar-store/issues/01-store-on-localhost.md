@@ -4,7 +4,7 @@
 
 **Blocked by:** None.
 
-**Status:** done, not committed
+**Status:** done (d826f50)
 
 - [x] Packages carry a version, the lowest system and a signature; two keys, private ones outside the repository
 - [x] One command signs the apps and builds the repository, another serves it on localhost only

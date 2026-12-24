@@ -32,6 +32,13 @@ const ROW_H: i32 = 44;
 const WINDOW: usize = 24;
 const MARGIN: usize = 7;
 
+/// The folder in the root under which the OS shows the phone's own disk. Nothing can be changed there.
+const PHONE: &str = "Phone memory";
+
+fn in_phone(path: &str) -> bool {
+    path.trim_start_matches('/').split('/').next() == Some(PHONE)
+}
+
 struct Dir {
     names: [[u8; NAME]; MAX],
     lens: [u8; MAX],
@@ -45,7 +52,7 @@ impl Dir {
         core::str::from_utf8(&self.names[i][..self.lens[i] as usize]).unwrap_or("?")
     }
 
-    /// Folders first, then files, each in directory order. Names starting with a dot are hidden (macOS leaves a
+    /// The phone's disk, folders, then files, each in directory order. Names starting with a dot are hidden (macOS leaves a
     /// `._name` file next to everything it copies).
     fn scan(&mut self, sys: &Sys, path: &str) {
         self.count = 0;
@@ -57,14 +64,15 @@ impl Dir {
             }
             let mut i = self.count.min(MAX - 1);
             if is_dir {
+                let to = if path == "/" && name == PHONE.as_bytes() { 0 } else { folders };
                 // make room after the folders found so far
-                for j in (folders..i).rev() {
+                for j in (to..i).rev() {
                     self.names[j + 1] = self.names[j];
                     self.lens[j + 1] = self.lens[j];
                     self.sizes[j + 1] = self.sizes[j];
                     self.dirs[j + 1] = self.dirs[j];
                 }
-                i = folders;
+                i = to;
                 folders += 1;
             }
             self.names[i][..n].copy_from_slice(name);
@@ -134,6 +142,7 @@ fn look(name: &str, is_dir: bool) -> (&'static str, u32, u32) {
 
 struct List {
     list: Obj,
+    root: bool,
     rows: [Option<Obj>; WINDOW],
     /// Index of the entry shown by `rows[0]`.
     first: usize,
@@ -145,12 +154,12 @@ impl List {
     fn open(ui: Ui, path: &Path, dir: &Dir, sel: usize) -> List {
         let p = path.as_str();
         let title = if p == "/" { Label::from_utf8(b"Files") } else { Label::from_utf8(p.rsplit('/').next().unwrap_or(p).as_bytes()) };
-        let root = ui.page(title.as_str(), if dir.count > 0 { "Open" } else { "" }, if p == "/" { "Exit" } else { "Back" });
+        let root = ui.page(title.as_str(), if dir.count > 0 { "Options" } else { "" }, if p == "/" { "Exit" } else { "Back" });
         if dir.count == 0 {
             root.label(0, 150, 240, font::S14, SUB, align::CENTER, "Folder is empty");
         }
         let list = root.rect(6, LIST_Y, 228, LIST_H).scrollable();
-        let mut l = List { list, rows: [None; WINDOW], first: 0, sel: sel.min(dir.count.saturating_sub(1)), scroll: 0 };
+        let mut l = List { list, root: p == "/", rows: [None; WINDOW], first: 0, sel: sel.min(dir.count.saturating_sub(1)), scroll: 0 };
         l.build(dir);
         l.reveal(dir, false);
         l
@@ -167,13 +176,14 @@ impl List {
         for slot in 0..WINDOW.min(dir.count - self.first) {
             let i = self.first + slot;
             let row = self.list.rect(2, i as i32 * ROW_H + 1, 219, ROW_H - 3);
-            let (glyph, top, bottom) = look(dir.name(i), dir.dirs[i]);
+            let phone = self.root && dir.dirs[i] && dir.name(i) == PHONE;
+            let (glyph, top, bottom) = if phone { (SYM_DIRECTORY, 0x2f8cf0, 0x1558b8) } else { look(dir.name(i), dir.dirs[i]) };
             let tile = row.rect(6, 4, 33, 33).fill(top, 9).gradient(bottom);
             tile.label(0, 7, 33, font::S16, TEXT, align::CENTER, glyph);
             let name = Label::from_utf8(dir.name(i).as_bytes());
             row.label(48, 3, if dir.dirs[i] { 144 } else { 164 }, font::S14, TEXT, align::LEFT, name.as_str()).ellipsis(17);
             let mut b = [0u8; 12];
-            let sub = if dir.dirs[i] { "Folder" } else { fmt_size(dir.sizes[i], &mut b) };
+            let sub = if phone { "Read only" } else if dir.dirs[i] { "Folder" } else { fmt_size(dir.sizes[i], &mut b) };
             row.label(48, 22, 150, font::S12, if i == self.sel { TEXT } else { SUB }, align::LEFT, sub);
             if dir.dirs[i] {
                 row.label(192, 14, 18, font::S12, TEXT, align::RIGHT, SYM_RIGHT);
@@ -351,8 +361,54 @@ fn send(sys: &Sys, ui: Ui, path: &str, name: &str, size: u32) -> bool {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Act {
+    Open,
+    Send,
+    Delete,
+    Back,
+}
+
+/// What can be done with the entry `name` (path in `full`). None when the OS asked to quit.
+fn options(sys: &Sys, ui: Ui, full: &str, name: &str, is_dir: bool) -> Option<Act> {
+    let all = [(Act::Open, "Open"), (Act::Send, "Send by Bluetooth"), (Act::Delete, "Delete")];
+    let mut items = [all[0]; 3];
+    let mut n = 0;
+    for a in all {
+        if (a.0 == Act::Send && is_dir) || (a.0 == Act::Delete && in_phone(full)) {
+            continue;
+        }
+        items[n] = a;
+        n += 1;
+    }
+    let title = Label::from_utf8(name.as_bytes());
+    let root = ui.page(title.as_str(), "Select", "Back");
+    let rows: [Option<Obj>; 3] = core::array::from_fn(|i| {
+        (i < n).then(|| {
+            let row = root.rect(8, 60 + i as i32 * 44, 224, 40);
+            row.label(14, 11, 200, font::S14, TEXT, align::LEFT, items[i].1);
+            row
+        })
+    });
+    let mut sel = 0;
+    loop {
+        for (i, row) in rows.iter().flatten().enumerate() {
+            row.fill_opa(SEL, if i == sel { 255 } else { 0 }, 10).gradient(SEL_BOTTOM);
+        }
+        let Some(ev) = sys.poll_event(u32::MAX) else { continue };
+        match (ev.kind, ev.key) {
+            (EV_QUIT, _) => return None,
+            (EV_KEY_DOWN, key::UP) => sel = (sel + n - 1) % n,
+            (EV_KEY_DOWN, key::DOWN) => sel = (sel + 1) % n,
+            (EV_KEY_DOWN, key::SOFT_L | key::OK) => return Some(items[sel].0),
+            (EV_KEY_DOWN, key::SOFT_R | key::LEFT) => return Some(Act::Back),
+            _ => {}
+        }
+    }
+}
+
 /// Ask before deleting `name` (path in `full`). Returns Some(deleted) or None when the OS asked to quit.
-fn confirm_delete(sys: &Sys, ui: Ui, full: &str, name: &str) -> Option<bool> {
+fn confirm_delete(sys: &Sys, ui: Ui, full: &str, name: &str, is_dir: bool) -> Option<bool> {
     let title = Label::from_utf8(name.as_bytes());
     let root = ui.page("Delete?", "Delete", "Cancel");
     root.label(10, 110, 220, font::S16, TEXT, align::CENTER, title.as_str()).ellipsis(40);
@@ -366,7 +422,7 @@ fn confirm_delete(sys: &Sys, ui: Ui, full: &str, name: &str) -> Option<bool> {
                     return Some(true);
                 }
                 root.clear();
-                root.label(10, 130, 220, font::S14, TEXT, align::CENTER, "Cannot delete this");
+                root.label(10, 130, 220, font::S14, TEXT, align::CENTER, if is_dir { "Cannot delete.\nOnly an empty folder\ncan be deleted." } else { "Cannot delete this" });
                 root.label(10, 280, 220, font::S12, SUB, align::CENTER, "Press any key");
                 loop {
                     match sys.poll_event(u32::MAX) {
@@ -420,54 +476,44 @@ pub fn run(sys: &Sys, ui: Ui) -> i32 {
         };
         match k {
             key::UP | key::DOWN => l.step(dir, k == key::DOWN),
-            key::OK | key::SOFT_L | key::RIGHT if dir.count > 0 => {
+            key::OK | key::SOFT_L | key::RIGHT | key::STAR | key::POUND if dir.count > 0 => {
                 let i = l.sel;
                 let parent = path.len;
                 if !path.push(dir.name(i)) {
                     continue;
                 }
-                if dir.dirs[i] {
+                let is_dir = dir.dirs[i];
+                let act = match k {
+                    key::SOFT_L => options(sys, ui, path.as_str(), dir.name(i), is_dir),
+                    key::STAR if !is_dir => Some(Act::Send),
+                    key::POUND if !in_phone(path.as_str()) => Some(Act::Delete),
+                    key::OK => Some(Act::Open),
+                    key::RIGHT if is_dir => Some(Act::Open),
+                    _ => {
+                        path.len = parent;
+                        continue;
+                    }
+                };
+                if act == Some(Act::Open) && is_dir {
                     dir.scan(sys, path.as_str());
                     l = List::open(ui, &path, dir, 0);
-                } else if k != key::RIGHT {
-                    if !view(sys, ui, path.as_str(), dir.name(i), dir.sizes[i]) {
-                        return 0;
-                    }
-                    path.len = parent;
-                    l = List::open(ui, &path, dir, i);
-                } else {
-                    path.len = parent;
-                }
-            }
-            key::STAR if dir.count > 0 && !dir.dirs[l.sel] => {
-                let i = l.sel;
-                let parent = path.len;
-                if !path.push(dir.name(i)) {
                     continue;
                 }
-                if !send(sys, ui, path.as_str(), dir.name(i), dir.sizes[i]) {
-                    return 0;
-                }
-                path.len = parent;
-                l = List::open(ui, &path, dir, i);
-            }
-            key::POUND if dir.count > 0 => {
-                let i = l.sel;
-                let parent = path.len;
-                if !path.push(dir.name(i)) {
-                    continue;
-                }
-                let done = confirm_delete(sys, ui, path.as_str(), dir.name(i));
-                path.len = parent;
-                match done {
+                let deleted = match act {
                     None => return 0,
-                    Some(deleted) => {
-                        if deleted {
-                            dir.scan(sys, path.as_str());
-                        }
-                        l = List::open(ui, &path, dir, i);
-                    }
+                    Some(Act::Open) if !view(sys, ui, path.as_str(), dir.name(i), dir.sizes[i]) => return 0,
+                    Some(Act::Send) if !send(sys, ui, path.as_str(), dir.name(i), dir.sizes[i]) => return 0,
+                    Some(Act::Delete) => match confirm_delete(sys, ui, path.as_str(), dir.name(i), is_dir) {
+                        None => return 0,
+                        Some(done) => done,
+                    },
+                    _ => false,
+                };
+                path.len = parent;
+                if deleted {
+                    dir.scan(sys, path.as_str());
                 }
+                l = List::open(ui, &path, dir, i);
             }
             key::LEFT | key::SOFT_R => match path.pop() {
                 Some((a, b)) => {

@@ -1,0 +1,76 @@
+//! HTTPS downloads over the packet network (`Platform::http_get`): `sc_https` in the main program, `dsp::line` below it.
+use crate::{dsp::line, hw::millis};
+use sc_hal::{Http, HttpProblem};
+use sc_https::{Calls, Download, Memory};
+
+/// The clock on the wall: seconds since 1970, and our milliseconds then.
+static mut TIME: Option<(u64, u32)> = None;
+static mut URL: [u8; 512] = [0; 512];
+/// Never leaves the phone; each connection starts from another value.
+static mut POOL: [u8; 32] = [0; 32];
+
+/// One download. Its memory is the camera's picture buffer, so there is only one, and none while the camera is open.
+pub struct Load(Result<Download<'static>, HttpProblem>);
+
+pub fn tell_time(seconds: u64) {
+    // SAFETY: main program only
+    unsafe { TIME = Some((seconds, millis())) }
+}
+
+/// Nobody may guess these: what the last bits of the battery converter and the CPU's pace against the system counter happen to be.
+/// The pace is the noisier one: the loop is held up by refresh, by the job and by interrupts.
+fn seed() -> [u8; 32] {
+    // SAFETY: main program only
+    let pool = unsafe { &mut *(&raw mut POOL) };
+    sc_https::mix(pool, &crate::power::rtc_seconds().unwrap_or(0).to_le_bytes());
+    let level = crate::dsp::service::net();
+    sc_https::mix(pool, &[level.level, level.channel as u8, level.data.tries]);
+    for _ in 0..64 {
+        let (t, mut loops) = (millis(), 0u32);
+        while millis() == t {
+            loops = loops.wrapping_add(1);
+        }
+        let mut sample = [0; 12];
+        sample[..4].copy_from_slice(&loops.to_le_bytes());
+        for (to, r) in sample[4..].chunks_exact_mut(2).zip(crate::power::battery_registers()) {
+            to.copy_from_slice(&r.to_le_bytes());
+        }
+        sc_https::mix(pool, &sample);
+    }
+    let seed = *pool;
+    sc_https::mix(pool, b"next");
+    seed
+}
+
+impl Load {
+    /// The caller has dropped the load before and keeps the camera closed as long as this one lives. `None` = no network.
+    pub fn start(url: &str, from: u32) -> Option<Self> {
+        use sc_hal::dsp::NetState;
+        // SAFETY: main program only
+        let Some((then, at)) = (unsafe { TIME }) else { return Some(Self(Err(HttpProblem::Date))) };
+        let now = then + (millis().wrapping_sub(at) / 1000) as u64;
+        // SAFETY: the load that used it is gone
+        let kept = unsafe { &mut *(&raw mut URL) };
+        let Some(room) = kept.get_mut(..url.len()) else { return Some(Self(Err(HttpProblem::Address))) };
+        room.copy_from_slice(url.as_bytes());
+        let url: &'static str = core::str::from_utf8(room).ok()?;
+        let Some((host, _)) = sc_https::parts(url).filter(|(h, _)| h.len() <= line::HOST) else { return Some(Self(Err(HttpProblem::Address))) };
+        if matches!(crate::dsp::service::net().state, NetState::Off | NetState::Starting | NetState::Broken) || !line::open(host) {
+            return None;
+        }
+        // SAFETY: see above; the buffer is larger and aligned to a cache line
+        let memory = unsafe { Memory::at(crate::camera::spare(size_of::<Memory>())) };
+        Some(Self(Download::over(memory, Calls { recv: line::recv, send: line::send }, url, from, now, seed())))
+    }
+    pub fn poll(&mut self, to: &mut [u8]) -> Http {
+        match &mut self.0 {
+            Ok(d) => d.poll(to),
+            Err(p) => Http::Failed(*p),
+        }
+    }
+}
+impl Drop for Load {
+    fn drop(&mut self) {
+        line::close();
+    }
+}

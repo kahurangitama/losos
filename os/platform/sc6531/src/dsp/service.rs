@@ -671,9 +671,11 @@ fn run() {
     unsafe { PIN = ([0; 8], 0) };
     state().card = card.state;
     let Some((mut sim, imsi)) = found else { return set(NetState::NoCard) };
-    set(NetState::Broken);
     let centre = attach::centre(&mut sim);
     session(|p| serve(p, &mut sim, imsi, centre.as_ref()));
+    if state().state == NetState::Starting {
+        set(NetState::Broken);
+    }
     hung_up();
     no_dialogue();
     unsafe { DUE = None };
@@ -726,7 +728,7 @@ fn to_attach() -> bool {
     let n = state();
     // SAFETY: in the job
     let wait = if n.data.tries == 0 { DATA_AGAIN / 4 } else { DATA_AGAIN };
-    let wanted = unsafe { core::ptr::read_volatile(&raw const INTERNET) };
+    let wanted = unsafe { core::ptr::read_volatile(&raw const INTERNET) } || line::wanted();
     let again = !n.data.attached && n.data.tries < DATA_TRIES;
     // a connection costs money: not over a weak cell
     let wanted = wanted && n.level >= GOOD_LEVEL;

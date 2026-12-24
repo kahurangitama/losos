@@ -1,8 +1,9 @@
 //! The launcher: built-in entries and one tile per app, as a paged grid of 3x4 that mirrors the keypad, or as a list.
 //! Also the options sheet opened by holding OK (Move, Info) and the info page.
 use crate::draw::*;
-use crate::{Host, Shell, BUILTIN, MAX_TILES};
+use crate::{Host, Screen, Shell, BUILTIN, MAX_TILES};
 use sc_abi::key;
+use sc_appmgr::{Kind, Tile};
 use sc_nui::{icons, Align, Font, Obj, Ui};
 
 /// Hash of a tile's name; the launcher order is saved as a list of these.
@@ -14,8 +15,14 @@ pub(crate) fn tile_hash(name: &str) -> u16 {
     (h ^ (h >> 16)) as u16
 }
 
-/// Room for the icons on screen: 12 tiles of 48x48 or 36 list rows of 24x24 (every app of a full card, 32 of them, and
-/// the four built-in entries), 3 bytes a pixel (RGB565 and alpha).
+/// Rows of the list that exist at a time: the nine on screen and as many on either side of the selected one.
+const LIST_POOL: usize = 20;
+const LIST_ROW: i32 = 28;
+/// The widgets count pixels in 16 bits, so the list ends here; the grid shows every tile.
+const LIST_MAX: usize = i16::MAX as usize / LIST_ROW as usize;
+
+/// Room for the icons on screen: 12 tiles of 48x48, 3 bytes a pixel (RGB565 and alpha). The list needs less: `LIST_POOL` of
+/// 24x24.
 const ICON_POOL_BYTES: usize = 12 * 48 * 48 * 3;
 static mut ICON_POOL: [u16; ICON_POOL_BYTES / 2] = [0; ICON_POOL_BYTES / 2];
 
@@ -40,25 +47,25 @@ pub(crate) static BUILTIN_ICONS: [[&[u8]; 2]; 4] = builtin_icons!("phone", "cont
 #[cfg(feature = "store")]
 pub(crate) static BUILTIN_ICONS: [[&[u8]; 2]; 5] = builtin_icons!("phone", "contacts", "messages", "settings", "caviar");
 
-/// The icon of `side` x `side` pixels of tile `id` (an app's own, or the OS's), as `icon_bytes(side)` bytes. For an app it
+/// The icon of `side` x `side` pixels of `tile` (an app's own, or the OS's), as `icon_bytes(side)` bytes. For an app it
 /// is read into slot `slot` of the pool; the UI draws straight from memory, so the pixels stay there until the screen is
 /// built again. `None` for an app without icons (its tile is a letter). Nothing is ever clipped: the icon is the shape.
-fn app_icon<H: Host>(host: &H, id: u8, slot: usize, side: usize) -> Option<&'static [u8]> {
+fn app_icon<H: Host>(host: &H, tile: &Tile, slot: usize, side: usize) -> Option<&'static [u8]> {
     let n = side * side * 3;
     if (slot + 1) * n > ICON_POOL_BYTES {
         return None;
     }
     // SAFETY: single-threaded UI. Slots do not overlap, and the images of the previous screen are gone when one is built.
     let buf = unsafe { core::slice::from_raw_parts_mut((core::ptr::addr_of_mut!(ICON_POOL) as *mut u8).add(slot * n), n) };
-    let Some(index) = (id as usize).checked_sub(BUILTIN.len()) else {
-        let set = BUILTIN_ICONS.get(id as usize)?;
+    if let Some(entry) = tile.system() {
+        let set = BUILTIN_ICONS.get(entry)?;
         return match side {
             24 => Some(set[0]),
             48 => Some(set[1]),
             _ => None,
         };
-    };
-    if host.app_icon(index, side, buf) {
+    }
+    if host.tile_icon(tile, side, buf) {
         Some(buf)
     } else {
         None
@@ -115,6 +122,8 @@ pub(crate) fn logo() -> Option<(u16, u16, &'static [u8])> {
 /// The tiles a new phone starts with, on the keys 1 to 9, *, 0 and #. The others follow.
 const FIRST: [&str; 12] =
     ["Messages", "Contacts", "Phone", "Music", "Радіо", "Calendar", "Clock", "Calculator", "Диктофон", "Camera", "Files", "Settings"];
+/// So many pages have a dot each; more are counted in figures.
+const DOTS_MAX: usize = 16;
 /// Tiles on a page of the grid.
 pub(crate) const PAGE: usize = 12;
 
@@ -141,61 +150,43 @@ impl Shell {
         if self.menu_layout == 0 { 3 } else { 0 }
     }
 
-    pub(crate) fn tile_name<'a, H: Host>(&self, host: &'a H, id: u8) -> &'a str {
-        match BUILTIN.get(id as usize) {
-            Some(n) => n,
-            None => host.app_name(id as usize - BUILTIN.len()),
-        }
+    /// Where a tile that is new in the menu goes: the saved order first, then the default order of a new phone, then the rest.
+    pub(crate) fn rank(&self, name: &str) -> usize {
+        let h = tile_hash(name);
+        self.saved_order[..self.saved_len].iter().position(|&x| x == h).unwrap_or_else(|| {
+            // the store comes after the apps
+            let last = FIRST.len() + (name == "Caviar") as usize;
+            self.saved_len + FIRST.iter().position(|&f| f == name && self.saved_len == 0).unwrap_or(last)
+        })
     }
 
-    /// Number of launcher tiles for this host.
-    fn tile_total<H: Host>(host: &H) -> usize {
-        BUILTIN.len() + host.app_count().min(MAX_TILES - BUILTIN.len())
-    }
-
-    /// Lay out the tiles: the saved order first, tiles that are not in it (new apps) after it in the default order.
-    pub(crate) fn build_tiles<H: Host>(&mut self, host: &H) {
-        let n = Self::tile_total(host);
-        let mut rank = [usize::MAX; MAX_TILES];
-        for id in 0..n {
-            self.tiles[id] = id as u8;
-            let h = tile_hash(self.tile_name(host, id as u8));
-            rank[id] = self.saved_order[..self.saved_len].iter().position(|&x| x == h).unwrap_or_else(|| {
-                let name = self.tile_name(host, id as u8);
-                // the store comes after the apps
-                let last = FIRST.len() + (name == "Caviar") as usize;
-                self.saved_len + FIRST.iter().position(|&f| f == name && self.saved_len == 0).unwrap_or(last)
-            });
+    /// Two tiles changed places (`moved`), and the selection goes with its tile to `to`. The first tiles are also kept in
+    /// the settings, for a card that has no index of the menu.
+    pub(crate) fn tile_moved<H: Host>(&mut self, ui: &mut Ui, host: &H, to: usize, moved: bool) {
+        if !moved {
+            return self.toast(ui, "Card error");
         }
-        // stable insertion sort by saved position
-        for i in 1..n {
-            let t = self.tiles[i];
-            let mut j = i;
-            while j > 0 && rank[self.tiles[j - 1] as usize] > rank[t as usize] {
-                self.tiles[j] = self.tiles[j - 1];
-                j -= 1;
+        let mut n = 0;
+        host.each_tile(&mut |i, t| {
+            if i < MAX_TILES {
+                self.saved_order[i] = tile_hash(t.name());
+                n = i + 1;
             }
-            self.tiles[j] = t;
-        }
-        self.tile_count = n;
-    }
-
-    /// Make the current tile order the saved one.
-    pub(crate) fn remember_order<H: Host>(&mut self, host: &H) {
-        for i in 0..self.tile_count {
-            self.saved_order[i] = tile_hash(self.tile_name(host, self.tiles[i]));
-        }
-        self.saved_len = self.tile_count;
+            i + 1 >= MAX_TILES
+        });
+        self.saved_len = n;
+        self.menu_sel = to;
+        self.show(ui, host, Screen::Menu, to);
     }
 
     /// The tile that is selected when the launcher opens: the second one, Contacts on a new phone.
     pub(crate) fn menu_start<H: Host>(&self, host: &H) -> usize {
-        if self.grid_cols() == 0 { 0 } else { 1.min(Self::tile_total(host) - 1) }
+        if self.grid_cols() == 0 { 0 } else { 1.min(host.tile_count().saturating_sub(1)) }
     }
 
     /// Arrow keys in the launcher. In the grid Up and Down go round in the column, Left and Right leave the page at its edge.
     pub(crate) fn menu_move<H: Host>(&mut self, ui: &mut Ui, host: &H, k: u16) {
-        let (n, sel) = (self.tile_count, self.sel);
+        let (n, sel) = (self.count, self.sel);
         if n == 0 {
             return;
         }
@@ -223,7 +214,7 @@ impl Shell {
         };
         if to / PAGE != page {
             self.page_turn = if k == key::LEFT || k == key::UP { -1 } else { 1 };
-            self.show(ui, host, crate::Screen::Menu, to);
+            self.show(ui, host, Screen::Menu, to);
         } else {
             self.select(host, to);
         }
@@ -238,39 +229,39 @@ impl Shell {
             _ => (k.checked_sub(key::DIGIT0 + 1)? as usize).lt(&9).then(|| (k - key::DIGIT0 - 1) as usize)?,
         };
         let i = self.sel / PAGE * PAGE + at;
-        (self.grid_cols() != 0 && i < self.tile_count).then_some(i)
+        (self.grid_cols() != 0 && i < self.count).then_some(i)
     }
 
     /// The icon of a tile at (x, y): its own, or the first letter of the name on a colour.
-    fn tile_icon<H: Host>(&self, host: &H, p: Obj, id: u8, slot: usize, side: i32, x: i32, y: i32) -> Obj {
-        if let Some(px) = app_icon(host, id, slot, side as usize) {
+    fn tile_icon<H: Host>(&self, host: &H, p: Obj, tile: &Tile, slot: usize, side: i32, x: i32, y: i32) -> Obj {
+        if let Some(px) = app_icon(host, tile, slot, side as usize) {
             let icon = p.icon_image(side as u16, side as u16, px);
             icon.set_pos(x, y);
             return icon;
         }
-        let (top, bottom) = APP_COLORS[tile_hash(self.tile_name(host, id)) as usize % APP_COLORS.len()];
+        let (top, bottom) = APP_COLORS[tile_hash(tile.name()) as usize % APP_COLORS.len()];
         let t = p.rect(x, y, side, side).fill(top, side * 11 / 48).gradient(bottom);
         let mut b = [0u8; 4];
-        let letter = first_letter(tr(self.tile_name(host, id)), &mut b);
+        let letter = first_letter(tr(tile.name()), &mut b);
         let (font, line) = if side == 48 { (Font::DisplayTitle, 26) } else { (Font::Body, 17) };
         t.label(0, (side - line) / 2, side, font, WHITE, Align::Center, letter);
         t
     }
 
-    /// The icon of app `app` on the box that grows out of its tile.
-    pub(crate) fn cover_icon<H: Host>(&self, host: &H, cover: Obj, app: usize) -> Option<Obj> {
-        let id = BUILTIN.len() + app;
+    /// The icon of tile `i` on the box that grows out of it.
+    pub(crate) fn cover_icon<H: Host>(&self, host: &H, cover: Obj, i: usize) -> Option<Obj> {
         // only over its own tile: the icon takes the place of the one there in the pool
-        let here = self.menu_box.is_some() && self.tiles.get(self.sel).is_some_and(|&t| t as usize == id);
-        here.then(|| self.tile_icon(host, cover, id as u8, self.sel % PAGE, 48, 0, 0))
+        let here = self.menu_box.is_some() && self.sel == i;
+        let tile = host.tile(i).filter(|_| here)?;
+        Some(self.tile_icon(host, cover, &tile, i % PAGE, 48, 0, 0))
     }
 
     /// The launcher screen (67:1095).
     pub(crate) fn menu<H: Host>(&mut self, root: Obj, host: &H) {
-        self.build_tiles(host);
-        self.sel = self.sel.min(self.tile_count - 1);
-        self.count = self.tile_count;
-        if self.grid_cols() == 0 {
+        let list = self.grid_cols() == 0;
+        self.count = host.tile_count().min(if list { LIST_MAX } else { usize::MAX });
+        self.sel = self.sel.min(self.count.saturating_sub(1));
+        if list {
             self.menu_list(root, host)
         } else {
             self.menu_grid(root, host)
@@ -301,7 +292,8 @@ impl Shell {
             d.color(sel_line());
         }
         if let Some(t) = self.menu_title {
-            t.set_text(tr(self.tile_name(host, self.tiles[i])));
+            let tile = host.tile(i);
+            t.set_text(tile.as_ref().map_or("", |tile| tr(tile.name())));
         }
         if let Some(t) = self.menu_note {
             let mut s = Text::new();
@@ -317,17 +309,21 @@ impl Shell {
         // the focus is drawn first, so the tiles are over it
         self.menu_box = Some(root.rect(0, 0, 78, 58).fill(sel(), 8).border(sel_line(), 1));
         let page = self.sel / PAGE;
-        for k in 0..PAGE.min(self.tile_count - page * PAGE) {
+        for k in 0..PAGE.min(self.count - page * PAGE) {
             let (x, y) = ((k % 3) as i32 * 80, 42 + (k / 3) as i32 * 60);
-            let id = self.tiles[page * PAGE + k];
-            self.tile_icons[k] = Some(self.tile_icon(host, root, id, k, 48, x + 16, y + 6));
+            let Some(tile) = host.tile(page * PAGE + k) else { continue };
+            self.tile_icons[k] = Some(self.tile_icon(host, root, &tile, k, 48, x + 16, y + 6));
             self.key_labels[k] = Some(root.label(x + 4, y + 4, 10, Font::Badge, ink3(), Align::Left, KEYS[k]));
-            let news = if BUILTIN.get(id as usize) == Some(&"Messages") { host.messages().map_or(0, |m| m.count_new()) } else { 0 };
+            let news = if tile.system().and_then(|n| BUILTIN.get(n)) == Some(&"Messages") { host.messages().map_or(0, |m| m.count_new()) } else { 0 };
             badge(root, x + 58, y + 1, news);
         }
         self.focus_tile(host, self.sel, self.sel);
-        let pages = self.tile_count.div_ceil(PAGE);
-        if pages > 1 {
+        let pages = self.count.div_ceil(PAGE);
+        if pages > DOTS_MAX {
+            let mut t = Text::new();
+            let _ = core::fmt::Write::write_fmt(&mut t, format_args!("{} / {}", page + 1, pages));
+            root.label(0, 281, 240, Font::Small, ink2(), Align::Center, t.as_str());
+        } else if pages > 1 {
             let lit = page_dots(root, 285, pages, page);
             if self.animate && self.page_turn != 0 {
                 lit.slide_from(-9 * self.page_turn, 0, 220);
@@ -338,32 +334,39 @@ impl Shell {
     /// The launcher as a list: the icon and the name on each row.
     fn menu_list<H: Host>(&mut self, root: Obj, host: &H) {
         title(root, "Menu");
-        let l = self.make_list(root, 42, 252, 28);
-        for i in 0..self.tile_count {
-            let id = self.tiles[i];
-            let r = l.rect(4, i as i32 * 28 + 1, 232, 26);
-            self.tile_icon(host, r, id, i, 24, 6, 1);
-            r.label(38, 5, 172, Font::Body, ink(), Align::Left, tr(self.tile_name(host, id))).ellipsis(17);
-            row_opens(r, false);
-            self.rows[i] = Some(r);
+        let l = self.make_list(root, 42, 252, LIST_ROW);
+        let rows = LIST_POOL.min(self.count);
+        if rows < self.count {
+            self.pool = rows;
+            // gives the list its full scroll height
+            l.rect(0, self.count as i32 * LIST_ROW - 1, 1, 1);
         }
+        let first = self.sel.saturating_sub(rows / 2).min(self.count - rows);
+        for i in first..first + rows {
+            let slot = i % self.pool;
+            let r = l.rect(4, i as i32 * LIST_ROW + 1, 232, 26);
+            self.menu_row(host, r, i, slot);
+            self.rows[slot] = Some(r);
+            self.shown[slot] = i;
+        }
+    }
+
+    /// Fill row `r` of the list with tile `i`.
+    pub(crate) fn menu_row<H: Host>(&self, host: &H, r: Obj, i: usize, slot: usize) {
+        let Some(tile) = host.tile(i) else { return };
+        self.tile_icon(host, r, &tile, slot, 24, 6, 1);
+        r.label(38, 5, 172, Font::Body, ink(), Align::Left, tr(tile.name())).ellipsis(17);
+        row_opens(r, false);
     }
 
     /// Hold OK on a launcher tile.
     pub fn open_options<H: Host>(&mut self, ui: &mut Ui, host: &H) {
-        if self.screen != crate::Screen::Menu || self.tile_count == 0 {
+        if self.screen != Screen::Menu || self.count == 0 {
             return;
         }
         self.menu_sel = self.sel;
-        let id = self.tiles[self.sel] as usize;
-        if id < BUILTIN.len() {
-            self.info_entry = Some(id);
-            self.info_app = None;
-        } else {
-            self.info_app = Some(id - BUILTIN.len());
-            self.info_entry = None;
-        }
-        self.show(ui, host, crate::Screen::MenuOptions, 0);
+        self.info_tile = host.tile(self.sel);
+        self.show(ui, host, Screen::MenuOptions, 0);
     }
 
     pub fn set_usb_line(&mut self, line: &'static str) {
@@ -414,11 +417,12 @@ impl Shell {
         softkeys(root, "Select", "Back");
     }
 
-    pub(crate) fn app_info_screen<H: Host>(&mut self, root: Obj, host: &H) {
-        let (name, kind, detail) = match (self.info_entry, self.info_app) {
-            (_, Some(i)) => (host.app_name(i), "App on the SD card", host.app_id(i)),
-            (Some(e), _) => (BUILTIN[e], "Built into the OS", ""),
-            _ => ("", "", ""),
+    pub(crate) fn app_info_screen(&mut self, root: Obj) {
+        let (name, detail) = self.info_tile.as_ref().map_or(("", ""), |t| (t.name(), t.id()));
+        let kind = match self.info_tile.as_ref().map(|t| t.kind()) {
+            Some(Kind::Card) => "App on the SD card",
+            Some(_) => "Built into the OS",
+            None => "",
         };
         title(root, "Info");
         let card = root.rect(8, 60, 224, 130).fill_opa(card(), 140, 10);

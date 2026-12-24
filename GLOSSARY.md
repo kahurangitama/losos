@@ -12,6 +12,8 @@ Words this project uses with one meaning.
 
 **Caviar**: the app store, a built-in page of the shell. Also the name of the package format (`.cvr`).
 
+**Built-in app** (вбудований застосунок): an app whose package is in the firmware, so it works without a card: Files. Browser, Clock and the others are apps on the card. _Avoid_ for the shell's own entries (Messages, Contacts, Phone, Settings, Caviar).
+
 **Repository** (репозиторій): the folder on a server that Caviar installs from: the list, the icons, the signed packages. _Avoid_: catalogue, market.
 
 **Update**: an app in the repository's list with a higher version than the one installed under the same id.

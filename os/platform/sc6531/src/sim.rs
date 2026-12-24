@@ -345,6 +345,9 @@ fn unlock(sim: &mut Sim<Controller>, pin: PinState, typed: &str) -> Result<(), E
     if !pin.enabled {
         return Ok(());
     }
+    if pin.tries == 0 {
+        return Err(Error::Blocked);
+    }
     if typed.is_empty() || pin.tries < 2 {
         return Err(Error::Locked);
     }

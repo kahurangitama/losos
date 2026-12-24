@@ -70,7 +70,7 @@ def build(api, out, tag, resident):
 
     target = api.ROOT / "build/target" / feature
     features = ",".join(filter(None, (feature, os.getenv("E281_FEATURES"))))
-    run("make", "pinmap")
+    run("make", "pinmap", "bundled")
     run("./tools/next_build.sh")
     # crates built for size, to make room for a test that needs it: timings of what they do are not those of a release
     small = os.getenv("E281_RAM_SMALL", "").split(",") if not resident else []

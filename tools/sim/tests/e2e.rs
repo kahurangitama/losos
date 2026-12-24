@@ -32,9 +32,32 @@ fn px(fb: &[u16], x: usize, y: usize) -> u16 {
 
 fn scan(sd: &PathBuf) -> (AppManager, sc_appmgr::ScanReport) {
     let mut st = SimStorage(sd.clone());
-    let mut m = AppManager::new();
-    let r = m.scan(&mut st);
+    let mut m = AppManager::new(&[], &[]);
+    let r = m.scan(&mut st, &mut vec![0; 256 * 1024], &|_| 0);
     (m, r)
+}
+
+fn names(sd: &PathBuf, m: &AppManager) -> Vec<String> {
+    let mut v = vec![];
+    m.each(&mut SimStorage(sd.clone()), &mut |_, t| {
+        v.push(t.name().to_string());
+        false
+    });
+    v
+}
+
+/// macOS leaves a `._` file beside each package it copies.
+#[test]
+fn finds_apps_among_many_other_files() {
+    let sd = sdcard("scan-many");
+    for i in 0..40 {
+        fs::write(sd.join(format!("apps/._{i}.cvr")), vec![0u8; 4096]).unwrap();
+    }
+    for i in 0..18 {
+        add_app(&sd, &format!("app{i}.cvr"), &format!("App{i}"));
+    }
+    let (m, r) = scan(&sd);
+    assert_eq!((m.count(), r.rejected, r.dropped), (18, 40, 0));
 }
 
 #[test]
@@ -47,8 +70,7 @@ fn discovers_only_valid_app_files() {
     let (m, r) = scan(&sd);
     // The broken package was seen and refused; the text file was ignored silently.
     assert_eq!((r.registered, r.rejected), (2, 1));
-    let names: Vec<_> = m.apps().iter().map(|a| a.name().to_string()).collect();
-    assert_eq!(names, ["Alpha", "Beta"], "sorted by name");
+    assert_eq!(names(&sd, &m), ["Alpha", "Beta"], "sorted by name");
 }
 
 #[test]
@@ -62,8 +84,8 @@ fn duplicate_ids_first_file_wins_and_corrupt_packages_are_refused() {
     fs::write(sd.join("apps/c.cvr"), p).unwrap();
     let (m, r) = scan(&sd);
     assert!(r.rejected >= 1);
-    assert_eq!(m.apps().len(), 1, "only one app registered");
-    assert_eq!(m.apps()[0].name(), "First");
+    assert_eq!(m.count(), 1, "only one app registered");
+    assert_eq!(names(&sd, &m)[0], "First");
 }
 
 #[test]
@@ -80,11 +102,64 @@ fn launch_app_and_return_to_menu_on_end() {
     assert_eq!(px(&shots[2], 200, 150), sc_sdk::rgb(0, 24, 0), "inside the app: its background");
 }
 
+/// Far more apps than have a place in memory: the last ones are shown and start, in the grid and in the list.
+#[test]
+fn many_apps_are_shown_and_start() {
+    let sd = sdcard("many");
+    for i in 0..1300 {
+        add_app_id(&sd, &format!("a{i:04}.cvr"), &format!("com.test.a{i}"), &format!("App {i:04}"));
+    }
+    // left from the first tile goes round to the last page
+    let s = run(sd, parse_script("wait500,ok,wait800,left,wait500,left,wait800,snap,ok,wait500,snap,end,wait800,snap").unwrap());
+    let sh = s.sh.borrow();
+    let shots = &sh.snapshots;
+    if let Ok(d) = std::env::var("SHOTS") {
+        for (i, f) in shots.iter().enumerate() {
+            sim::write_png(&PathBuf::from(&d).join(format!("many{i}.png")), f);
+        }
+    }
+    assert_eq!(px(&shots[1], 200, 150), sc_sdk::rgb(0, 24, 0), "inside the app: its background");
+    assert_eq!(shots[0], shots[2], "back at the same tile");
+}
+
+/// The list keeps a few rows and refills them; at its end the last app starts too.
+#[test]
+fn list_layout_scrolls_through_many_apps() {
+    let sd = sdcard("list");
+    for i in 0..60 {
+        add_app_id(&sd, &format!("a{i:04}.cvr"), &format!("com.test.a{i}"), &format!("App {i:04}"));
+    }
+    let list = "wait500,ok,wait800,4,wait800,down,wait200,down,wait200,ok,wait500,down,wait200,down,wait200,down,wait200,down,wait200,down,wait200,down,wait200,ok,wait300,end,wait800,ok,wait800";
+    let s = run(sd, parse_script(&format!("{list},up,wait300,up,wait800,snap,ok,wait500,snap,end,wait800,ok,wait500,snap,end,wait300")).unwrap());
+    let sh = s.sh.borrow();
+    let shots = &sh.snapshots;
+    if let Ok(d) = std::env::var("SHOTS") {
+        for (i, f) in shots.iter().enumerate() {
+            sim::write_png(&PathBuf::from(&d).join(format!("list{i}.png")), f);
+        }
+    }
+    assert_eq!(px(&shots[1], 200, 150), sc_sdk::rgb(0, 24, 0), "inside the app: its background");
+    assert_eq!(shots[1], shots[2], "End goes back to the same row");
+}
+
+/// An app of the firmware needs no card.
+#[test]
+fn bundled_app_starts_without_a_file() {
+    let sd = sdcard("bundled");
+    let app: &'static [u8] = Box::leak(mkapp::sim_app(&spec("com.test.keys", "Keys", None), 0).unwrap().into_boxed_slice());
+    let bundled: &'static [&'static [u8]] = Box::leak(vec![app].into_boxed_slice());
+    let s = sim::run_with_bundled(sd, parse_script("wait500,ok,wait500,down,wait500,snap,ok,wait500,snap,end,wait500,snap").unwrap(), bundled);
+    let sh = s.sh.borrow();
+    let shots = &sh.snapshots;
+    assert_eq!(px(&shots[1], 200, 150), sc_sdk::rgb(0, 24, 0), "inside the app: its background");
+    assert_eq!(shots[0], shots[2], "End shows the menu again");
+}
+
 #[test]
 fn empty_apps_dir_is_harmless() {
     let sd = sdcard("empty");
     let (m, r) = scan(&sd);
-    assert_eq!((m.apps().len(), r.registered, r.rejected), (0, 0, 0));
+    assert_eq!((m.count(), r.registered, r.rejected), (0, 0, 0));
     run(sd, parse_script("ok,snap").unwrap());
 }
 
@@ -106,14 +181,14 @@ fn package_icons_are_found_when_present_and_absent_otherwise() {
     add_app_spec(&sd, "a.cvr", &spec("com.test.alpha", "Alpha", Some(own)));
     add_app(&sd, "b.cvr", "Beta"); // no icon
     let (m, _) = scan(&sd);
-    let mut st = SimStorage(sd);
+    let mut st = SimStorage(sd.clone());
     let side = sc_abi::ICON_SIDES[0];
     let mut buf = vec![0u8; side * side * 3];
-    assert!(m.read_icon(&mut st, 0, side, &mut buf), "Alpha ships icons");
+    assert!(m.read_icon(&mut st, &m.get(&mut SimStorage(sd.clone()), 0).unwrap(), side, &mut buf), "Alpha ships icons");
     assert_eq!(&buf[..2], &green[..]);
     assert_eq!(buf[side * side * 2], 0, "transparent corner");
     assert_eq!(buf[side * side * 2 + 1], 255);
-    assert!(!m.read_icon(&mut st, 1, side, &mut buf), "Beta has none");
+    assert!(!m.read_icon(&mut st, &m.get(&mut SimStorage(sd.clone()), 1).unwrap(), side, &mut buf), "Beta has none");
 }
 
 #[test]
@@ -158,6 +233,26 @@ fn files_sends_a_file_by_bluetooth_when_allowed() {
     assert_eq!(files_send("bt-ok", "ok,wait50,down,ok,wait50,softl,wait800,end,wait100"), ["bt send a note.txt 50000", "bt sent 50000"]);
     assert_eq!(files_send("bt-deny", "softr,wait50,down,star,wait50,end,wait100"), [""; 0]);
     assert_eq!(files_send("bt-end", "ok,wait50,down,star,wait10,end,wait100"), ["bt send a note.txt 50000", "bt cancelled"]);
+}
+
+/// Files deletes through its options and offers no deleting in the phone's own memory.
+#[test]
+fn files_deletes_from_the_options() {
+    let sd = sdcard("files-del");
+    add_native(&sd, "files.cvr", "com.test.files", "Files", 3);
+    fs::create_dir_all(sd.join("Phone memory/Photos")).unwrap();
+    fs::write(sd.join("a note.txt"), b"text").unwrap();
+    // rows: Phone memory, apps, a note.txt
+    let phone = "softl,wait100,snap,softr,wait100,ok,wait100,softl,wait100,snap,down,wait50,ok,wait100,softr,wait100,softr,wait100";
+    let file = "down,wait50,down,wait50,softl,wait100,snap,down,wait50,down,wait50,ok,wait100,snap";
+    let r = run(sd.clone(), parse_script(&format!("wait500,ok,wait500,4,wait300,snap,{phone},{file},softr,wait100,snap,softl,wait100,up,wait50,ok,wait100,softl,wait300,snap,end,wait300")).unwrap());
+    if let Ok(d) = std::env::var("SHOTS") {
+        for (i, f) in r.sh.borrow().snapshots.iter().enumerate() {
+            sim::write_png(&PathBuf::from(&d).join(format!("files{i}.png")), f);
+        }
+    }
+    assert!(!sd.join("a note.txt").exists(), "deleted after the question");
+    assert!(sd.join("Phone memory/Photos").exists());
 }
 
 /// Settings > Bluetooth, from the home screen.
@@ -433,4 +528,20 @@ fn a_code_can_be_given_up_and_its_refusal_is_shown() {
     // the phone's own codes and a changed PIN never go to the network
     let (log, _) = code("ussd-own", "star,pound,0,6,pound,wait300,ok,wait300,end,wait300,star,star,0,4,star,1,pound,wait300,ok,wait300");
     assert!(log.is_empty(), "{log:?}");
+}
+
+#[test]
+fn mobile_network_can_retry_a_locked_sim_from_settings() {
+    let sd = sdcard("sim-pin");
+    add_native(&sd, "files.cvr", "com.test.files", "Files", 3);
+    let keys = concat!(
+        "wait500,ok,wait900,5,wait900,down,wait300,down,wait300,down,wait300,down,wait300,",
+        "ok,wait600,down,wait300,down,wait300,ok,wait700,",
+        "0,1,ok,softr,2,3,4,ok,wait700,",
+        "0,1,2,3,ok,wait700"
+    );
+    let r = sim::run_with_locked_sim(sd, parse_script(keys).unwrap());
+    let log = r.log.borrow();
+    let sim_states: Vec<_> = log.iter().filter(|entry| entry.starts_with("sim ")).collect();
+    assert_eq!(sim_states, ["sim PinNeeded", "sim PinWrong", "sim Ready"], "{log:?}");
 }

@@ -20,11 +20,14 @@ soc-sc6531e = { path = "../../../os/platform/sc6531" }
 drv-lcd-st7789 = { path = "../../../os/drivers/lcd/st7789" }
 drv-lcd-gc9307 = { path = "../../../os/drivers/lcd/gc9307" }
 sc-gfx.workspace = true
+sc-store = { path = "../../../os/store", optional = true }
 sc-shell = { path = "../../../os/shell" }
 
 [features]
 ram-resident = ["usb-debug", "soc-sc6531e/ram-resident"]
 lzma-test = ["sc-shell/lzma-test"]
+# Caviar, the app store, over the phone's own network
+store = ["sc-shell/store", "soc-sc6531e/https", "dep:sc-store"]
 sleep-test = ["sc-shell/sleep-test"]
 ram-trial = ["usb-debug", "soc-sc6531e/ram-trial"]
 usb-debug = ["soc-sc6531e/usb-debug"]

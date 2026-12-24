@@ -188,16 +188,20 @@ pub trait Storage {
     fn list_long(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, bool)) -> Result<(), Error> {
         self.list_ex(dir, f)
     }
+    /// Like `list`: `f(name, size, mark)`. A file with the same name, size and mark has not been written since.
+    fn list_marked(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32, u32)) -> Result<(), Error> {
+        self.list(dir, &mut |n, s| f(n, s, 0))
+    }
     /// Capacity of the volume that holds `path`, as `(total, free)` in KiB. `free` is `None` where counting it would
     /// be slow.
     fn space(&mut self, _path: &str) -> Option<(u32, Option<u32>)> {
         None
     }
-    /// Create or replace the file at `path` (its folder must exist) with `data`.
     /// Like `write_file` for the contents `head` followed by `data`.
     fn write_file_parts(&mut self, _path: &str, _head: &[u8], _data: &[u8]) -> Result<(), Error> {
         Err(Error::Unsupported)
     }
+    /// Create or replace the file at `path` (its folder must exist) with `data`.
     fn write_file(&mut self, _path: &str, _data: &[u8]) -> Result<(), Error> {
         Err(Error::Unsupported)
     }
@@ -247,8 +251,22 @@ pub enum Http {
     Data(usize),
     /// Everything the server announced has been handed over.
     End,
-    /// No network, no such file, or the connection broke.
-    Failed,
+    Failed(HttpProblem),
+}
+
+/// Why there is no file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HttpProblem {
+    /// No network, the connection broke, or the server speaks no TLS 1.3 that we know.
+    Network,
+    /// The server's certificate is not valid today: most likely the date of the phone is wrong.
+    Date,
+    /// The server did not prove that it is the one we asked for.
+    Untrusted,
+    /// Answer of the server: 404 and others, or 0 if it makes no sense.
+    Answer(u16),
+    /// Not an address that we can use.
+    Address,
 }
 
 /// Command/data bus an LCD controller is attached to (SPI, 8080 parallel, SoC LCM block...).
@@ -515,9 +533,11 @@ pub trait Platform {
     }
     /// Never waits. After `End` and `Failed` the download is over.
     fn http_poll(&mut self, _buf: &mut [u8]) -> Http {
-        Http::Failed
+        Http::Failed(HttpProblem::Network)
     }
     fn http_stop(&mut self) {}
+    /// What the clock on the wall says, in seconds since 1970: certificates are only good for some time.
+    fn tell_time(&mut self, _seconds: u64) {}
     /// Send a code (USSD) to the network, or the answer to its menu; `gsm_net().ussd` tells how it goes. **Codes may cost money or
     /// change services.** False = not registered, a call or another code is going on, or too long.
     fn gsm_ussd(&mut self, _text: &str) -> bool {

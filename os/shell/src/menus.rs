@@ -132,6 +132,42 @@ impl Shell {
         (self.settings_sel, self.group_sel) = (group, item);
     }
 
+    pub(crate) fn on_mobile_network(&self) -> bool {
+        self.screen == Screen::Group && self.settings_sel == CONNECTIONS
+            && GROUPS[CONNECTIONS].items[self.sel].1 == "Mobile network"
+    }
+
+    pub(crate) fn sim_pin_screen(&self, root: Obj) {
+        title(root, self.net_line);
+        let len = self.sim_pin.1;
+        root.label(12, 75, 216, Font::Body, ink(), Align::Center, &"********"[..len]);
+        softkeys(root, if len >= 4 { "OK" } else { "" }, if len == 0 { "Cancel" } else { "Delete" });
+    }
+
+    pub(crate) fn sim_pin_key<H: Host>(&mut self, ui: &mut Ui, host: &H, k: u16) -> Action {
+        let (digits, len) = &mut self.sim_pin;
+        match k {
+            key::END | key::SOFT_R if k == key::END || *len == 0 => {
+                self.show_group(ui, host);
+                return Action::None;
+            }
+            key::SOFT_R => {
+                *len -= 1;
+                digits[*len] = 0;
+            }
+            key::OK | key::SOFT_L if *len >= 4 => {
+                return Action::SubmitSimPin;
+            }
+            k if (key::DIGIT0..key::DIGIT0 + 10).contains(&k) && *len < digits.len() => {
+                digits[*len] = b'0' + (k - key::DIGIT0) as u8;
+                *len += 1;
+            }
+            _ => return Action::None,
+        }
+        self.show(ui, host, Screen::SimPin, 0);
+        Action::None
+    }
+
     pub(crate) fn group_key<H: Host>(&mut self, ui: &mut Ui, host: &H, k: u16) -> Action {
         use Screen::*;
         match k {

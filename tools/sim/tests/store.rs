@@ -72,9 +72,14 @@ fn play(tag: &str, sd: &Path, steps: &str, from: Source, rings: std::ops::Range<
 
 /// Name and version of the apps on the card, sorted.
 fn apps(sd: &Path) -> Vec<String> {
-    let mut m = sc_appmgr::AppManager::new();
-    m.scan(&mut SimStorage(sd.to_path_buf()));
-    let mut v: Vec<_> = m.apps().iter().map(|a| format!("{} {}", a.name(), a.version())).collect();
+    let mut m = sc_appmgr::AppManager::new(&[], &[]);
+    let mut st = SimStorage(sd.to_path_buf());
+    m.scan(&mut st, &mut vec![0; 256 * 1024], &|_| 0);
+    let mut v = vec![];
+    m.each(&mut st, &mut |_, a| {
+        v.push(format!("{} {}", a.name(), a.version()));
+        false
+    });
     v.sort();
     v
 }

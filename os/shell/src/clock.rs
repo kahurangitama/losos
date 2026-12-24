@@ -146,6 +146,11 @@ pub fn get(now_ms: u32) -> Option<DateTime> {
     unsafe { (*addr_of_mut!(CLOCK)).as_mut().map(|c| c.read(now_ms)) }
 }
 
+/// The time in seconds since 1970, as far as the clock knows it: it shows local time.
+pub fn unix(now_ms: u32) -> Option<u64> {
+    get(now_ms).map(|t| 946_684_800 + t.to_minutes() as u64 * 60)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

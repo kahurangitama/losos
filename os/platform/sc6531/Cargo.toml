@@ -8,12 +8,15 @@ build = "build.rs"
 [dependencies]
 sc-bluetooth = { path = "../../bluetooth" }
 sc-gsm = { path = "../../gsm" }
+sc-https = { path = "../../https", optional = true }
 sc-ramboot = { path = "../../ramboot", optional = true }
 sc-abi.workspace = true
 sc-hal.workspace = true
 sc-usb-msc.workspace = true
 
 [features]
+# downloads over the packet network
+https = ["dep:sc-https"]
 ram-resident = ["usb-debug", "dep:sc-ramboot"]
 ram-trial = ["usb-debug"]
 usb-debug = []

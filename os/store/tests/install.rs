@@ -2,7 +2,7 @@
 
 use ed25519_dalek::SigningKey;
 use mkapp::{store, AppSpec};
-use sc_hal::{Error, Http, Platform, Storage};
+use sc_hal::{Error, Http, HttpProblem, Platform, Storage};
 use sc_store::{clean, Job, List, Problem, Source, Step};
 use std::collections::BTreeMap;
 
@@ -61,6 +61,8 @@ struct Net {
     left: Option<usize>,
     asked: Vec<(String, u32)>,
     now: Option<Vec<u8>>,
+    /// Why it breaks, if not for the network.
+    why: Option<HttpProblem>,
 }
 
 impl Platform for Net {
@@ -75,14 +77,14 @@ impl Platform for Net {
         true
     }
     fn http_poll(&mut self, buf: &mut [u8]) -> Http {
-        let Some(d) = &mut self.now else { return Http::Failed };
+        let Some(d) = &mut self.now else { return Http::Failed(self.why.unwrap_or(HttpProblem::Network)) };
         if d.is_empty() {
             return Http::End;
         }
         let n = d.len().min(buf.len()).min(456).min(self.left.unwrap_or(usize::MAX));
         if n == 0 {
             self.now = None;
-            return Http::Failed;
+            return Http::Failed(self.why.unwrap_or(HttpProblem::Network));
         }
         buf[..n].copy_from_slice(&d[..n]);
         d.drain(..n);
@@ -150,6 +152,21 @@ fn installs_with_either_key() {
         assert_eq!(install(&mut card, &mut net, &list, None), Step::Done);
         assert_eq!(names(&card), ["/apps/calculat.cvr"]);
         assert_eq!(&card.files["/apps/calculat.cvr"], package(&mut net));
+    }
+}
+
+#[test]
+fn tells_why_there_is_nothing() {
+    for (why, told) in [
+        (HttpProblem::Date, Problem::Date),
+        (HttpProblem::Untrusted, Problem::Untrusted),
+        (HttpProblem::Answer(404), Problem::Network),
+    ] {
+        let (mut net, list) = shop("1.0.0", 1);
+        (net.left, net.why) = (Some(0), Some(why));
+        let mut card = Card::default();
+        assert_eq!(install(&mut card, &mut net, &list, None), Step::Failed(told));
+        assert!(card.files.is_empty());
     }
 }
 

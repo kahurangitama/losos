@@ -1,0 +1,249 @@
+//! Downloads over HTTPS. TLS 1.3 only; a server that cannot prove who it is gets nothing, and there is no way around that.
+//!
+//! The caller brings the bytes to the server and back ([`Link`]), the time, the randomness and the [`Memory`], and polls.
+#![cfg_attr(not(test), no_std)]
+
+mod head;
+mod rng;
+mod roots;
+mod rsa;
+#[cfg(test)]
+mod tests;
+#[cfg(any(test, feature = "trial"))]
+pub mod trial;
+mod trust;
+
+use core::cell::RefCell;
+use core::convert::Infallible;
+use core::future::{poll_fn, Future};
+use core::mem::MaybeUninit;
+use core::pin::Pin;
+use core::task::{Context, Poll, Waker};
+use embedded_tls::{Aes128GcmSha256, TlsConfig, TlsConnection, TlsContext};
+use pki_types::TrustAnchor;
+use sc_hal::{Http, HttpProblem as Problem};
+
+/// An open connection to the server. Neither call waits: `None` = nothing now, `Some(0)` = closed.
+pub trait Link {
+    fn recv(&mut self, to: &mut [u8]) -> Option<usize>;
+    fn send(&mut self, data: &[u8]) -> Option<usize>;
+}
+
+/// A link made of two functions.
+pub struct Calls {
+    pub recv: fn(&mut [u8]) -> Option<usize>,
+    pub send: fn(&[u8]) -> Option<usize>,
+}
+impl Link for Calls {
+    fn recv(&mut self, to: &mut [u8]) -> Option<usize> {
+        (self.recv)(to)
+    }
+    fn send(&mut self, data: &[u8]) -> Option<usize> {
+        (self.send)(data)
+    }
+}
+
+/// Stir `sample` into `pool`: whoever does not know every sample does not know the pool.
+#[inline(never)]
+pub fn mix(pool: &mut [u8; 32], sample: &[u8]) {
+    use sha2::{Digest, Sha256};
+    *pool = Sha256::new().chain_update(*pool).chain_update(sample).finalize().into();
+}
+
+struct Wire<L>(L);
+impl<L> embedded_io_async::ErrorType for Wire<L> {
+    type Error = Infallible;
+}
+fn ready(n: Option<usize>) -> Poll<Result<usize, Infallible>> {
+    n.map_or(Poll::Pending, |n| Poll::Ready(Ok(n)))
+}
+impl<L: Link> embedded_io_async::Read for Wire<L> {
+    async fn read(&mut self, to: &mut [u8]) -> Result<usize, Infallible> {
+        poll_fn(|_| ready(self.0.recv(to))).await
+    }
+}
+impl<L: Link> embedded_io_async::Write for Wire<L> {
+    async fn write(&mut self, data: &[u8]) -> Result<usize, Infallible> {
+        poll_fn(|_| ready(self.0.send(data))).await
+    }
+    async fn flush(&mut self) -> Result<(), Infallible> {
+        Ok(())
+    }
+}
+
+/// What was decrypted and not taken yet.
+struct Pipe {
+    data: [u8; 512],
+    at: usize,
+    len: usize,
+}
+
+/// Room for the state of one download, on every machine we run on.
+const PLACE: usize = 1024;
+/// Longest record of TLS 1.3 and what the library needs around it.
+const RECORD: usize = 16640;
+
+/// Everything a download needs: 30 KB on the phone.
+pub struct Memory {
+    record: [u8; RECORD],
+    out: [u8; 1024],
+    leaf: [u8; trust::LEAF],
+    pipe: RefCell<Pipe>,
+    place: [MaybeUninit<u64>; PLACE],
+}
+impl Memory {
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Self {
+        Self {
+            record: [0; RECORD],
+            out: [0; 1024],
+            leaf: [0; trust::LEAF],
+            pipe: RefCell::new(Pipe { data: [0; 512], at: 0, len: 0 }),
+            place: [MaybeUninit::uninit(); PLACE],
+        }
+    }
+    /// Make it in borrowed memory, without a copy on the stack.
+    ///
+    /// # Safety
+    /// `place` is aligned to 8 bytes, has room for a `Memory` and belongs to nobody else as long as the result is used.
+    pub unsafe fn at<'a>(place: *mut u8) -> &'a mut Self {
+        let m = place.cast::<Self>();
+        // SAFETY: promised by the caller; all fields are plain numbers, for which 0 is valid, and an unborrowed `RefCell`
+        unsafe {
+            m.write_bytes(0, 1);
+            (&raw mut (*m).pipe).write(RefCell::new(Pipe { data: [0; 512], at: 0, len: 0 }));
+            &mut *m
+        }
+    }
+}
+
+/// Host and path of an `https://` address; the port is always 443.
+pub fn parts(url: &str) -> Option<(&str, &str)> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let fine = |s: &str| s.bytes().all(|b| b.is_ascii_graphic());
+    let name = host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    (!host.is_empty() && name && fine(path) && url.len() <= 512).then_some((host, if path.is_empty() { "/" } else { path }))
+}
+
+/// One file on its way. Dropping it drops the connection.
+pub struct Download<'a> {
+    job: Pin<&'a mut (dyn Future<Output = Result<(), Problem>> + 'a)>,
+    pipe: &'a RefCell<Pipe>,
+    end: Option<Result<(), Problem>>,
+}
+
+impl<'a> Download<'a> {
+    /// Ask over `link` for `url` from byte `from` on. `now` is in seconds since 1970; **`seed` must be unpredictable**: with a
+    /// known seed anybody can read the connection.
+    pub fn start(memory: &'a mut Memory, link: impl Link + 'a, url: &'a str, from: u32, now: u64, seed: [u8; 32]) -> Result<Self, Problem> {
+        Self::start_with(&roots::ROOTS, memory, link, url, from, now, seed)
+    }
+
+    /// `start` for the phone: compiled here, with the settings of this crate.
+    #[inline(never)]
+    pub fn over(memory: &'a mut Memory, link: Calls, url: &'a str, from: u32, now: u64, seed: [u8; 32]) -> Result<Self, Problem> {
+        Self::start(memory, link, url, from, now, seed)
+    }
+
+    fn start_with(
+        roots: &'a [TrustAnchor<'static>], memory: &'a mut Memory, link: impl Link + 'a, url: &'a str, from: u32, now: u64, seed: [u8; 32],
+    ) -> Result<Self, Problem> {
+        let (host, path) = parts(url).ok_or(Problem::Address)?;
+        let Memory { record, out, leaf, pipe, place } = memory;
+        *pipe.get_mut() = Pipe { data: [0; 512], at: 0, len: 0 };
+        let pipe = &*pipe;
+        let trust = trust::Trust::new(host, now, roots, rng::Rng::new(seed), leaf);
+        let job = put(place, get(Wire(link), record, out, trust, path, from, pipe));
+        Ok(Self { job, pipe, end: None })
+    }
+
+    /// Goes on as far as it can without waiting. The secret arithmetic at the beginning is not divided: some calls take long.
+    pub fn poll(&mut self, to: &mut [u8]) -> Http {
+        if self.end.is_none() && self.pipe.borrow().len == 0 {
+            if let Poll::Ready(end) = self.job.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+                self.end = Some(end);
+            }
+        }
+        let mut pipe = self.pipe.borrow_mut();
+        let n = pipe.len.min(to.len());
+        if n > 0 {
+            to[..n].copy_from_slice(&pipe.data[pipe.at..pipe.at + n]);
+            (pipe.at, pipe.len) = (pipe.at + n, pipe.len - n);
+            return Http::Data(n);
+        }
+        match self.end {
+            None => Http::Waiting,
+            Some(Ok(())) => Http::End,
+            Some(Err(p)) => Http::Failed(p),
+        }
+    }
+}
+impl Drop for Download<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `put` made it, nobody else drops it, and it is not used afterwards.
+        unsafe { core::ptr::drop_in_place(self.job.as_mut().get_unchecked_mut()) }
+    }
+}
+
+/// Moves `job` into `place`, where it stays until it is dropped.
+fn put<'a, F: Future<Output = Result<(), Problem>> + 'a>(
+    place: &'a mut [MaybeUninit<u64>], job: F,
+) -> Pin<&'a mut (dyn Future<Output = Result<(), Problem>> + 'a)> {
+    const { assert!(size_of::<F>() <= PLACE * 8 && align_of::<F>() <= 8) }
+    let to = place.as_mut_ptr() as *mut F;
+    // SAFETY: large enough and aligned (above), borrowed for as long as the job lives, never moved from here.
+    unsafe {
+        to.write(job);
+        Pin::new_unchecked(&mut *to)
+    }
+}
+
+async fn get<L: Link>(
+    link: Wire<L>, record: &mut [u8], out: &mut [u8], mut trust: trust::Trust<'_>, path: &str, from: u32, pipe: &RefCell<Pipe>,
+) -> Result<(), Problem> {
+    let host = trust.host;
+    let config = TlsConfig::new().with_server_name(host).enable_rsa_signatures();
+    let mut tls: TlsConnection<_, Aes128GcmSha256> = TlsConnection::new(link, record, out);
+    let opened = tls.open(TlsContext::new(&config, &mut trust)).await;
+    if let Some(p) = trust.problem {
+        return Err(p);
+    }
+    opened.map_err(|_| Problem::Network)?;
+    if !trust.proved {
+        return Err(Problem::Untrusted);
+    }
+
+    let mut digits = [0; 10];
+    for part in ["GET ", path, " HTTP/1.1\r\nHost: ", host, "\r\nRange: bytes=", head::decimal(from, &mut digits), "-\r\nConnection: close\r\n\r\n"] {
+        let mut part = part.as_bytes();
+        while !part.is_empty() {
+            let n = tls.write(part).await.map_err(|_| Problem::Network)?;
+            part = &part[n..];
+        }
+    }
+    tls.flush().await.map_err(|_| Problem::Network)?;
+
+    let mut head = head::Head::new(from);
+    let mut left = None;
+    let mut buf = [0; 512];
+    while left != Some(0) {
+        let n = tls.read(&mut buf).await.map_err(|_| Problem::Network)?;
+        let mut data = &buf[..n];
+        while left.is_none() {
+            let Some((&b, rest)) = data.split_first() else { break };
+            data = rest;
+            left = head.push(b)?;
+        }
+        let Some(l) = &mut left else { continue };
+        let n = data.len().min(*l as usize);
+        *l -= n as u32;
+        if n > 0 {
+            poll_fn(|_| if pipe.borrow().len == 0 { Poll::Ready(()) } else { Poll::Pending }).await;
+            let mut p = pipe.borrow_mut();
+            p.data[..n].copy_from_slice(&data[..n]);
+            (p.at, p.len) = (0, n);
+        }
+    }
+    Ok(())
+}

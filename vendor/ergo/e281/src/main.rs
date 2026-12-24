@@ -195,8 +195,14 @@ pub extern "C" fn __main() -> ! {
     }
     // Stays off if no wake-up timer passes the probe.
     soc::sleep::set_enabled(true);
-    sc_shell::run(&mut sys, sc_shell::Hooks { backlight: set_lights, ram_exec, cpu_info, version: env!("OS_VERSION") })
+    sc_shell::run(&mut sys, sc_shell::Hooks { backlight: set_lights, ram_exec, cpu_info, version: env!("OS_VERSION"), bundled: BUNDLED,
+        #[cfg(feature = "store")]
+        store: sc_store::Source { url: "https://kahurangitama.github.io/caviar/", keys: &sc_store::KEYS },
+    })
 }
+
+// `BUNDLED`: the packages of the apps that are in the firmware itself. They stay in the flash, read only to start them.
+include!(concat!(env!("OUT_DIR"), "/bundled.rs"));
 
 /// Run the firmware from a copy in PSRAM (`on`) or in place from SPI flash, which is an order of magnitude slower.
 #[cfg(feature = "ram-trial")]

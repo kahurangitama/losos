@@ -43,6 +43,8 @@ static mut KNOWN: [u16; 8] = [0; 8];
 pub(super) static mut SHUNNED: [u16; 4] = [0; 4];
 /// Channels searched, strongest first: up to two minutes when all are.
 const LOOK_AT: usize = 240;
+/// Prefer usable GSM 900 cells while registration on DCS 1800 is unreliable (docs/GSM.md E-130).
+const PREFERRED_LEVEL: u16 = 28 * 16;
 /// System Information 1 and 3 come at least every 8 multiframes.
 const READ_FRAMES: u32 = 51 * 10;
 /// The cells of the card's network may be far: one careful request, then as strong as the cell allows, like any phone.
@@ -260,7 +262,13 @@ pub(super) fn home(p: &mut DspProbe, a: &mut Attach, imsi: &str, number: &mut u3
     let mut seen = 0;
     let first = strongest.iter().filter(|s| known.contains(&s.0));
     let rest = strongest.iter().filter(|s| !known.contains(&s.0) && !drowned(&strongest, s));
-    for &(channel, level) in first.chain(rest).filter(|s| !shunned.contains(&s.0)).chain(strongest.iter().filter(|s| shunned.contains(&s.0))).filter(|s| s.0 != 0) {
+    let candidates = first.chain(rest).filter(|s| !shunned.contains(&s.0));
+    let preferred = |&&(channel, level): &&(u16, u16)| {
+        level >= PREFERRED_LEVEL && matches!(channel, 1..=124 | 499..=547)
+    };
+    let last = strongest.iter().filter(|s| shunned.contains(&s.0));
+    let ordered = candidates.clone().filter(preferred).chain(candidates.filter(|s| !preferred(s))).chain(last);
+    for &(channel, level) in ordered.filter(|s| s.0 != 0) {
         feed_watchdog();
         if service::stopping() {
             return None;
