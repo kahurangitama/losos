@@ -35,3 +35,10 @@
 | `lang.pack_max` | `20KiB_whole_pack_in_ram` | `soc:all` | `canonical` | Межа і для пакувальника, і для статичного буфера оболонки; 16 KiB у старих документах застаріло. Ref: `os/abi/src/lang.rs` |
 | `lang.text_key` | `fnv1a32_of_english_text` | `soc:all` | `canonical` | Зміна англійського тексту ламає його переклад у всіх пакетах, також на картках. Ref: `os/abi/src/lang.rs` |
 | `input.saved_code` | `4_bytes_bit7_of_last_is_t9` | `soc:all` | `canonical` | Код спільний для ядра, оболонки й файлу налаштувань; зміна в одному місці скидає вибір користувача на англійську. Ref: `os/kernel/src/input.rs`, `os/shell/src/settings.rs` |
+
+## USB Debug
+| Ключ | Значення | Платформа (`soc:*`) | Статус | Розширена нотатка (UA) |
+|---|---|---|---|---|
+| `usb.controller_owner` | `one_owner_msc_or_console` | `soc:sc6531e` | `canonical` | Контролер один: накопичувач забирає його через `MSC_OWNS_USB`, після сеансу консоль стартує заново. Новий USB-режим без цієї передачі зіб'є обидва. Ref: `os/platform/sc6531/src/usb.rs`, `os/platform/sc6531/src/periph.rs` |
+| `watchdog.adi_map` | `0x82001040_lock_0x82001060_load_high_first` | `soc:sc6531e` | `canonical` | `0x82001480/84/88` - живлення USB і камери, а не watchdog: стара карта писала туди. Якщо записати молодшу половину першою, лічильник стартує приблизно на 36 годин. Ref: `os/platform/sc6531/src/watchdog.rs` |
+| `flash.write_confirm` | `full_readback_only_never_rewrite` | `soc:sc6531e` | `canonical` | `END 0xa4` не доводить успіх. Після тайм-ауту дозволено лише читання й порівняння: повторний запис за невідомого стану flash може знищити завантажувальну ділянку. Ref: `tools/debug/loader.py` |

@@ -33,3 +33,17 @@
 | `cargo test -p sc-kernel --test input` | `os/kernel/tests/input.rs` | Перевіряє розкладки, T9 і вибір без картки | Після змін у введенні або `lang/input/` |
 | `cargo run -p sc-shell --example preview -- <outdir> build/lang/<code>.lng` | `os/shell/examples/preview.rs` | Малює екрани оболонки у PPM | `<outdir>` має існувати; шукати обрізані тексти |
 | `rg -n -e LANG_MAX -e LANG_VERSION -e INPUT_VERSION -e INPUT_HEADER os/abi/src` | `os/abi/src/lang.rs`, `os/abi/src/input.rs` | Показує чинні межі й версії форматів | Звіряти з документацією |
+
+## USB Debug
+| Команда | Посилання | Опис | Нотатки |
+|---|---|---|---|
+| `(cd tools/debug && python3 -B -m unittest test_debug)` | `tools/debug/test_debug.py`, `tools/debug/loader.py` | Перевіряє злиття образу, заборону повторного запису й сценарії | Телефон не потрібен |
+| `cargo test -p sc-usb-msc --test console` | `os/usb-msc/tests/console.rs`, `os/platform/sc6531/src/usb/debug.rs` | Перевіряє консоль на імітації регістрів | Після змін у командах або списку регістрів |
+| `rg -n -F -e '.request(' tools/debug/e281.py tools/debug/ram.py` | `tools/debug/e281.py`, `tools/debug/ram.py` | Показує, які команди надсилає комп'ютер | Номери мають збігатися з `match req[4]` у `debug.rs` |
+| `rg -n -e MSC_OWNS_USB -e 'usb::restart' -e 'usb::detach' os -g '*.rs'` | `os/platform/sc6531/src/usb.rs`, `os/platform/sc6531/src/periph.rs` | Показує, хто забирає USB-контролер і хто повертає | Канон: `usb.controller_owner` |
+| `rg -n -e 'const WDG' -e 'const LOCK' -e 'const LOAD_' -e 'const MODULE_EN0' -e 'const RTC_CLK_EN0' os/platform/sc6531/src/watchdog.rs` | `os/platform/sc6531/src/watchdog.rs` | Показує адреси watchdog | `soc:sc6531e`; канон: `watchdog.adi_map` |
+| `rg -n -e '@0003389e' -e '@000333a8' -e '@000337a8' -e '@00033bc4' vendor/ergo/e281/re/ps.S` | `vendor/ergo/e281/re/ps.S` | Показує запуск USB і регістр його живлення у вендора | `soc:sc6531e` |
+| `shasum -a 256 "${UNIFLASH_DIR:-$HOME/Downloads/uniflash-master}"/{unicmd.py,fdls/sc6531efm_generic_0x*}` | `tools/debug/loader.py` | Показує хеші завантажувачів | Мають збігатися з `FDLS` і `dependencies` у `loader.py` |
+| `tools/e281 build` | `tools/debug/e281.py` | Збирає debug-прошивку в `build/debug/<id>/` | Телефон не потрібен; збільшує номер збірки |
+| `tools/e281 run regs:usb shot` | `tools/debug/e281.py` | Читає стан USB і робить знімок екрана | Потрібен телефон із debug-збіркою; flash не змінює |
+| `tools/e281 verify --manual <id>` | `tools/debug/loader.py` | Порівнює flash зі збереженим образом | Потрібен телефон; лише читає. Канон: `flash.write_confirm` |
