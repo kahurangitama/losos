@@ -1,4 +1,5 @@
 mod cpu;
+mod keymap;
 mod kpd;
 mod jpg;
 mod jpg_tables;
@@ -48,6 +49,8 @@ fn main() {
         return;
     }
     let flash = std::fs::read(path).expect("read firmware");
+    let keys = keymap::Keymap::load(&flash);
+    eprintln!("keymap: {}: {}", keys.source, keys.describe());
     let soc = soc::Soc::new(flash);
     let mut cpu = cpu::Cpu::new(soc);
     if let Ok(d) = env::var("WDUMP") {
@@ -127,13 +130,15 @@ fn main() {
     cpu.soc.i2c.log = env::var("I2CLOG").is_ok();
     let mut hist: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
     let trace_at: Option<u64> = env::var("TRACE_AT").ok().and_then(|s| s.parse().ok());
-    // KEYS=idx:press_us:hold_us,...  scripted key presses (matrix idx = row*5+col)
-    let mut sched: Vec<(u64, usize, bool)> = Vec::new();
+    // KEYS=key:press_us:hold_us,...  scripted key presses (key = OK, K5, 0x2f or an E281 index, see Keymap::parse)
+    let mut sched: Vec<(u64, keymap::Pos, bool)> = Vec::new();
     if let Ok(k) = env::var("KEYS") {
         for e in k.split(',') {
-            let f: Vec<u64> = e.split(':').map(|x| x.parse().unwrap()).collect();
-            sched.push((f[1], f[0] as usize, true));
-            sched.push((f[1] + f[2], f[0] as usize, false));
+            let (key, times) = e.split_once(':').expect("KEYS=key:press_us:hold_us");
+            let pos = keys.parse(key).unwrap_or_else(|m| { eprintln!("KEYS: {m}"); std::process::exit(2) });
+            let t: Vec<u64> = times.split(':').map(|x| x.parse().unwrap()).collect();
+            sched.push((t[0], pos, true));
+            sched.push((t[0] + t[1], pos, false));
         }
         sched.sort();
     }
@@ -145,9 +150,9 @@ fn main() {
         let ph = pad::H;
         let lh = lcd::H * sc;
         win.set_target_fps(60);
-        let mut held: Vec<usize> = Vec::new();
+        let mut held: Vec<keymap::Pos> = Vec::new();
         let mut buf = vec![0u32; lcd::W * sc * (lcd::H * sc + ph)];
-        let mut mouse_key: Option<usize> = None;
+        let mut mouse_key: Option<keymap::Pos> = None;
         let speed: f64 = env::var("SPEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
         let boot_ns: u64 = env::var("BOOT_MS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(20_000) * 1_000_000;
         let mut frame = 0u64;
@@ -161,14 +166,15 @@ fn main() {
             done += cpu.run(1_000_000);
             if env::var("PACELOG").is_ok() && frame % 60 == 0 { eprintln!("frame {} virt={}ms", frame, cpu.soc.time_ns / 1_000_000); }
             frame += 1;
-            for (key, idx) in KEYMAP {
-                let down = win.is_key_down(*key);
-                let was = held.contains(idx);
-                if down && !was { cpu.soc.kpd.press(*idx); held.push(*idx); }
-                if !down && was { cpu.soc.kpd.release(*idx); held.retain(|x| x != idx); }
+            for &(key, code) in PC_KEYS {
+                let Some(pos) = keys.pos(code) else { continue };
+                let down = win.is_key_down(key);
+                let was = held.contains(&pos);
+                if down && !was { cpu.soc.kpd.press(pos); held.push(pos); }
+                if !down && was { cpu.soc.kpd.release(pos); held.retain(|&x| x != pos); }
             }
             let mk = if win.get_mouse_down(minifb::MouseButton::Left) {
-                win.get_mouse_pos(minifb::MouseMode::Discard).and_then(|(mx, my)| pad::hit(mx as usize, my as usize, lh, lcd::W * sc))
+                win.get_mouse_pos(minifb::MouseMode::Discard).and_then(|(mx, my)| pad::hit(mx as usize, my as usize, lh, lcd::W * sc, &keys))
             } else { None };
             if mk != mouse_key {
                 if let Some(i) = mouse_key { if !held.contains(&i) { cpu.soc.kpd.release(i); } }
@@ -182,7 +188,7 @@ fn main() {
                     buf[y * lcd::W * sc + x] = (r * 255 / 31) << 16 | (g * 255 / 63) << 8 | (b * 255 / 31);
                 }
             }
-            pad::draw(&mut buf, lcd::W * sc, lh, &held, mouse_key);
+            pad::draw(&mut buf, lcd::W * sc, lh, &held, mouse_key, &keys);
             win.update_with_buffer(&buf, lcd::W * sc, lh + ph).unwrap();
         }
     }
@@ -307,11 +313,13 @@ fn main() {
 }
 
 use minifb::Key;
-/// PC key -> keypad matrix index (see unpacked/keymap.bin)
-const KEYMAP: &[(Key, usize)] = &[
-    (Key::Key1, 1), (Key::Key4, 2), (Key::Key7, 3), (Key::A, 4),
-    (Key::Key3, 11), (Key::Key6, 12), (Key::Key9, 13), (Key::S, 14),
-    (Key::Key2, 16), (Key::Key5, 17), (Key::Key8, 18), (Key::Key0, 19),
-    (Key::Z, 6), (Key::X, 10), (Key::Up, 7), (Key::Down, 15), (Key::Left, 5), (Key::Right, 9),
-    (Key::Enter, 8), (Key::C, 0), (Key::V, 30), (Key::B, 31),
+/// PC key -> firmware key code (the position comes from the loaded firmware, see keymap.rs)
+const PC_KEYS: &[(Key, u16)] = &[
+    (Key::Key1, b'1' as u16), (Key::Key2, b'2' as u16), (Key::Key3, b'3' as u16),
+    (Key::Key4, b'4' as u16), (Key::Key5, b'5' as u16), (Key::Key6, b'6' as u16),
+    (Key::Key7, b'7' as u16), (Key::Key8, b'8' as u16), (Key::Key9, b'9' as u16),
+    (Key::A, b'*' as u16), (Key::Key0, b'0' as u16), (Key::S, b'#' as u16),
+    (Key::Z, keymap::SOFT_L), (Key::X, keymap::SOFT_R), (Key::Enter, keymap::OK),
+    (Key::Up, keymap::UP), (Key::Down, keymap::DOWN), (Key::Left, keymap::LEFT), (Key::Right, keymap::RIGHT),
+    (Key::C, keymap::CALL), (Key::V, keymap::EXT_A), (Key::B, keymap::EXT_B),
 ];

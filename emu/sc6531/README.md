@@ -14,8 +14,9 @@ WWATCH=addr,..., RING=pc,..., DUMP=addr,..., POKE=pc:physaddr:byte, TRACE_AT=<ic
 
 ## Run with a window
     GUI=1 ./target/release/sc6531efm ~/gigos/flash.bin 100000000000
-Shows the 240x320 LCD (1x; SCALE=2 for 2x) with a clickable on-screen keypad below it (src/pad.rs; labels are guesses). Keys: digits 0-9, A = `*`, S = `#`, Z/X = left/right soft (idx 6/10, verified to act as OK on the date wizard), arrows (verified: Up=7 Down=15 Left=5 Right=9), Enter = 8, C, V, B (unverified) (matrix idx, see src/main.rs KEYMAP). Esc quits.
-Headless screenshot: `SHOT=out.ppm` (`python3 -I tools/ppm2png.py out.ppm out.png`). Scripted keys: `KEYS=idx:press_us:hold_us,...`.
+Shows the 240x320 LCD (1x; SCALE=2 for 2x) with a clickable on-screen keypad below it (src/pad.rs). Keys: digits 0-9, A = `*`, S = `#`, Z/X = left/right soft, arrows, Enter = OK, C = call, V/B = E281 side keys EXT_A/EXT_B (buttons E and F). Esc quits.
+Each firmware has its own key matrix: at start the emulator finds the table in the image (src/keymap.rs), prints it as `keymap: ...` and binds the keys by key code. Without a table (our own OS) it uses the E281 layout. Keys the firmware lacks are dark. END/power is not in the matrix.
+Headless screenshot: `SHOT=out.ppm` (`python3 -I tools/ppm2png.py out.ppm out.png`). Scripted keys: `KEYS=key:press_us:hold_us,...`, key = a name (`OK`, `K5`, `STAR`, `HASH`, `UP`, `SOFT_L`, `CALL`, `EXT_A`), a hex key code (`0x2f`) or a decimal E281 index (col*5+row).
 
 ## Status
 Boots to the real MMI: Ergo logo, then the "Set date" (Встановити дату) wizard screen with status bar and soft keys.
