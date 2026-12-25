@@ -6,3 +6,4 @@ vendor/ergo/e281/src/pinmap.rs
 .build_number
 
 /debug-backups/
+.scratch/

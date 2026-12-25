@@ -1,11 +1,11 @@
-// Zed tasks. Run with: cmd-shift-p -> "task: spawn".
+// Zed tasks. Run with: cmd-shift-r or cmd-shift-p -> "task: spawn".
 // build: the release image, with Caviar, without the USB console -> build/flash_e281.bin
 // flash: writes the image of the last "build". Start it, then (phone off) hold the green CALL key and plug in USB within 90 s.
 //        It saves a backup to debug-backups/, keeps the settings and messages, writes 4 MiB at 0 and reads everything back.
 //        After an uncertain write do not start it again: use the "verify" command it prints.
 [
   {
-    "label": "build",
+    "label": "Build",
     "command": "export PATH=/opt/homebrew/bin:$HOME/.rustup/toolchains/nightly-aarch64-apple-darwin/bin:$PATH && make check-release flash",
     "use_new_terminal": false,
     "allow_concurrent_runs": false,
@@ -13,19 +13,13 @@
     "hide": "never"
   },
   {
-    "label": "flash",
+    "label": "Flash",
     "command": "tools/e281 flash --write",
     "allow_concurrent_runs": false,
     "reveal": "always"
   },
   {
-    "label": "Flash phone: write the current file ($ZED_RELATIVE_FILE, must be a 4 MiB image)",
-    "command": "./tools/flash.sh \"$ZED_RELATIVE_FILE\"",
-    "allow_concurrent_runs": false,
-    "reveal": "always"
-  },
-  {
-    "label": "Dump phone flash -> build/phone_dump.bin (read only)",
+    "label": "Dump",
     "command": "mkdir -p build && ${UNIFLASH_DIR:-$HOME/Downloads/uniflash-master}/venv/bin/python ${UNIFLASH_DIR:-$HOME/Downloads/uniflash-master}/uniflash.py dump build/phone_dump.bin",
     "allow_concurrent_runs": false,
     "reveal": "always"
