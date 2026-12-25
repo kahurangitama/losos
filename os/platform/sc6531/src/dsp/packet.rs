@@ -1,4 +1,4 @@
-//! Packet data in one slot: asks the cell for a packet channel, sends and receives blocks there, and attaches to the packet
+//! Packet data in one slot at a time, which the network may change: asks the cell for a packet channel, sends and receives blocks there, and attaches to the packet
 //! network. **Transmits.** Records, data and commands are the stock firmware's (docs/GSM.md, E-107, E-108, E-111 on).
 use super::attach::{Found, TIMING, common_blocks, feed_watchdog, known};
 use super::*;
@@ -6,10 +6,10 @@ use sc_gsm::channel::{Channels, Sequence, dsp_number};
 use sc_gsm::gmm::{self, Event};
 use sc_gsm::gprs::{self, Assignment, Flow};
 use sc_gsm::mm::Phone;
-use sc_gsm::rlc::{self, Control, Down, Receiver, To, Up};
+use sc_gsm::rlc::{self, Change, Control, Down, Radio, Receiver, To, Up};
 use sc_gsm::slot::{self, Handed};
 use sc_gsm::{ip, llc, sm, tcp, uplink::Packet as Do};
-use sc_hal::dsp::{Data, Way};
+use sc_hal::dsp::{Data, Online, Way};
 
 type Card = sc_gsm::sim::Sim<crate::sim::Controller>;
 
@@ -35,13 +35,15 @@ const OUT: usize = 540;
 const CLASS: u8 = 1;
 
 /// What the test of the internet may use: connections since the phone started, bytes of IP packets in each, milliseconds.
-const OPENS: u8 = 5;
+const OPENS: u8 = 20;
 const MOST_BYTES: u32 = 20_000;
 const MOST_TIME: u32 = 120_000;
 const ACCESS_POINT: &str = "internet";
 /// A file to measure the speed with: a public one for that, only its beginning. The server closes a request without a User-Agent unanswered.
 const NAME: &str = "fsn1-speed.hetzner.com";
 const REQUEST: &[u8] = b"GET /100MB.bin HTTP/1.1\r\nHost: fsn1-speed.hetzner.com\r\nUser-Agent: phone\r\nRange: bytes=0-10239\r\nConnection: close\r\n\r\n";
+/// The file and the head of the answer, as this server sends them: for the page only.
+const FILE_SIZE: u32 = 10_518;
 /// The most of the answer that is taken, with its head.
 const FILE: u32 = 11_000;
 /// What one stay in the internet for the main program (`line`) may use.
@@ -49,6 +51,87 @@ const LOAD_BYTES: u32 = 1_000_000;
 const LOAD_TIME: u32 = 900_000;
 /// Rounds of listening after a connection, in which the next one starts without opening the way again.
 const LINGER: u8 = 2;
+
+/// For the page that shows the connection: when it began, the last word for us, the second the newest place of `rate` is for.
+struct Shown {
+    now: Online,
+    began: u32,
+    heard: u32,
+    second: u32,
+}
+static mut SHOWN: Shown = Shown { now: Online::NONE, began: 0, heard: 0, second: 0 };
+/// Without a word for us for so long the page speaks of a hole.
+const HOLE_MS: u32 = 2000;
+
+/// Only in the job.
+fn shown() -> &'static mut Shown {
+    // SAFETY: the job is the only writer, and the main program reads with interrupts masked
+    unsafe { &mut *(&raw mut SHOWN) }
+}
+impl Shown {
+    fn begin(&mut self) {
+        let now = millis();
+        self.now = Online { running: true, step: 1, class: CLASS, total: self.now.total, count: self.now.count.saturating_add(1), ..Online::NONE };
+        (self.began, self.heard, self.second) = (now, now, 0);
+    }
+    /// Move `rate` on to this second.
+    fn turn(&mut self, now: u32) {
+        let second = now.wrapping_sub(self.began) / 1000;
+        let on = (second.wrapping_sub(self.second) as usize).min(Online::SECONDS);
+        self.now.rate.copy_within(on.., 0);
+        self.now.rate[Online::SECONDS - on..].fill(0);
+        self.second = second;
+    }
+    fn block(&mut self, ours: bool, coding: Option<u8>, bytes: usize) {
+        if !self.now.running {
+            return;
+        }
+        let now = millis();
+        self.turn(now);
+        if !ours {
+            self.now.others += 1;
+            return;
+        }
+        self.now.ours += 1;
+        if let Some(c) = coding {
+            self.now.coding = c + 1;
+            let r = &mut self.now.rate[Online::SECONDS - 1];
+            *r = r.saturating_add(bytes as u16);
+        }
+        let quiet = now.wrapping_sub(self.heard);
+        self.now.longest = self.now.longest.max(quiet);
+        self.now.holes += (quiet > HOLE_MS) as u16;
+        self.heard = now;
+    }
+    fn slots(&mut self, down: Option<u8>, up: Option<u8>) {
+        let bit = |s: Option<u8>| s.map_or(0, |s| 0x80 >> (s & 7));
+        (self.now.down, self.now.up) = (bit(down), bit(up));
+    }
+}
+
+/// Another one is wanted: the page forgets the last.
+pub(super) fn expect() {
+    crate::irq::masked(|| {
+        let now = &mut shown().now;
+        if !now.running {
+            *now = Online { class: CLASS, total: now.total, count: now.count, ..Online::NONE };
+        }
+    })
+}
+
+/// What the page shows now.
+pub fn online() -> Online {
+    crate::irq::masked(|| {
+        let s = shown();
+        if s.now.running {
+            let now = millis();
+            s.turn(now);
+            s.now.ms = now.wrapping_sub(s.began);
+            s.now.quiet = now.wrapping_sub(s.heard);
+        }
+        s.now
+    })
+}
 
 static mut RECEIVER: Receiver = Receiver::new(0);
 static mut INBOX: Inbox = Inbox { bytes: [0; 7_000], used: 0, list: [(0, 0, 0); 32], len: 0, fillers: 0, lost: 0 };
@@ -151,13 +234,15 @@ enum End {
     Failed,
     /// The network lets us send while it still sends itself: on with the flow down and that one.
     Granted,
+    /// The network goes on in another slot.
+    Moved,
 }
 
 /// A flow down that goes on in the next stay.
 #[derive(Clone, Copy)]
 struct Carried {
-    /// The channel to send on and the one to go on with when there is nothing to send.
-    up: Assignment,
+    /// The channel to send on, if we got one, and the one to go on with when there is nothing to send.
+    up: Option<Assignment>,
     down: Assignment,
     due: Option<Due>,
 }
@@ -197,7 +282,12 @@ pub(super) fn attach(p: &mut DspProbe, sim: &mut Card, phone: &Phone, cell: &mut
     s.say(&first);
     s.run(sim, access);
     if s.d.attached && s.settle(access) && (internet || line::wanted()) {
+        shown().begin();
         s.internet(access);
+        s.show_way();
+        let _ = online();
+        let now = &mut shown().now;
+        (now.running, now.down, now.up, now.quiet) = (false, 0, 0, 0);
         line::listen_for_orders(false);
         let refused = matches!(s.d.way.end, 3 | 4 | 6 | 7);
         line::ended(!refused);
@@ -206,6 +296,11 @@ pub(super) fn attach(p: &mut DspProbe, sim: &mut Card, phone: &Phone, cell: &mut
 }
 
 impl Session<'_> {
+    fn show_way(&self) {
+        let (now, w) = (&mut shown().now, &self.d.way);
+        now.total = now.total.wrapping_add((w.got + w.sent).wrapping_sub(now.got + now.sent));
+        (now.step, now.end, now.got, now.sent, now.file) = (w.step, w.end, w.got, w.sent, (w.file.0, FILE_SIZE));
+    }
     /// Say this and nothing else.
     fn say(&mut self, m: &gmm::Message) {
         self.len = [0; 3];
@@ -233,7 +328,7 @@ impl Session<'_> {
         let sends = self.len[0] > 0;
         let carried = self.carried.take();
         let given = match carried {
-            Some(c) => Some(if sends { c.up } else { c.down }),
+            Some(c) => Some(c.up.filter(|_| sends).unwrap_or(c.down)),
             None => self.channel(access, sends),
         };
         let Some(a) = given else {
@@ -429,6 +524,7 @@ impl Session<'_> {
             }
             let (sends, carried) = (self.len[0] > 0, self.carried.is_some());
             let round = self.round(access);
+            self.show_way();
             let s = self.d.stays[3];
             let (good, bad, ours) = if round.is_some() { (s.good, s.bad, s.ours) } else { (0, 0, 0) };
             trace([
@@ -792,10 +888,13 @@ impl Session<'_> {
     }
 
     fn stay_on(&mut self, a: &Assignment, mut up: Option<&mut Up>, carried: Option<Carried>, sent_all: &mut bool, mut frame_down: impl FnMut(&[u8])) -> End {
-        let c = &a.channel;
-        let Some(sequence) = Channels::from_type1(&self.p.system[0]).or(Channels::parse(&[0; 16])).and_then(|all| Sequence::new(&c.hop, &all)).filter(|s| known(s, c)) else { return End::Failed };
+        // the slot and the numbers of the flows may change on the way
+        let mut c = a.channel;
+        let all = Channels::from_type1(&self.p.system[0]).or(Channels::parse(&[0; 16]));
+        let places = |c: &rr::Channel| all.as_ref().and_then(|all| Sequence::new(&c.hop, all)).filter(|s| known(s, c));
+        let Some(mut sequence) = places(&c) else { return End::Failed };
         let name = self.me.name(self.here());
-        let (flow, turn, four, asked) = match a.flow {
+        let (mut flow, mut turn, mut four, asked) = match a.flow {
             Flow::Up { flow, turn, four, asked, .. } => (flow, turn as u16, Some(four), asked),
             Flow::Down { flow, asked, .. } => (flow, 0xff, None, asked),
             Flow::Single => return End::Failed,
@@ -809,7 +908,11 @@ impl Session<'_> {
         let mut down = before.or(up.is_none().then_some(flow));
         *sent_all = up.is_none();
         // something came that wants an answer; leave to give it
-        let mut wants = false;
+        let mut wants = carried.is_some() && up.is_none() && self.len[0] > 0;
+        // another slot to go on in, and whether the flow there is a new one
+        let mut moving: Option<(Assignment, bool)> = None;
+        // the same for both flows at once, without leaving
+        let mut change: Option<Change> = None;
         // when we last asked for it: again only when T3168 is over, or the network gives it twice
         let mut begged: Option<u32> = None;
         let answer = self.si.answer_ms as u32 * 13 / 60;
@@ -871,6 +974,9 @@ impl Session<'_> {
                         trace_block(7, &w, gain.now);
                     }
                     gain.heard(good);
+                    if !good && shown().now.running {
+                        shown().now.bad += 1;
+                    }
                     *(if good { &mut self.d.blocks.0 } else { &mut self.d.blocks.1 }) += 1;
                     *(if good { &mut self.d.stays[3].good } else { &mut self.d.stays[3].bad }) += 1;
                     let at = slot::part(net(ours));
@@ -920,8 +1026,13 @@ impl Session<'_> {
                                     Control::Receive(_) => 2,
                                     Control::Poll { .. } => 4,
                                     Control::Send(_) => 10,
+                                    Control::Change(_) => 7,
                                     Control::Other(k) => k,
                                 };
+                                // 37 only fills the channel
+                                if kind != 37 {
+                                    trace([millis(), 9 | (kind as u32) << 8 | (c.slot as u32) << 16, self.number.wrapping_sub(began), 0]);
+                                }
                                 if self.d.kinds[3] != kind {
                                     self.d.kinds.rotate_left(1);
                                     self.d.kinds[3] = kind;
@@ -953,15 +1064,31 @@ impl Session<'_> {
                                     (Control::Send(g), _) if g.to == To::Name(name) || down.is_some_and(|d| g.to == To::Down(d)) => {
                                         for_us = true;
                                         self.d.grants.0 = self.d.grants.0.saturating_add(1);
-                                        let here = g.fixed.is_none_or(|(t, a)| t == c.training && c.hop == Hop::Fixed(a));
+                                        let here = g.radio.is_none_or(|(t, a)| t == c.training && a.hop(&c.hop) == Some(c.hop));
                                         match (g.flow, g.turns[c.slot as usize & 7], down) {
                                             (Some(flow), Some((turn, gamma)), Some(_)) if here && *sent_all => {
-                                                let mut channel = *c;
+                                                let mut channel = c;
                                                 channel.advance = g.advance.unwrap_or(c.advance);
                                                 granted = Some(Assignment { channel, flow: Flow::Up { flow, turn, four: g.four, coding: g.coding, asked: false }, alpha: g.alpha.or(a.alpha), gamma: gamma.unwrap_or(a.gamma), start: g.start });
                                             }
                                             // another slot or frequency: not followed
                                             _ => self.d.grants.1 = self.d.grants.1.saturating_add(1),
+                                        }
+                                    }
+                                    (Control::Change(o), up) if up.is_some() && o.to == To::Up(flow) || down.is_some_and(|d| o.to == To::Down(d)) => {
+                                        for_us = true;
+                                        self.d.orders.0 = self.d.orders.0.saturating_add(1);
+                                        self.d.orders.1 = o.slots;
+                                        let to = o.slot().filter(|_| granted.is_none() && moving.is_none() && o.radio.is_none_or(|(_, a)| a.hop(&c.hop).is_some()));
+                                        trace([
+                                            millis(),
+                                            10 | (o.slots as u32) << 8 | (c.slot as u32) << 16 | (to.is_some() as u32) << 24 | (o.renew as u32) << 25 | (*sent_all as u32) << 26,
+                                            (o.down.map_or(0xff, u32::from)) << 24 | (o.up.map_or(0xff, u32::from)) << 16 | (down.map_or(0xff, u32::from)) << 8 | flow as u32,
+                                            o.turns.iter().enumerate().fold(0, |m, (i, t)| m | t.map_or(0xf, |t| t.0 as u32) << (28 - 4 * i)),
+                                        ]);
+                                        match to {
+                                            Some(_) => change = Some(o),
+                                            None => self.d.orders.2 = self.d.orders.2.saturating_add(1),
                                         }
                                     }
                                     (Control::Receive(o), up) if o.to == To::Name(name) || up.is_some() && o.to == To::Up(flow) || down.is_some_and(|d| o.to == To::Down(d)) => {
@@ -971,18 +1098,34 @@ impl Session<'_> {
                                         trace([
                                             millis(),
                                             4 | (o.flow.map_or(0xff, u32::from)) << 8 | (o.slots as u32) << 16 | (c.slot as u32) << 24 | (*sent_all as u32) << 28 | (receiver.done() as u32) << 29,
-                                            down.map_or(0xff, u32::from) << 24 | (o.elsewhere as u32) << 17 | o.fixed.map_or(0, |(t, a)| 1 << 16 | (t as u32) << 12 | a as u32),
+                                            down.map_or(0xff, u32::from) << 24 | (o.elsewhere as u32) << 17 | o.radio.map_or(0, |(t, a)| 1 << 16 | (t as u32) << 12 | match a {
+                                                Radio::Fixed(a) => a as u32,
+                                                Radio::Hopping { offset, .. } => 0x800 | offset as u32,
+                                            }),
                                             (o.rest >> 32) as u32,
                                         ]);
-                                        match o.flow {
-                                            Some(f) if o.fixed.is_none_or(|(t, a)| t == c.training && c.hop == Hop::Fixed(a)) && o.slots & 0x80 >> c.slot != 0 => {
+                                        let hop = o.radio.map_or(Some(c.hop), |(_, a)| a.hop(&c.hop));
+                                        let same = hop == Some(c.hop) && o.radio.is_none_or(|(t, _)| t == c.training);
+                                        match o.flow.or(down) {
+                                            // first the answer here, then over there; not while we send ourselves
+                                            Some(f) if hop.is_some() && !o.elsewhere && *sent_all && granted.is_none() && o.slot().is_some_and(|s| s != c.slot || !same) => {
+                                                let mut channel = c;
+                                                channel.slot = o.slot().unwrap_or(c.slot);
+                                                channel.advance = o.advance.unwrap_or(c.advance);
+                                                channel.training = o.radio.map_or(c.training, |(t, _)| t);
+                                                channel.hop = hop.unwrap_or(c.hop);
+                                                let gamma = o.gammas[channel.slot as usize & 7].unwrap_or(a.gamma);
+                                                let flow = Flow::Down { name, flow: f, acknowledged: true, asked: false };
+                                                moving = Some((Assignment { channel, flow, alpha: o.alpha.or(a.alpha), gamma, start: o.start }, o.renew));
+                                            }
+                                            Some(f) if same && !o.elsewhere && o.slots & 0x80 >> c.slot != 0 => {
                                                 if down != Some(f) || receiver.done() {
-                                                    *receiver = Receiver::new(f);
+                                                    receiver.follow(down, f, o.renew);
                                                     down = Some(f);
                                                     over = None;
                                                 }
                                             }
-                                            // another slot or frequency: not followed yet
+                                            // several slots, or while we send: not followed yet
                                             _ => self.d.orders.2 = self.d.orders.2.saturating_add(1),
                                         }
                                     }
@@ -995,6 +1138,7 @@ impl Session<'_> {
                             }
                             _ => {}
                         }
+                        shown().block(for_us, data.then_some((w[4] & 3) as u8), b.len() - 3);
                         if for_us {
                             noticed = *self.number;
                             let s = &mut self.d.stays[3];
@@ -1040,9 +1184,48 @@ impl Session<'_> {
             self.d.stays[3].frames = (number - began) as u16;
             if part == Some(0) {
                 what = Do::Listen;
+                shown().slots(down.map(|_| c.slot), (up.is_some() && !*sent_all).then_some(c.slot));
+                if let Some((there, renew)) = moving.filter(|_| due.is_none() && (last_answer == 0 || number >= last_answer + 8)) {
+                    if let Flow::Down { flow, .. } = there.flow {
+                        receiver.follow(down, flow, renew);
+                    }
+                    shown().now.moves += 1;
+                    self.carried = Some(Carried { up: None, down: there, due: None });
+                    return End::Moved;
+                }
+                if let Some((o, (slot, new_turn, gamma))) = change.and_then(|o| Some((o, o.slot()?))).filter(|_| due.is_none() && (last_answer == 0 || number >= last_answer + 8)) {
+                    change = None;
+                    let mut there = c;
+                    (there.slot, there.advance) = (slot, o.advance.unwrap_or(c.advance));
+                    if let Some((training, radio)) = o.radio {
+                        (there.training, there.hop) = (training, radio.hop(&c.hop).unwrap_or(c.hop));
+                    }
+                    let Some(s) = places(&there) else { return End::Failed };
+                    (c, sequence) = (there, s);
+                    if let Some(f) = o.down.or(down) {
+                        receiver.follow(down, f, o.renew);
+                        down = Some(f);
+                    }
+                    // what waits in the ring is for the old slot: blocks not confirmed are sent again anyway
+                    put_sure(SEND_IN, get(SEND_OUT));
+                    handed = Handed::default();
+                    if let Some(up) = up.as_deref_mut() {
+                        (flow, turn, four) = (o.up.unwrap_or(flow), new_turn as u16, Some(o.four));
+                        up.rename(flow);
+                    }
+                    (0..8).for_each(|i| put(TURNS + i, if *sent_all { 0xff } else { turn }));
+                    put_sure(TIMING, c.advance as u16);
+                    for w in uplink::packet_power(&self.si, self.level, o.alpha.or(a.alpha).unwrap_or(self.si.alpha), c.slot, gamma.unwrap_or(a.gamma)) {
+                        self.d.trouble += !send(w) as u8;
+                    }
+                    start = number + o.start.map_or(0, |s| slot::start(frame, s).wrapping_sub(frame));
+                    (over, fresh, heard, noticed) = (None, true, start, start);
+                    self.d.stays[3].slot = c.slot;
+                    shown().now.moves += 1;
+                }
                 // the last answer is out; the network may still say something for a moment after a flow down
                 let wait = if down.is_none() { 0 } else { linger };
-                let ended = over.is_some_and(|o| due.is_none() && number >= last_answer + 4 && number > o + wait);
+                let ended = moving.is_none() && change.is_none() && over.is_some_and(|o| due.is_none() && number >= last_answer + 4 && number > o + wait);
                 let why = [ended, number > heard + SILENCE, number > noticed + UNNOTICED, number > began + LONGEST];
                 if why.contains(&true) {
                     let s = &self.d.stays[3];
@@ -1061,7 +1244,7 @@ impl Session<'_> {
                     // the last answer is on its way, nothing of it is left in the ring
                     if last_answer == 0 || number >= last_answer + 8 {
                         let down = Assignment { channel: up.channel, flow: Flow::Down { name, flow, acknowledged: true, asked: false }, start: None, ..*a };
-                        self.carried = Some(Carried { up, down, due });
+                        self.carried = Some(Carried { up: Some(up), down, due });
                         return End::Granted;
                     }
                 }

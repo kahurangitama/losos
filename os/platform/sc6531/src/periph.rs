@@ -192,6 +192,9 @@ impl Platform for Sc6531ePlatform {
     fn gsm_internet(&mut self) -> bool {
         crate::dsp::service::internet()
     }
+    fn gsm_online(&self) -> sc_hal::dsp::Online {
+        crate::dsp::online()
+    }
     #[cfg(feature = "https")]
     fn http_get(&mut self, url: &str, from: u32) -> bool {
         self.http_stop();

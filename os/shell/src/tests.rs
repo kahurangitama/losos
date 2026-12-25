@@ -186,6 +186,11 @@ impl Shell {
         self.show(ui, host, Screen::Table, 0);
     }
 
+    /// The page that follows a connection to the internet.
+    pub fn show_online<H: crate::Host>(&mut self, ui: &mut Ui, host: &H) {
+        self.show(ui, host, Screen::Online, 0);
+    }
+
     /// Back to the list with the cursor on `index`.
     pub fn show_tests<H: crate::Host>(&mut self, ui: &mut Ui, host: &H, index: usize) {
         self.show(ui, host, Screen::Tests, index);
@@ -234,8 +239,8 @@ impl Shell {
                 let _ = write!(note, "+ {n}, check {rest}");
                 self.show_table(ui, host);
             }
-            (Screen::Table, _) if ok => return Action::RunTest(self.last_test),
-            (Screen::Table, key::SOFT_R) => self.show(ui, host, Screen::Tests, self.tests_sel),
+            (Screen::Table | Screen::Online, _) if ok => return Action::RunTest(self.last_test),
+            (Screen::Table | Screen::Online, key::SOFT_R) => self.show(ui, host, Screen::Tests, self.tests_sel),
             _ => {}
         }
         Action::None

@@ -152,16 +152,21 @@ pub(super) fn take(s: &mut Stream, packet: &[u8]) -> Option<bool> {
     let before = s.connected();
     // the buffers may already belong to the next order
     let open = l.state == State::Open;
-    let (done, new) = s.take(packet, if open { l.goes.len() } else { 0 }, l.came.room())?;
+    let c = s.take(packet, if open { l.goes.len() } else { 0 }, l.came.room())?;
     if !open {
         return Some(false);
     }
-    l.goes.drop_first(done);
-    l.sent = l.sent.saturating_sub(done);
-    l.came.put(new);
+    l.goes.drop_first(c.done);
+    l.sent = l.sent.saturating_sub(c.done);
+    if let Some((at, data)) = c.later {
+        l.came.put_ahead(at, data);
+    }
+    l.came.put(c.new);
+    l.came.grow(c.joined);
     l.since = millis();
     if s.connected() {
         (l.reached, l.ear) = (true, Ear::Stream);
     }
-    Some(!before || !new.is_empty() || s.over())
+    // also about what came before its turn: the server learns of the gap
+    Some(!before || !c.new.is_empty() || c.later.is_some() || s.over())
 }

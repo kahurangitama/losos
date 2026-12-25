@@ -74,9 +74,14 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         }
         "Internet" => {
             t.reset("Internet", ["Result", "", ""]);
-            let asked = sys.platform.gsm_internet();
-            let _ = t.add("Asked for")[0].write_str(if asked { "yes, see Network" } else { "no" });
-            true
+            // the page of its own shows the rest
+            shell.online_asked = sys.platform.gsm_internet();
+            shell.set_online(sys.platform.gsm_online(), sys.platform.gsm_net().level);
+            if !shell.online_asked {
+                let _ = t.add("Asked for")[0].write_str("no");
+                let _ = t.note[0].write_str("Start \"Network\" first and wait for it");
+            }
+            !shell.online_asked
         }
         "Own network" => {
             network(sys, &mut t, "Own network", Job::Listen, &mut shell.pin);

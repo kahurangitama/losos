@@ -16,6 +16,7 @@ pub mod line;
 mod packet;
 #[cfg(feature = "ram-trial")]
 pub(crate) use packet::trace_word;
+pub use packet::online;
 mod voice;
 
 static PATCH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dsp_patch.bin"));

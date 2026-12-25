@@ -165,6 +165,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     shell.set_power_bank_supported(sys.platform.power_bank_supported());
     let mut measured_at = sys.platform.millis();
     let mut jack_at = measured_at;
+    let mut online_at = measured_at;
     let mut saver = Saver::new(&shell);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
     shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Home, 0);
@@ -283,6 +284,14 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             shell.hardware.flash = sys.platform.probe_flash();
             if shell.hardware.flash.is_some() {
                 shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Hardware, 0);
+            }
+        }
+        if shell.screen() == Screen::Online && now.wrapping_sub(online_at) >= crate::online::EVERY_MS {
+            online_at = now;
+            let before = shell.online;
+            shell.set_online(sys.platform.gsm_online(), sys.platform.gsm_net().level);
+            if shell.online != before {
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Online, 0);
             }
         }
         if now.wrapping_sub(jack_at) >= JACK_MS {
@@ -505,6 +514,8 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             let host = Board::<S>::new(&mgr, book_ref(), pictures, None);
             if table {
                 shell.show_table(&mut ui, &host);
+            } else if core::mem::take(&mut shell.online_asked) {
+                shell.show_online(&mut ui, &host);
             } else if next == Action::None {
                 shell.show_tests(&mut ui, &host, i);
             }

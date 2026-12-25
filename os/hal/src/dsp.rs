@@ -405,6 +405,49 @@ pub struct Data {
     pub down: ([u8; 10], [[u8; 4]; 12], u8),
 }
 
+/// What the connection to the internet does right now, for the page that shows it. No addresses, nothing of what is said.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Online {
+    pub running: bool,
+    /// `Way::step` and `Way::end`.
+    pub step: u8,
+    pub end: u8,
+    /// Milliseconds since it began; of a finished one, how long it took.
+    pub ms: u32,
+    /// Slots at once that the network was told of; those we receive and send in, bit 7 = slot 0.
+    pub class: u8,
+    pub down: u8,
+    pub up: u8,
+    /// Coding of the last block with data for us, 1-4; 0 = none yet.
+    pub coding: u8,
+    /// Blocks heard: with data or orders for us, for others, not readable.
+    pub ours: u32,
+    pub others: u32,
+    pub bad: u32,
+    /// Bytes of packets from and to us, and since the phone started.
+    pub got: u32,
+    pub sent: u32,
+    pub total: u32,
+    /// Of the file: so far, and all of it.
+    pub file: (u32, u32),
+    /// The network changed our slot; times without a word for us over 2 s, the longest, the one going on, in ms.
+    pub moves: u16,
+    pub holes: u16,
+    pub longest: u32,
+    pub quiet: u32,
+    /// Bytes from the network in each of the last seconds, the newest last.
+    pub rate: [u16; Self::SECONDS],
+    /// Connections since the phone started.
+    pub count: u8,
+}
+impl Online {
+    pub const SECONDS: usize = 40;
+    pub const NONE: Self = Self {
+        running: false, step: 0, end: 0, ms: 0, class: 0, down: 0, up: 0, coding: 0, ours: 0, others: 0, bad: 0, got: 0, sent: 0, total: 0, file: (0, 0),
+        moves: 0, holes: 0, longest: 0, quiet: 0, rate: [0; Self::SECONDS], count: 0,
+    };
+}
+
 /// How the connection to the internet went, without its addresses.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Way {

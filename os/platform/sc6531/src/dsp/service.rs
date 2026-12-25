@@ -170,6 +170,7 @@ pub fn internet() -> bool {
         return false;
     }
     unsafe { core::ptr::write_volatile(&raw mut INTERNET, true) };
+    packet::expect();
     true
 }
 

@@ -15,6 +15,7 @@ mod home;
 pub mod lang;
 mod menus;
 mod motion;
+mod online;
 mod launcher;
 mod personal;
 mod charge;
@@ -221,6 +222,8 @@ pub enum Screen {
     Tests,
     /// The result of one test
     Table,
+    /// What the connection to the internet does (`online.rs`)
+    Online,
     /// Bluetooth test details (from the Hardware page).
     /// Settings > Bluetooth.
     BtSettings,
@@ -435,6 +438,10 @@ pub struct Shell {
     pub animate: bool,
     pub bench: Bench,
     pub(crate) table: tests::Table,
+    /// The connection to the internet, and the level of the signal.
+    pub(crate) online: (sc_hal::dsp::Online, u8),
+    /// The last wish for one was accepted.
+    pub(crate) online_asked: bool,
     /// PIN typed on a SIM test's table, kept until the phone is switched off or the card refuses it.
     pub(crate) pin: ([u8; 8], usize),
     sim_pin: ([u8; 8], usize),
@@ -584,6 +591,8 @@ impl Shell {
             animate: true,
             bench: Bench::default(),
             table: tests::Table::new(),
+            online: (sc_hal::dsp::Online::NONE, 0),
+            online_asked: false,
             pin: ([0; 8], 0),
             sim_pin: ([0; 8], 0),
             sms_to: ([0; 15], 0),
@@ -744,6 +753,7 @@ impl Shell {
             Screen::AudioTune => self.tune_screen(root),
             Screen::Tests => self.tests_screen(root),
             Screen::Table => self.table_screen(root),
+            Screen::Online => self.online_screen(root),
             #[cfg(feature = "store")]
             Screen::Caviar => self.caviar_screen(root, host),
             #[cfg(feature = "store")]
@@ -1199,7 +1209,7 @@ impl Shell {
                 _ => {}
             },
             Usb | AudioTune => {}
-            Tests | Table => return self.tests_key(ui, host, k),
+            Tests | Table | Online => return self.tests_key(ui, host, k),
             AppInfo => match k {
                 _ if back || ok => self.show(ui, host, Menu, self.menu_sel),
                 _ => {}
