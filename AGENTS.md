@@ -15,13 +15,14 @@ Primary stack: **Rust (`no_std`)**, **C** (vendor HALs / external libraries), an
 
 ```
 ├── apps              # caviar apps
-├── docs              # documentation & website
+├── docs              # documentation
 ├── lang              # shell translations (move to os/shell)
 ├── os                # os
 │   ├── drivers
 │   ├── kernel
 │   ├── shell
 │   └── hal
+├── site              # website (GitHub Pages)
 ├── tools             # scripts, development tools
 └── vendor
     └── [brand]

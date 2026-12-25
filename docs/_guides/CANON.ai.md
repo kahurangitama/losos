@@ -49,3 +49,9 @@
 | `sysapi.table` | `v1_exact_match_append_only_size_gated` | `soc:all` | `canonical` | Зміна порядку або сигнатури ламає всі зібрані застосунки, бо вони викликають функції за місцем у таблиці. Новий виклик додають у кінець, а в `apps/gb` оновлюють власну повну таблицю. Ref: `os/abi/src/sysapi.rs`, `os/kernel/src/shims.rs`, `apps/gb/src/lib.rs` |
 | `sysapi.app_memory` | `arena_1MiB_trial_896KiB_stack_64KiB_shared` | `soc:sc6531e` | `canonical` | Стек спільний з ОС, купи немає; 32 KiB у старому документі застаріло. На іншому SoC розміри задає його лінкер, тож великий застосунок може не вміститися. Ref: `vendor/ergo/e281/memory.x`, `vendor/ergo/e281/trial.x` |
 | `file.append` | `existing_file_only` | `soc:all` | `canonical` | Драйвер FAT повертає `NotFound`, якщо файлу немає; коментар в ABI обіцяє створення, і симулятор справді створює. Застосунок, перевірений лише в симуляторі, на телефоні втратить запис, тож спершу потрібен `write_file`. Ref: `os/fat/src/write.rs`, `os/abi/src/sysapi.rs`, `tools/sim/src/lib.rs` |
+
+## 3D Engine
+| Ключ | Значення | Платформа (`soc:*`) | Статус | Розширена нотатка (UA) |
+|---|---|---|---|---|
+| `engine3d.number_format` | `pos_q16_matrix_q14_turn_4096` | `soc:all` | `canonical` | Застосунки самі рахують позиції, кути й фізику в цих одиницях, тож зміна в рушії мовчки зламає їх усі. Ref: `os/engine3d/src/math.rs` |
+| `engine3d.app_ram` | `446KiB_static_per_app` | `soc:all` | `canonical` | Рушій лежить в арені кожного 3D-застосунку, більшість займають кадр і глибина 240x320. На SoC з меншою ареною або більшим екраном застосунок може не вміститися. Ref: `os/engine3d/src/lib.rs`, `vendor/ergo/e281/memory.x` |

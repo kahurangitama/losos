@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://kahurangitama.github.io/losos/"><img src="docs/img/banner.png" width="100%" alt="LOSOS' - Swim against the bloat. A tiny operating system for phones with real buttons, written in Rust and ARM assembly"></a>
+<a href="https://kahurangitama.github.io/losos/"><img src="site/img/banner.png" width="100%" alt="LOSOS' - Swim against the bloat. A tiny operating system for phones with real buttons, written in Rust and ARM assembly"></a>
 
 <img src="https://img.shields.io/badge/status-experimental-ff4433?style=flat-square&labelColor=091820" alt="status: experimental">
 <img src="https://img.shields.io/badge/phone-Ergo%20E281-00b8dd?style=flat-square&labelColor=091820" alt="phone: Ergo%20E281">
@@ -34,14 +34,14 @@
 <div align="center">
 <table>
 <tr>
-<td align="center"><img src="docs/img/home.png" width="180" alt="Home"><br><sub>Home</sub></td>
-<td align="center"><img src="docs/img/list.png" width="180" alt="Menu"><br><sub>Menu</sub></td>
-<td align="center"><img src="docs/img/contacts.png" width="180" alt="Contacts"><br><sub>Contacts</sub></td>
+<td align="center"><img src="site/img/home.png" width="180" alt="Home"><br><sub>Home</sub></td>
+<td align="center"><img src="site/img/list.png" width="180" alt="Menu"><br><sub>Menu</sub></td>
+<td align="center"><img src="site/img/contacts.png" width="180" alt="Contacts"><br><sub>Contacts</sub></td>
 </tr>
 <tr>
-<td align="center"><img src="docs/img/control.png" width="180" alt="Control panel"><br><sub>Control panel</sub></td>
-<td align="center"><img src="docs/img/settings.png" width="180" alt="Settings"><br><sub>Settings</sub></td>
-<td align="center"><img src="docs/img/theme.png" width="180" alt="Themes"><br><sub>Themes</sub></td>
+<td align="center"><img src="site/img/control.png" width="180" alt="Control panel"><br><sub>Control panel</sub></td>
+<td align="center"><img src="site/img/settings.png" width="180" alt="Settings"><br><sub>Settings</sub></td>
+<td align="center"><img src="site/img/theme.png" width="180" alt="Themes"><br><sub>Themes</sub></td>
 </tr>
 </table>
 
@@ -58,19 +58,19 @@
 
 | | Part | Notes |
 |:-:|---|---|
-| ✅ | **Display, keypad, vibration, torch, battery level** | [coverage](docs/PLATFORM_COVERAGE.md), [vibrator](docs/VIBRATOR.md), [torch](docs/TORCH.md) |
+| ✅ | **Display, keypad, vibration, torch, battery level** | [coverage](docs/need_improve/PLATFORM_COVERAGE.md), [vibrator](docs/_reference/VIBRATOR.all.md), [torch](docs/_reference/TORCH.all.md) |
 | ✅ | **Light sleep, clock, power off** | deep sleep is not started; switching on by an alarm is untested |
 | ✅ | **SD card** | reads and writes, 4-bit high-speed DMA, about 6.7 MB/s read |
-| ✅ | **Speaker, microphone, FM radio** | [audio](docs/AUDIO.md) |
-| ✅ | **Hardware JPEG decoder, LCD layers** | [JPEG](docs/JPEG_HW.md), [layers](docs/_reference/LCD.md); no hardware encoder yet |
-| ✅ | **Bluetooth** | music in wireless headphones (A2DP), pairing, file transfer both ways; ([Bluetooth](docs/BLUETOOTH.md)) |
+| ✅ | **Speaker, microphone, FM radio** | [audio](docs/_reference/AUDIO.all.md) |
+| ✅ | **Hardware JPEG decoder, LCD layers** | [JPEG](docs/_reference/JPEG_HW.all.md), [layers](docs/_reference/LCD.all.md); no hardware encoder yet |
+| ✅ | **Bluetooth** | music in wireless headphones (A2DP), pairing, file transfer both ways; ([Bluetooth](docs/_reference/BLUETOOTH.all.md)) |
 | ✅ | **USB storage** | the SD card as a disk on a computer; slow, about 0.1 MB/s |
-| 🧪 | **Camera** | preview and JPEG photos, no video recording ([camera](docs/CAMERA.md)) |
-| 🧪 | **GSM registration, SMS in and out** | SIM slot 1; slot 2 is untested ([GSM](docs/GSM.md)) |
-| 🧪 | **Phone calls** | incoming calls with voice both ways, vibration only, no ringtone; outgoing calls are untested ([GSM](docs/GSM.md)) |
+| 🧪 | **Camera** | preview and JPEG photos, no video recording ([camera](docs/_reference/CAMERA.all.md)) |
+| 🧪 | **GSM registration, SMS in and out** | SIM slot 1; slot 2 is untested ([GSM](docs/_reference/GSM.all.md)) |
+| 🧪 | **Phone calls** | incoming calls with voice both ways, vibration only, no ringtone; outgoing calls are untested ([GSM](docs/_reference/GSM.all.md)) |
 | 🚧 | **GPRS** | attaches to the network; a data connection opened in 2 of 4 tries, not reliable yet; the chip has no EDGE |
 
-English is built in, other languages are packs on the card, Ukrainian included ([languages](docs/LANGUAGES.md)).
+English is built in, other languages are packs on the card, Ukrainian included ([languages](docs/dist/LANGUAGES.ai.md)).
 
 ## Apps
 
@@ -79,13 +79,13 @@ English is built in, other languages are packs on the card, Ukrainian included (
 | `books` | reads `.txt` files from `/books` (ASCII) |
 | `browser` | browses local UTF-8 HTML files and links in `/www` on the SD card |
 | `calculator`, `calendar`, `clock` | calculator; month view; stopwatch and countdown timer |
-| `camera`, `gallery` | photos to `/DCIM`; picture viewer ([docs](docs/GALLERY.md)) |
+| `camera`, `gallery` | photos to `/DCIM`; picture viewer ([docs](docs/agents/apps/GALLERY.md)) |
 | `files` | file browser with hex viewer, read-only |
-| `music` | MP3, AAC and WAV, tags, album art, M3U playlists ([docs](docs/MUSIC.md)) |
+| `music` | MP3, AAC and WAV, tags, album art, M3U playlists ([docs](docs/agents/apps/MUSIC.md)) |
 | `radio`, `recorder` | FM radio; voice recorder |
 | `video` | Motion-JPEG AVI films with PCM sound |
 | `nes`, `gb` | emulators, see below |
-| `racer`, `demo3d` | 3D game and test scene ([racer](docs/RACER.md), [demo](docs/DEMO3D.md)) |
+| `racer`, `demo3d` | 3D game and test scene ([racer](docs/agents/apps/RACER.md), [demo](docs/agents/apps/DEMO3D.md)) |
 | `keys` | small example and key test |
 
 <details>
@@ -116,7 +116,7 @@ mid-instruction memory timing (Blargg `mem_timing` fails), no save states or pau
 
 </details>
 
-**Write your own:** the [System API](docs/APP_API.md) covers events, drawing, widgets, files and audio; the [`.cvr` format](docs/CAVIAR.md) describes the package.
+**Write your own:** the [System API](docs/dist/SYSTEM_API.ai.md) covers events, drawing, widgets, files and audio; the [`.cvr` format](docs/dist/CAVIAR.ai.md) describes the package.
 
 ---
 
@@ -181,6 +181,7 @@ vendor/      one firmware per phone: <maker>/<model> (Cargo.toml deps = drivers 
 tools/       mkapp (elf->.cvr, FAT32 image, flash patcher, pinmap, plan), sim (host simulator), python helpers
 lang/        interface languages and text entry tables
 docs/        notes and research
+site/        the website (GitHub Pages)
 build/       everything generated (git-ignored): target/ (cargo), images, apps, sdcard, emulator shots
 ```
 
@@ -196,14 +197,14 @@ arena at load, then the CP15 I/D caches are synced.
 ## E281 hardware development
 
 The signed RAM boot cycle has been tested on an Ergo E281. Read
-[bring-up](docs/BRINGUP.md) and [USB setup](docs/DEBUG.md) before flashing.
+[bring-up](docs/need_improve/BRINGUP.md) and [USB setup](docs/dist/DEBUG.ai.md) before flashing.
 With the lab resident installed and the matching private key on your Mac,
 leave USB attached, release CALL and run `tools/e281 ram-cycle regs:usb shot`.
 This runs a temporary OS from PSRAM. Reboot to return to the resident OS.
 
-See [RAM Bootloader v1](docs/RAM_BOOT.md) for installation, signing,
-automated tests and recovery. [BootROM findings](docs/BOOTROM.md) and
-[update design](docs/OS_UPDATE.md) cover the hardware and design decisions.
+See [RAM Bootloader v1](docs/dist/RAM_BOOT.ai.md) for installation, signing,
+automated tests and recovery. [BootROM findings](docs/_reference/BOOTROM.all.md) and
+[update design](docs/need_improve/OS_UPDATE.md) cover the hardware and design decisions.
 
 <details>
 <summary><b>USB storage</b></summary>
@@ -219,17 +220,17 @@ Settings > USB storage hands the SD card to a computer. `os/usb-msc` is the prot
 - One app at a time, cooperative: an app that ignores `EV_QUIT` hangs the phone unless the watchdog is on (service menu (dial `#*56767*#`)).
 - The System API has no calls, SMS or network access, no notifications and no background apps (`docs/APP_API.md`, section 11).
 - GSM: networks that need A5/4 or 3G/4G are out of reach of the chip; weak cells often fail to register.
-- What nobody has checked by hand on the phone yet: [human-check-needed.md](human-check-needed.md). Open items: [docs/TODO.md](docs/TODO.md).
+- What nobody has checked by hand on the phone yet: [human-check-needed.md](human-check-needed.md). Open items: [docs/TODO.md](docs/need_improve/TODO.md).
 
 ## Documentation
 
 | Topic | Read |
 |---|---|
-| Start here | [Tools](docs/TOOLS.md) · [Bring-up](docs/BRINGUP.md) · [USB lab console](docs/DEBUG.md) · [Decisions](docs/DECISIONS.md) |
-| Apps and interface | [System API](docs/APP_API.md) · [Package format](docs/CAVIAR.md) · [Native UI](docs/NATIVE_UI.md) · [UX](docs/UX.md) |
-| Boot and updates | [RAM bootloader](docs/RAM_BOOT.md) · [BootROM](docs/BOOTROM.md) · [Update design](docs/OS_UPDATE.md) |
-| Hardware | [Research](docs/HARDWARE_RESEARCH.md) · [Audio](docs/AUDIO.md) · [Camera](docs/CAMERA.md) · [GSM](docs/GSM.md) · [Bluetooth](docs/BLUETOOTH.md) |
-| Speed and size | [Performance](docs/OS_PERF.md) · [RAM](docs/RAM.md) · [Firmware size](docs/FIRMWARE_SIZE.md) |
+| Start here | [Tools](docs/AGENT_TOOLS.md) · [Bring-up](docs/need_improve/BRINGUP.md) · [USB lab console](docs/dist/DEBUG.ai.md) · [Decisions](docs/need_improve/DECISIONS.md) |
+| Apps and interface | [System API](docs/dist/SYSTEM_API.ai.md) · [Package format](docs/dist/CAVIAR.ai.md) · [Native UI](docs/need_improve/NATIVE_UI.md) · [UX](docs/UX.md) |
+| Boot and updates | [RAM bootloader](docs/dist/RAM_BOOT.ai.md) · [BootROM](docs/_reference/BOOTROM.all.md) · [Update design](docs/need_improve/OS_UPDATE.md) |
+| Hardware | [Research](docs/_reference/HW_RESEARCH.all.md) · [Audio](docs/_reference/AUDIO.all.md) · [Camera](docs/_reference/CAMERA.all.md) · [GSM](docs/_reference/GSM.all.md) · [Bluetooth](docs/_reference/BLUETOOTH.all.md) |
+| Speed and size | [Performance](docs/need_improve/OS_PERF.md) · [RAM](docs/need_improve/RAM.md) · [Firmware size](docs/need_improve/FIRMWARE_SIZE.md) |
 
 ## Contributing
 
