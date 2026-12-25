@@ -439,12 +439,6 @@ pub fn audible() -> bool {
     sound().audible
 }
 
-#[cfg(feature = "ram-trial")]
-pub fn seen() -> [i32; 8] {
-    let [a, b, c, d, e, f, g] = sound().seen;
-    [a, b, c, d, e, f, g, (hw::adi_read(B) << 16 | hw::adi_read(B + 0x20) & 0xffff) as i32]
-}
-
 pub fn close() {
     record::stop();
     play(0);

@@ -22,6 +22,7 @@ pub struct Soc {
     pub intc: [Intc; 2],
     pub lcd: crate::lcd::Lcd,
     pub kpd: crate::kpd::Kpd,
+    pub rtc: crate::rtc::Rtc,
     pub i2c: crate::i2c::I2c,
     pub jpg: Option<(Vec<u8>, Vec<u8>, Vec<u8>)>,
     pub jpg_mcu: usize,
@@ -108,6 +109,7 @@ impl Soc {
             intc: Default::default(),
             lcd: crate::lcd::Lcd::new(),
             kpd: Default::default(),
+            rtc: Default::default(),
             i2c: Default::default(),
             jpg: None,
             jpg_mcu: 0,
@@ -207,11 +209,7 @@ impl Soc {
         }
         match pa >> 24 {
             0x00..=0x03 => {}
-            0x04..=0x07 => {
-                // HLE: RTC update-ack shadow word (normally cleared by the analog RTC ISR)
-                let v = if pa == 0x042cb61c && size == 4 { v & !0xf00 } else { v };
-                put(&mut self.psram, pa as usize & (PSRAM_SIZE - 1), size, v)
-            }
+            0x04..=0x07 => put(&mut self.psram, pa as usize & (PSRAM_SIZE - 1), size, v),
             0x30 => put(&mut self.shared, pa as usize & (SHARED_SIZE - 1), size, v),
             0x40 => put(&mut self.iram, pa as usize & (IRAM_SIZE - 1), size, v),
             _ => self.mmio_write(pa, size, v),
@@ -313,6 +311,10 @@ impl Soc {
         }
         self.intc[0].lines = lines;
         self.intc[1].lines = if self.sd.irq() { 1 << self.sd_irq_bit } else { 0 };
+        self.rtc.update(now);
+        if self.ana_int_raw() & self.ana[0x28] as u32 != 0 {
+            self.intc[1].lines |= 1 << 4; // analog die interrupt controller
+        }
     }
 
     pub fn next_event_ns(&self) -> Option<u64> {
@@ -321,6 +323,9 @@ impl Soc {
             if t.running {
                 best = Some(best.map_or(t.expiry_ns, |b| b.min(t.expiry_ns)));
             }
+        }
+        if let Some(t) = self.rtc.next_event_ns() {
+            best = Some(best.map_or(t, |b| b.min(t)));
         }
         best
     }
@@ -565,9 +570,17 @@ impl Soc {
         }
     }
 
+    /// Analog die interrupt controller (0x82001020: masked status +0, raw +4, enable +8): bit 2 = RTC, the only source modelled.
+    fn ana_int_raw(&self) -> u32 {
+        (self.rtc.irq() as u32) << 2
+    }
+
     fn ana_read(&self, off: u32) -> u32 {
         let v = self.ana[off as usize] as u32;
         match off {
+            0x20 => self.ana_int_raw() & self.ana[0x28] as u32,
+            0x24 => self.ana_int_raw(),
+            0x180..=0x1bc => self.rtc.read(off - 0x180).map_or(v, u32::from),
             0xa8 => v | 1, // calibration ready
             0x8c => 0x8000, // measured RC count
             0x90 => 0,
@@ -881,6 +894,9 @@ impl Soc {
             }
             0x82001 => {
                 self.ana[off as usize] = if off == 0x94 { (v & !1) as u16 } else { v as u16 };
+                if (0x180..0x1c0).contains(&off) {
+                    self.rtc.write(off - 0x180, v as u16, self.time_ns);
+                }
                 true
             }
             _ => false,

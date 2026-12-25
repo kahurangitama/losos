@@ -242,13 +242,6 @@ impl Console {
             13 if arg & 3 == 0 && matches!(arg, 0x8b00_0000..=0x8b00_03ff) => reply[8..12].copy_from_slice(&rd(arg as usize).to_le_bytes()),
             #[cfg(feature = "ram-trial")]
             13 if crate::fm::is_register(arg) => reply[8..12].copy_from_slice(&rd(arg as usize).to_le_bytes()),
-            // The peaks the self-test of the radio's sound path saw, and the amplifier and mixer registers now.
-            #[cfg(feature = "ram-trial")]
-            14 => {
-                for (out, v) in reply[8..40].chunks_exact_mut(4).zip(crate::audio::fm::seen()) {
-                    out.copy_from_slice(&v.to_le_bytes());
-                }
-            }
             // The recording for Bluetooth: DMA position, samples, rate; halves lost; times dry, queue, refused.
             #[cfg(feature = "ram-trial")]
             15 => {

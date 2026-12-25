@@ -4,6 +4,7 @@ mod jpg;
 mod jpg_tables;
 mod i2c;
 mod pad;
+mod rtc;
 mod lcd;
 mod lzma;
 mod sdhci;

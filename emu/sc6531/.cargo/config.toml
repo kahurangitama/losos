@@ -1,0 +1,3 @@
+# The repo root sends builds to build/target; the Makefile and tools/ run the emulator from here.
+[build]
+target-dir = "target"
