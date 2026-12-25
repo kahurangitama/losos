@@ -545,3 +545,26 @@ fn mobile_network_can_retry_a_locked_sim_from_settings() {
     let sim_states: Vec<_> = log.iter().filter(|entry| entry.starts_with("sim ")).collect();
     assert_eq!(sim_states, ["sim PinNeeded", "sim PinWrong", "sim Ready"], "{log:?}");
 }
+
+/// The last picture after `keys`, on a card without apps.
+fn typed(tag: &str, keys: &str) -> Vec<u16> {
+    let s = run(sdcard(tag), parse_script(keys).unwrap());
+    let shots = s.sh.borrow().snapshots.clone();
+    shots.last().unwrap().clone()
+}
+
+#[test]
+fn a_key_pressed_before_star_is_released_is_not_lost() {
+    let apart = typed("star-apart", "wait2000,star,wait300,pound,wait300,0,wait300,6,wait500,snap");
+    let overlapped = typed("star-over", "wait2000,pressstar,presspound,releasestar,releasepound,wait300,0,wait300,6,wait500,snap");
+    assert!(apart == overlapped, "*#06 typed quickly differs from *#06 typed slowly");
+    let lost = typed("star-lost", "wait2000,star,wait300,0,wait300,6,wait500,snap");
+    assert!(apart != lost, "the picture does not show the number");
+}
+
+#[test]
+fn star_held_while_end_is_pressed_is_not_typed_afterwards() {
+    let home = typed("star-end-0", "wait2000,end,wait500,snap");
+    let after = typed("star-end-1", "wait2000,pressstar,end,releasestar,wait500,snap");
+    assert!(home == after, "Home was left");
+}

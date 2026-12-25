@@ -177,6 +177,8 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     let mut applied_mode = sc_hal::ColorMode::Rgb565;
     // `*` is held back until its release so that `*` + another key can be a system shortcut: None = up, Some(used)
     let mut star: Option<bool> = None;
+    // a key pressed before `*` was released, handled in the next pass, after the `*`
+    let mut after_star = None;
     // Up or Call pressed on Home, and when it counts as a long press; a short press is delivered on release
     let mut long: Option<(u16, u32)> = None;
     // Second of the visibility countdown last drawn on Settings > Bluetooth.
@@ -366,7 +368,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         let loading = false;
         ui.run(&mut sys.display, now);
         // `next_event` presents what was just drawn.
-        let ev = sys.next_event(if loading || ui.animating() || held.is_some() || shell.bt.state.sending.is_some() { 4 } else if moving.is_some() { 10 } else { 30 });
+        let ev = after_star.take().or_else(|| sys.next_event(if loading || ui.animating() || held.is_some() || shell.bt.state.sending.is_some() { 4 } else if moving.is_some() { 10 } else { 30 }));
         let now = sys.platform.millis();
         let mut pressed = None;
         // any key silences the phone, and whatever it opens finds the audio output free
@@ -377,6 +379,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             Some(e) if e.kind == EV_QUIT => {
                 held = None;
                 long = None;
+                star = None;
                 if shell.call_alive() {
                     sys.platform.gsm_call(shell.hang_up());
                     continue;
@@ -406,6 +409,12 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                             *used = true;
                             let msg = screenshot(sys);
                             shell.toast(&ui, msg);
+                        }
+                        // not a shortcut but fast typing (`*#06#`): the `*` first, then this key
+                        _ if !*used => {
+                            star = None;
+                            pressed = Some(key::STAR);
+                            after_star = Some(e);
                         }
                         _ => {}
                     }
@@ -516,6 +525,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             Action::None | Action::RunTest(_) => {}
             Action::Launch(i) => {
                 held = None;
+                after_star = None;
                 saver.flush(sys, &mut shell, false);
                 let Some(tile) = mgr.get(&mut sys.storage, i) else {
                     shell.toast(&ui, "Card error");

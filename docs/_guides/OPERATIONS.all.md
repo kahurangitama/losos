@@ -69,3 +69,20 @@
 | `rg -n -e 'const MAX' -e 'const NEAR' -e 'const STRIP' os/engine3d/src` | `os/engine3d/src/mesh.rs`, `os/engine3d/src/raster.rs` | Показує межі сховища, моделі та кадру | Звіряти з `docs/dist/3D.ai.md` |
 | `rg -n -F -e '.scaled(' os apps -g '*.rs'` | `os/engine3d/src/math.rs` | Шукає масштабовані матриці | Порожній результат - норма: `draw` їх не підтримує |
 | `rg -n -F -e 'engine3d/src' vendor -g '*.rs'` | `vendor/ergo/e281-hook/src/main.rs` | Показує, хто підключає файли рушія напряму | Перед перенесенням або зміною `font.rs` |
+
+## UX / Input
+| Команда | Посилання | Опис | Нотатки |
+|---|---|---|---|
+| `cargo test -p sc-shell -p sc-appmgr -p sc-kernel` | `os/shell/src/lib.rs`, `os/appmgr/src/lib.rs`, `os/kernel/src/lib.rs` | Перевіряє екрани, порядок меню та доставку клавіш | Після змін у клавішах, меню або сповіщеннях |
+| `(cd tools/sim && cargo test --test e2e)` | `tools/sim/tests/e2e.rs` | Проходить сценарії користувача в симуляторі | Не замінює перевірку на телефоні |
+| `cargo run -q -p sc-shell --example preview -- <DIR>` | `os/shell/examples/preview.rs` | Зберігає основні екрани як картинки `.ppm` | Після змін у вигляді; `<DIR>` - поза репозиторієм |
+| `cargo run -q -p dev-sim -- --sdcard <DIR> --keys wait2000,pressstar,presspound,releasestar,releasepound,wait300,0,wait300,6,wait500,snap --out <OUT>` | `tools/sim` | Перевіряє швидкий набір, коли `*` ще не відпущено | Обидві теки - поза репозиторієм, `<DIR>` має існувати. Знімок - `<OUT>/snap0.png`: має бути `*#06`; клавіші виклику в сценаріях немає |
+| `rg -n -e REPEAT_DELAY_MS -e REPEAT_MS -e LONG_PRESS_MS os/shell/src/runner.rs` | `os/shell/src/runner.rs` | Показує час утримання та автоповтору | Звіряти з `docs/dist/UX.ai.md` |
+| `rg -n -F -e 'key::STAR' -e 'screenshot(' -e 'EXT_A' os/shell/src/runner.rs` | `os/shell/src/runner.rs` | Показує обробку скорочень і клавіші FM | Прапорець `-F` потрібен через дужку |
+| `rg -c 'key::STAR' apps` | `apps` | Показує застосунки з власною дією на `*` | Перед зміною скорочень; канон: `input.star_chord` |
+| `rg -n -e 'EV_QUIT' -e 'EV_KEY_UP' os/kernel/src/lib.rs` | `os/kernel/src/lib.rs` | Показує, як ядро передає End | Канон: `input.end_key` |
+| `rg -n -F 'NoticeKind::' os/shell/src` | `os/shell/src/home.rs`, `os/shell/src/runner.rs` | Показує, що створює та прибирає сповіщення | Перед додаванням нового виду |
+| `rg -n -e 'MENU.IDX' -e saved_order -e 'fn tile_hash' os/appmgr/src os/shell/src` | `os/appmgr/src/lib.rs`, `os/shell/src/settings.rs`, `os/shell/src/launcher.rs` | Показує обидва джерела порядку меню | Канон: `launcher.order` |
+| `rg -n KPD os/platform/sc6531/src/periph.rs` | `os/platform/sc6531/src/periph.rs` | Показує регістри клавіатури | `soc:sc6531e` |
+| `rg -n -e KEYMAP -e EXT_A -e EXT_B vendor/ergo/e281/src/main.rs` | `vendor/ergo/e281/src/main.rs` | Показує розкладку клавіш E281 | Для іншого телефона - його власний файл |
+| `rg -n -e '@0003166c' -e '@0003170a' -e '@000314c6' -e '@000317be' vendor/ergo/e281/re/ps.S` | `vendor/ergo/e281/re/ps.S` | Знаходить налаштування та читання клавіатури в заводській прошивці | `soc:sc6531e` |

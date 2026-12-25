@@ -23,7 +23,7 @@ confirmed with you; all of it is easy to change.
    drawn while an app owns the screen). Question: is "no shortcuts inside apps" acceptable for now?
 6. **Recent apps is a launcher list, not a task switcher.** Apps are started and ended (no suspend), so there is nothing to
    switch back *to*: the list just relaunches. A real switcher needs apps that can keep their memory while another runs.
-7. **Screenshot (`*` + OK) shows a toast only** until SD card writing exists.
+7. **Screenshot (`*` + OK) is saved to the card** as `/SHOTnnnn.BMP`; a toast shows the result. Shell screens only, not apps.
 8. **Control panel: Power bank row says "Not available yet"** until the GPIO is found (needs the phone, see research notes).
 
 ## 9. SD card writing (2026-12-18)
