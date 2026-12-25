@@ -18,7 +18,7 @@ after scripted and random key walks; "high-water" = highest non-zero word, so it
 | Item | Before | After | Notes |
 |---|---|---|---|
 | LVGL heap `work_mem_int` | 256 KB | 128 KB | Measured peak 27 KB with the shell UI. Apps also draw through LVGL, so not 64 KB. |
-| RGB666 scratch (`lcd::SCRATCH`) | none | 46 KB | 2 x 32 rows, see `docs/LCD_LIMITS.md` section 9 |
+| RGB666 scratch (`lcd::SCRATCH`) | none | 46 KB | 2 x 32 rows, see `docs/_reference/LCD.md` section 3 |
 | Free (RAM top - arena end - stack) | about 2 KB | about 26 KB | |
 
 ## Biggest consumers now

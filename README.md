@@ -62,7 +62,7 @@
 | ✅ | **Light sleep, clock, power off** | deep sleep is not started; switching on by an alarm is untested |
 | ✅ | **SD card** | reads and writes, 4-bit high-speed DMA, about 6.7 MB/s read |
 | ✅ | **Speaker, microphone, FM radio** | [audio](docs/AUDIO.md) |
-| ✅ | **Hardware JPEG decoder, LCD layers** | [JPEG](docs/JPEG_HW.md), [layers](docs/LCD_LAYERS.md); no hardware encoder yet |
+| ✅ | **Hardware JPEG decoder, LCD layers** | [JPEG](docs/JPEG_HW.md), [layers](docs/_reference/LCD.md); no hardware encoder yet |
 | ✅ | **Bluetooth** | music in wireless headphones (A2DP), pairing, file transfer both ways; ([Bluetooth](docs/BLUETOOTH.md)) |
 | ✅ | **USB storage** | the SD card as a disk on a computer; slow, about 0.1 MB/s |
 | 🧪 | **Camera** | preview and JPEG photos, no video recording ([camera](docs/CAMERA.md)) |

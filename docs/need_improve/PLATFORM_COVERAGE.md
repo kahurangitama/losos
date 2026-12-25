@@ -66,7 +66,7 @@ on the first idle). Test: service menu (dial `#*56767*#`) > Light sleep. The pho
 | 4 | ~~Vibration motor~~ and keypad light: done, both work on the phone | - | no |
 | 5 | FM radio | trace of stock `<Fm Sts>` path | **phone**: works, also into a Bluetooth headset (2026-12-24, E-BT-39); a wired headset is the antenna, without it a little crackle |
 | 6 | Microphone / headset audio | audio-in path trace | no |
-| 7 | ~~JPEG decoder~~ works on the phone (docs/JPEG_HW.md); ~~LCDC layers, rotation, dithering, writing the frame to memory~~ work (docs/LCD_LAYERS.md); ~~Motion-JPEG films~~ play with sound (apps/video); ~~JPEG encoder~~ films from the camera with sound (docs/CAMERA.md) | - | no |
+| 7 | ~~JPEG decoder~~ works on the phone (docs/JPEG_HW.md); ~~LCDC layers, rotation, dithering, writing the frame to memory~~ work (docs/_reference/LCD.md); ~~Motion-JPEG films~~ play with sound (apps/video); ~~JPEG encoder~~ films from the camera with sound (docs/CAMERA.md) | - | no |
 | 8 | ~~USB mass storage~~ works on the phone | - | no |
 | 9 | Deep sleep; RTC wake from off written, see above | phone | no |
 | 10 | GSM/GPRS, SIM, DSP: calls in, SMS and GPRS work on 900 MHz (docs/GSM.md) | see the table at the top | protocol tests |

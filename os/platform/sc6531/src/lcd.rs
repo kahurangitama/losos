@@ -540,7 +540,7 @@ impl Display for LcdcDisplay {
     }
 }
 
-/// Registers of the two layers (docs/LCD_LAYERS.md): the image, and the one over it.
+/// Registers of the two layers (docs/_reference/LCD.md): the image, and the one over it.
 const IMAGE: usize = LCDC + 0x20;
 const OVER: usize = LCDC + 0x50;
 /// Of the control register.
