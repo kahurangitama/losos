@@ -92,7 +92,7 @@ lang:
 INPUTS       = $(basename $(notdir $(wildcard lang/input/*.txt)))
 input:
 	mkdir -p build/input
-	for l in $(INPUTS); do w=build/words/$$l.txt; [ -f $$w ] || { echo "$$w is missing (tools/fetch_words.py): no T9"; w=/dev/null; }; \
+	for l in $(INPUTS); do w=lang/words/$$l.txt; [ -f $$w ] || { echo "$$w is missing (tools/fetch_words.py): no T9"; w=/dev/null; }; \
 	  $(CARGO) run -q -p mkapp -- input lang/input/$$l.txt -w $$w -o build/input/$$l.inp || exit 1; done
 
 sdimg: apps lang input

@@ -1,4 +1,4 @@
-# Text entry, docs/LANGUAGES.md. The words come from build/words/en.txt (tools/fetch_words.py).
+# Text entry, docs/LANGUAGES.md. The words come from lang/words/en.txt (tools/fetch_words.py).
 @code en
 @name English
 @key 0  0

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Word lists for the T9 dictionaries: build/words/<code>.txt, one word a line, most frequent first.
+"""Word lists for the T9 dictionaries: lang/words/<code>.txt, one word a line, most frequent first.
 
     python3 tools/fetch_words.py [uk en ...]
 
@@ -21,7 +21,7 @@ LANGS = {
     "uk": ("full", "uk_UA/uk_UA", "абвгґдеєжзиіїйклмнопрстуфхцчшщьюя'"),
     "en": ("50k", "en/en_US", "abcdefghijklmnopqrstuvwxyz'"),
 }
-ROOT = pathlib.Path(__file__).resolve().parent.parent / "build" / "words"
+ROOT = pathlib.Path(__file__).resolve().parent.parent / "lang" / "words"
 
 
 def get(url, cache):
