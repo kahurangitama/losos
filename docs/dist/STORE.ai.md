@@ -1,0 +1,57 @@
+---
+source_path: docs/need_improve/STORE.md
+source_rev: 2bfb851
+status: active
+canon_ref: docs/canon.ai.md
+---
+
+# Caviar store
+
+## Scope & Layer
+
+- `OS_CORE`: list, resumable install, signature check, shell pages. Independent of the SoC.
+- `OS_HW_BRIDGE`: `Platform::http_*`; on `soc:sc6531e` HTTPS over GPRS, in the simulator plain HTTP.
+
+## Contracts
+
+`soc:all` unless marked.
+
+- **List** (`en.txt`, `uk.txt`; other languages use `en.txt`): `CAVIAR 1 <CRC-32 of icons.bin, hex>`, rows, `end\n`. Tab-separated: `id version min_os size permissions(hex) name about`; extra columns are skipped. One bad row, a duplicate id or a missing `end` rejects the whole list.
+- **Limits**: 46 apps, list 12 KiB, id and name 1..=47 bytes, id `[a-z0-9._-]` (it goes into the URL).
+- **`icons.bin`**: 24x24 icons in list order, one LZMA stream; the CRC covers the packed bytes.
+- **Package**: `apps/<id>-<version>.cvr`. The last 64 bytes are Ed25519 (`verify_strict`) over SHA-256(`"caviar app 1\0"` + all bytes before the signature). Either key in `os/store/keys` is valid.
+- **Trust**: the list is unsigned; HTTPS protects it in transit. Package id, version, permissions and size must match the list, then the signature is checked.
+- **HTTP**: `http_poll` never blocks; `End` and `Failed` end the download. A resume needs `206` with the matching `Content-Range`. No redirects, no chunked bodies; `Content-Length` is required.
+- **HTTPS** `soc:sc6531e`: TLS 1.3 only, 15 built-in roots, host name <= 64 bytes, port 443. One download at a time; its ~30 KB live in the camera frame buffer.
+
+## Entrypoints & Refs
+
+- List parser -> `os/store/src/list.rs` (`List::parse`, `Entry::fits`)
+- Install state machine -> `os/store/src/job.rs` (`Job::step`, `Job::replace`, `clean`)
+- Pages and pump -> `os/shell/src/caviar.rs` (`serve`), called from `os/shell/src/runner.rs`
+- HAL seam -> `os/hal/src/lib.rs` (`http_get`, `http_poll`, `http_stop`, `tell_time`)
+- `soc:sc6531e` transport -> `os/platform/sc6531/src/net.rs` (`Load`), `os/https`
+- Device URL and keys -> `vendor/ergo/e281/src/main.rs` (`store:`)
+- Repository builder and local server -> `tools/mkapp/src/store.rs`
+- Tests -> `os/store/tests/install.rs`, `tools/sim/tests/store.rs`
+
+## Hard Constraints
+
+- Cargo feature `store` is not a default. `make fw` enables it; `make fw-emu` and `make fw-debug` do not, so those images have no Caviar.
+- Work runs only while a Caviar page is open. Back, End or a call stops it.
+- Only packages resume (`/apps/<CRC>.PRT`, CRC of id + version + size). The list and icons restart from byte 0.
+- A damaged package is deleted; after a network failure the `.PRT` stays. Unlisted `.PRT` files are removed after a good list load.
+- `replace` removes the target before the rename: after power loss the old version, the new one or the whole `.PRT` remains. Keep that order.
+- Never open the camera and keep a download: they share memory; `camera_open` stops it. `soc:sc6531e`
+- Without a known wall-clock time HTTPS fails with `Date`. `soc:sc6531e`
+- `min_os` above the system or an unknown permission bit blocks installation.
+- Only card packages can be deleted; app data stays. For one id the newest version wins, on a tie the firmware copy.
+- Changed app contents need a new version; `mkapp store` only warns.
+- Private keys stay outside the repository (`CAVIAR_KEY`, default `~/.config/caviar/main.pem`). `mkapp store` refuses a key the firmware does not know.
+- Packages copied to the card by hand are not signature-checked.
+
+## Open Hypotheses
+
+- Resume after a break over GPRS on the phone: break an install midway, reopen, compare the installed file. `soc:sc6531e`
+- A freshly installed app gets its tile on the phone (`os/fat` rename fix): install, then open the menu. `soc:sc6531e`
+- TLS speed with the code running from flash: time a handshake in the `make fw` build. 310 ms was measured with the code in PSRAM. `soc:sc6531e`
