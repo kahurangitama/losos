@@ -94,6 +94,8 @@
 | `rg -n -e 'fn nap_ms' -A10 os/platform/sc6531/src/periph.rs` | `os/platform/sc6531/src/periph.rs` | Показує, що скорочує крок сну до 4 мс | Новий драйвер, який живиться з циклу подій, треба додати сюди |
 | `rg -n -e 'irq::attach' -e 'irq::masked' os/platform/sc6531/src` | `os/platform/sc6531/src/irq.rs` | Знаходить обробники й місця з маскою | Канон: `irq.handler_rules` |
 | `rg -n -e '@00000a14' -e '@0000e0c4' -e '@00031f94' -e '@00031d96' -e '@00011a38' vendor/ergo/e281/re/ps.S` | `vendor/ergo/e281/re/ps.S` | Показує вимкнення, будильник, глибокий сон і порожню зміну частоти у вендора | `soc:sc6531e` |
+| `cargo test -p sc-kernel --test powerbank` | `os/kernel/tests/powerbank.rs` | Перевіряє правила повербанка й вимкнення під час роботи застосунку | Після змін у `next_event` або правилах |
+| `rg -n -e power_bank_set -e POWER_BANK_GPIO os vendor -g '*.rs'` | `os/kernel/src/powerbank.rs`, `os/platform/sc6531/src/board.rs` | Показує всіх, хто чіпає пін повербанка | Канон: `powerbank.pin` |
 | `tools/e281 run regs:reset` | `tools/debug/e281.py` | Читає причину старту телефона | Потрібен телефон із debug-збіркою |
 
 ## Memory

@@ -46,8 +46,7 @@ This page holds the cross-driver hardware contracts of the E281 and the stock-fi
 
 ### Power bank
 
-- `POWER_BANK_PIN` is `None`: the GPIO that enables the USB-A boost converter is unknown, and nothing is driven.
-- [`powerbank.rs`](../../os/shell/src/powerbank.rs) allows a start from 3,700 mV and 25 %, and stops at 3,300 mV or 8 %. A connected charger blocks or stops it.
+GPIO 18, active high: see [POWER_BANK](POWER_BANK.all.md).
 
 ## Execution Flow
 
@@ -116,7 +115,6 @@ Service menu > SD card speed, one card; writes go through FAT32. Data was equal 
 ## Open Hypotheses / TODO
 
 - USB mass storage: `power_on` and `close` in `usb.rs` switch the LDO with plain `clr`/`set`, while `detach` and the console use ADI helpers. Check on the phone that the LDO really switches in a release build.
-- Power bank pin: switch the mode on in stock, take over with the hook and compare `board::Snapshot` GPIO banks.
 - Card detection: SDHCI present state (`+0x24`, bits 16–18) may show an inserted card. Read it on the phone with and without one; a card removed while mounted is noticed only as `Io` errors.
 - Buzz source: the GC9307 refresh computes to 58.4 Hz (`E8h` = `0x12, 0x00`), near the measured 54.8 Hz. Repeat on an undamaged speaker, changing `E8h`.
 - RDS through `CALI_STS` was not tried on a strong station.

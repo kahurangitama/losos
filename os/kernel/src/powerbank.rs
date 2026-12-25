@@ -1,7 +1,9 @@
 //! Power bank (USB type A output) rules. The converter is switched by the platform; these rules decide when it may be
 //! on. A boost converter pulling a deep-discharged cell, or feeding back into a charger, is a battery safety matter,
-//! so the checks live here, away from the pin, and are tested.
-use sc_hal::Battery;
+//! so the checks live here, away from the pin, and are tested. They run in the event loop, so they also hold while an app
+//! runs; an app that never asks for events is not covered.
+use crate::System;
+use sc_hal::{Battery, Display, Keypad, Platform, Storage};
 
 /// Lowest resting reading that allows switching it on.
 const START_MV: u16 = 3700;
@@ -10,8 +12,11 @@ const START_PERCENT: u8 = 25;
 const STOP_MV: u16 = 3300;
 const STOP_PERCENT: u8 = 8;
 
+/// Between two looks at the battery while it is on.
+const CHECK_MS: u32 = 2000;
+
 /// Why it may not be switched on, if it may not.
-pub fn may_start(b: Option<Battery>) -> Result<(), &'static str> {
+fn may_start(b: Option<Battery>) -> Result<(), &'static str> {
     let Some(b) = b else { return Err("Battery unknown") };
     if b.charging {
         return Err("Unplug the charger first");
@@ -23,7 +28,7 @@ pub fn may_start(b: Option<Battery>) -> Result<(), &'static str> {
 }
 
 /// Called while it is on. `Some(reason)` = switch it off now.
-pub fn must_stop(b: Option<Battery>) -> Option<&'static str> {
+fn must_stop(b: Option<Battery>) -> Option<&'static str> {
     let Some(b) = b else { return Some("Battery unknown") };
     if b.charging {
         return Some("Charger connected");
@@ -32,6 +37,49 @@ pub fn must_stop(b: Option<Battery>) -> Option<&'static str> {
         return Some("Battery low");
     }
     None
+}
+
+#[derive(Default)]
+pub(crate) struct PowerBank {
+    on: bool,
+    checked_at: u32,
+    /// Why the rules switched it off, until the shell has said so.
+    stopped: Option<&'static str>,
+}
+
+impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
+    pub fn power_bank_on(&self) -> bool {
+        self.power_bank.on
+    }
+
+    /// Switch the USB type A output. Switching on measures the battery first; `Err` says why it stays off.
+    pub fn set_power_bank(&mut self, on: bool) -> Result<(), &'static str> {
+        if on {
+            may_start(self.platform.battery())?;
+        }
+        if !self.platform.power_bank_set(on) {
+            return Err("Power bank failed");
+        }
+        self.power_bank = PowerBank { on, checked_at: self.platform.millis(), stopped: None };
+        Ok(())
+    }
+
+    /// Why it was switched off without being asked to, once.
+    pub fn take_power_bank_stop(&mut self) -> Option<&'static str> {
+        self.power_bank.stopped.take()
+    }
+
+    pub(crate) fn guard_power_bank(&mut self) {
+        let now = self.platform.millis();
+        if !self.power_bank.on || now.wrapping_sub(self.power_bank.checked_at) < CHECK_MS {
+            return;
+        }
+        self.power_bank.checked_at = now;
+        if let Some(why) = must_stop(self.platform.battery()) {
+            self.platform.power_bank_set(false);
+            self.power_bank = PowerBank { on: false, checked_at: now, stopped: Some(why) };
+        }
+    }
 }
 
 #[cfg(test)]

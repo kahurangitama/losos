@@ -5,6 +5,7 @@ pub mod bluetooth;
 mod incoming;
 pub mod input;
 mod loader;
+mod powerbank;
 mod shims;
 
 pub use loader::{LoadError, Package};
@@ -168,6 +169,7 @@ pub struct System<D, K, S, P> {
     pub(crate) mic: bool,
     /// When a film or a phone call was last seen going on: an offered file waits a little longer.
     pub(crate) busy_at: Option<u32>,
+    power_bank: powerbank::PowerBank,
 }
 
 impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
@@ -175,7 +177,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
     pub fn new(display: D, keypad: K, storage: S, platform: P, arena: &'static mut [u32]) -> Self {
         let backlight = Backlight { set: None, percent: 100, timeout_ms: 0, last_key_ms: 0, level: 100, off: false, held: [0; 4], swallowed: 0 };
         let app_end = arena.len();
-        Self { app_end, call_at: 0, second: false, mic: false, busy_at: None, ui: None, backlight, volume: VOLUME_MAX, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, bt: bluetooth::Session::new(), display, keypad, storage, platform, arena }
+        Self { app_end, call_at: 0, second: false, mic: false, busy_at: None, power_bank: Default::default(), ui: None, backlight, volume: VOLUME_MAX, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, bt: bluetooth::Session::new(), display, keypad, storage, platform, arena }
     }
 
     /// Allow the next app launched to use these `perm::*` bits, if it asks for them. Only for one launch.
@@ -356,6 +358,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         let start = self.platform.millis();
         loop {
             self.platform.watchdog_feed();
+            self.guard_power_bank();
             // the shell takes its own steps
             if self.app_runs() {
                 self.bt.step_under_app(&mut self.platform, &mut self.storage);

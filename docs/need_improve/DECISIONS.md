@@ -24,7 +24,7 @@ confirmed with you; all of it is easy to change.
 6. **Recent apps is a launcher list, not a task switcher.** Apps are started and ended (no suspend), so there is nothing to
    switch back *to*: the list just relaunches. A real switcher needs apps that can keep their memory while another runs.
 7. **Screenshot (`*` + OK) is saved to the card** as `/SHOTnnnn.BMP`; a toast shows the result. Shell screens only, not apps.
-8. **Control panel: Power bank row says "Not available yet"** until the GPIO is found (needs the phone, see research notes).
+8. **Control panel: Power bank row** switches the USB-A output on the E281 (docs/refs/POWER_BANK.all.md). On a board without one it says "Not available yet".
 
 ## 9. SD card writing (2026-12-18)
 - Added FAT32 write support (create/replace/delete/mkdir, 8.3 names for new files) and `SdCard::write_block` (CMD24 PIO).

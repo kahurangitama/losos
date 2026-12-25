@@ -312,24 +312,18 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), shell.screen(), shell.redraw_sel());
             }
         }
-        if let Some(on) = shell.take_power_bank_request() {
-            let verdict = if on { crate::power_bank_may_start(shell.battery_now()) } else { Ok(()) };
-            match verdict {
-                Ok(()) if sys.platform.power_bank_set(on) => {
-                    shell.set_power_bank(on);
-                    shell.toast(&ui, if on { "Power bank on" } else { "Power bank off" });
-                }
-                Ok(()) => shell.toast(&ui, "Power bank failed"),
-                Err(why) => shell.toast(&ui, why),
+        let switched = shell.take_power_bank_request().map(|on| match sys.set_power_bank(on) {
+            Ok(()) if on => "Power bank on",
+            Ok(()) => "Power bank off",
+            Err(why) => why,
+        });
+        if let Some(message) = switched.or(sys.take_power_bank_stop()) {
+            shell.set_power_bank(sys.power_bank_on());
+            if shell.screen() == Screen::Control {
+                let sel = shell.sel;
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Control, sel);
             }
-        }
-        if shell.power_bank_is_on() {
-            if let Some(why) = crate::power_bank_must_stop(shell.battery_now()) {
-                // best effort: if the pin does not answer there is nothing else to do
-                sys.platform.power_bank_set(false);
-                shell.set_power_bank(false);
-                shell.toast(&ui, why);
-            }
+            shell.toast(&ui, message);
         }
         if colors != shell.wallpaper_colors {
             colors = shell.wallpaper_colors;
@@ -764,6 +758,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 saver.flush(sys, &mut shell, true);
                 sys.display.flush();
                 (hooks.backlight)(0);
+                if sys.power_bank_on() {
+                    let _ = sys.set_power_bank(false);
+                    shell.set_power_bank(sys.power_bank_on());
+                }
                 sys.platform.power_off();
                 // still here: this board cannot
                 (hooks.backlight)(shell.backlight_percent());

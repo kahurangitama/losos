@@ -18,8 +18,6 @@ mod motion;
 mod launcher;
 mod personal;
 mod charge;
-mod powerbank;
-pub use powerbank::{may_start as power_bank_may_start, must_stop as power_bank_must_stop};
 mod pictures;
 mod ringer;
 mod runner;
@@ -347,7 +345,7 @@ pub struct Shell {
     usb_line: &'static str,
     tune_rows: [(&'static str, u8, u8); 12],
     tune_len: usize,
-    /// The power bank output is on (the runner switches the pin and turns this off again when the battery is low).
+    /// The power bank output is on (the kernel switches it, and off again when the battery is low).
     power_bank: bool,
     /// A switch request for the runner: Some(on).
     power_bank_request: Option<bool>,

@@ -62,6 +62,8 @@ fn blink_forever(n: u32) -> ! {
 fn crash_screen(c: &soc::irq::Crash) {
     use core::fmt::Write;
     use sc_gfx::{draw_text, fill_rect, rgb, WHITE};
+    // nobody watches the battery from here on
+    soc::board::gpio_out(soc::board::POWER_BANK_GPIO, false);
     let red = rgb(96, 0, 0);
     sc_gfx::forget_glyphs();
     let mut lcm = Lcm::new(0);
@@ -155,6 +157,8 @@ pub extern "C" fn __main() -> ! {
         soc::irq::init(crash_screen)
     };
     hw::apply_pinmap(&pinmap::PINMAP);
+    // the power bank's converter stays off until asked for, also after a reset that caught it on
+    soc::board::gpio_out(soc::board::POWER_BANK_GPIO, false);
 
     let mut lcm = Lcm::new(0);
     // Refuse to send a foreign controller an init sequence. Blink codes: 1 = unsupported panel id.

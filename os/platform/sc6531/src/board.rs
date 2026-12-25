@@ -49,6 +49,10 @@ pub fn analog_address(mut i: usize) -> u32 {
 /// The torch LED: GPIO number 1 = bank 0, bit 1, active high (stock board table entry 89, see docs/TORCH.md).
 pub const TORCH_GPIO: usize = 1;
 
+/// Enables the boost converter of the USB type A output: GPIO 18 = bank 1, bit 2, active high (stock board table entry 90,
+/// see docs/refs/POWER_BANK.all.md). Stock drives it low at boot.
+pub const POWER_BANK_GPIO: usize = 18;
+
 /// Drive GPIO `pin` (bank = pin / 16, 16 bits per bank; datasheet 5.17: DATA, DMSK, DIR at +0, +4, +8) as an output.
 /// The pin's function must already be GPIO (pin mux); nothing here changes it.
 pub fn gpio_out(pin: usize, high: bool) {

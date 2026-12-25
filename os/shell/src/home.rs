@@ -41,14 +41,8 @@ impl Shell {
     pub fn set_power_bank(&mut self, on: bool) {
         self.power_bank = on;
     }
-    pub fn power_bank_is_on(&self) -> bool {
-        self.power_bank
-    }
     pub fn set_power_bank_supported(&mut self, yes: bool) {
         self.power_bank_supported = yes;
-    }
-    pub fn battery_now(&self) -> Option<sc_hal::Battery> {
-        self.hardware.battery
     }
 }
 

@@ -75,7 +75,7 @@ Done: ADC reading on the E281 (docs in `os/platform/sc6531/src/power.rs`); conve
 - [ ] **Learn the curve on the device** (after the profile): record the highest voltage at the end of a charge and the voltage at low-battery shutdown, and stretch the curve between them, so aged or unusual cells stay accurate. Only accurate after one full cycle; keep the profile as the starting point.
 - [ ] Other SoCs: a different chip needs its own driver behind `Platform::battery` (efuse layout, ADC channel and registers are SC6531E-specific); the shell and UI need no change.
 - [ ] Smooth the reading like stock does (it averages 32 conversions and only lets the percentage fall while discharging, rise while charging) so the status bar does not jump.
-- [ ] USB-A power bank mode ("Mobile power") of the E281: switch it from our OS, by the same takeover method (stock register trace) as the ADC.
+- [~] USB-A power bank mode of the E281: works on the phone (GPIO 18, docs/refs/POWER_BANK.all.md). Left: behaviour under load and heat, cut-off by a charger.
 
 ## Apps and launcher (status 2026-12-18)
 Done: UI animations (screen slide, selection fade, toast); Calculator, Calendar on the widget toolkit; new Clock (stopwatch with laps, countdown timer) and Books (.txt reader, `/books` on the SD card, ASCII only) apps.
