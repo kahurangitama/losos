@@ -1,6 +1,6 @@
 //! Speaker output: 16-bit PCM -> DMA -> VBC FIFOs -> AUD -> analog-die DAC -> internal power amplifier. No DSP involved.
 //!
-//! The bring-up is the sequence proven on the E281 (see docs/AUDIO.md). The DAC consumes 96000
+//! The bring-up is the sequence proven on the E281 (see docs/_reference/AUDIO.md). The DAC consumes 96000
 //! samples/s (measured), so app audio is resampled to that.
 //!
 //! The DMA channels only do linear blocks and no interrupt is wired, so the queue is two buffers: every write builds
@@ -333,7 +333,7 @@ pub fn probe_dma_full() -> u32 {
 
 /// Amplifier choice: 0 = like stock (ADC), 1 = A, 2 = B. B by default: the ADC reading was 2650 on one boot and 4095 on another, so the stock rule flipped the amplifier between boots.
 static mut T_PA: u8 = 2;
-/// Analog gain fields (see AUDIO_LOG.md): left/right nibbles, the muted-with-15 nibble, 2-bit, 3-bit.
+/// Analog gain fields (see docs/_reference/AUDIO.md): left/right nibbles, the muted-with-15 nibble, 2-bit, 3-bit.
 static mut T_GAIN: [u8; 4] = [4, 4, 0, 4];
 /// `DAHPCTL` choice: 0 = 24-bit, filter bypassed (driver default), 1 = stock's 0xd7f (6-band IIR and ALC on), 2 = 16-bit.
 static mut T_OUT: u8 = 0;

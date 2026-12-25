@@ -80,7 +80,7 @@ Taken on one E281. Raw captures are not in the repository.
 
 - With digital silence the speaker gives a click train at about 54.8 Hz, only while the amplifier is on.
 - Write size, collect time, keypad scan divider, backlight and UI loop do not change it.
-- The development phone's speaker is probably damaged (see [AUDIO.md](../need_improve/AUDIO.md)), so this may not be a driver fault.
+- The development phone's speaker is probably damaged (see [AUDIO.md](AUDIO.md#build--tooling)), so this may not be a driver fault.
 
 ### RDS
 
