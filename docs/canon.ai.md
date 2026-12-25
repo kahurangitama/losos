@@ -1,22 +1,37 @@
 ## Audio
-- `audio.dma_channels`: `linear_one_shot_no_ring` | `status: canonical` | `soc:sc6531e` | `ref: os/platform/sc6531/src/audio.rs` | note: ch4->DA0, ch3->DA1; апаратний ring/wrap дає wrap error
-- `audio.adi_bus`: `16bit_via_adi_fifo_0x8200_1xxx` | `status: canonical` | `soc:sc6531e` | `ref: hw::adi_read/adi_write` | note: регістри 0x8200_1xxx не є звичайним 32-бітним MMIO
-- `audio.dcache_clean`: `clean_dcache_before_dma` | `status: canonical` | `soc:all` | note: обов'язково очищати D-cache перед стартом DMA з PSRAM
+| Ключ | Значення | Платформа (`soc:*`) | Статус | Розширена нотатка (UA) |
+|---|---|---|---|---|
+| `audio.dma_channels` | `linear_one_shot_no_ring` | `soc:sc6531e` | `canonical` | ch4->DA0, ch3->DA1; апаратний ring/wrap дає wrap error. Ref: `os/platform/sc6531/src/audio.rs` |
+| `audio.adi_bus` | `16bit_via_adi_fifo_0x8200_1xxx` | `soc:sc6531e` | `canonical` | Регістри 0x8200_1xxx не є звичайним 32-бітним MMIO. Ref: `hw::adi_read/adi_write` |
+| `audio.dcache_clean` | `clean_dcache_before_dma` | `soc:all` | `canonical` | Обов'язково очищати D-cache перед стартом DMA з PSRAM. |
 
 ## Store
-- `store.release_feature`: `enabled_by_make_fw` | `status: canonical` | `soc:sc6531e` | `ref: Makefile` | note: fw-emu і fw-debug збираються без Caviar
-- `store.package_signature`: `ed25519_over_sha256_prefixed` | `status: canonical` | `soc:all` | `ref: os/store/src/lib.rs` | note: префікс "caviar app 1\0"; список не підписаний
-- `store.list_limits`: `46_apps_12KiB` | `status: canonical` | `soc:all` | `ref: os/store/src/list.rs`
-- `https.memory`: `shares_camera_frame_buffer` | `status: canonical` | `soc:sc6531e` | `ref: os/platform/sc6531/src/net.rs` | note: завантаження і камера взаємовиключні
+| Ключ | Значення | Платформа (`soc:*`) | Статус | Розширена нотатка (UA) |
+|---|---|---|---|---|
+| `store.release_feature` | `enabled_by_make_fw` | `soc:sc6531e` | `canonical` | `fw-emu` і `fw-debug` збираються без Caviar. Ref: `Makefile` |
+| `store.package_signature` | `ed25519_over_sha256_prefixed` | `soc:all` | `canonical` | Префікс "caviar app 1\0"; список не підписаний. Ref: `os/store/src/lib.rs` |
+| `store.list_limits` | `46_apps_12KiB` | `soc:all` | `canonical` | Понад межу весь список відхиляється; пакувальник і телефон мають зважати на ті самі числа. Ref: `os/store/src/list.rs` |
+| `https.memory` | `shares_camera_frame_buffer` | `soc:sc6531e` | `canonical` | Завантаження і камера взаємовиключні. Ref: `os/platform/sc6531/src/net.rs` |
 
 ## RAM boot
-- `boot.nor_hook`: `0x90c14 b 0x564 -> b 0x100000` | `status: canonical` | `soc:sc6531e` | `ref: tools/mkapp/src/flash.rs`
-- `ramboot.trial_region`: `0x04300000..0x04400000` | `status: canonical` | `soc:sc6531e` | `ref: os/ramboot/src/lib.rs, vendor/ergo/e281/trial.x`
-- `ramboot.signature`: `ed25519(sha256(header56 + image))` | `status: canonical` | `soc:sc6531e` | `ref: os/ramboot/src/lib.rs`
+| Ключ | Значення | Платформа (`soc:*`) | Статус | Розширена нотатка (UA) |
+|---|---|---|---|---|
+| `boot.nor_hook` | `0x90c14 b 0x564 -> b 0x100000` | `soc:sc6531e` | `canonical` | Перехід стоїть після налаштування PSRAM і тактів; раніша точка (0x90bd4) лишала PSRAM неналаштованою. Ref: `tools/mkapp/src/flash.rs` |
+| `ramboot.trial_region` | `0x04300000..0x04400000` | `soc:sc6531e` | `canonical` | Останній мегабайт PSRAM; адреса має збігатися в приймачі, лінкері пробного образу та інструментах на комп'ютері. Ref: `os/ramboot/src/lib.rs`, `vendor/ergo/e281/trial.x` |
+| `ramboot.signature` | `ed25519(sha256(header56 + image))` | `soc:sc6531e` | `canonical` | Доповнення кадрів нулями не хешується; розбіжність між комп'ютером і резидентом означає відмову прийняти образ. Ref: `os/ramboot/src/lib.rs` |
 
 ## Caviar
-- `cvr.format`: `CAVR_v1_header32_no_offsets` | `status: canonical` | `soc:all` | `ref: os/abi/src/header.rs`
-- `cvr.executable`: `pie_at_0_relative_relocs_lzma_crc32` | `status: canonical` | `soc:all` | `ref: os/kernel/src/loader.rs`
-- `cvr.permissions`: `0_display.direct_1_camera_2_bluetooth_3_microphone` | `status: canonical` | `soc:all` | `ref: os/abi/src/header.rs`
-- `cvr.duplicate_id`: `newest_then_firmware_then_smallest_name` | `status: canonical` | `soc:all` | `ref: os/appmgr/src/lib.rs`
-- `cvr.lzma_block`: `0x20e00000_align32_first_byte_0x5a` | `status: canonical` | `soc:sc6531e` | `ref: os/platform/sc6531/src/lzma.rs`
+| Ключ | Значення | Платформа (`soc:*`) | Статус | Розширена нотатка (UA) |
+|---|---|---|---|---|
+| `cvr.format` | `CAVR_v1_header32_no_offsets` | `soc:all` | `canonical` | Секції йдуть підряд, зміщень у заголовку немає; зміна порядку ламає всі наявні пакети. Ref: `os/abi/src/header.rs` |
+| `cvr.executable` | `pie_at_0_relative_relocs_lzma_crc32` | `soc:all` | `canonical` | Завантажувач додає базу до адрес, тож формат не залежить від карти пам'яті; CRC не охоплює релокації та ресурси. Ref: `os/kernel/src/loader.rs` |
+| `cvr.permissions` | `0_display.direct_1_camera_2_bluetooth_3_microphone` | `soc:all` | `canonical` | Номери бітів записані в пакетах, їх не можна перепризначати; невідомий біт робить пакет недійсним. Ref: `os/abi/src/header.rs` |
+| `cvr.duplicate_id` | `newest_then_firmware_then_smallest_name` | `soc:all` | `canonical` | Визначає, яка копія застосунку запуститься, коли він є і в прошивці, і на картці. Ref: `os/appmgr/src/lib.rs` |
+| `cvr.lzma_block` | `0x20e00000_align32_first_byte_0x5a` | `soc:sc6531e` | `canonical` | Джерело, приймач і місце для виходу вирівняні на 32 байти; після помилки блок треба скинути, далі працює програмне розпакування. Ref: `os/platform/sc6531/src/lzma.rs` |
+
+## Languages
+| Ключ | Значення | Платформа (`soc:*`) | Статус | Розширена нотатка (UA) |
+|---|---|---|---|---|
+| `lang.pack_max` | `20KiB_whole_pack_in_ram` | `soc:all` | `canonical` | Межа і для пакувальника, і для статичного буфера оболонки; 16 KiB у старих документах застаріло. Ref: `os/abi/src/lang.rs` |
+| `lang.text_key` | `fnv1a32_of_english_text` | `soc:all` | `canonical` | Зміна англійського тексту ламає його переклад у всіх пакетах, також на картках. Ref: `os/abi/src/lang.rs` |
+| `input.saved_code` | `4_bytes_bit7_of_last_is_t9` | `soc:all` | `canonical` | Код спільний для ядра, оболонки й файлу налаштувань; зміна в одному місці скидає вибір користувача на англійську. Ref: `os/kernel/src/input.rs`, `os/shell/src/settings.rs` |
