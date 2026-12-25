@@ -63,7 +63,7 @@
 | ✅ | **SD card** | reads and writes, 4-bit high-speed DMA, about 6.7 MB/s read |
 | ✅ | **Speaker, microphone, FM radio** | [audio](docs/AUDIO.md) |
 | ✅ | **Hardware JPEG decoder, LCD layers** | [JPEG](docs/JPEG_HW.md), [layers](docs/LCD_LAYERS.md); no hardware encoder yet |
-| ✅ | **Bluetooth** | music in wireless headphones (A2DP), pairing, file transfer both ways; FM radio over Bluetooth is untested ([Bluetooth](docs/BLUETOOTH.md)) |
+| ✅ | **Bluetooth** | music in wireless headphones (A2DP), pairing, file transfer both ways; ([Bluetooth](docs/BLUETOOTH.md)) |
 | ✅ | **USB storage** | the SD card as a disk on a computer; slow, about 0.1 MB/s |
 | 🧪 | **Camera** | preview and JPEG photos, no video recording ([camera](docs/CAMERA.md)) |
 | 🧪 | **GSM registration, SMS in and out** | SIM slot 1; slot 2 is untested ([GSM](docs/GSM.md)) |
