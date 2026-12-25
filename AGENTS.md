@@ -57,3 +57,17 @@ Primary stack: **Rust (`no_std`)**, **C** (vendor HALs / external libraries), an
 - **Batch & filter:** Batch independent read/search tool calls. Pipe verbose compiler/build logs to show only errors and surrounding context.
 - **Stop & reassess:** Run targeted checks before full builds. After **2 failed attempts** at fixing an issue, stop and reassess the root cause before trying again.
 - **Concise reporting:** Output only meaningful changes, verification results, risks, and blockers—no filler or restating the prompt.
+
+## Agent skills
+
+### Issue tracker
+
+Local markdown tickets in `.scratch/<feature>/issues/`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels, written on the ticket's `**Status:**` line. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the root. See `docs/agents/domain.md`.
