@@ -1,37 +1,63 @@
-# Hardware JPEG decoder (SC6531E)
+# SC6531E hardware JPEG
 
-The video block (`0x2021_0000`) decodes baseline JPEG and writes through the camera block (DCAM, `0x2020_0000`). It is not in the
-datasheet. Source of the values: the stock firmware's picture decode (`user.bin` `0x081a333c..`) plus RAM trials on the E281,
-2026-12-22. Code: `os/hal/src/jpeg.rs` (headers), `os/platform/sc6531/src/jpeg.rs` (driver), `sc_image::Planar` (colours),
-`System::picture_load` and the app call `picture_load` (Gallery, wallpapers). Test: service menu (dial `#*56767*#`) > JPEG decoder.
+## Overview and boundaries
 
-## Observed on the phone
-- Luma plane in plain byte order; chroma plane is Cb, Cr pairs. 4:2:0, 4:4:0 and 1x4 files give chroma halved both ways; 4:2:2 and
-  4:4:4 halved across only; grey files give none. Full, 1/2 and 1/4 size work, so do restart markers and optimised Huffman tables.
-- The end flag (`0x20211810` bit 2) comes only if zeroes follow the data (128 bytes are enough; the minimum is not known).
-- Two bitstream buffers, addresses `0x20200050/54`, words in each in the low bits of `0x20210400`. Bit 31 / 30 = buffer 0 / 1 is
-  ready; the hardware clears it when that buffer is used up, takes the other one, and waits if neither is ready.
-- **The address registers move with the reading**: write the address again before setting a ready bit, or the data comes from
-  behind the buffer.
-- **Start order**: addresses and length before the tables, both ready bits together after them. Setting the length to 0 first and the
-  ready bits one at a time left the reader dead (`0x20210418` bit 31 stayed 0; which of the two mattered was not separated).
-- One row of MCUs can be decoded at a time into two output buffers in turn (`0x20200040/44`, `48/4c`, chosen by `0x20211810` = 1 / 2).
-  The next row is decoded while the CPU converts the one before.
+The VSP processes JPEG scans and uses DCAM to transfer bitstream and pixel buffers. The [HAL parser](../../os/hal/src/jpeg.rs#L210) prepares tables from the JPEG headers. The [SC6531E driver](../../os/platform/sc6531/src/jpeg.rs) programs MMIO and polls for completion. The [kernel](../../os/kernel/src/lib.rs#L124) streams scan bytes from storage and passes decoded strips to [RGB565 conversion](../../os/image/src/lib.rs#L302).
 
-## Films (`film_frame`, `apps/video`)
-Motion-JPEG AVI. Sound: plain PCM only (8 or 16 bits, mono or stereo, up to 48 kHz), the picture follows it; other sound (MP3) is
-skipped and the film plays silent. Up/Down change the volume of the phone, in sideways full screen Left/Right.
-Sound is tested in the simulator only (2026-12-23), not yet on the phone. Frames may lack Huffman tables (the standard ones are used). In full screen the picture is drawn into a
-second frame at the end of the app arena while the one before is still being sent; it needs 150 KB behind the app's memory, else the
-display's own frame is used and each picture waits for the transfer. Measured on the phone, 2026-12-22:
+## Memory map and hardware contracts
 
-| Film | Window | Full screen, sideways |
+| Register or window | Driver contract |
+|---|---|
+| `0x2020_0000` DCAM configuration | Write `0x19` and poll bit 7 before writing table RAM. Write `0x09` to return the window to the accelerator. |
+| `0x2020_0040/44`, `0x2020_0048/4c` | Luma and chroma addresses for two MCU-row banks. Decode writes to these banks. Encode reads from them. |
+| `0x2020_0050/54`, `0x2021_0400` | Bitstream bank addresses and bank length in 32-bit words. In decode mode, bits 31 and 30 publish bank 0 and bank 1. The hardware clears a ready bit after consuming its bank. Reload the bank address before publishing it again. |
+| `0x2021_0418`, `0x2021_0800` | The decoder waits for BSM bit 31 before starting VLD. It polls VLD bit 30 for errors. |
+| `0x2021_1808`, `0x2021_1810`, `0x2020_0068` | MBIO position reports intermediate-row progress. MBIO bits 0 and 1 select banks and bit 2 reports end of the last decode row. Before consuming decoded pixels, wait for DCAM bit 0 to clear. |
+| `0x2020_0300`, `0x2020_2000` | Quantization table RAM and entropy table RAM. Decode loads Huffman symbols in the second window. Encode loads packed Huffman codes there. |
+| `0x2021_0c04`, `0x2021_0408/0c/14` | Encoder VLC close control, BSM command, BSM data, and output bit count. |
+
+Register writes and polling conditions are defined in [`load`](../../os/platform/sc6531/src/jpeg.rs#L47), [`Bits`](../../os/platform/sc6531/src/jpeg.rs#L60), [`run`](../../os/platform/sc6531/src/jpeg.rs#L95), and [`encode`](../../os/platform/sc6531/src/jpeg.rs#L239).
+
+- DCAM is exclusive to the JPEG operation. [`powered`](../../os/platform/sc6531/src/jpeg.rs#L211) enables the clock, resets the block, and restores clock state after the operation. For video capture, [`Preview::film`](../../os/platform/sc6531/src/camera.rs#L948) pauses camera DMA around encoding and restarts DCAM afterward.
+- [`decode`](../../os/platform/sc6531/src/jpeg.rs#L186) aligns the two pixel banks and two bitstream banks to 256 bytes. Each bitstream bank is 2–32 KiB. The CPU cleans input banks before DMA and flushes/invalidates decoded banks before reading them.
+- The [header parser](../../os/hal/src/jpeg.rs#L264) accepts 8-bit sequential SOF0/SOF1 with all components in one scan. The driver supports full, half, and quarter scale, rejects horizontal 4:1:1, and caps **MCU-padded** dimensions at 4096 × 8192 and MCU counts at 1023 per axis. Gallery and [Video](../../apps/video/src/lib.rs#L356) can try software decoding when hardware fails. The [software JPEG decoder](../../os/image/src/lib.rs#L1) supports baseline JPEG.
+- Output is byte luma followed by interleaved Cb/Cr, one pair per two luma pixels horizontally. Chroma covers two luma rows for 4:2:0, vertical 4:2:2, and vertical 4:1:1. It covers one row for 4:2:2 and 4:4:4. Grayscale has no chroma plane. [Sampling conversion](../../os/hal/src/jpeg.rs#L18) · [Pixel conversion](../../os/image/src/lib.rs#L302)
+- The encoder uses 4:2:2 input in strips of eight lines, with equal luma and interleaved Cb/Cr byte counts per strip. It requires width divisible by 16, height divisible by 8, and 256-byte-aligned bitstream output. [Encoder buffer setup](../../os/platform/sc6531/src/jpeg.rs#L239)
+
+## Critical path
+
+### Decode
+
+1. Load both bitstream bank addresses and set the bank length before loading the tables. Clean the banks and zero-fill unread bytes on short reads, including at EOF. After installing the tables and geometry, publish both ready bits in one write and wait for BSM readiness.
+2. Clear DC predictors and program the restart interval from DRI. Start one MCU row at a time in alternating MBIO banks. Refill input when the decoder is paused or starved, rewriting the input address before publishing each bank.
+3. Use the MBIO position for intermediate rows. For the last row, require MBIO bit 2. Require DCAM idle before making the row available to the CPU. Start the next bank before converting the preceding row. [Driver sequencing](../../os/platform/sc6531/src/jpeg.rs#L107)
+
+Motion-JPEG AVI supplies one JPEG scan per frame through `film_frame`. The HAL supplies standard Huffman tables when a frame omits them. Full-screen output can alternate the display framebuffer with a second RGB565 frame behind the app arena. At 240 × 320 the second frame takes 150 KiB plus any alignment padding. When space is unavailable, the direct framebuffer path waits for the preceding display transfer. [Video frame path](../../apps/video/src/lib.rs#L356) · [HAL test](../../os/hal/src/jpeg.rs#L405) · [Framebuffer allocation](../../os/kernel/src/lib.rs#L256)
+
+### Encode
+
+1. Alternate the two 4:2:2 input strip banks. Wait for each strip bit to clear and DCAM to become idle before reusing the bank.
+2. After the last strip, wait for MBIO end and a stable BSM bit count before closing VLC. Wait for BSM write readiness, write the EOI marker `0xffd9`, flush BSM, then read the output size as bits divided by eight. [Encode and flush sequence](../../os/platform/sc6531/src/jpeg.rs#L285)
+
+## Stock firmware evidence
+
+Addresses are virtual addresses printed after `@` in the Ergo E281 [`user.S` listing](../../vendor/ergo/e281/re/user.S).
+
+| Stock address | Instruction or register evidence | Driver consequence |
 |---|---|---|
-| 320x240, 25 fps | 27.5 ms a frame, every frame shown (before rows overlapped) | a frame every 41.8 ms, about 24 fps |
-| 640x480 4:2:2, 15 fps | 69 ms a frame (before rows overlapped) | 65 ms of work a frame, just inside the 66.7 ms there are |
+| [`0x081a333c`](../../vendor/ergo/e281/re/user.S#L855327), [`0x081a36e8–0x081a3704`](../../vendor/ergo/e281/re/user.S#L855827) | Thumb picture-decode entry and slice launch. The `str` sequence programs MBIO bank control, slice size and start, then writes 1 to VLD. | `run` starts each MCU row through MBIO and VLD. |
+| [`0x081a3710–0x081a3738`](../../vendor/ergo/e281/re/user.S#L855848) | The Thumb poll tests VLD bit 30, MBIO bit 2 at `0x2021_1810`, and DCAM bit 0 at `0x2020_0068` through literal bases and offsets. | `run` checks decode errors and waits for end plus bus idle on the last row. |
+| [`0x081b3cfc–0x081b3d18`](../../vendor/ergo/e281/re/user.S#L891221), [`0x081b3d5c–0x081b3d60`](../../vendor/ergo/e281/re/user.S#L891246) | Stock table loading writes `0x19`, polls for `0x80`, and packs two quantizers into a word with `orr` and `lsl #16` before the store. | `load` uses the table-access handshake. The HAL packs quantizers into two 16-bit lanes. |
+| [`0x08395124`](../../vendor/ergo/e281/re/user.S#L1842831), [`0x083951ea`](../../vendor/ergo/e281/re/user.S#L1842933), [`0x083950e0`](../../vendor/ergo/e281/re/user.S#L1842793) | Thumb setup stores DCAM size and buffer addresses. BSM capacity is written in words with `asrs #2`. The start routine writes the VLC and MBIO registers. | `encode` programs DCAM banks and BSM capacity before submitting strips. |
+| [`0x0822f5ba–0x0822f5f4`](../../vendor/ergo/e281/re/user.S#L1140953), [`0x0822f63a–0x0822f65c`](../../vendor/ergo/e281/re/user.S#L1141017) | Thumb stores close VLC at `0x2021_0c04`, send `0xffd9` through BSM, then issue BSM command 2 and read the bit count with `lsrs #3`. | `encode` closes the scan, writes EOI, and flushes before returning the byte count. |
 
-## Not done, not known
-- 4:1:1 (4x1): not tested, goes to the software decoder. So do progressive files, 12-bit files and widths over 4096.
-  The software decoder cannot do progressive files either: Gallery says "Can't open this picture".
-- Gallery on the phone (2026-12-22): 16 of the 17 pictures on the card are decoded by the hardware, seen with a build that painted refused ones; the 17th is progressive.
-- Interrupts of the block are not used. The encoder works on the phone (2026-12-23, one run): 12 ms for a 240x320 frame, 12,272 bytes, the decoded picture matches. It reads 4:2:2 strips of 8 rows whatever sampling is asked for, so only 4:2:2 is used; the scan may be closed only after the output has stopped growing (`jpeg::encode`). It takes the camera's DCAM, which has to be started again afterwards. Stock code: `FUN_0822f4fa`, `f56a`, `f5ba`, `f604`, `08395124`, `083951ea`, `08300a24`, `0839522a`, `083950e0`; bits are written through `0x20210408` (command), `0x2021040c` (data), `0x20210414` (count), codes through `0x20210c04`.
+## Verification
+
+- Host table and header tests: `cargo test -p sc-hal jpeg::tests`. They check stock register values, encoder table packing, and Motion-JPEG frames with omitted Huffman tables. [HAL tests](../../os/hal/src/jpeg.rs#L358)
+- On-device decoder comparison: dial `#*56767*#` and select **JPEG decoder**. It compares software output with full, half, and quarter hardware output and exercises repeated refills with small buffers. [Service menu](../../os/shell/src/tests.rs#L1) · [Test implementation](../../os/shell/src/testrun.rs#L610)
+
+## Open hypotheses
+
+- The minimum zero-filled tail needed to reach the final decode flag is unverified. The driver zero-fills the unused portion of each input bank.
+- The output layout for horizontal 4:1:1 is unverified. The hardware driver declines that mode.
+- A hardware signal that directly confirms the last encoded block has reached BSM is unverified. The driver waits for the output bit count to stay unchanged for more than 1 ms before closing VLC.
