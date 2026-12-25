@@ -45,6 +45,7 @@ Primary stack: **Rust (`no_std`)**, **C** (vendor HALs / external libraries), an
 
 ## 5. Hard Boundaries (Never Do)
 
+- **Never** read .human.md
 - **Never** run flashing or destructive hardware commands against a physical device without explicit user confirmation.
 - **Never** modify `[e.g., vendor/ third-party C blobs or linker scripts]` unless explicitly instructed.
 - **Never** commit binaries, build artifacts (`target/`, `*.pac`, `*.bin`), or local lab logs.
