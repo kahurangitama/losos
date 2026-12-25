@@ -1,0 +1,3 @@
+- `audio.dma_channels`: `linear_one_shot_no_ring` | `status: canonical` | `soc:sc6531e` | `ref: os/platform/sc6531/src/audio.rs` | note: ch4->DA0, ch3->DA1; апаратний ring/wrap дає wrap error
+- `audio.adi_bus`: `16bit_via_adi_fifo_0x8200_1xxx` | `status: canonical` | `soc:sc6531e` | `ref: hw::adi_read/adi_write` | note: регістри 0x8200_1xxx не є звичайним 32-бітним MMIO
+- `audio.dcache_clean`: `clean_dcache_before_dma` | `status: canonical` | `soc:all` | note: обов'язково очищати D-cache перед стартом DMA з PSRAM
