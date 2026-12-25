@@ -47,3 +47,13 @@
 | `tools/e281 build` | `tools/debug/e281.py` | Збирає debug-прошивку в `build/debug/<id>/` | Телефон не потрібен; збільшує номер збірки |
 | `tools/e281 run regs:usb shot` | `tools/debug/e281.py` | Читає стан USB і робить знімок екрана | Потрібен телефон із debug-збіркою; flash не змінює |
 | `tools/e281 verify --manual <id>` | `tools/debug/loader.py` | Порівнює flash зі збереженим образом | Потрібен телефон; лише читає. Канон: `flash.write_confirm` |
+
+## System API
+| Команда | Посилання | Опис | Нотатки |
+|---|---|---|---|
+| `cargo test -p sc-abi -p sc-kernel -p sc-sdk` | `os/abi/src/sysapi.rs`, `os/kernel/src/shims.rs`, `os/sdk/src/lib.rs` | Перевіряє таблиці, ядро й обгортку | Після змін у викликах; далі запустити `e2e` з розділу Caviar |
+| `rg -n -e 'pub [a-z_]+: extern' os/abi/src/sysapi.rs` | `os/abi/src/sysapi.rs` | Показує всі виклики `SysApi` та `UiApi` за порядком | Нові поля лише в кінці своєї таблиці; канон: `sysapi.table` |
+| `rg -n -F -e 'SysApi {' os apps tools -g '*.rs'` | `os/kernel/src/shims.rs`, `apps/gb/src/lib.rs` | Знаходить місця, де таблицю заповнюють повністю | Після додавання виклику змінити обидва |
+| `rg -n -e app_perms os/kernel/src/shims.rs` | `os/kernel/src/shims.rs` | Показує, які виклики перевіряють дозвіл | Канон: `cvr.permissions` |
+| `rg -n -e EV_QUIT os/kernel/src/lib.rs` | `os/kernel/src/lib.rs` | Показує, коли ОС просить застосунок завершитися | End або вхідний дзвінок |
+| `rg -n -A3 -e 'fn append' os/fat/src/write.rs tools/sim/src/lib.rs` | `os/fat/src/write.rs`, `tools/sim/src/lib.rs` | Порівнює додавання до файлу на телефоні й у симуляторі | Поведінка різна; канон: `file.append` |

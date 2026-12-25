@@ -42,3 +42,10 @@
 | `usb.controller_owner` | `one_owner_msc_or_console` | `soc:sc6531e` | `canonical` | Контролер один: накопичувач забирає його через `MSC_OWNS_USB`, після сеансу консоль стартує заново. Новий USB-режим без цієї передачі зіб'є обидва. Ref: `os/platform/sc6531/src/usb.rs`, `os/platform/sc6531/src/periph.rs` |
 | `watchdog.adi_map` | `0x82001040_lock_0x82001060_load_high_first` | `soc:sc6531e` | `canonical` | `0x82001480/84/88` - живлення USB і камери, а не watchdog: стара карта писала туди. Якщо записати молодшу половину першою, лічильник стартує приблизно на 36 годин. Ref: `os/platform/sc6531/src/watchdog.rs` |
 | `flash.write_confirm` | `full_readback_only_never_rewrite` | `soc:sc6531e` | `canonical` | `END 0xa4` не доводить успіх. Після тайм-ауту дозволено лише читання й порівняння: повторний запис за невідомого стану flash може знищити завантажувальну ділянку. Ref: `tools/debug/loader.py` |
+
+## System API
+| Ключ | Значення | Платформа (`soc:*`) | Статус | Розширена нотатка (UA) |
+|---|---|---|---|---|
+| `sysapi.table` | `v1_exact_match_append_only_size_gated` | `soc:all` | `canonical` | Зміна порядку або сигнатури ламає всі зібрані застосунки, бо вони викликають функції за місцем у таблиці. Новий виклик додають у кінець, а в `apps/gb` оновлюють власну повну таблицю. Ref: `os/abi/src/sysapi.rs`, `os/kernel/src/shims.rs`, `apps/gb/src/lib.rs` |
+| `sysapi.app_memory` | `arena_1MiB_trial_896KiB_stack_64KiB_shared` | `soc:sc6531e` | `canonical` | Стек спільний з ОС, купи немає; 32 KiB у старому документі застаріло. На іншому SoC розміри задає його лінкер, тож великий застосунок може не вміститися. Ref: `vendor/ergo/e281/memory.x`, `vendor/ergo/e281/trial.x` |
+| `file.append` | `existing_file_only` | `soc:all` | `canonical` | Драйвер FAT повертає `NotFound`, якщо файлу немає; коментар в ABI обіцяє створення, і симулятор справді створює. Застосунок, перевірений лише в симуляторі, на телефоні втратить запис, тож спершу потрібен `write_file`. Ref: `os/fat/src/write.rs`, `os/abi/src/sysapi.rs`, `tools/sim/src/lib.rs` |
