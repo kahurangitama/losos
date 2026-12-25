@@ -32,10 +32,10 @@ Primary stack: **Rust (`no_std`)**, **C** (vendor HALs / external libraries), an
 ```
 
 ## 3. Progressive Disclosure (Task-Specific Docs)
-- Follow [Documentation Guide](docs/agents/DOCS.md) when writing or editing documentation.
+- Follow [Documentation Guide](docs/guides/DOCS.all.md) when writing or editing documentation.
 - Do not preload all docs. Read these **only** when the task requires them:
-- **Hardware, Flashing & Emulation:** Before running anything in `tools/`, read [Tools Guide](`docs/agents/TOOLS.md`).
-- **UI & Screen Flows:** Before modifying UI code, layouts, or keypad navigation, read `docs/for_agents/AGENT_UI_NAVIGATION.md`.
+- **Hardware, Flashing & Emulation:** Before running anything in `tools/`, read [Tools Guide](docs/dist/TOOLS.ai.md).
+- **UI & Screen Flows:** Before modifying UI code, layouts, or keypad navigation, read [UX](docs/dist/UX.ai.md) and [Native UI](docs/dist/NATIVE_UI.ai.md).
 
 ## 4. Firmware & Language Standards
 - **Rust (`no_std`):** Avoid heap allocations in core/ISR paths unless explicitly designed for it. Document `// SAFETY:` invariants on every `unsafe` block.

@@ -186,8 +186,14 @@ It has no SIM model. Both test pages end with "no answer" and registers `0 26c3 
 Tests → "SIM card 1" with a card in slot 1, without a card, and with a card that asks for a PIN. Expected: "ready" and the operator's 5 digits / "no answer" / "PIN needed".
 On failure the two lines at the bottom matter: the answer to reset, and the registers (interrupt status, +0x18, +0x1c, +0x40).
 
+Calls and data that the air has not confirmed yet:
+- Outgoing call; reject and hang up by us; the caller's number on the screen; volume 1 to 9 in a call; loudspeaker, with an echo check at the far end.
+- All 12 key tones heard by the far side; USSD menus, refusals and Cyrillic answers.
+- A long SMS; messages kept without a card over a restart; saving settings while in the network.
+- More than 4 hours in the network (periodic update); GPRS opening 9 times of 10 and a file whole 5 times in a row.
+
 ## Limits of calls
-- No handover to another cell, no half rate, no AMR; emergency numbers are refused; codes (`*...#`) are not sent.
+- No handover to another cell, no half rate, no AMR; emergency numbers are refused. Codes (`*...#`) go out as USSD, see below.
 - Tones of the keys (DTMF) go out one after another during a call and the keys are shown; host tests only, not tried on the air.
 - An SMS during a call is ignored. While music plays the phone does not answer the network's calls.
 - An incoming call ends a running app, as the End key does (`System::next_event`, looked at every 500 ms), and then shows, vibrates and rings. The app is not opened again afterwards. Checked in the simulator only.

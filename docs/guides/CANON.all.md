@@ -62,3 +62,21 @@
 | `input.star_chord` | `shell_only_star_on_release` | `soc:all` | `canonical` | Застосунки отримують клавіші напряму від ядра й мають власні дії на `*` та `#`, тож глобальне скорочення зламає їх. В оболонці `*` спрацьовує після відпускання або коли натиснуто клавішу поза скороченням. Ref: `os/shell/src/runner.rs` |
 | `input.end_key` | `EV_QUIT_on_press_EV_KEY_UP_on_release` | `soc:all` | `canonical` | Натискання End ніколи не приходить як `EV_KEY_DOWN`; застосунок, який на нього чекає, не закриється. Вхідний дзвінок теж надсилає `EV_QUIT`. Новий порт має позначити свою клавішу End, інакше вийти із застосунку буде нічим. Ref: `os/kernel/src/lib.rs` |
 | `launcher.order` | `MENU.IDX_then_48_name_hashes` | `soc:all` | `canonical` | Порядок меню лежить у `/apps/MENU.IDX`, а без нього береться з 48 хешів назв у налаштуваннях. План зі списком id застосунків в окремому записі застарів. Перейменування застосунку скидає його збережене місце. Ref: `os/appmgr/src/lib.rs`, `os/shell/src/launcher.rs` |
+
+## Power
+| Ключ | Значення | Платформа (`soc:*`) | Статус | Розширена нотатка (UA) |
+|---|---|---|---|---|
+| `irq.handler_rules` | `no_adi_quiet_own_line` | `soc:sc6531e` | `canonical` | Доступ до аналогової частини складається з команди й читання, тож обробник посеред них зіпсує чужу операцію. Лінії рівневі: якщо обробник не зніме свою, переривання повторюватиметься без кінця. Стосується кожного нового драйвера. Ref: `os/platform/sc6531/src/irq.rs`, `os/platform/sc6531/src/hw.rs` |
+| `power.wake_timer` | `system_timer_alarm_intc0_line_24` | `soc:sc6531e` | `canonical` | Таймер 0 на E281 не має такту, хоч емулятор його імітує: код, перевірений лише там, на телефоні не прокинеться з `WFI`. Таймер спільний для сну й фонової роботи модему. Ref: `os/platform/sc6531/src/sleep.rs`, `os/platform/sc6531/src/task.rs` |
+
+## Memory / Flash
+| Ключ | Значення | Платформа (`soc:*`) | Статус | Розширена нотатка (UA) |
+|---|---|---|---|---|
+| `image.cold_code` | `nor_0x200000_never_during_nor_write` | `soc:sc6531e` | `canonical` | Холодний код виконується прямо з флешки, а під час стирання й запису вона не читається. Виклик звідти посеред запису зупинить телефон. Нову секцію в `.cold` додають лише з цією перевіркою. Ref: `vendor/ergo/e281/memory.x`, `os/platform/sc6531/src/nor.rs` |
+| `flash.os_records` | `0x390000..0x3a0000_only_os_writable` | `soc:sc6531e` | `canonical` | Єдиний діапазон, куди пише сама ОС: налаштування, контакти, SMS. Вище лежать калібрування й IMEI, які не відновити. Розмітка оновлення не може займати ці адреси. Ref: `os/platform/sc6531/src/nor.rs`, `os/hal/src/records.rs` |
+| `build.local_blobs` | `missing_bt_or_dsp_drops_feature_silently` | `soc:sc6531e` | `canonical` | Без `build/bt` чи `build/dsp/patch.bin` збірка успішна, але Bluetooth або модем не працюють, а лінкер викидає їхній код. `check-release` цього не ловить, а розміри такої збірки занижені. Ref: `os/platform/sc6531/build.rs`, `os/platform/sc6531/src/bt.rs`, `os/platform/sc6531/src/dsp.rs` |
+
+## Native UI
+| Ключ | Значення | Платформа (`soc:*`) | Статус | Розширена нотатка (UA) |
+|---|---|---|---|---|
+| `ui.pools` | `272_nodes_8KiB_text_96_anims_silent_drop` | `soc:all` | `canonical` | Пам'ять спільна для оболонки й застосунків. Понад межу віджети просто не з'являються, без помилки, тож складний екран може втратити частину себе. Старе число 256 застаріло. Ref: `os/nui/src/tree.rs` |

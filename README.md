@@ -58,16 +58,16 @@
 
 | | Part | Notes |
 |:-:|---|---|
-| ✅ | **Display, keypad, vibration, torch, battery level** | [coverage](docs/need_improve/PLATFORM_COVERAGE.md), [vibrator](docs/_reference/VIBRATOR.all.md), [torch](docs/_reference/TORCH.all.md) |
+| ✅ | **Display, keypad, vibration, torch, battery level** | [battery and power](docs/dist/POWER.ai.md), [vibrator](docs/refs/VIBRATOR.all.md), [torch](docs/refs/TORCH.all.md) |
 | ✅ | **Light sleep, clock, power off** | deep sleep is not started; switching on by an alarm is untested |
 | ✅ | **SD card** | reads and writes, 4-bit high-speed DMA, about 6.7 MB/s read |
-| ✅ | **Speaker, microphone, FM radio** | [audio](docs/_reference/AUDIO.all.md) |
-| ✅ | **Hardware JPEG decoder, LCD layers** | [JPEG](docs/_reference/JPEG_HW.all.md), [layers](docs/_reference/LCD.all.md); no hardware encoder yet |
-| ✅ | **Bluetooth** | music in wireless headphones (A2DP), pairing, file transfer both ways; ([Bluetooth](docs/_reference/BLUETOOTH.all.md)) |
+| ✅ | **Speaker, microphone, FM radio** | [audio](docs/refs/AUDIO.all.md) |
+| ✅ | **Hardware JPEG decoder, LCD layers** | [JPEG](docs/refs/JPEG_HW.all.md), [layers](docs/refs/LCD.all.md); no hardware encoder yet |
+| ✅ | **Bluetooth** | music in wireless headphones (A2DP), pairing, file transfer both ways; ([Bluetooth](docs/refs/BLUETOOTH.all.md)) |
 | ✅ | **USB storage** | the SD card as a disk on a computer; slow, about 0.1 MB/s |
-| 🧪 | **Camera** | preview and JPEG photos, no video recording ([camera](docs/_reference/CAMERA.all.md)) |
-| 🧪 | **GSM registration, SMS in and out** | SIM slot 1; slot 2 is untested ([GSM](docs/_reference/GSM.all.md)) |
-| 🧪 | **Phone calls** | incoming calls with voice both ways, vibration only, no ringtone; outgoing calls are untested ([GSM](docs/_reference/GSM.all.md)) |
+| 🧪 | **Camera** | preview and JPEG photos, no video recording ([camera](docs/refs/CAMERA.all.md)) |
+| 🧪 | **GSM registration, SMS in and out** | SIM slot 1; slot 2 is untested ([GSM](docs/refs/GSM.all.md)) |
+| 🧪 | **Phone calls** | incoming calls with voice both ways, vibration only, no ringtone; outgoing calls are untested ([GSM](docs/refs/GSM.all.md)) |
 | 🚧 | **GPRS** | attaches to the network; a data connection opened in 2 of 4 tries, not reliable yet; the chip has no EDGE |
 
 English is built in, other languages are packs on the card, Ukrainian included ([languages](docs/dist/LANGUAGES.ai.md)).
@@ -79,13 +79,13 @@ English is built in, other languages are packs on the card, Ukrainian included (
 | `books` | reads `.txt` files from `/books` (ASCII) |
 | `browser` | browses local UTF-8 HTML files and links in `/www` on the SD card |
 | `calculator`, `calendar`, `clock` | calculator; month view; stopwatch and countdown timer |
-| `camera`, `gallery` | photos to `/DCIM`; picture viewer ([docs](docs/agents/apps/GALLERY.md)) |
+| `camera`, `gallery` | photos to `/DCIM`; picture viewer |
 | `files` | file browser with hex viewer, read-only |
-| `music` | MP3, AAC and WAV, tags, album art, M3U playlists ([docs](docs/agents/apps/MUSIC.md)) |
+| `music` | MP3, AAC and WAV, tags, album art, M3U playlists |
 | `radio`, `recorder` | FM radio; voice recorder |
 | `video` | Motion-JPEG AVI films with PCM sound |
 | `nes`, `gb` | emulators, see below |
-| `racer`, `demo3d` | 3D game and test scene ([racer](docs/agents/apps/RACER.md), [demo](docs/agents/apps/DEMO3D.md)) |
+| `racer`, `demo3d` | 3D game and test scene |
 | `keys` | small example and key test |
 
 <details>
@@ -197,14 +197,14 @@ arena at load, then the CP15 I/D caches are synced.
 ## E281 hardware development
 
 The signed RAM boot cycle has been tested on an Ergo E281. Read
-[bring-up](docs/need_improve/BRINGUP.md) and [USB setup](docs/dist/DEBUG.ai.md) before flashing.
+[bring-up](docs/dist/BRINGUP.ai.md) and [USB setup](docs/dist/DEBUG.ai.md) before flashing.
 With the lab resident installed and the matching private key on your Mac,
 leave USB attached, release CALL and run `tools/e281 ram-cycle regs:usb shot`.
 This runs a temporary OS from PSRAM. Reboot to return to the resident OS.
 
 See [RAM Bootloader v1](docs/dist/RAM_BOOT.ai.md) for installation, signing,
-automated tests and recovery. [BootROM findings](docs/_reference/BOOTROM.all.md) and
-[update design](docs/need_improve/OS_UPDATE.md) cover the hardware and design decisions.
+automated tests and recovery. [BootROM findings](docs/refs/BOOTROM.all.md) and
+[update design](docs/dist/OS_UPDATE.ai.md) cover the hardware and design decisions.
 
 <details>
 <summary><b>USB storage</b></summary>
@@ -220,17 +220,17 @@ Settings > USB storage hands the SD card to a computer. `os/usb-msc` is the prot
 - One app at a time, cooperative: an app that ignores `EV_QUIT` hangs the phone unless the watchdog is on (service menu (dial `#*56767*#`)).
 - The System API has no calls, SMS or network access, no notifications and no background apps (`docs/APP_API.md`, section 11).
 - GSM: networks that need A5/4 or 3G/4G are out of reach of the chip; weak cells often fail to register.
-- What nobody has checked by hand on the phone yet: [human-check-needed.md](human-check-needed.md). Open items: [docs/TODO.md](docs/need_improve/TODO.md).
+- What nobody has checked by hand on the phone yet: [human-check-needed.md](docs/need_improve/human-check-needed.md). Open items: [docs/TODO.md](docs/need_improve/TODO.md).
 
 ## Documentation
 
 | Topic | Read |
 |---|---|
-| Start here | [Tools](docs/AGENT_TOOLS.md) · [Bring-up](docs/need_improve/BRINGUP.md) · [USB lab console](docs/dist/DEBUG.ai.md) · [Decisions](docs/need_improve/DECISIONS.md) |
-| Apps and interface | [System API](docs/dist/SYSTEM_API.ai.md) · [Package format](docs/dist/CAVIAR.ai.md) · [Native UI](docs/need_improve/NATIVE_UI.md) · [UX](docs/UX.md) |
-| Boot and updates | [RAM bootloader](docs/dist/RAM_BOOT.ai.md) · [BootROM](docs/_reference/BOOTROM.all.md) · [Update design](docs/need_improve/OS_UPDATE.md) |
-| Hardware | [Research](docs/_reference/HW_RESEARCH.all.md) · [Audio](docs/_reference/AUDIO.all.md) · [Camera](docs/_reference/CAMERA.all.md) · [GSM](docs/_reference/GSM.all.md) · [Bluetooth](docs/_reference/BLUETOOTH.all.md) |
-| Speed and size | [Performance](docs/need_improve/OS_PERF.md) · [RAM](docs/need_improve/RAM.md) · [Firmware size](docs/need_improve/FIRMWARE_SIZE.md) |
+| Start here | [Tools](docs/dist/TOOLS.ai.md) · [Bring-up](docs/dist/BRINGUP.ai.md) · [USB lab console](docs/dist/DEBUG.ai.md) · [Decisions](docs/need_improve/DECISIONS.md) |
+| Apps and interface | [System API](docs/dist/SYSTEM_API.ai.md) · [Package format](docs/dist/CAVIAR.ai.md) · [Native UI](docs/dist/NATIVE_UI.ai.md) · [UX](docs/dist/UX.ai.md) |
+| Boot and updates | [RAM bootloader](docs/dist/RAM_BOOT.ai.md) · [BootROM](docs/refs/BOOTROM.all.md) · [Update design](docs/dist/OS_UPDATE.ai.md) |
+| Hardware | [Research](docs/refs/HW_RESEARCH.all.md) · [Audio](docs/refs/AUDIO.all.md) · [Camera](docs/refs/CAMERA.all.md) · [GSM](docs/refs/GSM.all.md) · [Bluetooth](docs/refs/BLUETOOTH.all.md) |
+| Speed and size | [RAM and firmware size](docs/dist/MEMORY.ai.md) · [UI speed](docs/dist/NATIVE_UI.ai.md) · [Power](docs/dist/POWER.ai.md) |
 
 ## Contributing
 

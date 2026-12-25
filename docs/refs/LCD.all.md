@@ -114,12 +114,12 @@ Addresses are the `@` comments in `vendor/ergo/e281/re/ps.S`. LCDC setters are a
 
 - Layer, colour depth and speed tests: `screen_layers`, `colour_depth`, `display_speed` in `os/shell/src/testrun.rs` (service menu, `#*56767*#`).
 - Colour ramps, a 565 strip over a 666 strip: `color_test` in `os/shell/src/runner.rs`.
-- Panel datasheet: `docs/library/GC9307.pdf`.
+- Panel datasheet: GC9307 (kept outside the repository).
 
 ### Open Hypotheses / TODO
 
 - Polling LCM +8 bit 1 in `wait_idle` may remove the need for the 0.3 ms delay and the extra row; needs a phone test.
-- RGB666 mode (colours, word order, frame time) has not been confirmed on the phone; see `docs/human-check-needed.md`.
+- RGB666 mode (colours, word order, frame time) has not been confirmed on the phone; see `docs/need_improve/human-check-needed.md`.
 - LCM splitting `0x70` should send 3 bytes per 32-bit word (datasheet table 5.4-3), which would allow RGB666 without CPU expansion; untested.
 - LCDC +0 bit 1 probably means "do not wait for FMARK". Command `0x35` turns the panel's TE output **on**; whether the E281 routes it to the FMARK pin is unknown.
 - Whether the stock gamma and voltage values look better than those in `init_chip1` is untested.

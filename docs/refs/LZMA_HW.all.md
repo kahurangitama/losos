@@ -6,7 +6,7 @@ The SC6531E platform implements [`Platform::lzma_unpack`](../../os/hal/src/lib.r
 
 ## Memory Map, ABI & Hardware Invariants
 
-Registers are relative to `0x20e0_0000`, the base used in the stock driver. [SC6531E device specification §5.15.3](../library/SC6531E.pdf) lists the same register sequence starting at offset `0x1000`.
+Registers are relative to `0x20e0_0000`, the base used in the stock driver. SC6531E device specification §5.15.3 lists the same register sequence starting at offset `0x1000`.
 
 | Offset | Register | Driver contract |
 |---|---|---|
@@ -58,4 +58,4 @@ The [test page](../../os/shell/src/testrun.rs) compares five valid cases and one
 
 ## Open Hypotheses / TODO
 
-- Verify on the [physical Ergo E281](../human-check-needed.md) that the accelerator decodes newly packed streams and check the damaged case for errors and changes to the output guard.
+- Verify on the [physical Ergo E281](../need_improve/human-check-needed.md) that the accelerator decodes newly packed streams and check the damaged case for errors and changes to the output guard.

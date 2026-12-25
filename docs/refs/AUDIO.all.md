@@ -108,7 +108,7 @@ The datasheet puts the VBC controls at `0x8b00_0044`; stock and the phone use `0
 | `B+0x28` | 11, 10, 6 | Amplifier mode: 1, 0, 0 for B; 0, 0, 1 for A |
 | `B+0x54` | 12, 10 / 4, 3 | Ready: calibration / DAC power-up |
 
-There is no amplifier GPIO. Why the driver fixes amplifier B: [HW_RESEARCH.md](HW_RESEARCH.md#speaker-amplifier).
+There is no amplifier GPIO. Why the driver fixes amplifier B: [HW_RESEARCH.md](HW_RESEARCH.all.md#speaker-amplifier).
 
 ### DMA
 
@@ -198,7 +198,7 @@ Taken on one E281. Raw captures are not in the repository.
 - The DAC consumes 95,920 samples/s although rate code 3 (32 kHz in the datasheet) is written, so the driver resamples to 96 kHz.
 - Lowering `0x82001478` back to `0x3c` after start-up does not silence the DAC.
 - Microphone noise in a quiet room at 16 kHz (rms, 16-bit): 0.6 at PGA step 0, 2.9 at 4, 5.9 at 5, 18 at 6 and 7.
-- Loudspeaker buzz: see [HW_RESEARCH.md](HW_RESEARCH.md#speaker-buzz).
+- Loudspeaker buzz: see [HW_RESEARCH.md](HW_RESEARCH.all.md#speaker-buzz).
 
 ## Build & Tooling
 

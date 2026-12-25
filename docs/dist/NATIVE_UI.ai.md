@@ -1,0 +1,56 @@
+---
+source_path: docs/need_improve/NATIVE_UI.md, docs/need_improve/OS_PERF.md, docs/need_improve/FIRMWARE_SIZE.md
+source_rev: 08e3275
+status: active
+canon_ref: docs/guides/CANON.all.md
+---
+
+# Native UI toolkit (`sc-nui`), motion, wallpapers
+
+## Scope & Layer
+
+- `OS_CORE`: retained widget tree and renderer in `os/nui`, shell motion in `os/shell/src/motion.rs`, computed wallpapers in `os/wallpaper`.
+- Inner loops have ARM versions and Rust versions for the host. Keys and screens: `UX.ai.md`. App calls (`UiApi`): `SYSTEM_API.ai.md`.
+
+## Contracts
+
+| Item | Limit | When exceeded |
+|---|---|---|
+| Widgets | 272 `[UPDATED_FROM_CODE]` | new ones are silently dropped |
+| Text arena | 8 KiB | the label keeps its old text |
+| Animations | 96, one per object and property | jump to the end value |
+| Dirty rectangles | 6 | merged |
+| Corner radius | 32 px | capped |
+| Alpha | 32 levels | |
+| Outline glyph | 64 px a side; cache 16 KiB of bitmaps, 250 glyphs, 14 sizes | |
+
+- **Drawing**: painter's algorithm per dirty rectangle, straight into the display frame buffer (`Display::direct`, `direct_end`). Displays without it get a 16-row band buffer. An opaque child that covers the visible part hides what is under it.
+- **One frame buffer**: drawing waits for the previous transfer (19 ms for a full frame).
+- **Fonts**: PT Sans Caption outlines (`fonts/ui.svf`) at 12, 14, 16, 18, 28, 48 px, rendered on first use; only the `sym` icons are bitmaps. A code point without a glyph draws nothing. No kerning.
+- **Animation**: ease-out by default; `Spring`, `Hop`, `Shake`; starts at the first frame after creation. `refresh_now` ends all running ones.
+- **Shell motion**: `Shell::animate = false` turns all of it off; the benchmark does. A screen redrawn after a change does not fly in.
+- **Wallpapers**: 7 built in: 5 computed (Aurora, Ocean, Plasma, Orbs, Crystal), 2 gradients (Sunset, Midnight). A moving one gets a frame every 50 ms at most and stands still 60 s after the last key or with a dark screen.
+
+**`frame565` on the phone** (source, 2026-12-23), ms per 240x320 frame: Aurora 14.9, Ocean 28.1, Plasma 17.9, Orbs 42.9, Crystal 29.4; 16-19 frames/s with display transfer. Exact renderer: 395-907 ms.
+
+## Entrypoints & Refs
+
+- API -> `os/nui/src/lib.rs` (`Ui`, `Obj`, `Font`); tree, animations, limits -> `tree.rs`; fills, blending, corners -> `gfx.rs` (`sc_nui_fill16`, `sc_nui_blend16`); outlines -> `svf.rs`; generated icons -> `fontdata.rs`
+- pool usage -> `peak_nodes()`
+- benchmark -> `os/shell/src/runner.rs` (`benchmark`), feature `autobench`
+- wallpaper choice, timing -> `os/shell/src/wallpaper.rs`; engine -> `os/wallpaper/src/{fast,kernel}.rs`
+- boot splash -> `os/gfx/src/splash.rs`, shown at least 1.5 s (`SPLASH_MS`); version string -> `vendor/ergo/e281/build.rs`
+
+## Hard Constraints
+
+- Single threaded: the tree is one global and must not be re-entered.
+- `UiApi::image` pixels must outlive the object.
+- `fontdata.rs`, `icons.bin`, `splash.bin` are generated; change the source and run the tool in `OPERATIONS.all.md`, Native UI.
+- `os/wallpaper`: ARM and Rust paths must give equal frames bit for bit (`tests/frames.rs`).
+- Emulator timings count instructions only (10 ns each, no caches, no panel). Compare two builds, never quote them as phone speed.
+
+## Open Hypotheses
+
+- Benchmark results on the phone are not recorded for the native UI; the emulator showed 63 % fewer busy instructions than LVGL. Check: service menu > UI benchmark.
+- A second frame buffer (+150 KB) may smooth scrolling. Check only if "Scroll: per frame" is visibly slow.
+- Motion speed, and RGB666 on the glass, still need the owner's eye.

@@ -6,7 +6,7 @@ The Ergo E281 torch is an active-high LED on SC6531E GPIO 1. The [SC6531E platfo
 
 ## Memory Map & Hardware Invariants
 
-GPIO 1 is bank 0, bit 1 (mask `0x0000_0002`). The SC6531E/SC6531M [pin table](../library/SC6531E.pdf#page=39) lists `GPIO_1` on ball F2 with alternate functions including `EXTINT7` and `KEYIN7`. The pad must already be muxed to GPIO when the driver is called.
+GPIO 1 is bank 0, bit 1 (mask `0x0000_0002`). The SC6531E/SC6531M datasheet pin table (PDF p. 39) lists `GPIO_1` on ball F2 with alternate functions including `EXTINT7` and `KEYIN7`. The pad must already be muxed to GPIO when the driver is called.
 
 | Address | Register | Driver operation |
 |---|---|---|

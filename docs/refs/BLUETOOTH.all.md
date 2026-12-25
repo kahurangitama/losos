@@ -157,4 +157,5 @@ The blobs are vendor binaries. Never commit them.
 - The meaning of vendor command `0xfca1` and of the 13-byte block (`0xfcdb` in stock) is unknown.
 - M4 `0x1000cf56` writes `0x5a5a` to `0x301003f0` and loops forever, which looks like a crash marker. We do not read it.
 - Stock sets parameter byte 252 to 1 when `[0x042ca56c]` = `0xd09`, and clears bit 3 of NV byte 66 when `0x042d2670` is nonzero. Neither value has been read on a phone started by stock firmware.
+- Not confirmed on a phone: headset buttons in Music (`EV_MEDIA`), a file offered while an app, recording or call is active (simulator only), search and file transfer since the controller's memory was reduced.
 - FM to a headset ran dry once for about 0.14 s; the cause is unknown (E-BT-39).

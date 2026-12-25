@@ -4,7 +4,7 @@ Status legend: [ ] open, [~] partly done, [x] done.
 
 ## Real hardware (Ergo E281)
 - [~] **Idle power**: light sleep (`wfi`, timer and keypad wake) works on the phone and is on at boot
-      (docs/PLATFORM_COVERAGE.md). Deep sleep is open.
+      (docs/dist/POWER.ai.md). Deep sleep is open.
 - [x] **Side keys** (Ergo E281): `EXT_A` = FM, `EXT_B` = Camera (confirmed by the owner). Not wired to anything yet.
 - [ ] **No RTC in the System API**: Calendar starts on a hard-coded date. Add a `time()` call backed by the analog-die RTC.
 - [ ] **Watchdog**: not touched (stock firmware starts it ~1.9 s into boot). Confirm the phone never resets on its own in long runs.
@@ -12,8 +12,8 @@ Status legend: [ ] open, [~] partly done, [x] done.
 - [ ] **GC9307 init**: borrowed from fpdoom; the panel works, but check colour/gamma against stock if anything looks off.
 - [ ] **Speed headroom**: MMU + D-cache for RAM (needs page tables, cache clean before LCDC DMA); partial-rect LCDC flush;
       code currently runs XIP from flash with I-cache only.
-- [ ] **Flash tooling**: `uniflash.py flash` of the whole 4 MiB failed twice with USB I/O errors; use `mkapp plan` + `-s <offset>`
-      range writes (see docs/BRINGUP.md). Document a verified procedure.
+- [ ] **Flash tooling**: `uniflash.py flash` of the whole 4 MiB failed twice with USB I/O errors. Do not use
+      range writes instead: unaligned ones corrupted the flash. Procedure: docs/dist/BRINGUP.ai.md.
 
 ## OS / platform
 - [~] **System volume**: one level kept by the OS for PCM, FM and Bluetooth (`SysApi::system_volume`, 0..=8 per profile, starts at 4,
@@ -80,7 +80,7 @@ Done: ADC reading on the E281 (docs in `os/platform/sc6531/src/power.rs`); conve
 ## Apps and launcher (status 2026-12-18)
 Done: UI animations (screen slide, selection fade, toast); Calculator, Calendar on the widget toolkit; new Clock (stopwatch with laps, countdown timer) and Books (.txt reader, `/books` on the SD card, ASCII only) apps.
 - [ ] Music: redesign on the widget toolkit (`apps/music/src/app.rs`, 687 lines, still draws pixels).
-- [ ] Clock: the alarm does not start a phone that is switched off (cause open, `docs/PLATFORM_COVERAGE.md`); timer sound.
+- [ ] Clock: the alarm does not start a phone that is switched off (cause open, `docs/dist/POWER.ai.md`); timer sound.
 - [ ] Calendar: open on today's date (no wall-clock call in the app API; `START` is a fixed date), events.
 - [ ] Books: remember the page (needs SD write), UTF-8/Cyrillic (font has no glyphs), bookmarks, font size.
 - [ ] Camera video recording: Motion-JPEG AVI with sound is written (`apps/camera/src/film.rs`), works on the phone at about 7.5 pictures a second (docs/CAMERA.md); the sound still has to be judged by ear. The "Video format" row in the camera settings lists only formats that work.

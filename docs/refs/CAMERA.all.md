@@ -4,7 +4,7 @@
 
 The Ergo E281 has a BF30A2 sensor (240x320 portrait YUV) on I2C0. Its frames reach memory through the SC6531E DCAM. The [driver](../../os/platform/sc6531/src/camera.rs#L872) is Rust only and does not call vendor code. Apps use `camera_open`, `camera_frame`, `camera_film` and `camera_close` in [`SysApi`](../../os/abi/src/sysapi.rs#L129), which need the [`camera` permission](../../os/abi/src/header.rs#L74).
 
-The [JPEG codec](JPEG_HW.md) shares the DCAM, so the encoder and the live camera cannot run at the same moment.
+The [JPEG codec](JPEG_HW.all.md) shares the DCAM, so the encoder and the live camera cannot run at the same moment.
 
 ## Memory Map & Hardware Invariants
 
@@ -76,7 +76,7 @@ Listings: [`ps.S`](../../vendor/ergo/e281/re/ps.S), [`user.S`](../../vendor/ergo
 
 ## Build & Tooling
 
-Read the [tools guide](../AGENT_TOOLS.md) before running these.
+Read the [tools guide](../dist/TOOLS.ai.md) before running these.
 
 - **On the phone:** open the service menu (`#*56767*#`) and run **Camera probe** (ID and bus scan) or **Camera frame** (one captured frame).
 - **Register snapshot:** `tools/e281 run snap` saves `build/debug/<id>/snap.json`. Compare it with a stock record using `tools/debug/camrec.py diff STOCK OURS`.

@@ -21,6 +21,9 @@ This page holds the cross-driver hardware contracts of the E281 and the stock-fi
 
 - DMA stops at every 512 KiB address boundary (`DMA_WINDOW`), so one transfer must not cross it.
 - `write_multi_dma` ends each CMD25 with CMD12, then `wait_programmed` polls CMD13. The card is not ready before that.
+- After identification the driver tries 4-bit + DMA + high speed (48 MHz), then without high speed, then 1-bit DMA. Each mode must read block 0 back equal; if none does, the card stays in 1-bit PIO. The mode that passed is reused after a re-identification.
+- DMA goes straight to a 32-byte aligned buffer inside one window, otherwise through a 4 KiB bounce buffer.
+- Looking for an absent card takes about a second, so [`removable.rs`](../../os/fat/src/removable.rs) retries at most every 20 s, when the menu is opened. Without a card, file calls return `NotFound`.
 
 ### USB
 
@@ -76,11 +79,23 @@ Addresses are the values printed in the [PS](../../vendor/ergo/e281/re/ps.S) and
 
 Taken on one E281. Raw captures are not in the repository.
 
+### SD card speed
+
+Service menu > SD card speed, one card; writes go through FAT32. Data was equal in every mode.
+
+| Mode | Read, KB/s | Write, KB/s |
+|---|---|---|
+| 1-bit PIO | 374 | 61–164 (all modes without DMA) |
+| 4-bit PIO | 429 | |
+| 1-bit DMA | 1347 | |
+| 4-bit DMA | 4266 | 542 |
+| 4-bit DMA, high speed | 6736 | 571 |
+
 ### Speaker buzz
 
 - With digital silence the speaker gives a click train at about 54.8 Hz, only while the amplifier is on.
 - Write size, collect time, keypad scan divider, backlight and UI loop do not change it.
-- The development phone's speaker is probably damaged (see [AUDIO.md](AUDIO.md#build--tooling)), so this may not be a driver fault.
+- The development phone's speaker is probably damaged (see [AUDIO.md](AUDIO.all.md#build--tooling)), so this may not be a driver fault.
 
 ### RDS
 
@@ -102,5 +117,6 @@ Taken on one E281. Raw captures are not in the repository.
 
 - USB mass storage: `power_on` and `close` in `usb.rs` switch the LDO with plain `clr`/`set`, while `detach` and the console use ADI helpers. Check on the phone that the LDO really switches in a release build.
 - Power bank pin: switch the mode on in stock, take over with the hook and compare `board::Snapshot` GPIO banks.
+- Card detection: SDHCI present state (`+0x24`, bits 16–18) may show an inserted card. Read it on the phone with and without one; a card removed while mounted is noticed only as `Io` errors.
 - Buzz source: the GC9307 refresh computes to 58.4 Hz (`E8h` = `0x12, 0x00`), near the measured 54.8 Hz. Repeat on an undamaged speaker, changing `E8h`.
 - RDS through `CALI_STS` was not tried on a strong station.

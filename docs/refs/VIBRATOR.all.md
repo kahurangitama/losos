@@ -6,7 +6,7 @@ The Ergo E281 driver controls the motor through the SC6531E analog die's `VIBR_O
 
 ## Memory Map & Hardware Invariants
 
-`VIBR_CTRL` is at ADI address `0x8200_1544` (ANA base `0x8200_1400` + `0x144`). Register and electrical specifications are in the SC6531E/SC6531M datasheet ([PDF p. 846](../library/SC6531E.pdf#page=846), [p. 889](../library/SC6531E.pdf#page=889), [pp. 942–943](../library/SC6531E.pdf#page=942), printed pp. 866, 909, 962–963).
+`VIBR_CTRL` is at ADI address `0x8200_1544` (ANA base `0x8200_1400` + `0x144`). Register and electrical specifications are in the SC6531E/SC6531M datasheet (PDF p. 846, p. 889, pp. 942–943, printed pp. 866, 909, 962–963).
 
 | Bits | Field | Contract |
 |---|---|---|

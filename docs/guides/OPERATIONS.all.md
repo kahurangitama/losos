@@ -86,3 +86,65 @@
 | `rg -n KPD os/platform/sc6531/src/periph.rs` | `os/platform/sc6531/src/periph.rs` | Показує регістри клавіатури | `soc:sc6531e` |
 | `rg -n -e KEYMAP -e EXT_A -e EXT_B vendor/ergo/e281/src/main.rs` | `vendor/ergo/e281/src/main.rs` | Показує розкладку клавіш E281 | Для іншого телефона - його власний файл |
 | `rg -n -e '@0003166c' -e '@0003170a' -e '@000314c6' -e '@000317be' vendor/ergo/e281/re/ps.S` | `vendor/ergo/e281/re/ps.S` | Знаходить налаштування та читання клавіатури в заводській прошивці | `soc:sc6531e` |
+
+## Power
+| Команда | Посилання | Опис | Нотатки |
+|---|---|---|---|
+| `rg -n -e 'const WR_PROT' -e 'const POWER_PD_SW' -e 'const RTC_SPARE' -e RTC_UPDATE_MS os/platform/sc6531/src/power.rs` | `os/platform/sc6531/src/power.rs` | Показує регістри вимкнення й будильника | `soc:sc6531e` |
+| `rg -n -e 'fn nap_ms' -A10 os/platform/sc6531/src/periph.rs` | `os/platform/sc6531/src/periph.rs` | Показує, що скорочує крок сну до 4 мс | Новий драйвер, який живиться з циклу подій, треба додати сюди |
+| `rg -n -e 'irq::attach' -e 'irq::masked' os/platform/sc6531/src` | `os/platform/sc6531/src/irq.rs` | Знаходить обробники й місця з маскою | Канон: `irq.handler_rules` |
+| `rg -n -e '@00000a14' -e '@0000e0c4' -e '@00031f94' -e '@00031d96' -e '@00011a38' vendor/ergo/e281/re/ps.S` | `vendor/ergo/e281/re/ps.S` | Показує вимкнення, будильник, глибокий сон і порожню зміну частоти у вендора | `soc:sc6531e` |
+| `tools/e281 run regs:reset` | `tools/debug/e281.py` | Читає причину старту телефона | Потрібен телефон із debug-збіркою |
+
+## Memory
+| Команда | Посилання | Опис | Нотатки |
+|---|---|---|---|
+| `ls build/bt/blob_a.bin build/bt/blob_b.bin build/dsp/patch.bin` | `os/platform/sc6531/build.rs` | Перевіряє, чи є локальні блоби | **Перед кожним випуском**; канон: `build.local_blobs` |
+| `arm-none-eabi-size -A build/target/thumbv5te-none-eabi/release/e281` | `vendor/ergo/e281/memory.x`, `vendor/ergo/e281/layout.x` | Показує заповнення секцій | Після `make fw`; без секції `.bt_image` у збірці немає Bluetooth |
+| `arm-none-eabi-nm -S --size-sort -C build/target/thumbv5te-none-eabi/release/e281 \| grep -i ' [bd] ' \| tail -30` | `os/platform/sc6531/link.x` | Показує найбільші статичні буфери | |
+| `arm-none-eabi-nm build/target/thumbv5te-none-eabi/release/e281 \| grep -e _arena_end -e _stack_top` | `os/platform/sc6531/link.x` | Запас RAM = різниця мінус 64 КіБ стека | |
+| `SELFTEST=1 tools/os_bench.sh check` | `os/platform/sc6531/src/mem.rs` | Звіряє `memcpy`, `memset`, `memcmp` на асемблері з простими циклами | Не для вимірювання часу |
+
+## Native UI
+| Команда | Посилання | Опис | Нотатки |
+|---|---|---|---|
+| `cargo test -p sc-nui -p losos-wallpaper` | `os/nui/src/lib.rs`, `os/wallpaper/tests/frames.rs` | Перевіряє рендерер і рівність кадрів двох реалізацій шпалер | Після змін у малюванні |
+| `make ui-preview` | `os/shell/examples/preview.rs` | Зберігає екрани в `build/ui-preview` | Порівняти до і після |
+| `tools/os_bench.sh <TAG> [hot]` | `tools/os_bench.sh` | Запускає UI benchmark в емуляторі, результат `build/osbench/<TAG>.png` | Лише для порівняння двох збірок |
+| `python3 tools/os_profile.py build/osbench/<TAG>.hot build/osbench/<TAG>.elf` | `tools/os_profile.py` | Частка процесора за функціями | Після `os_bench.sh <TAG> hot` |
+| `rg -n -e 'const NODES' -e 'const ARENA' -e 'const ANIMS' -e 'const DIRTY' os/nui/src/tree.rs` | `os/nui/src/tree.rs` | Показує межі дерева | Канон: `ui.pools` |
+| `python3 tools/gen_fonts.py > os/nui/src/fontdata.rs` | `os/nui/fonts` | Перегенеровує значки | Після зміни `sym.rs` |
+| `python3 tools/logo_to_splash.py <logo.png>` | `os/gfx/assets/splash.bin` | Перегенеровує заставку | |
+
+## Bring-up
+| Команда | Посилання | Опис | Нотатки |
+|---|---|---|---|
+| `make flash-bringup` | `vendor/ergo/e281/src/bin/bringup.rs` | Збирає `build/flash_bringup.bin` | Телефон не потрібен |
+| `make emu-bringup` | `vendor/ergo/e281/src/bin/bringup.rs` | Проганяє його в емуляторі | Не доводить, що PSRAM налаштовано |
+| `make plan-bringup` | `tools/mkapp/src/main.rs` | Показує змінені сектори проти стоку | Нічого не записує; файли діапазонів не прошивати |
+| `rg -n -F -e 'pub const HOOK' -e 'B_0X564' tools/mkapp/src/flash.rs` | `tools/mkapp/src/flash.rs` | Показує місце переходу | Канон: `boot.nor_hook` |
+| `tools/flash.sh <IMAGE>` | `tools/flash.sh` | **Записує** повний образ без резервної копії | Лише після явної згоди; краще `tools/e281 flash --write` |
+
+## OS Update
+| Команда | Посилання | Опис | Нотатки |
+|---|---|---|---|
+| `python3 -B -m unittest discover -s tools/update` | `tools/update/test_slots.py` | Перевіряє модель A/B: втрата живлення, пошкоджений образ, втрата журналу | Модель, не драйвер |
+| `wc -c build/e281.bin` | `Makefile` | Порівняти з 983040, розміром запланованого слота | Більше: план A/B не діє |
+| `rg -n -e 'const REGION' -e 'const SLOTS' os/platform/sc6531/src/nor.rs os/hal/src/records.rs` | `os/platform/sc6531/src/nor.rs`, `os/hal/src/records.rs` | Показує, куди ОС може писати | Канон: `flash.os_records` |
+
+## Tools
+| Команда | Посилання | Опис | Нотатки |
+|---|---|---|---|
+| `(cd tools/debug && python3 -B -m unittest discover)` | `tools/debug/test_debug.py`, `tools/debug/test_ram.py` | Перевіряє інструменти для телефона | Телефон не потрібен |
+| `cargo test -p mkapp -p sc-fat -p sc-hal` | `tools/mkapp`, `os/fat`, `os/hal` | Перевіряє пакувальник, файлову систему, записи у flash і JPEG | |
+| `make emu-shot` | `Makefile` | Запускає прошивку в емуляторі, знімок `build/shot.png` | |
+| `tools/emu_keys.sh <SD.img> <SECS> <OUT.png> "ok@4 d@6"` | `tools/emu_keys.sh` | Клавіші за часом і знімок | Спершу `make flash-emu` |
+| `tools/e281 run key:end wait:50 key:soft_l wait:300 shot` | `tools/debug/e281.py` | Відкриває меню на телефоні й робить знімок | Потрібен телефон із debug-збіркою |
+| `rg -n 'name: "' os/shell/src/menus.rs` | `os/shell/src/menus.rs` | Показує порядок налаштувань для сценаріїв | |
+
+## Emulators
+| Команда | Посилання | Опис | Нотатки |
+|---|---|---|---|
+| `cargo test -p sc-gb -p sc-nes` | `apps/gb/core/tests`, `apps/nes/core/src` | Перевіряє обидва ядра | ROM тестів Blargg не входять у репозиторій |
+| `tools/gb_bench.sh <ROM> [SECS]` | `tools/gb_bench.sh` | Міряє швидкість GB в емуляторі | Знімок `build/gbbench/shot.ppm` |
+| `tools/gb_ab.sh <ROM> <BASELINE_ppu.rs>` | `tools/gb_ab.sh` | Порівнює два варіанти PPU | Підміняє `ppu.rs`; після переривання `git diff` |
