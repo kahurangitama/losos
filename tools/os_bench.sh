@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 TAG=${1:?usage: os_bench.sh <tag> [hot]}
 CARGO=${CARGO:-cargo}
 TARGET=thumbv5te-none-eabi
-EMU=${EMU:-$HOME/sc6531efm/target/release/sc6531efm}
+EMU=${EMU:-emu/sc6531/target/release/sc6531efm}
 TD=build/target/osbench${FEATURES:+-$FEATURES}   # extra cargo features
 HOT=12; [ -n "$2" ] && HOT=100000
 mkdir -p build/osbench

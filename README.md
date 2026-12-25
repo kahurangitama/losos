@@ -135,7 +135,7 @@ mid-instruction memory timing (Blargg `mem_timing` fails), no save states or pau
 ## Run it
 
 Needs: nightly Rust + `rust-src`, `arm-none-eabi-binutils`, the emulator built
-(`~/sc6531efm`, `cargo build --release`), and **your own Ergo E281 flash dump** (`STOCK_FLASH`,
+(`cd emu/sc6531 && cargo build --release`), and **your own Ergo E281 flash dump** (`STOCK_FLASH`,
 default `~/gigos/flash.bin`; not distributed).
 
 ```sh

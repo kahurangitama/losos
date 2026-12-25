@@ -24,7 +24,7 @@
 | -------------- | -------------------------------------- |
 | `STOCK_FLASH`  | `~/gigos/flash.bin`                    |
 | `UNIFLASH_DIR` | `~/Downloads/uniflash-master`          |
-| `EMU`          | `~/sc6531efm/target/release/sc6531efm` |
+| `EMU`          | `emu/sc6531/target/release/sc6531efm` |
 | `BT_BLOB_DIR`  | `build/bt`                             |
 | `CARGO`        | `cargo`                                |
 

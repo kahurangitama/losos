@@ -10,5 +10,5 @@ for item in $SEQ; do
   us=$(python3 -c "print(int($t*1000000))")
   keys="$keys${keys:+,}$(code $k):$us:150000"
 done
-SHOT=${OUT%.png}.ppm SDCARD=$SD QUIET=1 STOP_US=$((SECS*1000000)) KEYS="$keys" ${EMU:-$HOME/sc6531efm/target/release/sc6531efm} build/flash_e281_emu.bin 100000000000 >/dev/null 2>&1 || true
+SHOT=${OUT%.png}.ppm SDCARD=$SD QUIET=1 STOP_US=$((SECS*1000000)) KEYS="$keys" ${EMU:-emu/sc6531/target/release/sc6531efm} build/flash_e281_emu.bin 100000000000 >/dev/null 2>&1 || true
 sips -s format png ${OUT%.png}.ppm --out $OUT >/dev/null

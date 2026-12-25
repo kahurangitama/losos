@@ -19,14 +19,14 @@
 #   make emu-shot        headless boot, key script, screenshot -> build/shot.png
 #
 # The music app compiles C decoders: arm-none-eabi-gcc must be on PATH for `make apps`.
-# STOCK_FLASH: your own Ergo E281 dump (not distributed here). EMU: sc6531efm checkout.
+# STOCK_FLASH: your own Ergo E281 dump (not distributed here). EMU: the sc6531efm emulator, built in emu/sc6531.
 CARGO      ?= cargo
 TARGET      = thumbv5te-none-eabi
 BUILD_STD   = -Z build-std=core -Z build-std-features=compiler-builtins-mem
 # ROMS: space-separated list of file=NAME.NES (8.3) to put in /roms on the test SD image (your own dumps).
 ROMS        ?=
 STOCK_FLASH ?= $(HOME)/gigos/flash.bin
-EMU         ?= $(HOME)/sc6531efm/target/release/sc6531efm
+EMU         ?= emu/sc6531/target/release/sc6531efm
 KEYS        ?= 8:60000000:300000,15:62000000:300000,8:64000000:300000
 STOP_US     ?= 70000000
 BRINGUP_STOP_US ?= 120000000
@@ -155,11 +155,11 @@ emu: flash-emu sdimg
 
 emu-shot: flash-emu sdimg
 	SDCARD=build/sd.img QUIET=1 KEYS="$(KEYS)" STOP_US=$(STOP_US) SHOT=build/shot.ppm $(EMU) build/flash_e281_emu.bin 100000000000
-	python3 -I $(HOME)/sc6531efm/tools/ppm2png.py build/shot.ppm build/shot.png
+	python3 -I emu/sc6531/tools/ppm2png.py build/shot.ppm build/shot.png
 
 emu-bringup: flash-bringup sdimg
 	SDCARD=build/sd.img QUIET=1 STOP_US=$(BRINGUP_STOP_US) SHOT=build/bringup.ppm $(EMU) build/flash_bringup.bin 100000000000
-	python3 -I $(HOME)/sc6531efm/tools/ppm2png.py build/bringup.ppm build/bringup.png
+	python3 -I emu/sc6531/tools/ppm2png.py build/bringup.ppm build/bringup.png
 
 # EXPERIMENTAL camera capture hook (docs/CAMERA.md E-013): the stock firmware boots normally; at the first watchdog
 # kick during a live camera preview it freezes, writes a camera record to flash sector 0x3a7000 and blinks the backlight.

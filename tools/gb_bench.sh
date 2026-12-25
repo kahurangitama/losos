@@ -8,7 +8,7 @@ ROM=${1:?usage: gb_bench.sh <rom> [seconds]}
 SECS=${2:-12}
 CARGO=${CARGO:-cargo}
 TARGET=thumbv5te-none-eabi
-EMU=${EMU:-$HOME/sc6531efm/target/release/sc6531efm}
+EMU=${EMU:-emu/sc6531/target/release/sc6531efm}
 mkdir -p build/gbbench
 RUSTFLAGS="-C target-cpu=arm926ej-s -C relocation-model=pic -C target-feature=-thumb-mode" $CARGO build -q -p app-gb --features device,bench --bin gb \
   --profile fast --target $TARGET -Z build-std=core -Z build-std-features=compiler-builtins-mem --target-dir build/target/appbench

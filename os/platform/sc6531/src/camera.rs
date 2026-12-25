@@ -1,6 +1,6 @@
 //! Camera bring-up, first stage: do exactly what the stock firmware does to identify its sensor, then see what answers.
 //!
-//! Sequence traced from the stock image running in the emulator (`~/sc6531efm`, flash.bin, boot, t = 9.35 s; docs/CAMERA.md):
+//! Sequence traced from the stock image running in the emulator (`emu/sc6531`, flash.bin, boot, t = 9.35 s; docs/CAMERA.md):
 //!
 //! 1. Pads are left as the stock boot pinmap sets them: CCIRMCK `0x8c00_0124` = 0x2008 (function 0, the clock output driven by
 //!    the chip, not GPIO), SCL0 `…0134` = 0x2002, SDA0 `…0138` = 0x2014 (function 1), CCIRPD0 `…0130` = 0x2074. No pull-ups
