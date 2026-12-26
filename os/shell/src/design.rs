@@ -1,0 +1,436 @@
+//! The screens in the state the design shows them, to compare pixel by pixel:
+//! `DESIGN_OUT=dir cargo test -p sc-shell --lib design -- --ignored` writes them as raw RGB565, 240x320.
+extern crate std;
+use crate::{clock, draw, key, Calls, Contacts, Host, Messages, Screen, Shell};
+use sc_appmgr::{AppManager, Tile};
+use sc_hal::Display;
+use sc_nui::Ui;
+use std::{boxed::Box, cell::RefCell, format, string::String, vec, vec::Vec};
+
+struct Fb(Vec<u16>);
+
+impl Display for Fb {
+    fn width(&self) -> u16 {
+        240
+    }
+    fn height(&self) -> u16 {
+        320
+    }
+    fn set_window(&mut self, _: u16, _: u16, _: u16, _: u16) {}
+    fn write_pixels(&mut self, _: &[u16]) {}
+    fn set_backlight(&mut self, _: u8) {}
+    fn direct(&mut self, x: u16, y: u16, _: u16, _: u16) -> Option<(*mut u16, usize)> {
+        Some((&mut self.0[y as usize * 240 + x as usize], 240))
+    }
+}
+
+/// The built apps, for their names and pictures.
+struct Dir(String);
+
+impl sc_hal::Storage for Dir {
+    fn list(&mut self, _: &str, f: &mut dyn FnMut(&str, u32)) -> Result<(), sc_hal::Error> {
+        for e in std::fs::read_dir(&self.0).map_err(|_| sc_hal::Error::Io)?.flatten() {
+            f(e.file_name().to_str().unwrap(), e.metadata().unwrap().len() as u32);
+        }
+        Ok(())
+    }
+    fn read(&mut self, path: &str, at: u32, buf: &mut [u8]) -> Result<usize, sc_hal::Error> {
+        use std::os::unix::fs::FileExt;
+        let f = std::fs::File::open(format!("{}/{}", self.0, path.rsplit('/').next().unwrap())).map_err(|_| sc_hal::Error::Io)?;
+        f.read_at(buf, at as u64).map_err(|_| sc_hal::Error::Io)
+    }
+}
+
+struct Phone {
+    contacts: Box<Contacts>,
+    calls: Box<Calls>,
+    messages: Box<Messages>,
+    apps: AppManager,
+    dir: RefCell<Dir>,
+}
+
+impl Host for Phone {
+    fn contacts(&self) -> &Contacts {
+        &self.contacts
+    }
+    fn calls(&self) -> Option<&Calls> {
+        Some(&self.calls)
+    }
+    fn messages(&self) -> Option<&Messages> {
+        Some(&self.messages)
+    }
+    fn tile_count(&self) -> usize {
+        self.apps.count()
+    }
+    fn tile(&self, i: usize) -> Option<Tile> {
+        self.apps.get(&mut *self.dir.borrow_mut(), i)
+    }
+    fn each_tile(&self, f: &mut dyn FnMut(usize, &Tile) -> bool) {
+        self.apps.each(&mut *self.dir.borrow_mut(), f)
+    }
+    fn tile_icon(&self, tile: &Tile, side: usize, out: &mut [u8]) -> bool {
+        self.apps.read_icon(&mut *self.dir.borrow_mut(), tile, side, out)
+    }
+}
+
+#[test]
+#[ignore = "takes the global widget tree"]
+fn design() {
+    let out = std::env::var("DESIGN_OUT").expect("DESIGN_OUT=directory");
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
+    let mut ui = unsafe { Ui::init() };
+    let mut fb = Fb(vec![0; 240 * 320]);
+    assert!(crate::lang::set(std::fs::read(format!("{out}/uk.lng")).expect("mkapp lang lang/uk.txt -o $DESIGN_OUT/uk.lng").leak()));
+    // Tuesday
+    let now = clock::DateTime { year: 2026, month: 12, day: 22, hour: 20, minute: 36, ..clock::DEFAULT };
+    clock::set(now, 0);
+    let mut apps = AppManager::new(&crate::BUILTIN, &[]);
+    let mut dir = Dir(format!("{root}build/apps"));
+    apps.scan(&mut dir, &mut vec![0; 256 * 1024], &|name| Shell::new().rank(name));
+    let mut phone = Phone { contacts: Box::new(Contacts::new()), calls: Box::new(Calls::new()), messages: Box::new(Messages::new()), apps, dir: RefCell::new(dir) };
+    for (name, number) in [("Мама", "0501112233"), ("Оля", "0671234567")] {
+        phone.contacts.add(name, number);
+    }
+    for (number, minute) in [("0671234567", 2), ("0501112233", 14)] {
+        let mut call = sc_hal::dsp::PhoneCall { incoming: true, len: number.len() as u8, ..Default::default() };
+        call.number[..number.len()].copy_from_slice(number.as_bytes());
+        phone.calls.add(crate::calls::Kind::New, &call, Some(clock::DateTime { minute, ..now }));
+    }
+    let ucs: Vec<u8> = "Будеш о 7?".encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let head = [0x04, 10, 0x81, 0x60, 0x17, 0x32, 0x54, 0x76, 0, 8, 0x62, 0x21, 0x22, 0x02, 0x50, 0, 0x80, ucs.len() as u8];
+    phone.messages.receive(&[&head[..], &ucs].concat()).unwrap();
+    let mut sh = Shell::new();
+    sh.signal = Some(4);
+    sh.packets = true;
+    (sh.alarm_on, sh.alarm_h, sh.alarm_m) = (true, 7, 30);
+    draw::set_battery(Some((Some(75), false)));
+    sh.post_notice(crate::home::NoticeKind::Messages, "");
+    sh.post_notice(crate::home::NoticeKind::Calls, "");
+    sh.update_notices(&mut ui, &phone);
+    let mut at = 0;
+    let mut snap = |ui: &mut Ui, name: &str| {
+        at += 2000;
+        ui.invalidate();
+        ui.refresh_now(&mut fb, at);
+        std::fs::write(format!("{out}/{name}.raw"), fb.0.iter().flat_map(|p| p.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+    };
+    sh.show(&mut ui, &phone, Screen::Home, 0);
+    snap(&mut ui, "home");
+    sh.key(&mut ui, &mut phone, key::DOWN);
+    snap(&mut ui, "home_first");
+    sh.show(&mut ui, &phone, Screen::Menu, 1);
+    snap(&mut ui, "menu");
+    sh.lock_notices = false;
+    sh.show(&mut ui, &phone, Screen::Lock, 0);
+    snap(&mut ui, "lock");
+    sh.unlocking = true;
+    sh.show(&mut ui, &phone, Screen::Lock, 0);
+    snap(&mut ui, "unlock");
+    sh.unlocking = false;
+    // the state of the pictures: brightness 70 %, volume 50 %, data and a headset on
+    (sh.brightness, sh.volumes[0], sh.net_line) = (6, 4, "On");
+    let controller = sc_hal::BtController { address_ok: true, ..Default::default() };
+    sh.bt.state.status = Some(sc_hal::BtStatus { stage: 13, controller: Some(controller), ..Default::default() });
+    sh.bt.state.pair = Some(sc_hal::BtPair::Paired);
+    sh.show(&mut ui, &phone, Screen::Control, 1);
+    snap(&mut ui, "control");
+    sh.show(&mut ui, &phone, Screen::Control, 7);
+    snap(&mut ui, "control_volume");
+    sh.show(&mut ui, &phone, Screen::Widgets, 0);
+    snap(&mut ui, "widgets");
+    sh.show(&mut ui, &phone, Screen::Settings, 1);
+    snap(&mut ui, "settings");
+    sh.settings_sel = 1;
+    sh.show(&mut ui, &phone, Screen::Group, 1);
+    snap(&mut ui, "display");
+    sh.show(&mut ui, &phone, Screen::Group, 11);
+    snap(&mut ui, "display_end");
+    (sh.net_line, sh.pin_tries, sh.sim_pin) = ("PIN needed", 3, (*b"12\0\0\0\0\0\0", 2));
+    sh.show(&mut ui, &phone, Screen::SimPin, 0);
+    snap(&mut ui, "pin");
+    (sh.net_line, sh.pin_tries, sh.sim_pin) = ("Wrong PIN", 2, ([0; 8], 0));
+    sh.show(&mut ui, &phone, Screen::SimPin, 0);
+    snap(&mut ui, "pinerr");
+    sh.lock_notices = true;
+    sh.show(&mut ui, &phone, Screen::Lock, 0);
+    snap(&mut ui, "locksms");
+    // the book of the contact pictures
+    let mut book = Contacts::new();
+    for (name, number) in [
+        ("Катерина Шевчук", "+380632874612"),
+        ("Кирило Мельник", "+380996140857"),
+        ("Леся Романюк", "+380957723106"),
+        ("Мама", "+380674011792"),
+        ("Максим Ткач", "+380731106428"),
+        ("Мирослава Онищенко", "+380505664012"),
+        ("Назар Олійник", "+380631125409"),
+        ("Галина Мороз", "+380661529044"),
+        ("Петро Захарчук", "+380983705661"),
+        ("Роман Морозюк", "+380639051288"),
+        ("Ірина Бондар", "+380685903371"),
+        ("Олег Лисенко", "+380503179264"),
+    ] {
+        book.put(None, name, number);
+    }
+    let at = |book: &Contacts, name: &str| (0..book.len()).find(|&i| book.name(i) == name).unwrap();
+    for (name, digit) in [("Мама", 2), ("Назар Олійник", 3), ("Леся Романюк", 4)] {
+        book.set_key(at(&book, name), digit);
+    }
+    let (lesia, mama, oleh) = (at(&book, "Леся Романюк"), at(&book, "Мама"), at(&book, "Олег Лисенко"));
+    *phone.contacts = book;
+    let digit = |d: u16| key::DIGIT0 + d;
+    sh.lock_notices = false;
+    sh.open_contacts(&mut ui, &phone);
+    snap(&mut ui, "contacts_top");
+    sh.contacts_changed(&mut ui, &phone, lesia);
+    snap(&mut ui, "contacts");
+    for _ in 0..3 {
+        sh.key(&mut ui, &mut phone, key::DOWN);
+    }
+    snap(&mut ui, "contacts_moved");
+    sh.key(&mut ui, &mut phone, key::RIGHT);
+    snap(&mut ui, "jump");
+    sh.key(&mut ui, &mut phone, key::OK);
+    for _ in 0..3 {
+        sh.key(&mut ui, &mut phone, digit(if sh.query_len == 0 { 5 } else { 6 }));
+    }
+    snap(&mut ui, "find");
+    sh.contacts_changed(&mut ui, &phone, mama);
+    sh.key(&mut ui, &mut phone, key::LEFT);
+    snap(&mut ui, "speed");
+    sh.key(&mut ui, &mut phone, key::SOFT_R);
+    sh.open_contacts(&mut ui, &phone);
+    sh.contacts_changed(&mut ui, &phone, mama);
+    sh.key(&mut ui, &mut phone, key::OK);
+    snap(&mut ui, "card");
+    sh.key(&mut ui, &mut phone, key::UP);
+    snap(&mut ui, "card_tiles");
+    sh.key(&mut ui, &mut phone, key::SOFT_R);
+    sh.key(&mut ui, &mut phone, key::SOFT_L);
+    snap(&mut ui, "options");
+    sh.contacts_changed(&mut ui, &phone, oleh);
+    sh.key(&mut ui, &mut phone, key::OK);
+    sh.key(&mut ui, &mut phone, key::SOFT_L);
+    sh.key(&mut ui, &mut phone, digit(6));
+    snap(&mut ui, "remove");
+    sh.key(&mut ui, &mut phone, key::SOFT_R);
+    sh.key(&mut ui, &mut phone, key::SOFT_L);
+    sh.key(&mut ui, &mut phone, digit(4));
+    snap(&mut ui, "newcontact_empty");
+    sh.editor.open(None, "Софія Гр", "+380503179264");
+    sh.key(&mut ui, &mut phone, key::DOWN);
+    sh.key(&mut ui, &mut phone, digit(4));
+    snap(&mut ui, "newcontact");
+    messages(&mut ui, &mut sh, &mut phone, &mut snap);
+    journal(&mut ui, &mut sh, &mut phone, &mut snap);
+}
+
+/// The message pictures.
+fn messages(ui: &mut Ui, sh: &mut Shell, phone: &mut Phone, snap: &mut dyn FnMut(&mut Ui, &str)) {
+    use crate::messages::State;
+    use sc_gsm::tpdu::Concat;
+    let digit = |d: u16| key::DIGIT0 + d;
+    let one = Concat { reference: 0, part: 1, parts: 1 };
+    *phone.contacts = Contacts::new();
+    *phone.messages = Messages::new();
+    sh.open_messages(ui, phone);
+    snap(ui, "notalks");
+    const MUM: &str = "+380674011792";
+    const OLEH: &str = "+380670002548";
+    const ANDRII: &str = "+380501112233";
+    const WORK: &str = "+380441234567";
+    const SVITLANA: &str = "+380930006412";
+    for (name, number) in [("Мама", MUM), ("Олег Савчук", OLEH), ("Андрій", ANDRII), ("Ірина, робота", WORK), ("Світлана", SVITLANA), ("Оператор", "466")] {
+        phone.contacts.put(None, name, number);
+    }
+    for (state, day, hour, minute, who, text) in [
+        (State::Sent, 21, 18, 52, MUM, "Так, приїду в суботу зранку"),
+        (State::Read, 22, 12, 11, "466", "Рахунок поповнено на 100 грн"),
+        (State::Sent, 22, 14, 35, SVITLANA, "Біля головного входу"),
+        (State::Failed, 22, 14, 40, SVITLANA, "Я вже тут, у синій куртці"),
+        (State::Read, 22, 16, 3, WORK, "Нарада завтра о 10:00 у малій залі"),
+        (State::Draft, 22, 18, 15, ANDRII, "Буду о сьомій, візьму торт"),
+        (State::Sent, 22, 19, 47, OLEH, "Скинув файли, глянь"),
+        (State::New, 22, 20, 21, MUM, "Вечеря о 18:00?"),
+        (State::New, 22, 20, 24, MUM, "Купи, будь ласка, хліб і молоко"),
+    ] {
+        phone.messages.add(state, [26, 12, day, hour, minute], one, who, text).unwrap();
+    }
+    sh.open_messages(ui, phone);
+    snap(ui, "talks");
+    sh.key(ui, phone, key::OK);
+    snap(ui, "conv");
+    sh.key(ui, phone, key::SOFT_L);
+    snap(ui, "smsmenu");
+    sh.key(ui, phone, digit(6));
+    snap(ui, "smsdel");
+    sh.key(ui, phone, key::SOFT_R);
+    sh.key(ui, phone, key::OK);
+    sh.written().text.set("Добре, куплю. Буду о ");
+    sh.show(ui, phone, Screen::WriteMessage, 0);
+    snap(ui, "reply_plain");
+    for d in [6, 9, 6, 5, 4, 4] {
+        sh.key(ui, phone, digit(d));
+    }
+    snap(ui, "reply");
+    sh.write_message(ui, phone, MUM, "Привіт! Як спра", false);
+    sh.key(ui, phone, digit(2));
+    snap(ui, "newsms");
+    sh.key(ui, phone, key::STAR);
+    for _ in 0..3 {
+        sh.key(ui, phone, key::DOWN);
+    }
+    sh.key(ui, phone, key::RIGHT);
+    sh.key(ui, phone, key::RIGHT);
+    snap(ui, "symbols");
+    sh.key(ui, phone, key::SOFT_R);
+    sh.key(ui, phone, key::UP);
+    snap(ui, "newsms_to");
+    sh.key(ui, phone, key::OK);
+    sh.key(ui, phone, key::DOWN);
+    sh.key(ui, phone, key::DOWN);
+    sh.key(ui, phone, key::OK);
+    snap(ui, "whom");
+    sh.open_talk(ui, phone, SVITLANA);
+    snap(ui, "unsent");
+    let mum = {
+        let mut ids = [0; crate::messages::MAX];
+        let n = phone.messages.talk(MUM, &mut ids);
+        ids[..n][0]
+    };
+    sh.open_message(ui, phone, mum);
+    sh.show(ui, phone, Screen::MessageInfo, 0);
+    snap(ui, "smsinfo");
+    sh.show(ui, phone, Screen::Folders, 0);
+    snap(ui, "folders");
+    sh.show(ui, phone, Screen::Templates, 0);
+    sh.key(ui, phone, key::DOWN);
+    snap(ui, "templates");
+    sh.show(ui, phone, Screen::Drafts, 0);
+    snap(ui, "drafts");
+    sh.show(ui, phone, Screen::Marks, 0);
+    sh.key(ui, phone, key::DOWN);
+    sh.key(ui, phone, key::OK);
+    sh.key(ui, phone, key::DOWN);
+    sh.key(ui, phone, key::DOWN);
+    sh.key(ui, phone, key::OK);
+    snap(ui, "marks");
+}
+
+/// The call log.
+fn journal(ui: &mut Ui, sh: &mut Shell, phone: &mut Phone, snap: &mut dyn FnMut(&mut Ui, &str)) {
+    use crate::calls::Kind::*;
+    let digit = |d: u16| key::DIGIT0 + d;
+    const MUM: &str = "+380674011792";
+    const NEW: &str = "+380674821059";
+    const DAD: &str = "+380501112233";
+    const IRYNA: &str = "+380671234567";
+    *phone.contacts = Contacts::new();
+    *phone.calls = Calls::new();
+    sh.open_calls(ui, phone, 1);
+    snap(ui, "jnone");
+    for (name, number) in [
+        ("Мама", MUM),
+        ("Тато", DAD),
+        ("Ірина Бондар", IRYNA),
+        ("Назар Олійник", "+380631112244"),
+        ("Катерина Шевчук", "+380631112255"),
+        ("Дмитро Савчук", "+380631112266"),
+        ("Олег Лисенко", "+380631112277"),
+        ("Богдана Ліс", "+380631112288"),
+    ] {
+        phone.contacts.put(None, name, number);
+    }
+    for (digit, name) in [(2, "Мама"), (3, "Тато"), (4, "Ірина Бондар"), (5, "Назар Олійник")] {
+        let who = (0..phone.contacts.len()).find(|&i| phone.contacts.name(i) == name);
+        phone.contacts.set_key(who.unwrap(), digit);
+    }
+    for (kind, day, hour, minute, number, seconds) in [
+        (Missed, 20, 9, 31, IRYNA, 0),
+        (Ours, 20, 11, 58, MUM, 418),
+        (Answered, 20, 16, 44, "+380631112288", 134),
+        (Ours, 21, 10, 2, "+380631112277", 90),
+        (Answered, 21, 19, 15, "+380631112266", 1967),
+        (Missed, 21, 21, 40, "+380631112255", 0),
+        (Ours, 22, 11, 58, DAD, 0),
+        (Ours, 22, 12, 1, DAD, 0),
+        (Ours, 22, 12, 10, DAD, 0),
+        (Answered, 22, 15, 20, "+380443901207", 48),
+        (Answered, 22, 17, 30, "+380631112244", 725),
+        (Ours, 22, 18, 47, IRYNA, 252),
+        (New, 22, 19, 2, NEW, 0),
+        (New, 22, 20, 12, MUM, 0),
+        (New, 22, 20, 14, MUM, 0),
+    ] {
+        let mut call = sc_hal::dsp::PhoneCall { incoming: kind != Ours, len: number.len() as u8, seconds, ..Default::default() };
+        call.number[..number.len()].copy_from_slice(number.as_bytes());
+        phone.calls.add(kind, &call, Some(clock::DateTime { year: 2026, month: 12, day, hour, minute, ..clock::DEFAULT }));
+    }
+    sh.open_calls(ui, phone, 0);
+    snap(ui, "jall");
+    sh.key(ui, phone, key::SOFT_L);
+    snap(ui, "jmenu");
+    sh.key(ui, phone, digit(2));
+    snap(ui, "quick");
+    sh.key(ui, phone, key::SOFT_R);
+    sh.show(ui, phone, Screen::Calls, 0);
+    sh.key(ui, phone, key::SOFT_L);
+    sh.key(ui, phone, digit(5));
+    snap(ui, "jdel");
+    sh.key(ui, phone, key::SOFT_R);
+    sh.key(ui, phone, key::SOFT_L);
+    sh.key(ui, phone, digit(7));
+    sh.key(ui, phone, key::DOWN);
+    snap(ui, "jclear");
+    sh.key(ui, phone, key::SOFT_R);
+    sh.key(ui, phone, key::SOFT_L);
+    sh.key(ui, phone, digit(6));
+    for k in [key::SOFT_L, key::DOWN, key::SOFT_L, key::DOWN, key::DOWN, key::SOFT_L] {
+        sh.key(ui, phone, k);
+    }
+    snap(ui, "jmarks");
+    sh.key(ui, phone, key::SOFT_R);
+    sh.key(ui, phone, key::SOFT_L);
+    sh.key(ui, phone, digit(4));
+    snap(ui, "jcard");
+    sh.key(ui, phone, key::SOFT_R);
+    for (tab, name, down) in [(1, "jmissed", 1), (2, "jin", 2), (3, "jout", 1)] {
+        sh.open_calls(ui, phone, tab);
+        for _ in 0..down {
+            sh.key(ui, phone, key::DOWN);
+        }
+        snap(ui, name);
+    }
+    sh.open_calls(ui, phone, 1);
+    sh.key(ui, phone, key::DOWN);
+    sh.key(ui, phone, key::SOFT_L);
+    sh.key(ui, phone, digit(4));
+    snap(ui, "jcardno");
+    sh.open_calls(ui, phone, 0);
+    for d in [0, 6, 7] {
+        sh.key(ui, phone, digit(d));
+    }
+    snap(ui, "jfind");
+    sh.show(ui, phone, Screen::CallTimes, 0);
+    snap(ui, "jtime");
+    sh.number_len = 0;
+    sh.show(ui, phone, Screen::Dial, 0);
+    for d in [0, 6, 7, 4, 0, 1, 1] {
+        sh.key(ui, phone, digit(d));
+    }
+    snap(ui, "dial");
+    sh.post_notice(crate::home::NoticeKind::Calls, "");
+    sh.update_notices(ui, phone);
+    sh.show(ui, phone, Screen::Home, 0);
+    snap(ui, "homemissed0");
+    sh.key(ui, phone, key::UP);
+    snap(ui, "homefind");
+    sh.key(ui, phone, key::DOWN);
+    sh.key(ui, phone, key::DOWN);
+    snap(ui, "homemissed");
+    let mut call = sc_hal::dsp::PhoneCall { state: sc_hal::dsp::CallState::Active, len: MUM.len() as u8, seconds: 207, volume: 4, ..Default::default() };
+    call.number[..MUM.len()].copy_from_slice(MUM.as_bytes());
+    sh.call = call;
+    sh.show(ui, phone, Screen::Call, 0);
+    snap(ui, "talk");
+}

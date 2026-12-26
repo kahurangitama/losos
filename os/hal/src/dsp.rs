@@ -287,6 +287,8 @@ pub enum Sending {
 pub struct Net {
     pub state: NetState,
     pub card: super::sim::SimState,
+    /// PIN tries left on the card.
+    pub pin_tries: u8,
     /// Country and network code, channel, level in dB above -110 dBm.
     pub network: (u16, u16),
     pub channel: u16,

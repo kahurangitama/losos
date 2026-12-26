@@ -3,83 +3,172 @@ use crate::clock;
 use crate::draw::*;
 use crate::wallpaper::{COLORS, SPEEDS};
 use crate::{Action, Host, Screen, Shell, BACKLIGHT_TIMES, FONT_SIZES, LOCK_TIMES, MENU_LAYOUTS, PROFILES};
+use core::fmt::Write;
 use sc_abi::key;
 use sc_nui::{icons, Align, Font, Obj, Ui};
 
 pub struct Group {
+    /// The glyph of its tile and the colours under it.
     icon: Icon,
+    colors: (u32, u32),
     pub name: &'static str,
-    /// Empty: the entry opens a page of its own.
+    /// Empty: the entry opens a page of its own, or does something.
     pub items: &'static [(Icon, &'static str)],
 }
 
-pub const CONNECTIONS: usize = 4;
-pub const TIME: usize = 5;
+pub const SOUND: usize = 0;
+pub const DISPLAY: usize = 1;
+pub const CONNECTIONS: usize = 2;
+pub const TIME: usize = 4;
 
 pub static GROUPS: [Group; 9] = [
-    Group { icon: &icons::PERSON_14, name: "Profiles", items: &[] },
     Group {
-        icon: &icons::BRIGHTNESS_14,
-        name: "Display",
+        icon: &icons::VOLUME_13,
+        colors: (0xff51be, 0x8e28a6),
+        name: "Sound",
+        items: &[(&icons::VOLUME_14, "Volume"), (&icons::SILENT_14, "Profile"), (&icons::EQUALIZER_14, "Speaker")],
+    },
+    Group {
+        icon: &icons::BRIGHTNESS_SOLID_13,
+        colors: (0x9e5dff, 0x4924a6),
+        name: "Display & theme",
         items: &[
+            (&icons::MOON_14, "Theme"),
             (&icons::BRIGHTNESS_14, "Brightness"),
-            (&icons::CLOCK_14, "Backlight time"),
+            (&icons::LANGUAGE_SOLID_14, "Font size"),
+            (&icons::IMAGE_SOLID_14, "Wallpaper"),
+            (&icons::SUN_14, "Backlight time"),
+            (&icons::BELL_14, "Notices on the lock screen"),
             (&icons::LOCK_14, "Auto-lock"),
+            (&icons::PALETTE_14, "Wallpaper colours"),
+            (&icons::REFRESH_14, "Moving wallpaper"),
+            (&icons::CLOCK_14, "Motion speed"),
+            (&icons::GRID_14, "Menu layout"),
             (&icons::CONTRAST_14, "Colour mode"),
         ],
     },
     Group {
-        icon: &icons::PALETTE_14,
-        name: "Appearance",
-        items: &[
-            (&icons::IMAGE_14, "Wallpaper"),
-            (&icons::PALETTE_14, "Wallpaper colours"),
-            (&icons::REFRESH_14, "Moving wallpaper"),
-            (&icons::CLOCK_14, "Motion speed"),
-            (&icons::MOON_14, "Theme"),
-            (&icons::LANGUAGE_14, "Font size"),
-            (&icons::GRID_14, "Menu layout"),
-        ],
-    },
-    Group { icon: &icons::VOLUME_14, name: "Sound", items: &[(&icons::VOLUME_14, "Volume"), (&icons::EQUALIZER_14, "Speaker")] },
-    Group {
-        icon: &icons::TRANSFER_14,
+        icon: &icons::SIGNAL_13,
+        colors: (0x30c39e, 0x107561),
         name: "Connections",
-        items: &[(&icons::BLUETOOTH_14, "Bluetooth"), (&icons::STORAGE_14, "USB storage"), (&icons::DATA_14, "Mobile network")],
+        items: &[(&icons::DATA_14, "Mobile network"), (&icons::STORAGE_14, "USB storage"), (&icons::BOLT_14, "Power bank")],
     },
-    Group { icon: &icons::CLOCK_14, name: "Date & time", items: &[(&icons::CLOCK_14, "Set the clock"), (&icons::ALARM_14, "Alarm")] },
-    Group { icon: &icons::LANGUAGE_14, name: "Language & input", items: &[(&icons::LANGUAGE_14, "Language")] },
+    Group { icon: &icons::BLUETOOTH_13, colors: (0x5179ff, 0x283cae), name: "Bluetooth", items: &[] },
     Group {
-        icon: &icons::SETTINGS_14,
-        name: "System",
+        icon: &icons::CLOCK_SOLID_13,
+        colors: (0xffcb49, 0xbe7110),
+        name: "Date & time",
+        items: &[(&icons::CLOCK_14, "Set the clock"), (&icons::ALARM_14, "Alarm")],
+    },
+    Group { icon: &icons::LANGUAGE_SOLID_13, colors: (0x00b6e7, 0x105d9e), name: "Language & input", items: &[(&icons::LANGUAGE_14, "Language")] },
+    Group {
+        icon: &icons::SHIELD_SOLID_13,
+        colors: (0x8e9ab6, 0x495169),
+        name: "Security & memory",
         items: &[(&icons::USERS_14, "Import contacts"), (&icons::REFRESH_14, "Reset settings")],
     },
-    Group { icon: &icons::INFO_14, name: "About phone", items: &[] },
+    Group { icon: &icons::INFO_13, colors: (0x7186a6, 0x344561), name: "About phone", items: &[] },
+    Group { icon: &icons::CLOSE_12, colors: (0xff5969, 0xa62049), name: "Power off", items: &[] },
 ];
 
+/// The second colour of an icon: what is drawn over it in the colour of the text.
+fn top_layer(name: &str) -> Option<Icon> {
+    Some(match name {
+        "Font size" => &icons::LANGUAGE_14,
+        "Wallpaper" => &icons::IMAGE_14,
+        "Backlight time" => &icons::SUN_TOP_14,
+        "Notices on the lock screen" => &icons::BELL_TOP_14,
+        "Auto-lock" => &icons::LOCK_TOP_14,
+        _ => return None,
+    })
+}
+
+/// The heading over the rows that start with this one.
+fn heading_over(name: &str) -> Option<&'static str> {
+    match name {
+        "Theme" => Some("LOOK"),
+        "Backlight time" => Some("LOCK SCREEN"),
+        "Wallpaper colours" => Some("MORE"),
+        _ => None,
+    }
+}
+/// Its height.
+const HEADING: i32 = 20;
+
+/// The part of the page the lists of the settings take.
+const LIST_H: i32 = 252;
+
 impl Shell {
+    /// The groups, each with what is set in it (56:1242).
     pub(crate) fn settings(&mut self, root: Obj) {
         title(root, "Settings");
-        let l = self.make_list(root, 42, 252, ROW);
+        let l = self.make_list(root, 42, LIST_H, ROW2);
         for (i, g) in GROUPS.iter().enumerate() {
-            let r = row(l, i as i32 * ROW, Some(g.icon), tr(g.name));
-            row_opens(r, false);
+            let r = row2(l, i as i32 * ROW2, 40, tr(g.name), self.group_note(g.name).as_str());
+            tile(r, 4, 5, g.icon, g.colors);
+            r.icon(215, 11, &icons::CHEV_R_12, ink2());
             self.rows[i] = Some(r);
         }
         self.count = GROUPS.len();
-        softkeys(root, "Select", "Back");
+        softkeys(root, "Open", "Back");
+    }
+
+    /// What is set in a group, in short.
+    fn group_note(&self, name: &str) -> Text {
+        let mut t = Text::new();
+        match name {
+            "Sound" => t.say("{} · volume {}%", &[&tr(PROFILES[self.profile].0), &(self.volumes[self.profile] * 100 / 8)]),
+            "Display & theme" => t.say("{} · brightness {}%", &[&tr(THEMES[theme_index()]), &(self.brightness * 100 / 8)]),
+            "Connections" if self.net_line == "On" && self.packets => t.say("SIM 1 · data", &[]),
+            "Connections" if self.net_line == "On" => t.say("SIM 1", &[]),
+            "Connections" => t.say(self.net_line, &[]),
+            "Bluetooth" if !self.bt.state.ready() => t.say("Off", &[]),
+            "Bluetooth" if self.bt.state.paired() => t.say("On · {}", &[&self.bt_peer_name()]),
+            "Bluetooth" => t.say("On", &[]),
+            "Date & time" => match clock::get(self.now) {
+                Some(now) => t = now.date(),
+                None => t.say("Clock is not set", &[]),
+            },
+            "Language & input" => {
+                let _ = t.write_str(self.languages.name(self.languages.index(self.language)));
+                let input = sc_kernel::input::get();
+                if let Some((method, _)) = input.name(input.method()) {
+                    let _ = write!(t, " · {method}");
+                }
+            }
+            "Security & memory" => match self.info.card {
+                Some((_, Some(free))) if free >= 1 << 20 => t.say("{}.{} GB free", &[&(free >> 20), &((free & 0xfffff) * 10 >> 20)]),
+                Some((_, Some(free))) => t.say("{} MB free", &[&(free / 1024)]),
+                Some((total, None)) => t.say("Card of {} MB", &[&(total / 1024)]),
+                None => t.say("No card", &[]),
+            },
+            "About phone" => {
+                let _ = t.write_str(self.version);
+            }
+            _ => t.say("Press OK twice", &[]),
+        }
+        t
     }
 
     pub(crate) fn group_screen(&mut self, root: Obj) {
         let g = &GROUPS[self.settings_sel];
         title(root, g.name);
+        let l = self.make_list(root, 42, LIST_H, ROW);
+        let mut y = 0;
         for (i, &(ic, name)) in g.items.iter().enumerate() {
-            let r = row(root, 42 + i as i32 * ROW, Some(ic), tr(name));
-            let bars = match name {
-                "Brightness" => Some(self.brightness as usize),
-                "Volume" => Some(self.volumes[self.profile]),
-                _ => None,
-            };
+            if let Some(over) = heading_over(name) {
+                // not half a heading at the end of the first page
+                if y < LIST_H && y + HEADING + ROW > LIST_H {
+                    y = LIST_H;
+                }
+                heading(l, y + 4, over);
+                y += HEADING;
+            }
+            let r = row(l, y, Some(ic), tr(name));
+            y += ROW;
+            if let Some(top) = top_layer(name) {
+                icon(r, top, 1, 1, ink());
+            }
             let value = match name {
                 "Wallpaper" if self.wallpaper_source.is_file() => self.wallpaper_name.as_str(),
                 "Wallpaper" => tr(self.wallpaper_name.as_str()),
@@ -93,29 +182,67 @@ impl Shell {
                 "Menu layout" => tr(MENU_LAYOUTS[self.menu_layout]),
                 "Mobile network" => tr(self.net_line),
                 "Language" => self.languages.name(self.languages.index(self.language)),
+                "Profile" => tr(PROFILES[self.profile].0),
+                "Power bank" if !self.power_bank_supported => tr("Not available yet"),
                 _ => "",
             };
-            let opens = !matches!(name, "Backlight time" | "Auto-lock" | "Menu layout" | "Colour mode" | "Speaker" | "Moving wallpaper" | "Motion speed");
-            if let Some(n) = bars {
-                let mut t = Text::new();
-                t.say("{} of {}", &[&n, &8]);
-                row_value(r, t.as_str(), true);
-            } else if name == "Speaker" {
-                row_switch(r, !self.speaker_off);
-            } else if name == "Moving wallpaper" {
-                row_switch(r, self.wallpaper_moves);
-            } else {
-                row_value(r, value, opens);
+            match name {
+                "Brightness" | "Volume" => {
+                    let bright = name == "Brightness";
+                    let level = if bright { self.brightness as usize } else { self.volumes[self.profile] };
+                    segments(r, 148, 6, level as i32, self.level_change(!bright as usize, level));
+                }
+                "Speaker" => row_switch(r, !self.speaker_off),
+                "Moving wallpaper" => row_switch(r, self.wallpaper_moves),
+                "Notices on the lock screen" => row_switch(r, self.lock_notices),
+                "Power bank" if self.power_bank_supported => row_switch(r, self.power_bank),
+                _ => row_value(r, value, name != "Power bank"),
             }
             self.rows[i] = Some(r);
         }
         self.count = g.items.len();
-        if g.name == "Sound" {
-            let mut t = Text::new();
-            t.say("Profile: {}", &[&tr(PROFILES[self.profile].0)]);
-            root.label(12, 110, 216, Font::Caption, ink2(), Align::Center, t.as_str());
+        softkeys(root, "Change", "Back");
+    }
+
+    /// Draw the page again after a change on it, where it was scrolled to.
+    pub(crate) fn show_again<H: Host>(&mut self, ui: &mut Ui, host: &H) {
+        let scroll = self.scroll;
+        self.show(ui, host, self.screen, self.sel);
+        if let Some(l) = self.list {
+            self.scroll = scroll;
+            l.scroll_to(scroll, false);
         }
-        softkeys(root, "Select", "Back");
+    }
+
+    /// Where row `sel` of a page with headings begins, its heading included, and where it ends.
+    pub(crate) fn group_span(&self) -> Option<(i32, i32)> {
+        let name = GROUPS[self.settings_sel].items.get(self.sel)?.1;
+        let (_, y, _, _) = self.rows[self.sel]?.geom();
+        Some((y - 1 - if heading_over(name).is_some() { HEADING } else { 0 }, y - 1 + ROW))
+    }
+
+    pub(crate) fn edit_alarm<H: Host>(&mut self, ui: &mut Ui, host: &H) {
+        self.enter_group(TIME, 1);
+        self.alarm_edit = true;
+        self.edit = clock::DateTime { hour: self.alarm_h, minute: self.alarm_m, ..clock::DEFAULT };
+        self.field_fresh = true;
+        self.show(ui, host, Screen::DateTime, 0)
+    }
+
+    /// OK on a group of the settings.
+    pub(crate) fn open_group<H: Host>(&mut self, ui: &mut Ui, host: &H, power_off_armed: bool) -> Action {
+        self.settings_sel = self.sel;
+        match GROUPS[self.sel].name {
+            "Bluetooth" => self.show(ui, host, Screen::BtSettings, 0),
+            "About phone" => self.show(ui, host, Screen::About, 0),
+            "Power off" if power_off_armed => return Action::PowerOff,
+            "Power off" => {
+                self.power_off_armed = true;
+                self.toast(ui, "Press OK again")
+            }
+            _ => self.show(ui, host, Screen::Group, 0),
+        }
+        Action::None
     }
 
     /// Back from a page to the group it was opened from.
@@ -138,10 +265,37 @@ impl Shell {
     }
 
     pub(crate) fn sim_pin_screen(&self, root: Obj) {
-        title(root, self.net_line);
+        root.fill(deep(), 0).gradient(bg());
         let len = self.sim_pin.1;
-        root.label(12, 75, 216, Font::Body, ink(), Align::Center, &"********"[..len]);
-        softkeys(root, if len >= 4 { "OK" } else { "" }, if len == 0 { "Cancel" } else { "Delete" });
+        // the word stays until the next digit
+        let wrong = self.net_line == "Wrong PIN" && len == 0;
+        let glyph = root.rect(96, 76, 48, 48).fill(raised(), 24);
+        glyph.icon(12, 12, if wrong { &icons::ALERT_24 } else { &icons::LOCK_24 }, if wrong { bad() } else { accent() });
+        root.label(8, 138, 224, Font::Headline, ink(), Align::Center, tr(if wrong { "Wrong PIN" } else { "Enter the PIN" }));
+        let left = self.pin_tries as usize;
+        let mut sub = Text::new();
+        match left {
+            1 => sub.say("Last try: unlock the SIM in another phone", &[]),
+            _ if wrong => sub.say(crate::lang::plural(left, "{} try left", "{} tries left|few", "{} tries left"), &[&left]),
+            _ => sub.say("SIM 1", &[]),
+        }
+        root.label(8, 160, 224, Font::Caption, if wrong || left == 1 { bad() } else { ink2() }, Align::Center, sub.as_str());
+        // a PIN has 4 to 8 digits: four places, and more as they are needed
+        let places = len.max(4) as i32;
+        let step = if places == 4 { 30 } else { 24 };
+        let row = root.rect(0, 186, 240, 22);
+        for i in 0..places {
+            let c = row.rect((240 - (places - 1) * step - 14) / 2 + i * step, 4, 14, 14);
+            if (i as usize) < len {
+                c.fill(accent(), 7);
+            } else {
+                c.fill(raised(), 7).border(if wrong { bad() } else { line() }, 1 + wrong as i32);
+            }
+        }
+        if wrong && self.animate {
+            row.shake(9, 320);
+        }
+        keys_action(root, "", "Enter", if len == 0 { "Cancel" } else { "Erase" });
     }
 
     pub(crate) fn sim_pin_key<H: Host>(&mut self, ui: &mut Ui, host: &H, k: u16) -> Action {
@@ -157,6 +311,10 @@ impl Shell {
             }
             key::OK | key::SOFT_L if *len >= 4 => {
                 return Action::SubmitSimPin;
+            }
+            key::OK => {
+                self.toast(ui, "A PIN has 4 to 8 digits");
+                return Action::None;
             }
             k if (key::DIGIT0..key::DIGIT0 + 10).contains(&k) && *len < digits.len() => {
                 digits[*len] = b'0' + (k - key::DIGIT0) as u8;
@@ -174,6 +332,17 @@ impl Shell {
             key::UP => self.step(host, -1),
             key::DOWN => self.step(host, 1),
             key::SOFT_R => self.show(ui, host, Settings, self.settings_sel),
+            key::LEFT | key::RIGHT => {
+                let d = if k == key::LEFT { -1 } else { 1 };
+                match GROUPS[self.settings_sel].items[self.sel].1 {
+                    "Brightness" => self.brightness = (self.brightness as i32 + d).clamp(1, 8) as u32,
+                    "Volume" => {
+                        self.change_volume(d);
+                    }
+                    _ => return Action::None,
+                }
+                self.show_again(ui, host)
+            }
             key::OK | key::SOFT_L | key::CALL => {
                 self.group_sel = self.sel;
                 match GROUPS[self.settings_sel].items[self.sel].1 {
@@ -183,7 +352,9 @@ impl Shell {
                     "Theme" => self.show(ui, host, Theme, theme_index()),
                     "Font size" => self.show(ui, host, FontSize, self.font_size),
                     "Volume" => self.show(ui, host, Volume, 0),
-                    "Bluetooth" => self.show(ui, host, BtSettings, 0),
+                    "Profile" => self.show(ui, host, Profiles, self.profile),
+                    "Power bank" if self.power_bank_supported => self.power_bank_request = Some(!self.power_bank),
+                    "Power bank" => self.toast(ui, "Not available yet"),
                     "USB storage" => return Action::UsbStorage,
                     "Mobile network" => return Action::Network,
                     "Set the clock" => {
@@ -191,12 +362,7 @@ impl Shell {
                         self.field_fresh = true;
                         self.show(ui, host, DateTime, 0)
                     }
-                    "Alarm" => {
-                        self.alarm_edit = true;
-                        self.edit = clock::DateTime { hour: self.alarm_h, minute: self.alarm_m, ..clock::DEFAULT };
-                        self.field_fresh = true;
-                        self.show(ui, host, DateTime, 0)
-                    }
+                    "Alarm" => self.edit_alarm(ui, host),
                     "Language" => self.show(ui, host, Language, self.languages.index(self.language)),
                     "Import contacts" => return Action::ImportContacts,
                     "Reset settings" => self.show(ui, host, Reset, 0),
@@ -206,6 +372,7 @@ impl Shell {
                             "Backlight time" => self.backlight_time = (self.backlight_time + 1) % BACKLIGHT_TIMES.len(),
                             "Auto-lock" => self.lock_time = (self.lock_time + 1) % LOCK_TIMES.len(),
                             "Menu layout" => self.menu_layout = (self.menu_layout + 1) % MENU_LAYOUTS.len(),
+                            "Notices on the lock screen" => self.lock_notices = !self.lock_notices,
                             "Speaker" => self.speaker_off = !self.speaker_off,
                             "Moving wallpaper" => self.wallpaper_moves = !self.wallpaper_moves,
                             "Motion speed" => self.wallpaper_speed = (self.wallpaper_speed + 1) % SPEEDS.len(),
@@ -216,7 +383,7 @@ impl Shell {
                                 }
                             }
                         }
-                        self.show(ui, host, Group, self.sel)
+                        self.show_again(ui, host)
                     }
                 }
             }
@@ -233,8 +400,9 @@ mod tests {
     #[test]
     fn named_groups_are_where_the_constants_say() {
         assert_eq!((GROUPS[CONNECTIONS].name, GROUPS[TIME].name), ("Connections", "Date & time"));
-        assert_eq!(GROUPS[CONNECTIONS].items[1].1, "USB storage");
+        assert_eq!((GROUPS[SOUND].name, GROUPS[DISPLAY].name), ("Sound", "Display & theme"));
+        assert_eq!((GROUPS[SOUND].items[0].1, GROUPS[SOUND].items[1].1, GROUPS[DISPLAY].items[1].1), ("Volume", "Profile", "Brightness"));
+        assert_eq!(GROUPS[CONNECTIONS].items[0].1, "Mobile network");
         assert_eq!(GROUPS[TIME].items[1].1, "Alarm");
-        assert!(GROUPS.iter().all(|g| g.items.len() <= 8), "more do not fit on the page");
     }
 }

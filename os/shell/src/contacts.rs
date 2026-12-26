@@ -17,9 +17,29 @@ struct Contact {
     name_len: u8,
     number: [u8; NUMBER],
     number_len: u8,
+    /// The key that calls this contact when it is held on Home, 2 to 9: the contact is a favourite. 0: it is not.
+    key: u8,
 }
 
-const EMPTY: Contact = Contact { name: [0; NAME], name_len: 0, number: [0; NUMBER], number_len: 0 };
+const EMPTY: Contact = Contact { name: [0; NAME], name_len: 0, number: [0; NUMBER], number_len: 0, key: 0 };
+
+impl Contact {
+    fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len as usize]).unwrap_or("?")
+    }
+}
+
+/// What of a contact matches the typed digits: a part of the text, as (first byte, bytes).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Match {
+    Name(usize, usize),
+    Number(usize, usize),
+}
+
+/// The letters of keys 2 to 9 in an alphabet, in capitals.
+pub type Alphabet = [&'static str; 8];
+pub const LATIN: Alphabet = ["ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ"];
+pub const CYRILLIC: Alphabet = ["АБВГҐ", "ДЕЄЖЗ", "ИІЇЙ", "КЛМН", "ОПРС", "ТУФХ", "ЦЧШЩ", "ЬЮЯ"];
 
 pub struct Contacts {
     items: [Contact; MAX],
@@ -40,8 +60,7 @@ impl Contacts {
     }
 
     pub fn name(&self, i: usize) -> &str {
-        let c = &self.items[i];
-        core::str::from_utf8(&c.name[..c.name_len as usize]).unwrap_or("?")
+        self.items[i].name()
     }
 
     /// Empty if the card has no phone number.
@@ -50,12 +69,46 @@ impl Contacts {
         core::str::from_utf8(&c.number[..c.number_len as usize]).unwrap_or("")
     }
 
-    /// Add a contact. `number` keeps only what can be dialled.
+    /// The key that calls contact `i` when it is held on Home; 0 if it is not a favourite.
+    pub fn key(&self, i: usize) -> u8 {
+        self.items[i].key
+    }
+
+    /// Make contact `i` the favourite of `key`, in place of the one before; 0 makes it an ordinary contact.
+    pub fn set_key(&mut self, i: usize, key: u8) {
+        for c in self.items[..self.count].iter_mut().filter(|c| c.key == key) {
+            c.key = 0;
+        }
+        self.items[i].key = key;
+    }
+
+    /// The favourite of `key`.
+    pub fn favourite(&self, key: u8) -> Option<usize> {
+        (0..self.count).find(|&i| key != 0 && self.key(i) == key)
+    }
+
+    /// The first key without a favourite.
+    pub fn free_key(&self) -> Option<u8> {
+        (2..=9).find(|&k| self.favourite(k).is_none())
+    }
+
+    /// The letter contact `i` is listed under, a capital; '#' for a name that does not begin with a letter.
+    pub fn initial(&self, i: usize) -> char {
+        self.name(i).chars().next().map(upper).filter(|c| c.is_alphabetic()).unwrap_or('#')
+    }
+
+    /// The first contact listed under `letter` or after it, or the last one.
+    pub fn at_letter(&self, letter: char) -> usize {
+        (0..self.count).find(|&i| rank(self.initial(i)) >= rank(letter)).unwrap_or(self.count.saturating_sub(1))
+    }
+
     pub fn clear(&mut self) {
         while !self.is_empty() {
             self.remove(self.len() - 1);
         }
     }
+
+    /// Add a contact. `number` keeps only what can be dialled.
     pub fn add(&mut self, name: &str, number: &str) {
         if self.count == MAX {
             return;
@@ -99,10 +152,12 @@ impl Contacts {
         if !usable || (at.is_none() && self.is_full()) {
             return None;
         }
+        let key = at.map_or(0, |i| self.key(i));
         if let Some(i) = at {
             self.remove(i);
         }
         self.add(name, number);
+        self.items[self.count - 1].key = key;
         let new = self.items[self.count - 1];
         self.sort();
         self.position(&new)
@@ -120,6 +175,9 @@ impl Contacts {
         for c in &other.items[..other.count] {
             if self.count < MAX && self.position(c).is_none() {
                 self.items[self.count] = *c;
+                if self.favourite(c.key).is_some() {
+                    self.items[self.count].key = 0;
+                }
                 self.count += 1;
             }
         }
@@ -128,13 +186,15 @@ impl Contacts {
         added
     }
 
-    /// Serialize the book into `out` (at least [`ENCODED_MAX`] bytes) and return the length.
+    /// Serialize the book into `out` (at least [`ENCODED_MAX`] bytes) and return the length. The lengths need six bits;
+    /// the two above them hold the key of a favourite, its high half with the name.
     pub fn encode(&self, out: &mut [u8]) -> usize {
         out[..2].copy_from_slice(&(self.count as u16).to_le_bytes());
         let mut n = 2;
         for i in 0..self.count {
-            for field in [self.name(i), self.number(i)] {
-                out[n] = field.len() as u8;
+            let key = self.key(i);
+            for (field, half) in [(self.name(i), key >> 2), (self.number(i), key & 3)] {
+                out[n] = field.len() as u8 | half << 6;
                 out[n + 1..n + 1 + field.len()].copy_from_slice(field.as_bytes());
                 n += 1 + field.len();
             }
@@ -154,12 +214,16 @@ impl Contacts {
             for _ in 0..count {
                 let mut field = || {
                     let (&len, tail) = rest.split_first()?;
-                    let (s, tail) = tail.split_at_checked(len as usize)?;
+                    let (s, tail) = tail.split_at_checked(len as usize & 63)?;
                     rest = tail;
-                    core::str::from_utf8(s).ok()
+                    Some((core::str::from_utf8(s).ok()?, len >> 6))
                 };
-                let (name, number) = (field()?, field()?);
+                let ((name, high), (number, low)) = (field()?, field()?);
                 self.add(name, number);
+                let key = high << 2 | low;
+                if self.count > 0 && (2..=9).contains(&key) {
+                    self.set_key(self.count - 1, key);
+                }
             }
             (self.count == count && rest.is_empty()).then_some(())
         })()
@@ -172,10 +236,7 @@ impl Contacts {
     }
 
     fn sort(&mut self) {
-        self.items[..self.count].sort_unstable_by(|a, b| {
-            let key = |c: &Contact| c.name.map(|b| b.to_ascii_lowercase());
-            key(a).cmp(&key(b))
-        });
+        self.items[..self.count].sort_unstable_by(|a, b| a.name().chars().map(rank).cmp(b.name().chars().map(rank)));
     }
 
     /// Replace the contents with every contact found in the vCard files on `st`.
@@ -216,19 +277,27 @@ impl Contacts {
         self.sort();
     }
 
-    /// Does contact `i` match what was typed on the keypad? Digits match the start of a word of the name the T9 way
-    /// (5 = j, k or l) or any part of the number.
+    /// How contact `i` matches what was typed on the keypad. Digits match the start of a word of the name the T9 way
+    /// (5 = j, k or l; к, л, м or н) or any part of the number.
+    pub fn find(&self, i: usize, typed: &[u8]) -> Option<Match> {
+        let name = self.name(i);
+        let mut before = ' ';
+        for (at, c) in name.char_indices() {
+            let starts = before == ' ' && c != ' ';
+            before = c;
+            if !starts {
+                continue;
+            }
+            let mut letters = name[at..].chars();
+            if typed.iter().all(|&d| letters.next().and_then(t9) == Some(d)) {
+                return Some(Match::Name(at, name.len() - at - letters.as_str().len()));
+            }
+        }
+        self.number(i).as_bytes().windows(typed.len().max(1)).position(|w| w == typed).map(|at| Match::Number(at, typed.len()))
+    }
+
     pub fn matches(&self, i: usize, typed: &[u8]) -> bool {
-        if typed.is_empty() {
-            return true;
-        }
-        if self.number(i).as_bytes().windows(typed.len()).any(|w| w == typed) {
-            return true;
-        }
-        let name = self.name(i).as_bytes();
-        (0..name.len()).filter(|&s| name[s] != b' ' && (s == 0 || name[s - 1] == b' ')).any(|s| {
-            name.len() - s >= typed.len() && name[s..].iter().zip(typed).all(|(&c, &d)| t9(c) == Some(d))
-        })
+        typed.is_empty() || self.find(i, typed).is_some()
     }
 
     /// The contact a dialled number belongs to, once enough of it is typed to be meaningful.
@@ -246,19 +315,54 @@ impl Default for Contacts {
     }
 }
 
-fn t9(c: u8) -> Option<u8> {
-    Some(match c.to_ascii_lowercase() {
-        b'a'..=b'c' => b'2',
-        b'd'..=b'f' => b'3',
-        b'g'..=b'i' => b'4',
-        b'j'..=b'l' => b'5',
-        b'm'..=b'o' => b'6',
-        b'p'..=b's' => b'7',
-        b't'..=b'v' => b'8',
-        b'w'..=b'z' => b'9',
-        d @ b'0'..=b'9' => d,
-        _ => return None,
-    })
+/// The capital of a letter of the languages of the phone.
+pub fn upper(c: char) -> char {
+    let n = c as u32;
+    let up = match n {
+        0x61..=0x7a | 0xe0..=0xf6 | 0xf8..=0xfe | 0x430..=0x44f => n - 0x20,
+        0x450..=0x45f => n - 0x50,
+        0x491 => 0x490,
+        _ => n,
+    };
+    char::from_u32(up).unwrap_or(c)
+}
+
+/// The small letter of a capital of [`Alphabet`].
+pub fn lower(c: char) -> char {
+    match c {
+        'A'..='Z' | 'А'..='Я' => char::from_u32(c as u32 + 0x20),
+        'Є' | 'І' | 'Ї' => char::from_u32(c as u32 + 0x50),
+        'Ґ' => Some('ґ'),
+        _ => None,
+    }
+    .unwrap_or(c)
+}
+
+/// The place of a character in the order of names: Latin before Cyrillic, which goes by the Ukrainian alphabet.
+fn rank(c: char) -> u32 {
+    let c = upper(c);
+    let mut n = 0x400;
+    for l in CYRILLIC.iter().flat_map(|key| key.chars()) {
+        n += 1;
+        if l == c {
+            return n;
+        }
+    }
+    // the letters of other languages after them
+    if ('\u{400}'..'\u{530}').contains(&c) { c as u32 + 0x100 } else { c as u32 }
+}
+
+fn t9(c: char) -> Option<u8> {
+    let c = match upper(c) {
+        'Ё' => 'Е',
+        'Ы' | 'Ъ' => 'Щ',
+        'Э' => 'Ь',
+        c => c,
+    };
+    if c.is_ascii_digit() {
+        return Some(c as u8);
+    }
+    (0..8).find(|&k| LATIN[k].contains(c) || CYRILLIC[k].contains(c)).map(|k| b'2' + k as u8)
 }
 
 const LINE: usize = 256;
@@ -415,6 +519,39 @@ BEGIN:VCARD\nFN:Very Long\n  Folded Name\nEND:VCARD";
         assert_eq!(hits("2662"), ["Smith Anna"]);
         assert_eq!(hits("0199"), ["René Dubois"]); // part of a number
         assert!(hits("999999").is_empty());
+    }
+
+    #[test]
+    fn ukrainian_names() {
+        let mut c = Box::new(Contacts::new());
+        for (name, number) in [("Ірина Бондар", "+380685903371"), ("Яна", "1"), ("Йосип", "2"), ("ґанна", "3"), ("Галина Мороз", "+380661529044"), ("Дмитро", "4"), ("Zed", "5"), ("Петро Захарчук", "+380983705661")] {
+            c.put(None, name, number);
+        }
+        let names: std::vec::Vec<_> = (0..c.len()).map(|i| c.name(i)).collect();
+        assert_eq!(names, ["Zed", "Галина Мороз", "ґанна", "Дмитро", "Ірина Бондар", "Йосип", "Петро Захарчук", "Яна"]);
+        assert_eq!((c.initial(2), c.at_letter('Д'), c.at_letter('Е'), c.at_letter('Ю')), ('Ґ', 3, 4, 7));
+        let hit = |i, q: &str| c.find(i, q.as_bytes());
+        assert_eq!(hit(1, "566"), Some(Match::Name("Галина ".len(), "Мор".len())));
+        assert_eq!(hit(6, "566"), Some(Match::Number(9, 3)));
+        assert_eq!(hit(4, "566"), None);
+    }
+
+    #[test]
+    fn favourites() {
+        let mut c = parse(CARDS, 512);
+        c.set_key(0, 9);
+        c.set_key(2, 2);
+        c.set_key(1, 9); // takes it over
+        assert_eq!((c.key(0), c.favourite(9), c.favourite(2), c.favourite(0), c.free_key()), (0, Some(1), Some(2), None, Some(3)));
+        let mut buf = std::vec![0; ENCODED_MAX];
+        let n = c.encode(&mut buf);
+        let mut d = Box::new(Contacts::new());
+        assert!(d.decode(&buf[..n]));
+        assert_eq!((d.key(1), d.key(2), d.name(1)), (9, 2, "René Dubois"));
+        assert_eq!(d.put(Some(1), "Zoe", "1").map(|i| (i, d.key(i))), Some((3, 9)));
+        // both have a favourite of key 9
+        assert_eq!(d.merge(&c), 1);
+        assert_eq!(d.position(&c.items[1]).map(|i| d.key(i)), Some(0));
     }
 
     #[test]

@@ -24,6 +24,19 @@ pub fn tr<'a>(s: &'a str) -> &'a str {
     unsafe { *addr_of!(PACK) }.get(s).unwrap_or(s)
 }
 
+/// The one of the patterns that goes with the number `n`. `few` is for the languages that have such a form (2, 3, 4, 22...);
+/// its key ends in `|few`, and a pack without it has two forms like English.
+pub fn plural(n: usize, one: &'static str, few: &'static str, many: &'static str) -> &'static str {
+    // SAFETY: as in `tr`
+    let has_few = unsafe { *addr_of!(PACK) }.get(few).is_some();
+    let teen = n % 100 / 10 == 1;
+    match n % 10 {
+        1 if n == 1 || has_few && !teen => one,
+        2..=4 if has_few && !teen => few,
+        _ => many,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Entry {
     code: Code,

@@ -38,7 +38,7 @@ impl Line {
             };
             l.at[l.n] = ((g & !OUTLINE) as u16, pen as i16);
             l.n += 1;
-            pen += F11.advance(g);
+            pen += font::whole(F11.advance(g));
             cells += 1;
         }
         l.width = (cells * CELL).max(pen.max(0) as usize);

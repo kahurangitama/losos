@@ -34,6 +34,7 @@ struct Out {
 static mut NET: Net = Net {
     state: NetState::Off,
     card: SimState::Unsupported,
+    pin_tries: 0,
     network: (0, 0),
     channel: 0,
     level: 0,
@@ -671,6 +672,8 @@ fn run() {
     }
     unsafe { PIN = ([0; 8], 0) };
     state().card = card.state;
+    // the card told the number before the PIN was tried
+    state().pin_tries = card.tries.saturating_sub((card.state == SimState::PinWrong) as u8);
     let Some((mut sim, imsi)) = found else { return set(NetState::NoCard) };
     let centre = attach::centre(&mut sim);
     session(|p| serve(p, &mut sim, imsi, centre.as_ref()));

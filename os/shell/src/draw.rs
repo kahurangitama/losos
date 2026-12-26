@@ -121,7 +121,7 @@ pub fn themed(rgb: u32) -> u32 {
 
 // UI runs on one thread; the target has no atomics.
 static mut BATTERY: Option<(Option<u8>, bool)> = None;
-static mut SIGNS: Signs = Signs { headset: false, bluetooth: None, alarm: false, silent: false, signal: None };
+static mut SIGNS: Signs = Signs { headset: false, bluetooth: None, alarm: false, silent: false, messages: false, missed: false, locked: false, plain: false, time: true, sims: [None; 2] };
 /// The battery's fill bar while charging, so that `charge_animation` can grow it without rebuilding the screen.
 static mut FILL: Option<Obj> = None;
 static mut FILL_STEP: u32 = u32::MAX;
@@ -141,13 +141,13 @@ pub fn charge_animation(now_ms: u32) {
             return;
         }
         FILL_STEP = step;
-        fill.resize(battery_clip((percent.unwrap_or(0) / 25 + step as u8).min(4)), 18);
+        fill.resize(battery_clip((percent.unwrap_or(0) / 25 + step as u8).min(4)), 16);
     }
 }
 
-/// How much of the battery's four bars shows, in pixels of the 18 px icon.
+/// How much of the battery's four bars shows, in pixels of its canvas.
 fn battery_clip(bars: u8) -> i32 {
-    [0, 5, 7, 9, 18][bars.min(4) as usize]
+    [0, 5, 7, 9, 16][bars.min(4) as usize]
 }
 
 /// The small signs next to the charge in the status bar.
@@ -159,8 +159,26 @@ pub struct Signs {
     pub bluetooth: Option<bool>,
     pub alarm: bool,
     pub silent: bool,
-    /// Bars of the mobile network, 0..=4; `None` = switched off.
-    pub signal: Option<u8>,
+    /// Messages not read yet, calls not seen yet.
+    pub messages: bool,
+    pub missed: bool,
+    /// The keys are locked.
+    pub locked: bool,
+    /// Messages and calls in the colour of the texts: where the screen itself is about them.
+    pub plain: bool,
+    /// The clock; not where the screen has a large one.
+    pub time: bool,
+    /// The network of each SIM; `None` = switched off or no such card.
+    pub sims: [Option<Mobile>; 2],
+}
+
+/// A mobile network in the status bar.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Mobile {
+    /// 1..=4, 0 = no network.
+    pub bars: u8,
+    /// The kind of packet data the cell offers us: G.
+    pub data: Option<&'static str>,
 }
 
 pub fn set_signs(signs: Signs) {
@@ -173,42 +191,88 @@ pub fn set_battery(value: Option<(Option<u8>, bool)>) -> bool {
     unsafe { core::mem::replace(&mut *core::ptr::addr_of_mut!(BATTERY), value) != value }
 }
 
-/// Network on the left, the time in the middle, the charge and up to four signs on the right (26:68).
+/// The status bar (26:68), 20 px high: networks on the left, the time in the middle, the charge on the right and the signs before it.
 pub fn status_bar(root: Obj) {
     let signs = unsafe { SIGNS };
-    if let Some(bars) = signs.signal {
-        root.rect(4, 2, 12, 12).icon(0, 0, &icons::SIGNAL_12, line());
-        root.rect(4, 2, [0, 3, 6, 8, 12][bars.min(4) as usize], 12).icon(0, 0, &icons::SIGNAL_12, ink());
+    let mut left = 4;
+    for (i, m) in signs.sims.into_iter().enumerate() {
+        let Some(m) = m else { continue };
+        for b in 0..4 {
+            let x = left + 4 * b;
+            // lit, not lit, and the stubs of a phone without a network (157:3404)
+            if m.bars == 0 {
+                root.rect(x, 16, 3, 2).fill_opa(ink(), 133, 0);
+            } else {
+                let h = [5, 8, 12, 15][b as usize];
+                root.rect(x, 18 - h, 3, h).fill_opa(ink(), if b < m.bars as i32 { 255 } else { 112 }, 0);
+            }
+        }
+        root.label(left + 19, 5, 8, Font::Digit, ink2(), Align::Left, ["1", "2"][i]);
+        left += 27;
+        if let Some(kind) = m.data.filter(|_| m.bars > 0) {
+            root.label(left, 4, 10, Font::Badge, ink2(), Align::Left, kind);
+            left += 9;
+        }
     }
     let mut time = [0; 5];
-    if let Some(t) = crate::clock::get(sc_nui::now_ms()) {
-        root.label(90, 2, 60, Font::Time, ink(), Align::Center, t.time(&mut time));
+    if let Some(t) = crate::clock::get(sc_nui::now_ms()).filter(|_| signs.time) {
+        root.label(90, 4, 60, Font::Time, ink(), Align::Center, t.time(&mut time));
     }
-    // from the charge to the middle
+    if let Some((percent, charging)) = unsafe { BATTERY } {
+        root.icon(220, 2, &icons::BATTERY_BODY_16, ink());
+        let charge = percent.unwrap_or(0);
+        let color = match (charging, charge) {
+            (true, _) => good(),
+            (false, 0..=15) => bad(),
+            _ => ink(),
+        };
+        // A redraw goes on with the animation where it was.
+        let step = unsafe { FILL_STEP };
+        let bars = if charging { (charge / 25 + step.min(4) as u8).min(4) } else { ((charge as u32 * 4 + 50) / 100).max((charge > 0) as u32) as u8 };
+        let bar = root.rect(220, 2, battery_clip(bars), 16);
+        bar.icon(0, 0, &icons::BATTERY_BARS_16, color);
+        // SAFETY: UI runs on one thread.
+        unsafe { FILL = charging.then_some(bar) };
+    }
+    // From the charge to the middle; what has no room before the time goes after the networks. Some have a second part of another colour.
     let shown = [
-        (signs.alarm, &icons::ALARM_10, ink2()),
-        (signs.bluetooth.is_some(), &icons::BLUETOOTH_10, if signs.bluetooth == Some(true) { info() } else { ink2() }),
-        (signs.silent, &icons::SILENT_10, ink2()),
-        (signs.headset || signs.bluetooth == Some(true), &icons::HEADPHONES_10, ink2()),
+        (signs.locked, &icons::LOCK_BODY_16, accent2(), Some(&icons::LOCK_SHACKLE_16)),
+        (signs.missed && !signs.plain, &icons::MISSED_PHONE_16, accent2(), Some(&icons::MISSED_ARROW_16)),
+        (signs.missed && signs.plain, &icons::MISSED_16, ink(), None),
+        (signs.messages, &icons::MESSAGE_16, if signs.plain { ink() } else { bad() }, None),
+        (signs.alarm, &icons::ALARM_16, ink2(), None),
+        (signs.bluetooth.is_some(), &icons::BLUETOOTH_16, if signs.bluetooth == Some(true) { info() } else { ink2() }, None),
+        (signs.silent, &icons::SILENT_16, ink2(), None),
+        (signs.headset || signs.bluetooth == Some(true), &icons::HEADPHONES_16, ink2(), None),
     ];
-    for (i, (_, sign, c)) in shown.into_iter().filter(|s| s.0).enumerate() {
-        root.icon(205 - 13 * i as i32, 3, sign, c);
+    let mut right = 220;
+    for (_, sign, c, over) in shown.into_iter().filter(|s| s.0) {
+        let x = if right - 19 >= 144 {
+            right -= 19;
+            right
+        } else if left + 16 <= 98 {
+            left += 19;
+            left - 19
+        } else {
+            break;
+        };
+        root.icon(x, 2, sign, c);
+        if let Some(over) = over {
+            root.icon(x, 2, over, ink());
+        }
     }
-    let Some((percent, charging)) = (unsafe { BATTERY }) else { return };
-    root.icon(219, -1, &icons::BATTERY_BODY_18, ink());
-    let percent = percent.unwrap_or(0);
-    let color = match (charging, percent) {
-        (true, _) => good(),
-        (false, 0..=15) => bad(),
-        _ => ink(),
-    };
-    // A redraw goes on with the animation where it was.
-    let step = unsafe { FILL_STEP };
-    let bars = if charging { (percent / 25 + step.min(4) as u8).min(4) } else { ((percent as u32 * 4 + 50) / 100).max((percent > 0) as u32) as u8 };
-    let bar = root.rect(219, -1, battery_clip(bars), 18);
-    bar.icon(0, 0, &icons::BATTERY_BARS_18, color);
-    // SAFETY: UI runs on one thread.
-    unsafe { FILL = charging.then_some(bar) };
+}
+
+/// A key of the phone, 16 px: lit, or as a hint. What is on it is up to the caller.
+pub fn key_chip(p: Obj, x: i32, y: i32, lit: bool) -> Obj {
+    let (edge, face) = if lit { (fill(), accent()) } else { (ink3(), off()) };
+    key_face(p, x, y, edge, face)
+}
+
+pub fn key_face(p: Obj, x: i32, y: i32, edge: u32, face: u32) -> Obj {
+    let key = p.rect(x, y, 16, 16).fill(edge, 4);
+    key.rect(1, 1, 14, 13).fill(face, 3);
+    key
 }
 
 /// The title bar (26:117).
@@ -243,7 +307,7 @@ pub fn keys_action(root: Obj, left: &str, ok: &str, right: &str) {
 
 /// As [`keys`], in the confirmation of something that cannot be undone.
 pub fn keys_danger(root: Obj, left: &str, ok: &str, right: &str) {
-    keys_text(root, tr(left), tr(ok), tr(right), bad(), if is_day() { WHITE } else { bg() })
+    keys_text(root, tr(left), tr(ok), tr(right), bad(), WHITE)
 }
 
 /// As [`softkeys`], for texts that are not the shell's own.
@@ -251,18 +315,25 @@ pub fn softkeys_text(root: Obj, left: &str, right: &str) {
     keys_text(root, left, "", right, pill(), ink())
 }
 
+/// As the name of OK: the sign of the menu.
+pub const GRID: &str = "\u{1}";
+
 fn keys_text(root: Obj, left: &str, ok: &str, right: &str, under: u32, on: u32) {
     root.rect(0, 294, 240, 26).fill(bar(), 0);
     root.rect(0, 294, 240, 1).fill(line(), 0);
     // the sides give way to a long name in the middle
-    let wide = if ok.is_empty() { 0 } else { sc_nui::text_width(Font::Pill, ok.as_bytes()).min(140) + 20 };
+    let wide = if ok.is_empty() { 0 } else if ok == GRID { 30 } else { sc_nui::text_width(Font::Pill, ok.as_bytes()).min(140) + 20 };
     let side = if ok.is_empty() { 110 } else { ((240 - wide) / 2 - 12).max(20) };
     if !left.is_empty() {
         root.label(8, 300, side, Font::SoftKey, ink(), Align::Left, left).ellipsis(16);
     }
     if !ok.is_empty() {
         let p = root.rect((240 - wide) / 2, 299, wide, 18).fill(under, 9);
-        p.label(8, 2, wide - 16, Font::Pill, on, Align::Center, ok).ellipsis(14);
+        if ok == GRID {
+            p.icon(10, 4, &icons::GRID_10, on);
+        } else {
+            p.label(8, 2, wide - 16, Font::Pill, on, Align::Center, ok).ellipsis(14);
+        }
     }
     if !right.is_empty() {
         root.label(232 - side, 300, side, Font::SoftKey, ink(), Align::Right, right).ellipsis(16);
@@ -296,7 +367,22 @@ pub fn row(p: Obj, y: i32, ic: Option<Icon>, name: &str) -> Obj {
 
 /// The arrow at the end of a row that opens a page.
 pub fn row_opens(r: Obj, two_lines: bool) {
-    r.icon(217, if two_lines { 13 } else { 9 }, &icons::CHEV_R_9, ink2());
+    r.icon(217, if two_lines { 13 } else { 8 }, &icons::CHEV_R_9, if two_lines { ink2() } else { ink3() });
+}
+
+/// The eight blocks of a level, 78 px wide in all, from (x, y) of `p`; `d` is the change since they were last drawn.
+pub fn segments(p: Obj, x: i32, y: i32, level: i32, d: i32) {
+    for b in 0..8 {
+        segment(p.rect(x + b * 10, y, 8, 14), b, level, d);
+    }
+}
+
+/// Block `b` of a level: violet on the left, pink on the right.
+pub fn segment(block: Obj, b: i32, level: i32, d: i32) {
+    const LIT: [u32; 8] = [0x9e5dff, 0xa65df7, 0xb259ef, 0xbe59eb, 0xc759e3, 0xd355db, 0xdf55d3, 0xeb55cb];
+    let lit = if is_day() { accent() } else { LIT[b as usize & 7] };
+    block.fill(if b < level { lit } else { raised() }, 1);
+    hop_changed(block, b, level, d);
 }
 
 /// The value at the end of a row, before its arrow if it has one. Takes the space from the name.
@@ -391,15 +477,15 @@ pub fn level_blocks(root: Obj, icon: Obj, level: i32, d: i32) {
 pub fn page_dots(root: Obj, y: i32, pages: usize, page: usize) -> Obj {
     let mut lit = root;
     let n = pages as i32;
-    // 6 px for the current page, 4 px for the others, 5 px between them (67:901)
-    let mut x = (245 - (4 * n + 2 + 5 * (n - 1))) / 2;
+    // 6 px for the current page, 4 px for the others, 6 px between them (67:901)
+    let mut x = (246 - (4 * n + 2 + 6 * (n - 1))) / 2;
     for p in 0..pages {
         if p == page {
             lit = root.rect(x, y, 6, 6).fill(accent(), 3);
-            x += 11;
+            x += 12;
         } else {
             root.rect(x, y + 1, 4, 4).fill(line(), 2);
-            x += 9;
+            x += 10;
         }
     }
     lit
@@ -417,14 +503,127 @@ pub fn badge(p: Obj, x: i32, y: i32, count: usize) {
     p.rect(x, y, w, 12).fill(accent2(), 6).label(0, 1, w, Font::Badge, WHITE, Align::Center, t.as_str());
 }
 
-/// Round contact picture placeholder.
-pub fn avatar(p: Obj, x: i32, y: i32, size: i32, bg: u32) -> Obj {
-    let a = p.rect(x, y, size, size).fill(bg, size / 2);
-    let head = size * 3 / 10;
-    a.rect((size - head) / 2, size / 5, head, head).fill(WHITE, head / 2);
-    let bw = size * 11 / 20;
-    a.rect((size - bw) / 2, size * 11 / 20, bw, size / 4).fill(WHITE, size / 8);
+/// The colours of a contact picture, from its top to its bottom.
+const FACES: [(u32, u32); 8] = [
+    (0x9e5dff, 0x4924a6),
+    (0xff8a38, 0xae3820),
+    (0x30c39e, 0x107561),
+    (0x5179ff, 0x283cae),
+    (0x00b6e7, 0x105d9e),
+    (0xff51be, 0x8e28a6),
+    (0x38db86, 0x108a51),
+    (0xffcb49, 0xbe7110),
+];
+
+/// The round picture of a contact, `size` px wide: the initials on a colour that goes with the name. Without a name, a
+/// person.
+pub fn avatar(p: Obj, x: i32, y: i32, size: i32, name: Option<&str>) -> Obj {
+    let (font, top) = match size {
+        ..=24 => (Font::Micro, 6),
+        25..=28 => (Font::Caption, 7),
+        29..=40 => (Font::Headline, 10),
+        _ => (Font::DisplayTitle, size / 2 - 13),
+    };
+    let Some(name) = name else {
+        let a = p.rect(x, y, size, size).fill(off(), size / 2);
+        let (icon, side) = match size {
+            ..=28 => (&icons::PERSON_14, 14),
+            29..=40 => (&icons::PERSON_24, 24),
+            _ => (&icons::PERSON_32, 32),
+        };
+        a.icon((size - side) / 2, (size - side) / 2, icon, ink2());
+        return a;
+    };
+    let mut t = Text::new();
+    let hash = name.bytes().fold(5u32, |h, b| h.wrapping_mul(33) ^ b as u32);
+    let colors = FACES[(hash >> 3) as usize % FACES.len()];
+    // what follows a comma says who it is, and is not a part of the name
+    for c in name.split(',').next().unwrap_or("").split(' ').filter_map(|w| w.chars().next()).take(2) {
+        let _ = t.write_char(crate::contacts::upper(c));
+    }
+    let a = p.rect(x, y, size, size).fill(colors.0, size / 2).gradient(colors.1);
+    a.label(0, top, size, font, WHITE, Align::Center, t.as_str());
     a
+}
+
+/// After which characters of `number`, whole or still being typed, a space is shown.
+fn breaks(number: &str) -> &'static [usize] {
+    if number.len() <= 13 && number.starts_with("+380") {
+        &[4, 6, 9, 11]
+    } else if number.len() <= 10 && number.starts_with('0') {
+        &[3, 6, 8]
+    } else {
+        &[]
+    }
+}
+
+/// A phone number in groups: "+380 95 772 31 06".
+pub fn phone_number(number: &str) -> Text {
+    let mut t = Text::new();
+    for (i, c) in number.chars().enumerate() {
+        if breaks(number).contains(&i) {
+            let _ = t.write_char(' ');
+        }
+        let _ = t.write_char(c);
+    }
+    t
+}
+
+/// Where the part (first, count) of `number` lies in its groups.
+pub fn part_in_groups(number: &str, (first, count): (usize, usize)) -> (usize, usize) {
+    let at = |i: usize| i + breaks(number).iter().filter(|&&b| b <= i).count();
+    let start = at(first);
+    (start, at(first + count - 1) + 1 - start)
+}
+
+/// One line with a part of it, (first byte, bytes), on a pink block.
+#[allow(clippy::too_many_arguments)]
+pub fn marked(p: Obj, x: i32, y: i32, w: i32, font: Font, color: u32, text: &str, part: Option<(usize, usize)>) {
+    let h = if font == Font::Body { 17 } else { 14 };
+    let Some((at, n)) = part.filter(|p| text.is_char_boundary(p.0) && text.is_char_boundary(p.0 + p.1)) else {
+        p.label(x, y, w, font, color, Align::Left, text).ellipsis(h);
+        return;
+    };
+    let wide = |s: &str| sc_nui::text_width(font, s.as_bytes());
+    let (before, rest) = text.split_at(at);
+    let (part, after) = rest.split_at(n);
+    let (a, b) = (wide(before), wide(part));
+    if !before.is_empty() {
+        p.label(x, y, a + 1, font, color, Align::Left, before);
+    }
+    p.rect(x + a, y, b, h).fill(accent2(), 2).label(0, 0, b + 1, font, WHITE, Align::Left, part);
+    if !after.is_empty() && a + b < w {
+        p.label(x + a + b, y, w - a - b, font, color, Align::Left, after).ellipsis(h);
+    }
+}
+
+/// The tabs under a title (30:60), the chosen one lit, and the arrows that say Left and Right change them.
+pub fn tabs(root: Obj, names: &[&str], chosen: usize) {
+    chips(root, names, chosen);
+    root.icon(214, 50, &icons::TRI_L_7, ink3());
+    root.icon(224, 50, &icons::TRI_R_7, ink3());
+}
+
+/// The tabs alone.
+pub fn chips(root: Obj, names: &[&str], chosen: usize) {
+    let mut x = 8;
+    for (i, name) in names.iter().enumerate() {
+        let w = sc_nui::text_width(Font::Caption, name.as_bytes()) + 14;
+        let (under, on) = if i == chosen { (fill(), WHITE) } else { (raised(), ink2()) };
+        root.rect(x, 46, w, 16).fill(under, 8).label(7, 1, w - 13, Font::Caption, on, Align::Left, name);
+        x += w + 6;
+    }
+}
+
+/// The state of the text entry at the right end of (`right`, `y`): "T9", "Abc".
+pub fn mode_chip(root: Obj, right: i32, y: i32, name: &str) {
+    let w = sc_nui::text_width(Font::Micro, name.as_bytes()) + 10;
+    root.rect(right - w, y, w, 14).fill(off(), 3).label(5, 1, w - 9, Font::Micro, info(), Align::Left, name);
+}
+
+/// Darken all that was drawn, for what stands above it.
+pub fn dim(root: Obj) {
+    root.rect(0, 0, 240, 320).fill_opa(0, 128, 0);
 }
 
 /// The question whether app `name` may do what the bits of `wanted` stand for.
@@ -455,20 +654,16 @@ pub fn cut(s: &str, max: usize) -> usize {
     n
 }
 
-/// The font for a name set in S28: that size has no letters beyond ASCII.
-pub fn big_font(s: &str) -> Font {
-    if s.is_ascii() { Font::S28 } else { Font::S18 }
-}
-
 /// Small stack string for formatted labels.
+#[derive(Clone, Copy)]
 pub struct Text {
-    buf: [u8; 80],
+    buf: [u8; 120],
     len: usize,
 }
 
 impl Text {
-    pub fn new() -> Self {
-        Text { buf: [0; 80], len: 0 }
+    pub const fn new() -> Self {
+        Text { buf: [0; 120], len: 0 }
     }
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
@@ -495,5 +690,66 @@ impl core::fmt::Write for Text {
         self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
         self.len += n;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use sc_hal::Display;
+    use std::vec::Vec;
+
+    struct Fb(Vec<u16>);
+    impl Display for Fb {
+        fn width(&self) -> u16 {
+            240
+        }
+        fn height(&self) -> u16 {
+            320
+        }
+        fn set_window(&mut self, _: u16, _: u16, _: u16, _: u16) {}
+        fn write_pixels(&mut self, _: &[u16]) {}
+        fn set_backlight(&mut self, _: u8) {}
+        fn direct(&mut self, x: u16, y: u16, _: u16, _: u16) -> Option<(*mut u16, usize)> {
+            Some((unsafe { self.0.as_mut_ptr().add(y as usize * 240 + x as usize) }, 240))
+        }
+    }
+
+    /// The states of the design one under another, 20 px each. `STATUS_OUT=file` keeps them as raw RGB565 to compare with Figma.
+    #[test]
+    #[ignore = "takes the global widget tree"]
+    fn status_bar_states() {
+        let mut ui = unsafe { sc_nui::Ui::init() };
+        let mut fb = Fb(std::vec![0; 240 * 320]);
+        crate::clock::set(crate::clock::DateTime { hour: 20, minute: 36, ..crate::clock::DEFAULT }, 0);
+        set_battery(Some((Some(75), false)));
+        let mut all = Vec::new();
+        let none = Signs { headset: false, bluetooth: None, alarm: false, silent: false, messages: false, missed: false, locked: false, plain: false, time: true, sims: [Some(Mobile { bars: 4, data: Some("E") }), None] };
+        let both = Signs { messages: true, missed: true, ..none };
+        let states = [
+            none,
+            Signs { messages: true, plain: true, ..none },
+            Signs { time: false, ..both },
+            Signs { locked: true, plain: true, time: false, ..both },
+            Signs { sims: [Some(Mobile { bars: 1, data: Some("G") }), None], ..none },
+            Signs { sims: [Some(Mobile { bars: 0, data: None }), None], ..none },
+        ];
+        for signs in states {
+            set_signs(signs);
+            let root = ui.clear();
+            root.fill(bg(), 0);
+            status_bar(root);
+            ui.refresh_now(&mut fb, 0);
+            all.extend_from_slice(&fb.0[..240 * 20]);
+        }
+        // four bars lit, then the first only, then stubs
+        assert_eq!(all[17 * 240 + 16], 0xf79f);
+        assert_eq!(all[(4 * 20 + 17) * 240 + 4], 0xf79f);
+        assert_ne!(all[(4 * 20 + 17) * 240 + 8], 0xf79f);
+        assert_ne!(all[(5 * 20 + 16) * 240 + 12], all[(5 * 20 + 15) * 240 + 12]);
+        if let Ok(path) = std::env::var("STATUS_OUT") {
+            std::fs::write(path, all.iter().flat_map(|p| p.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        }
     }
 }

@@ -20,7 +20,7 @@ Little-endian. English is built in for both; everything else is on the card.
 | Card path | `/lang/*.lng` | `/input/*.inp` |
 | Magic, version | `SLNG`, 1 | `SINP`, 1 |
 | Header | 44 bytes | 512 bytes |
-| In memory | the whole chosen pack, <= 20 KiB `[UPDATED_FROM_CODE]` | the chosen header + a 1 KiB read buffer |
+| In memory | the whole chosen pack, <= 28 KiB `[UPDATED_FROM_CODE]` | the chosen header + a 1 KiB read buffer |
 | Files considered | first 5 | first 5 |
 | Built from | `lang/<code>.txt` | `lang/input/<code>.txt` + `lang/words/<code>.txt` `[UPDATED_FROM_CODE]` |
 

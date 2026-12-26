@@ -4,7 +4,7 @@ use crate::draw::*;
 use crate::{Host, Screen, Shell, BUILTIN, MAX_TILES};
 use sc_abi::key;
 use sc_appmgr::{Kind, Tile};
-use sc_nui::{icons, Align, Font, Obj, Ui};
+use sc_nui::{Align, Font, Obj, Ui};
 
 /// Hash of a tile's name; the launcher order is saved as a list of these.
 pub(crate) fn tile_hash(name: &str) -> u16 {
@@ -141,7 +141,7 @@ const APP_COLORS: [(u32, u32); 8] = [
 
 /// The mark of the focus on tile `i`: (x, y, width, height).
 pub(crate) fn tile_place(i: usize) -> (i32, i32, i32, i32) {
-    ((i % PAGE % 3) as i32 * 80 + 1, 42 + (i % PAGE / 3) as i32 * 60 + 1, 78, 58)
+    (19 + (i % PAGE % 3) as i32 * 72, 43 + (i % PAGE / 3) as i32 * 60, 58, 58)
 }
 
 impl Shell {
@@ -285,37 +285,32 @@ impl Shell {
                 }
             }
         }
-        if let Some(d) = self.key_labels[old % PAGE] {
-            d.color(ink3());
-        }
-        if let Some(d) = self.key_labels[i % PAGE] {
-            d.color(sel_line());
-        }
         if let Some(t) = self.menu_title {
             let tile = host.tile(i);
             t.set_text(tile.as_ref().map_or("", |tile| tr(tile.name())));
         }
-        if let Some(t) = self.menu_note {
-            let mut s = Text::new();
-            s.say("key {}", &[&KEYS[i % PAGE]]);
-            t.set_text(s.as_str());
+        if let Some(t) = self.menu_key {
+            t.set_text(KEYS[i % PAGE]);
         }
     }
 
     fn menu_grid<H: Host>(&mut self, root: Obj, host: &H) {
         self.menu_title = Some(title_text(root, "").ellipsis(18));
-        self.menu_title.unwrap().resize(134, 18);
-        self.menu_note = Some(title_note(root, ""));
+        self.menu_title.unwrap().resize(200, 18);
+        self.menu_key = Some(key_chip(root, 216, 22, true).label(0, 0, 16, Font::Caption, WHITE, Align::Center, ""));
         // the focus is drawn first, so the tiles are over it
-        self.menu_box = Some(root.rect(0, 0, 78, 58).fill(sel(), 8).border(sel_line(), 1));
+        self.menu_box = Some(root.rect(0, 0, 58, 58).fill(sel(), 17).border(sel_line(), 1));
         let page = self.sel / PAGE;
         for k in 0..PAGE.min(self.count - page * PAGE) {
-            let (x, y) = ((k % 3) as i32 * 80, 42 + (k / 3) as i32 * 60);
+            let (x, y) = (8 + (k % 3) as i32 * 72, 42 + (k / 3) as i32 * 60);
             let Some(tile) = host.tile(page * PAGE + k) else { continue };
             self.tile_icons[k] = Some(self.tile_icon(host, root, &tile, k, 48, x + 16, y + 6));
-            self.key_labels[k] = Some(root.label(x + 4, y + 4, 10, Font::Badge, ink3(), Align::Left, KEYS[k]));
-            let news = if tile.system().and_then(|n| BUILTIN.get(n)) == Some(&"Messages") { host.messages().map_or(0, |m| m.count_new()) } else { 0 };
-            badge(root, x + 58, y + 1, news);
+            let news = match tile.system().and_then(|n| BUILTIN.get(n)) {
+                Some(&"Messages") => host.messages().map_or(0, |m| m.count_new()),
+                Some(&"Phone") => host.calls().map_or(0, |c| c.missed()),
+                _ => 0,
+            };
+            badge(root, x + 48, y + 10, news);
         }
         self.focus_tile(host, self.sel, self.sel);
         let pages = self.count.div_ceil(PAGE);

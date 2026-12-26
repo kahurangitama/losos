@@ -29,6 +29,8 @@ pub enum State {
     Sent,
     Unsure,
     Failed,
+    /// Written, but not sent.
+    Draft,
 }
 
 #[derive(Clone, Copy)]
@@ -77,7 +79,7 @@ pub(crate) fn stamp(t: &DateTime) -> [u8; 5] {
 fn record(b: &[u8]) -> Option<(Record<'_>, usize)> {
     let len = u16::from_le_bytes([*b.first()?, *b.get(1)?]) as usize;
     let r = b.get(..len).filter(|r| r.len() >= FIXED)?;
-    let state = [State::New, State::Read, State::Leaving, State::Sent, State::Unsure, State::Failed].into_iter().find(|s| *s as u8 == r[2])?;
+    let state = [State::New, State::Read, State::Leaving, State::Sent, State::Unsure, State::Failed, State::Draft].into_iter().find(|s| *s as u8 == r[2])?;
     let who = r.get(FIXED..FIXED + r[14] as usize)?;
     let concat = Concat { reference: u16::from_le_bytes([r[8], r[9]]), part: r[10], parts: r[11] };
     let (who, text) = (core::str::from_utf8(who).ok()?, core::str::from_utf8(&r[FIXED + who.len()..]).ok()?);
@@ -130,7 +132,7 @@ impl Messages {
 
     /// Keep a record. `None` = no room. A part joins the group that waits for it; one that is here already (the network
     /// repeats what it holds for lost) is not kept twice.
-    fn add(&mut self, state: State, time: [u8; 5], concat: Concat, who: &str, text: &str) -> Option<u16> {
+    pub(crate) fn add(&mut self, state: State, time: [u8; 5], concat: Concat, who: &str, text: &str) -> Option<u16> {
         let (who, text) = (cut(who, WHO), cut(text, TEXT));
         let received = matches!(state, State::New | State::Read);
         let same = |r: &Record| r.received() && r.who == who && (r.concat.reference, r.concat.parts) == (concat.reference, concat.parts);
@@ -173,6 +175,12 @@ impl Messages {
         self.add(State::Leaving, time, Concat { reference: 0, part: 1, parts: 1 }, to, text)
     }
 
+    /// Keep a text to go on with later.
+    pub fn draft(&mut self, to: &str, text: &str, now: Option<DateTime>) -> Option<u16> {
+        let time = now.map_or([0; 5], |t| stamp(&t));
+        self.add(State::Draft, time, Concat { reference: 0, part: 1, parts: 1 }, to, text)
+    }
+
     /// The first record of each message, the newest first. Returns how many.
     pub fn list(&self, out: &mut [u16]) -> usize {
         let mut n = 0;
@@ -206,6 +214,68 @@ impl Messages {
         let mut ids = [0; MAX];
         let n = self.list(&mut ids);
         ids[..n].iter().filter(|id| self.is_new(**id)).count()
+    }
+
+    /// The newest message of each conversation, the newest first. Returns how many.
+    pub fn talks(&self, out: &mut [u16]) -> usize {
+        let n = self.list(out);
+        let mut kept = 0;
+        for i in 0..n {
+            let who = self.first(out[i]).map_or("", |r| r.who);
+            if !who.is_empty() && !out[..kept].iter().any(|id| self.first(*id).is_some_and(|r| same_number(r.who, who))) {
+                out[kept] = out[i];
+                kept += 1;
+            }
+        }
+        kept
+    }
+
+    /// The messages from and to `who`, the oldest first, without drafts. Returns how many.
+    pub fn talk(&self, who: &str, out: &mut [u16]) -> usize {
+        let n = self.list(out);
+        out[..n].reverse();
+        self.keep_if(&mut out[..n], |r| r.state != State::Draft && same_number(r.who, who))
+    }
+
+    /// The messages `keep` wants, the newest first. Returns how many.
+    pub fn only(&self, out: &mut [u16], keep: impl Fn(&Record) -> bool) -> usize {
+        let n = self.list(out);
+        self.keep_if(&mut out[..n], keep)
+    }
+
+    /// How many of the [`MAX`] places are taken.
+    pub fn records(&self) -> usize {
+        self.all().count()
+    }
+
+    /// The drafts, the newest first. Returns how many.
+    pub fn drafts(&self, out: &mut [u16]) -> usize {
+        self.only(out, |r| r.state == State::Draft)
+    }
+
+    fn keep_if(&self, ids: &mut [u16], keep: impl Fn(&Record) -> bool) -> usize {
+        let mut kept = 0;
+        for i in 0..ids.len() {
+            if self.first(ids[i]).is_some_and(|r| keep(&r)) {
+                ids[kept] = ids[i];
+                kept += 1;
+            }
+        }
+        kept
+    }
+
+    /// How many messages from `who` are not read yet.
+    pub fn new_from(&self, who: &str) -> usize {
+        let mut ids = [0; MAX];
+        let n = self.talk(who, &mut ids);
+        ids[..n].iter().filter(|id| self.is_new(**id)).count()
+    }
+
+    /// Delete all messages from and to `who`, drafts too.
+    pub fn delete_talk(&mut self, who: &str) {
+        let mut ids = [0; MAX];
+        let n = self.only(&mut ids, |r| same_number(r.who, who));
+        ids[..n].iter().for_each(|id| self.delete(*id));
     }
 
     pub fn set_state(&mut self, id: u16, state: State) {
@@ -352,7 +422,13 @@ fn read(card: &mut dyn Storage, path: &str, buf: &mut [u8]) -> Option<(u32, usiz
     (crc32(crc32(0, &buf[4..12]), &buf[HEAD..HEAD + len]) == word(12)).then_some((word(4), len))
 }
 
-fn cut(s: &str, max: usize) -> &str {
+/// Whether two numbers are of one person: the country code may be left out.
+pub fn same_number(a: &str, b: &str) -> bool {
+    let end = |s: &'_ str| -> Option<[u8; 9]> { s.as_bytes().last_chunk::<9>().copied().filter(|d| d.iter().all(u8::is_ascii_digit)) };
+    a == b || end(a).is_some_and(|d| end(b) == Some(d))
+}
+
+pub(crate) fn cut(s: &str, max: usize) -> &str {
     let mut n = s.len().min(max);
     while !s.is_char_boundary(n) {
         n -= 1;
@@ -449,6 +525,28 @@ mod tests {
         assert_eq!(m.count_new(), 2);
         m.delete(a);
         assert_eq!((ids(&m), whole(&m, other)), (vec![b, other], "x".into()));
+    }
+
+    #[test]
+    fn sorts_into_conversations() {
+        let mut m = Messages::new();
+        let one = Concat { reference: 0, part: 1, parts: 1 };
+        let a = m.add(State::Read, T, one, "+380671112233", "a").unwrap();
+        let b = m.add(State::New, T, one, "lifecell", "b").unwrap();
+        let c = m.sending("0671112233", "c", None).unwrap();
+        let d = m.draft("lifecell", "d", None).unwrap();
+        let e = m.draft("", "e", None).unwrap();
+        let mut v = [0; MAX];
+        let n = m.talks(&mut v);
+        assert_eq!(v[..n], [d, c]);
+        let n = m.talk("+380671112233", &mut v);
+        assert_eq!(v[..n], [a, c]);
+        let n = m.drafts(&mut v);
+        assert_eq!(v[..n], [e, d]);
+        assert_eq!((m.new_from("lifecell"), m.new_from("0671112233")), (1, 0));
+        m.delete_talk("lifecell");
+        assert_eq!(ids(&m), vec![e, c, a]);
+        assert!(m.first(b).is_none());
     }
 
     #[test]
