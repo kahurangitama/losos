@@ -22,7 +22,7 @@ canon_ref: docs/canon.ai.md
 - **`UiApi`**: separate append-only table, starts with `u32 size`, no `ctx`. Null if the firmware has no toolkit.
 - **Results**: mostly `>= 0` success, `< 0` failure. Exceptions: `camera_open`, `radio_*`, `input_select` return 1 or 0 (0 = failed).
 - **Strings**: pointer + length, UTF-8, no NUL (except `launch_uri`). Pointers live for the call only, except `UiApi::image` pixels, which must outlive the object.
-- **Memory** `[UPDATED_FROM_CODE]`: image + BSS in the arena, no heap, runs on the OS stack. `soc:sc6531e`: arena 1 MiB (896 KiB in a trial image), stack 64 KiB in both.
+- **Memory** `[UPDATED_FROM_CODE]`: image + BSS in the arena, no heap, runs on the OS stack. `soc:sc6531e`: arena 2 MiB, stack 128 KiB; in a trial image 896 KiB and 64 KiB. `mkapp` still refuses more than 1 MiB.
 
 **Events** `{u16 kind, u16 key, u32 arg}` from `poll_event(timeout_ms)`: 0 = poll, `u32::MAX` = forever.
 
