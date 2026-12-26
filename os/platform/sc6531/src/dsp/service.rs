@@ -34,6 +34,7 @@ struct Out {
 static mut NET: Net = Net {
     state: NetState::Off,
     card: SimState::Unsupported,
+    pin_tries: 0,
     network: (0, 0),
     channel: 0,
     level: 0,
@@ -170,6 +171,7 @@ pub fn internet() -> bool {
         return false;
     }
     unsafe { core::ptr::write_volatile(&raw mut INTERNET, true) };
+    packet::expect();
     true
 }
 
@@ -670,6 +672,8 @@ fn run() {
     }
     unsafe { PIN = ([0; 8], 0) };
     state().card = card.state;
+    // the card told the number before the PIN was tried
+    state().pin_tries = card.tries.saturating_sub((card.state == SimState::PinWrong) as u8);
     let Some((mut sim, imsi)) = found else { return set(NetState::NoCard) };
     let centre = attach::centre(&mut sim);
     session(|p| serve(p, &mut sim, imsi, centre.as_ref()));
@@ -884,8 +888,13 @@ fn serve(p: &mut DspProbe, sim: &mut Card, imsi: sc_gsm::bcd::Digits, centre: Op
                 // SAFETY: in the job
                 unsafe { INTERNET |= internet && n.data.tries < 2 * DATA_TRIES };
             }
+            // sent away before anything was open: the network wants us to come in anew, and that at once
+            let anew = internet && n.data.way.step == 1 && n.data.way.end == 8 && n.data.tries < 2 * DATA_TRIES;
             // SAFETY: in the job
-            unsafe { DATA_AT = millis() };
+            unsafe {
+                INTERNET |= anew;
+                DATA_AT = if anew { millis().wrapping_sub(DATA_AGAIN) } else { millis() };
+            }
             if !renew(p, &mut cell, &mut number) {
                 return set(NetState::Broken);
             }

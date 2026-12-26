@@ -492,6 +492,36 @@ pub unsafe fn ring(cv: &Canvas, clip: &Rect, r: &Rect, bw: i32, percent: i32, in
     }
 }
 
+/// A border one pixel wide inside `r` in dashes of 3 px: they begin and end where the corners do, and each corner has one.
+pub unsafe fn dashes(cv: &Canvas, clip: &Rect, r: &Rect, radius: i32, c: u16, cc: &mut Corners) {
+    let (w, h) = (r.w(), r.h());
+    let far = |x: i32, y: i32, w: i32, h: i32| Rect::xywh(x, y, w, h).intersect(clip);
+    // in 1/16 px
+    for (len, across) in [(w, true), (h, false)] {
+        let straight = (len - 2 * radius) * 16;
+        let gaps = straight / (6 * 16);
+        for i in 0..=gaps {
+            if gaps == 0 {
+                break;
+            }
+            let at = radius * 16 + straight * i / gaps;
+            let (from, to) = (at - 24, at + 24);
+            for p in from >> 4..=(to - 1) >> 4 {
+                let cover = (to.min(p * 16 + 16) - from.max(p * 16)) * 255 / 16;
+                for edge in [0, 1] {
+                    let one = if across { far(r.x0 + p, r.y0 + edge * (h - 1), 1, 1) } else { far(r.x0 + edge * (w - 1), r.y0 + p, 1, 1) };
+                    border(cv, &one, r, 0, 1, c, cover as u8, cc);
+                }
+            }
+        }
+    }
+    // the middle of an arc is 3/10 of the radius from both edges
+    let m = radius * 3 / 10;
+    for (x, y) in [(r.x0 + m - 1, r.y0 + m - 1), (r.x1 - m - 2, r.y0 + m - 1), (r.x0 + m - 1, r.y1 - m - 2), (r.x1 - m - 2, r.y1 - m - 2)] {
+        border(cv, &far(x, y, 3, 3), r, radius, 1, c, 255, cc);
+    }
+}
+
 /// A border of width `bw` drawn inside `r`.
 pub unsafe fn border(cv: &Canvas, clip: &Rect, r: &Rect, radius: i32, bw: i32, c: u16, opa: u8, cc: &mut Corners) {
     let vis = clip.intersect(r);
@@ -600,12 +630,14 @@ pub unsafe fn text_line(cv: &Canvas, clip: &Rect, f: &Font, x: i32, y: i32, c: u
     let fg = spread(c);
     let top = y + f.line as i32 - f.base as i32;
     let mut i = 0;
-    let mut px_ = x;
+    // in 1/16 pixel from `x`
+    let mut pen = 0;
     let mut g = f.gid(font::next_char(s, &mut i));
     loop {
         let more = i < s.len();
         let n = if more { f.gid(font::next_char(s, &mut i)) } else { 0 };
         if g != 0 {
+            let px_ = x + font::whole(pen);
             if g & font::OUTLINE != 0 {
                 let b = crate::svf::bitmap(f.slot as usize, f.ppem, g ^ font::OUTLINE);
                 glyph(cv, clip, b.bits, b.w as i32, b.h as i32, px_ + b.x as i32, top - b.top as i32, c, fg);
@@ -613,8 +645,8 @@ pub unsafe fn text_line(cv: &Canvas, clip: &Rect, f: &Font, x: i32, y: i32, c: u
                 let gl = &f.glyphs[g];
                 glyph(cv, clip, f.bitmap.as_ptr().add(gl.off as usize), gl.w as i32, gl.h as i32, px_ + gl.xo as i32, top - gl.h as i32 - gl.yo as i32, c, fg);
             }
-            px_ += f.advance(g);
-            if px_ >= clip.x1 {
+            pen += f.advance(g) + f.kern(g, n);
+            if x + font::whole(pen) >= clip.x1 {
                 return;
             }
         }

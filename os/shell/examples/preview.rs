@@ -108,9 +108,16 @@ fn main() {
         assert!(sc_shell::lang::set(fs::read(pack).unwrap().leak()));
     }
     let mut sh = Shell::new();
+    // a download as the phone saw one
+    let mut online = sc_hal::dsp::Online { running: true, step: 4, ms: 14_300, class: 8, down: 0b0001_1110, up: 0b0000_1000, coding: 3, ours: 412, others: 96, bad: 88, got: 7_400, sent: 1_100, total: 388_000, file: (6_840, 10_518), moves: 2, holes: 1, longest: 2_340, quiet: 120, count: 7, ..sc_hal::dsp::Online::NONE };
+    for (i, r) in online.rate.iter_mut().enumerate().skip(25) {
+        *r = [300, 900, 1_700, 0, 0, 1_900, 2_050, 1_800][i % 8];
+    }
+    sh.set_online(online, 43);
     let mut now = 0u32;
     let shots = [
         ("home", Screen::Home, 0),
+        ("online", Screen::Online, 0),
         ("menu", Screen::Menu, 0),
         ("contacts", Screen::Contacts, 1),
         ("contact", Screen::Contact, 0),

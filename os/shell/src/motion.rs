@@ -24,7 +24,10 @@ fn way(from: Screen, to: Screen, back: bool) -> (i32, i32, i32) {
         // questions and calls come up from the soft keys
         #[cfg(feature = "store")]
         (_, CaviarRemove) if !back => (0, 300, STEP_MS),
-        (_, Call | MenuOptions | MessageMenu | DeleteContact | DeleteMessage | Reset) if !back => (0, 300, STEP_MS),
+        (_, Call | MenuOptions | MessageMenu | Symbols | DeleteContact | DeleteMessage | CallMenu | AskCalls | ClearCalls | QuickSms | Reset) if !back => (0, 300, STEP_MS),
+        // the tabs lie in a row
+        (Contacts, Favourites) => (240, 0, STEP_MS),
+        (Favourites, Contacts) => (-240, 0, STEP_MS),
         // Widgets, Home and Menu lie in a row
         (Home, Widgets) => (-240, 0, STEP_MS),
         (Widgets, Home) => (240, 0, STEP_MS),
@@ -39,6 +42,22 @@ impl Shell {
     pub(crate) fn enter(&mut self, root: Obj, n: usize, from: Screen) {
         let page = core::mem::take(&mut self.page_turn);
         if !self.animate {
+            return;
+        }
+        if let Some(d) = self.dialog {
+            if self.screen != from {
+                d.spring_from(0, 320 - d.geom().1, ENTER_MS, 0);
+            }
+            return;
+        }
+        // what was behind a menu or a question is still there
+        if self.back && matches!(from, Screen::ContactMenu | Screen::DeleteContact) && matches!(self.screen, Screen::Contacts | Screen::Contact | Screen::Favourites) {
+            return;
+        }
+        if self.back && matches!(from, Screen::CallMenu | Screen::AskCalls | Screen::ClearCalls | Screen::QuickSms) {
+            return;
+        }
+        if self.back && matches!(from, Screen::MessageMenu | Screen::DeleteMessage | Screen::Symbols) && self.screen == self.sms.under {
             return;
         }
         let (dx, dy, step) = if self.screen != from {

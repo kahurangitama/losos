@@ -56,7 +56,8 @@ impl Shell {
         out[7] = self.lock_time as u8;
         // bits 0-1 the font size, 2-3 the speed and 4-7 the colours of the wallpaper
         out[8] = self.font_size as u8 | (self.wallpaper_speed as u8) << 2 | (self.wallpaper_colors as u8) << 4;
-        out[9] = theme_index() as u8;
+        // bit 7: no notices on the lock screen
+        out[9] = theme_index() as u8 | (!self.lock_notices as u8) << 7;
         if let Some((offset, rtc)) = self.clock_offset {
             out[10] = 1;
             out[11..19].copy_from_slice(&offset.to_le_bytes());
@@ -109,7 +110,8 @@ impl Shell {
         self.font_size = index(data[8] & 3, FONT_SIZES.len());
         self.wallpaper_speed = index(data[8] >> 2 & 3, SPEEDS.len());
         self.wallpaper_colors = index(data[8] >> 4, COLORS.len());
-        set_theme(index(data[9], THEMES.len()));
+        set_theme(index(data[9] & 0x7f, THEMES.len()));
+        self.lock_notices = data[9] & 0x80 == 0;
         self.clock_offset = (data[10] == 1).then(|| {
             (i64::from_le_bytes(data[11..19].try_into().unwrap()), u32::from_le_bytes(data[19..23].try_into().unwrap()))
         });

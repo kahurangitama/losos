@@ -25,6 +25,8 @@ canon_ref: docs/_guides/CANON.ai.md
 | hold OK, or Soft Left | Menu | options: Move, Info |
 | Left; Right / OK / Soft Left; Soft Right | Home | Widgets; Menu; Contacts |
 | Up / Down, then OK / End | Home | select a notice, then open / clear it |
+| Up with no notice selected | Home | favourites: Left / Right choose, Call dials, Down / End close |
+| Soft Left / Call | Home, missed calls selected | mark them seen / call back |
 | digit, `*`, `#`, Call | Home | dialler |
 | `1..9 * 0 #` | Menu, grid | opens the tile in that position |
 | Soft Left, then `*` | Lock | unlock |
@@ -34,8 +36,8 @@ canon_ref: docs/_guides/CANON.ai.md
 - **Deferred keys**: `*` everywhere in the shell, Up and Call on Home, and OK in Menu act on release, because a hold or chord may follow. A key that is not part of a chord, pressed before `*` is released, types the `*` first and then acts itself (`after_star`).
 - **Kernel events**: End press = `EV_QUIT`; its release = `EV_KEY_UP`. An incoming call also sends `EV_QUIT` to an app. The key that wakes a dark screen is swallowed.
 - **Apps** get raw key events; no shell shortcut works in them.
-- **Notices**: 6 kept, 3 visible, one per kind: `LowBattery` (<= 15 %, cleared above 20 % or on charge), `ClockUnset`, `Alarm`, `Messages`, `Calls`.
-- **Control panel**: Volume, Brightness, Profile, Power bank, Power off (OK twice).
+- **Notices**: 6 kept, 3 visible, one per kind: `LowBattery` (<= 15 %, cleared above 20 % or on charge), `ClockUnset`, `Alarm` (it has gone off), `NextAlarm` (it is set; below the others), `Messages`, `Calls`.
+- **Control panel**: six tiles (Data, Bluetooth, Torch, Silence, Alarm, Flight), then Brightness and Volume. Profile is in Settings > Sound, Power bank in Connections, Power off last in Settings (OK twice).
 - **Launcher order**: `/apps/MENU.IDX` on the card. Without it, the first 48 tiles are ordered by 16-bit hashes of the display name kept in settings.
 - **Settings**: Appearance > Menu layout (Grid 3x4, List); Display > Auto-lock (Off, 30 s, 1 min default, 5 min; not during a call).
 - **Keypad** `soc:sc6531e`: base `0x87000000`, 4 slots, status byte = col + (row << 4), key index = `col * 5 + row`. End is not in the matrix: it is the power key, read through the analog die.

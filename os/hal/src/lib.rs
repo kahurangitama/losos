@@ -517,6 +517,10 @@ pub trait Platform {
     fn gsm_net(&self) -> dsp::Net {
         dsp::Net::default()
     }
+    /// What the connection of `gsm_internet` does now.
+    fn gsm_online(&self) -> dsp::Online {
+        dsp::Online::NONE
+    }
     /// Send one short message, once; `gsm_net().sending` tells what became of it. False = not registered, or one is on its way.
     fn gsm_send(&mut self, _to: &str, _text: &str) -> bool {
         false

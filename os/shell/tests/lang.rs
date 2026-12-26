@@ -55,7 +55,7 @@ fn language_packs() {
     let mut texts = Vec::new();
     let sources: Vec<String> = fs::read_dir(root.join("src")).unwrap().map(|e| fs::read_to_string(e.unwrap().path()).unwrap_or_default()).collect();
     for s in &sources {
-        for call in [" tr(", "title(root, ", "softkeys(root, ", ".toast(", ".say(", "(Icon::", " name: "] {
+        for call in [" tr(", "title(root, ", "question(root, ", "keys(root, ", "keys_action(root, ", "keys_danger(root, ", ".toast(", ".say(", "(Icon::", " name: "] {
             literals(s.split("#[cfg(test)]\nmod").next().unwrap(), call, &mut texts);
         }
     }

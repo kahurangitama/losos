@@ -1,10 +1,14 @@
-//! One connection over TCP (RFC 9293), as small as it goes: one segment on its way at a time, bytes taken only in order.
+//! One connection over TCP (RFC 9293), as small as it goes: one segment on its way at a time. Bytes that come before their turn
+//! are kept, and the far side is told what is missing (RFC 2018): on a radio channel a lost segment would else cost the whole
+//! window behind it.
 use crate::ip::{Address, HEAD, around, check, head};
 
 const TCP: u8 = 6;
 /// The longest segment we take: with its headers one frame of the packet network.
 const SEGMENT: u16 = 456;
-const WINDOW: u32 = 5_472;
+/// The most that comes unasked: a second of four slots and more (45 kbit/s), for a word of ours takes half a second and longer to
+/// have an effect.
+const WINDOW: u32 = 24 * SEGMENT as u32;
 const FIN: u8 = 1;
 const SYN: u8 = 2;
 const RST: u8 = 4;
@@ -48,6 +52,19 @@ impl<const N: usize> Ring<N> {
         to[..n].iter_mut().enumerate().for_each(|(i, b)| *b = self.bytes[(self.at + i) % N]);
         n
     }
+    /// Lay `data` down `ahead` bytes behind the end. It counts only after `grow`; false = no room.
+    pub fn put_ahead(&mut self, ahead: usize, data: &[u8]) -> bool {
+        if ahead + data.len() > self.room() {
+            return false;
+        }
+        let from = self.at + self.len + ahead;
+        data.iter().enumerate().for_each(|(i, b)| self.bytes[(from + i) % N] = *b);
+        true
+    }
+    /// The next `n` bytes were laid down before.
+    pub fn grow(&mut self, n: usize) {
+        self.len += n.min(self.room());
+    }
     pub fn drop_first(&mut self, n: usize) {
         let n = n.min(self.len);
         (self.at, self.len) = ((self.at + n) % N, self.len - n);
@@ -71,6 +88,26 @@ pub struct Stream {
     first: u32,
     connected: bool,
     ended: bool,
+    /// Pieces that came before their turn, from and to; empty = none. The latest first.
+    ahead: [(u32, u32); AHEAD],
+    /// The far side understands what we say about them.
+    selective: bool,
+    /// Where its data ends, if that came before its turn.
+    end: Option<u32>,
+}
+const AHEAD: usize = 4;
+
+/// What a packet brought.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Came<'p> {
+    /// So many of the waiting bytes the far side has now.
+    pub done: usize,
+    /// The next bytes.
+    pub new: &'p [u8],
+    /// Bytes for later, and how far behind the end they belong: to be kept there.
+    pub later: Option<(usize, &'p [u8])>,
+    /// So many kept bytes follow the new ones without a gap.
+    pub joined: usize,
 }
 
 impl Stream {
@@ -80,7 +117,7 @@ impl Stream {
 
     /// `first`: where our count starts; another one each time.
     pub fn new(us: Address, them: Address, ports: (u16, u16), first: u32) -> Self {
-        Self { us, them, ports, next: first, wants: 0, first, connected: false, ended: false }
+        Self { us, them, ports, next: first, wants: 0, first, connected: false, ended: false, ahead: [(0, 0); AHEAD], selective: false, end: None }
     }
     pub fn connected(&self) -> bool {
         self.connected
@@ -94,10 +131,22 @@ impl Stream {
     pub fn say(&self, waiting: &[u8], room: usize, out: &mut [u8]) -> usize {
         if !self.connected {
             let [a, b] = SEGMENT.to_be_bytes();
-            return self.segment(SYN, self.first, room, &[2, 4, a, b], &[], out);
+            return self.segment(SYN, self.first, room, &[2, 4, a, b, 4, 2, 1, 1], &[], out);
         }
         let data = &waiting[..waiting.len().min(Self::PIECE)];
-        self.segment(if data.is_empty() { ACK } else { ACK | PSH }, self.next, room, &[], data, out)
+        // what we have beyond the gap; with data there might be no room for it
+        let mut options = [1; 4 + 3 * 8];
+        let mut n = 0;
+        if self.selective && data.is_empty() {
+            for (from, to) in self.ahead.iter().filter(|p| p.0 != p.1).take(3) {
+                options[4 + 8 * n..][..4].copy_from_slice(&from.to_be_bytes());
+                options[8 + 8 * n..][..4].copy_from_slice(&to.to_be_bytes());
+                n += 1;
+            }
+            (options[2], options[3]) = (5, 2 + 8 * n as u8);
+        }
+        let options = &options[..if n > 0 { 4 + 8 * n } else { 0 }];
+        self.segment(if data.is_empty() { ACK } else { ACK | PSH }, self.next, room, options, data, out)
     }
     /// End it at once.
     pub fn stop(&self, out: &mut [u8]) -> usize {
@@ -122,9 +171,8 @@ impl Stream {
         b[16..18].copy_from_slice(&c.to_be_bytes());
         head(self.us, self.them, TCP, number as u16, len, out)
     }
-    /// A packet for us: how many of the `waiting` bytes the far side has now, and the new data, at most `room`.
-    /// `None` = not of this connection or damaged.
-    pub fn take<'p>(&mut self, packet: &'p [u8], waiting: usize, room: usize) -> Option<(usize, &'p [u8])> {
+    /// A packet for us, with room for `room` bytes. `None` = not of this connection or damaged.
+    pub fn take<'p>(&mut self, packet: &'p [u8], waiting: usize, room: usize) -> Option<Came<'p>> {
         let d = crate::ip::inside(packet, self.us).filter(|(p, from, _)| (*p, *from) == (TCP, self.them))?.2;
         if d.len() < 20 || check(d, around(self.them, self.us, TCP, d.len())) != 0 || d[..2] != self.ports.1.to_be_bytes() || d[2..4] != self.ports.0.to_be_bytes() {
             return None;
@@ -134,32 +182,103 @@ impl Stream {
         let data = d.get((d[12] >> 4) as usize * 4..)?;
         if flags & RST != 0 {
             self.ended = true;
-            return Some((0, &[]));
+            return Some(Came::default());
         }
         if !self.connected {
             if flags & (SYN | ACK) == SYN | ACK && acked == self.first.wrapping_add(1) {
                 (self.connected, self.next, self.wants) = (true, acked, number.wrapping_add(1));
+                self.selective = permits(&d[20..(d[12] >> 4) as usize * 4]);
             }
-            return Some((0, &[]));
+            return Some(Came::default());
         }
         let mut done = 0;
         if flags & ACK != 0 && acked.wrapping_sub(self.next) as usize <= waiting {
             done = acked.wrapping_sub(self.next) as usize;
             self.next = acked;
         }
-        // old bytes are passed over; after a gap the far side sends again
+        let nothing = Came { done, ..Came::default() };
+        let last = number.wrapping_add(data.len() as u32);
+        let gap = number.wrapping_sub(self.wants) as usize;
+        if flags & SYN == 0 && (1..Self::WINDOW).contains(&gap) {
+            // before its turn; the end of all is kept in mind too
+            let had = self.ahead.iter().any(|p| p.0 != p.1 && number.wrapping_sub(p.0) < WINDOW * 2 && p.1.wrapping_sub(last) < WINDOW * 2);
+            if gap + data.len() > room || had || !self.keep(number, last) {
+                return Some(nothing);
+            }
+            if flags & FIN != 0 {
+                self.end = Some(last);
+            }
+            return Some(Came { later: (!data.is_empty()).then_some((gap, data)), ..nothing });
+        }
+        // old bytes are passed over
         let old = self.wants.wrapping_sub(number) as usize;
         if flags & SYN != 0 || old > data.len() {
-            return Some((done, &[]));
+            return Some(nothing);
         }
         let all = &data[old..];
         let new = &all[..all.len().min(room)];
         self.wants = self.wants.wrapping_add(new.len() as u32);
-        if flags & FIN != 0 && new.len() == all.len() && !self.ended {
+        let joined = self.join();
+        if flags & FIN != 0 && new.len() == all.len() {
+            self.end = Some(last);
+        }
+        if self.end == Some(self.wants) && !self.ended {
             self.wants = self.wants.wrapping_add(1);
             self.ended = true;
         }
-        Some((done, new))
+        Some(Came { done, new, later: None, joined })
+    }
+    /// Remember a piece that came before its turn. False = too many gaps.
+    fn keep(&mut self, mut from: u32, mut to: u32) -> bool {
+        if from == to {
+            return true;
+        }
+        let at = |n: u32| n.wrapping_sub(self.wants);
+        let mut rest = [(0, 0); AHEAD];
+        let mut n = 0;
+        for p in self.ahead.into_iter().filter(|p| p.0 != p.1) {
+            if at(p.0) <= at(to) && at(from) <= at(p.1) {
+                // they touch: one piece
+                from = if at(p.0) < at(from) { p.0 } else { from };
+                to = if at(p.1) > at(to) { p.1 } else { to };
+            } else {
+                rest[n] = p;
+                n += 1;
+            }
+        }
+        if n == AHEAD {
+            return false;
+        }
+        rest.copy_within(..n, 1);
+        rest[0] = (from, to);
+        self.ahead = rest;
+        true
+    }
+    /// The gap closed: how many kept bytes follow now.
+    fn join(&mut self) -> usize {
+        let mut all = 0;
+        while let Some(p) = self.ahead.iter_mut().find(|p| p.0 != p.1 && self.wants.wrapping_sub(p.0) < WINDOW * 2) {
+            let more = p.1.wrapping_sub(self.wants);
+            if more < WINDOW * 2 {
+                all += more as usize;
+                self.wants = p.1;
+            }
+            *p = (0, 0);
+        }
+        all
+    }
+}
+
+/// Whether the options of a segment allow to tell about pieces that came before their turn.
+fn permits(mut o: &[u8]) -> bool {
+    loop {
+        o = match *o {
+            [] | [0, ..] => return false,
+            [1, ..] => &o[1..],
+            [4, 2, ..] => return true,
+            [_, n, ..] if n >= 2 && n as usize <= o.len() => &o[n as usize..],
+            _ => return false,
+        };
     }
 }
 
@@ -172,11 +291,23 @@ pub struct Fetch<'a> {
     most: u32,
     /// The status in the first line of the answer.
     pub status: u16,
+    /// Bytes of the head of the answer, 0 = not seen whole yet; the sum of what came behind it, and whether nothing is missing
+    /// in it.
+    pub head: u32,
+    pub sum: u32,
+    pub sure: bool,
+    /// The server is told of no more room than this.
+    pub window: usize,
+}
+
+/// A sum over bytes and their places that may be taken in any order, piece by piece.
+pub fn sum(at: u32, data: &[u8]) -> u32 {
+    data.iter().zip(at..).fold(0u32, |s, (&b, i)| s.wrapping_add((b as u32 + 1).wrapping_mul(i.wrapping_mul(0x9e37_79b1) | 1)))
 }
 
 impl<'a> Fetch<'a> {
     pub fn new(us: Address, them: Address, port: u16, first: u32, request: &'a [u8], most: u32) -> Self {
-        Self { stream: Stream::new(us, them, (port, 80), first), request, got: 0, most, status: 0 }
+        Self { stream: Stream::new(us, them, (port, 80), first), request, got: 0, most, status: 0, head: 0, sum: 0, sure: true, window: Stream::WINDOW }
     }
     pub fn connected(&self) -> bool {
         self.stream.connected
@@ -186,36 +317,56 @@ impl<'a> Fetch<'a> {
         self.stream.ended || self.got >= self.most
     }
     pub fn say(&self, out: &mut [u8]) -> usize {
-        self.stream.say(self.request, self.most.saturating_sub(self.got) as usize, out)
+        self.stream.say(self.request, self.window.min(self.most.saturating_sub(self.got) as usize), out)
     }
     pub fn stop(&self, out: &mut [u8]) -> usize {
         self.stream.stop(out)
     }
-    /// A packet for us; how many new bytes of the answer it brought, `None` = not of this connection or damaged.
+    /// A packet for us; how many more bytes of the answer are there now, `None` = not of this connection or damaged.
     pub fn take(&mut self, packet: &[u8]) -> Option<usize> {
-        let (done, new) = self.stream.take(packet, self.request.len(), usize::MAX)?;
+        let Came { done, new, joined, later } = self.stream.take(packet, self.request.len(), usize::MAX)?;
+        self.count(self.got, new);
+        if let Some((gap, data)) = later {
+            self.count(self.got + gap as u32, data);
+        }
         self.request = &self.request[done..];
         if self.got == 0 {
             if let Some([a, b, c]) = new.get(9..12).filter(|_| new.starts_with(b"HTTP/1.")).and_then(|s| <[u8; 3]>::try_from(s).ok()) {
                 self.status = [a, b, c].iter().fold(0, |n, d| n * 10 + (d.wrapping_sub(b'0') % 10) as u16);
             }
         }
-        self.got += new.len() as u32;
-        Some(new.len())
+        self.got += (new.len() + joined) as u32;
+        Some(new.len() + joined)
+    }
+    fn count(&mut self, at: u32, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        let mut body = data;
+        let mut place = at.wrapping_sub(self.head);
+        if self.head == 0 {
+            // the head comes in one piece, first; else there is no telling where the body begins
+            let Some(n) = data.windows(4).position(|w| w == b"\r\n\r\n").filter(|_| at == 0) else {
+                self.sure = false;
+                return;
+            };
+            (self.head, body, place) = (n as u32 + 4, &data[n + 4..], 0);
+        }
+        self.sum = self.sum.wrapping_add(sum(place, body));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::vec::Vec;
+    use std::{vec, vec::Vec};
 
     const US: Address = [10, 1, 2, 3];
     const THEM: Address = [9, 9, 9, 9];
 
     fn from_them(number: u32, acked: u32, flags: u8, data: &[u8]) -> Vec<u8> {
         // the same writer, seen from the other side
-        let s = Stream { us: THEM, them: US, ports: (80, 5000), next: 0, wants: acked, first: 0, connected: true, ended: false };
+        let s = Stream { us: THEM, them: US, ports: (80, 5000), next: 0, wants: acked, first: 0, connected: true, ended: false, ahead: [(0, 0); AHEAD], selective: false, end: None };
         let mut b = [0; 600];
         let n = s.segment(flags, number, 9000, &[], data, &mut b);
         b[..n].to_vec()
@@ -231,7 +382,7 @@ mod tests {
         let mut f = Fetch::new(US, THEM, 5000, ours, b"GET / HTTP/1.1\r\n\r\n", 700);
         let mut b = [0; 600];
         let n = f.say(&mut b);
-        assert_eq!((n, b[33], &b[40..44], word(&b, 24)), (44, SYN, &[2, 4, 1, 200][..], ours));
+        assert_eq!((n, b[33], &b[40..44], word(&b, 24)), (48, SYN, &[2, 4, 1, 200][..], ours));
         assert_eq!(check(&b[20..n], around(US, THEM, TCP, n - 20)), 0);
         assert_eq!(f.take(&from_them(theirs, ours.wrapping_add(9), SYN | ACK, &[])), Some(0));
         assert!(!f.connected());
@@ -246,7 +397,8 @@ mod tests {
         assert_eq!(f.take(&from_them(at, acked, ACK, &data[..300])), Some(300));
         // a gap, then an overlap, then the same again
         assert_eq!(f.take(&from_them(at.wrapping_add(400), acked, ACK, &data[400..500])), Some(0));
-        assert_eq!(f.take(&from_them(at.wrapping_add(200), acked, ACK, &data[200..500])), Some(200));
+        // the part behind the gap was kept
+        assert_eq!(f.take(&from_them(at.wrapping_add(200), acked, ACK, &data[200..400])), Some(200));
         assert_eq!(f.take(&from_them(at, acked, ACK, &data[..300])), Some(0));
         let n = f.say(&mut b);
         assert_eq!((n, b[33], word(&b, 24), word(&b, 28), u16::from_be_bytes([b[34], b[35]])), (40, ACK, acked, at.wrapping_add(500), 200));
@@ -263,6 +415,106 @@ mod tests {
             assert_eq!(f.take(&p), None, "{i}");
             p[i] ^= 0x40;
             f.take(&p[..i]);
+        }
+    }
+
+    /// 5,000 bytes in pieces of 456 come in any order, some twice, into the ring the firmware uses; the numbers run over the end.
+    #[test]
+    fn pieces_come_before_their_turn() {
+        let data: Vec<u8> = (0..5000u32).map(|i| (i * 7 + i / 256) as u8).collect();
+        let theirs = u32::MAX - 2000;
+        let mut x = 5u32;
+        for round in 0..400 {
+            let mut s = Stream::new(US, THEM, (5000, 80), 9);
+            s.take(&from_them(theirs, 10, SYN | ACK, &[]), 0, 6144);
+            let mut ring = Ring::<6144>::new();
+            // the ring does not begin at its first byte
+            ring.put(&data[..round % 3000]);
+            ring.drop_first(round % 3000);
+            let mut got = vec![];
+            let mut turns = 0;
+            while !s.over() {
+                turns += 1;
+                assert!(turns < 3000, "{round}");
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let i = (x >> 16) as usize % 11;
+                let piece = &data[i * 456..((i + 1) * 456).min(5000)];
+                let flags = if i == 10 { ACK | FIN } else { ACK };
+                let p = from_them(theirs.wrapping_add(1 + i as u32 * 456), 10, flags, piece);
+                let c = s.take(&p, 0, ring.room()).unwrap();
+                if let Some((at, later)) = c.later {
+                    assert!(ring.put_ahead(at, later));
+                }
+                assert_eq!(ring.put(c.new), c.new.len());
+                ring.grow(c.joined);
+                let mut b = [0; 700];
+                let n = ring.look(&mut b[..(x >> 8) as usize % 700]);
+                got.extend_from_slice(&b[..n]);
+                ring.drop_first(n);
+            }
+            let mut b = [0; 6144];
+            let n = ring.look(&mut b);
+            got.extend_from_slice(&b[..n]);
+            assert!(got == data, "{round}");
+        }
+    }
+
+    #[test]
+    fn the_sum_does_not_mind_the_order() {
+        let mut answer = b"HTTP/1.1 206 Partial\r\nX: 1\r\n\r\n".to_vec();
+        let head = answer.len();
+        answer.extend((0..4000u32).map(|i| (i * 31 >> 3) as u8));
+        let want = sum(0, &answer[head..]);
+        let piece = |i: usize| from_them(101 + i as u32 * 456, 10, if i == 8 { ACK | FIN } else { ACK }, &answer[i * 456..((i + 1) * 456).min(answer.len())]);
+        for order in [&[0, 1, 2, 3, 4, 5, 6, 7, 8][..], &[0, 2, 3, 2, 5, 1, 4, 4, 8, 7, 6], &[0, 8, 8, 7, 6, 5, 4, 3, 2, 1]] {
+            let mut f = Fetch::new(US, THEM, 5000, 9, b"", 99_999);
+            f.take(&from_them(100, 10, SYN | ACK, &[]));
+            order.iter().for_each(|&i| {
+                f.take(&piece(i));
+            });
+            assert_eq!((f.got as usize, f.head as usize, f.sum, f.sure, f.over()), (answer.len(), head, want, true, true));
+        }
+        // one byte otherwise, or two that changed places
+        let mut other = answer[head..].to_vec();
+        other[1000] ^= 1;
+        assert_ne!(sum(0, &other), want);
+        assert_ne!(sum(0, &[1, 2]), sum(0, &[2, 1]));
+        let mut f = Fetch::new(US, THEM, 5000, 9, b"", 99_999);
+        f.take(&from_them(100, 10, SYN | ACK, &[]));
+        f.take(&piece(1));
+        assert!(!f.sure);
+    }
+
+    #[test]
+    fn says_what_is_missing() {
+        let mut s = Stream::new(US, THEM, (5000, 80), 9);
+        // a far side that allows it: a longest segment, then the permission
+        let far = Stream { us: THEM, them: US, ports: (80, 5000), next: 0, wants: 10, first: 0, connected: true, ended: false, ahead: [(0, 0); AHEAD], selective: false, end: None };
+        let mut b = [0; 600];
+        let n = far.segment(SYN | ACK, 100, 9000, &[2, 4, 5, 180, 1, 1, 4, 2], &[], &mut b);
+        s.take(&b[..n], 0, 5000);
+        let n = s.say(&[], 5000, &mut b);
+        assert_eq!(n, 40);
+        // 101..201 is missing, then 301..401
+        s.take(&from_them(201, 10, ACK, &[1; 100]), 0, 5000);
+        s.take(&from_them(401, 10, ACK, &[1; 100]), 0, 5000);
+        let n = s.say(&[], 5000, &mut b);
+        assert_eq!((n, word(&b, 28), &b[40..44]), (60, 101, &[1, 1, 5, 18][..]));
+        assert_eq!([44, 48, 52, 56].map(|at| word(&b, at)), [401, 501, 201, 301]);
+        assert_eq!(check(&b[20..n], around(US, THEM, TCP, n - 20)), 0);
+        // with data of our own there is no room for it
+        assert_eq!(s.say(&[7; 456], 5000, &mut b), 496);
+        // the first gap closes, and the piece behind it counts at once
+        let p = from_them(101, 10, ACK, &[1; 100]);
+        let c = s.take(&p, 0, 5000).unwrap();
+        assert_eq!((c.new.len(), c.joined), (100, 100));
+        let n = s.say(&[], 5000, &mut b);
+        assert_eq!((n, word(&b, 28)), (52, 301));
+        // too far ahead, or no room: as if it had not come
+        assert_eq!(s.take(&from_them(301 + 6000, 10, ACK, &[1; 100]), 0, 5000), Some(Came::default()));
+        assert_eq!(s.take(&from_them(601, 10, ACK, &[1; 100]), 0, 350), Some(Came::default()));
+        for o in [&[][..], &[0, 4, 2], &[2], &[3, 0, 4, 2], &[2, 9, 1]] {
+            assert!(!permits(o));
         }
     }
 
@@ -283,9 +535,9 @@ mod tests {
         let len = s.say(&piece[..n], got.room(), &mut b);
         assert_eq!((&b[40..len], u16::from_be_bytes([b[34], b[35]])), (&said[..456], 300));
         // a confirmation of what was never sent counts for nothing
-        assert_eq!(s.take(&from_them(theirs + 1, ours.wrapping_add(900), ACK, &[]), out.len(), 300), Some((0, &[][..])));
+        assert_eq!(s.take(&from_them(theirs + 1, ours.wrapping_add(900), ACK, &[]), out.len(), 300), Some(Came::default()));
         let p = from_them(theirs + 1, ours.wrapping_add(457), ACK, b"answer");
-        let (done, new) = s.take(&p, out.len(), got.room()).unwrap();
+        let Came { done, new, .. } = s.take(&p, out.len(), got.room()).unwrap();
         assert_eq!((done, new), (456, &b"answer"[..]));
         out.drop_first(done);
         got.put(new);
@@ -294,9 +546,9 @@ mod tests {
 
         // no more is taken than there is room for, and the end only after the last byte
         let p = from_them(theirs + 7, ours.wrapping_add(701), ACK | FIN, &said[..400]);
-        let (done, new) = s.take(&p, out.len(), got.room()).unwrap();
+        let Came { done, new, .. } = s.take(&p, out.len(), got.room()).unwrap();
         assert_eq!((done, new.len(), s.over()), (244, 294, false));
-        let (_, new) = s.take(&p, 0, 300).unwrap();
+        let Came { new, .. } = s.take(&p, 0, 300).unwrap();
         assert_eq!((new, s.over()), (&said[294..400], true));
         s.say(&[], 300, &mut b);
         assert_eq!(word(&b, 28), theirs + 408);

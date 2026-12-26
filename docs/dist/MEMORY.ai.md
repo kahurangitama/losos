@@ -26,14 +26,14 @@ canon_ref: docs/guides/CANON.all.md
 
 | Region | NOR address | Size | Used | Content |
 |---|---|---|---|---|
-| `CODE` | `0x100000` | 475,136 | 474,548 | Filled first |
+| `CODE` | `0x100000` | 475,136 | 467,236 | Filled first |
 | `WINDOW` | `0x174000` | 245,760 | 206,536 | Bluetooth controller only |
-| `ROM` | `0x1b0000` | 258,048 | 239,816 | What did not fit `CODE`, load image of `.data`. **18,232 bytes free: the limit for new fast code** |
+| `ROM` | `0x1b0000` | 258,048 | 248,144 | What did not fit `CODE`, load image of `.data`. **9,904 bytes free: the limit for new fast code** |
 | `BEHIND` | RAM `0x043ef000` | 69,632 | 65,612 | Bluetooth file buffer |
-| `COLD` | `0x200000` | 1 MiB | 403,420 | Runs in place from NOR: tests, HTTPS, store, app list, bundled apps, 48 px built-in icons |
+| `COLD` | `0x200000` | 1 MiB | 518,796 | Runs in place from NOR: screens of the shell, tests, HTTPS, store, app list, bundled apps, 48 px built-in icons |
 
 - Whole file: 1,451,996 bytes. The tools accept `0x100000..0x300000`.
-- RAM: `.bss` 950,176, `.data` 6,772, arena 1,048,576. **26,080 bytes spare** above the 64 KiB stack.
+- RAM: `.bss` 976,016, `.data` 6,812, arena 1,048,576. **192 bytes spare** above the 64 KiB stack.
 - Without `build/bt` and `build/dsp/patch.bin` the linker drops Bluetooth and most modem code (canon `build.local_blobs`). Such a build shows 232,864 bytes free in `ROM` and 60,352 in RAM: do not plan with those numbers.
 
 **Largest static buffers**, bytes

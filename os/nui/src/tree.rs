@@ -161,7 +161,7 @@ pub fn tree() -> &'static mut Tree {
 
 pub static FONTS: [&Font; 21] = [&crate::fontdata::F12, &crate::fontdata::F14, &crate::fontdata::F16, &crate::fontdata::F18, &crate::fontdata::F28, &crate::fontdata::F48,
     &font::F8, &font::F9, &font::F10, &font::F11_TIME, &font::F11, &font::F12_PILL, &font::F12_BODY, &font::F13_KEY, &font::F13, &font::F14_BODY, &font::F15,
-    &font::F16_HEAD, &font::F22, &font::F28_BIG, &font::F40];
+    &font::F16_HEAD, &font::F22, &font::F30, &font::F40];
 /// What the large text setting puts in place of each size.
 const LARGER: [u8; 21] = [0, 2, 3, 3, 4, 5, 6, 7, 8, 9, 12, 11, 15, 13, 15, 17, 17, 17, 18, 19, 20];
 
@@ -170,19 +170,33 @@ const LARGER: [u8; 21] = [0, 2, 3, 3, 4, 5, 6, 7, 8, 9, 12, 11, 15, 13, 15, 17, 
 /// Number of bytes of `s` (at least one character) that fit in `w` pixels.
 fn fit(f: &Font, s: &[u8], w: i32) -> usize {
     let (mut i, mut x) = (0, 0);
-    let mut last = 0;
+    let (mut last, mut before) = (0, 0);
     while i < s.len() {
         let start = i;
         let g = f.gid(font::next_char(s, &mut i));
         if g != 0 {
-            x += f.advance(g);
+            x += f.kern(before, g) + f.advance(g);
         }
-        if x > w && start > 0 {
+        before = g;
+        if font::whole(x) > w && start > 0 {
             return start;
         }
         last = i;
     }
     last
+}
+
+pub fn text_block(f: &Font, s: &[u8], w: i32) -> (i32, i32) {
+    let (mut lines, mut widest) = (0, 0);
+    each_line(f, s, w, usize::MAX, |i, l| {
+        lines = i as i32 + 1;
+        widest = widest.max(text_width(f, l));
+    });
+    (lines, widest)
+}
+
+pub fn wrap_lines(f: &Font, s: &[u8], w: i32, cb: &mut dyn FnMut(usize, &[u8])) {
+    each_line(f, s, w, usize::MAX, cb)
 }
 
 /// Calls `cb(line_index, text)` for each line of `s`. With `max_lines > 0` the text is wrapped at `w` and cut off with "..."
@@ -204,7 +218,11 @@ fn each_line(f: &Font, s: &[u8], w: i32, max_lines: usize, mut cb: impl FnMut(us
                 let mut buf = [0u8; 96];
                 let dots = text_width(f, b"...");
                 let mut k = fit(f, seg, (w - dots).max(1)).min(90);
-                while k > 0 && (seg[k - 1] == b' ' || (seg[k - 1] & 0xc0) == 0x80) {
+                // whole characters only
+                while k > 0 && seg.get(k).is_some_and(|c| c & 0xc0 == 0x80) {
+                    k -= 1;
+                }
+                while k > 0 && seg[k - 1] == b' ' {
                     k -= 1;
                 }
                 buf[..k].copy_from_slice(&seg[..k]);
@@ -434,17 +452,6 @@ impl Tree {
         n
     }
 
-    pub fn nth_child(&self, id: u16, i: usize) -> u16 {
-        let mut c = self.nodes[id as usize].first;
-        for _ in 0..i {
-            if c == 0 {
-                break;
-            }
-            c = self.nodes[c as usize].next;
-        }
-        c
-    }
-
     /// (own rectangle, rectangle clipped by all ancestors), in screen coordinates.
     fn abs(&self, id: u16) -> (Rect, Rect) {
         let n = &self.nodes[id as usize];
@@ -669,12 +676,25 @@ impl Tree {
         }
     }
 
+    /// Recolour the first child if it is an icon of the colour `from`.
+    pub fn recolor_icon(&mut self, id: u16, from: u32, to: u32) {
+        let c = self.nodes[id as usize].first;
+        if c != 0 && self.nodes[c as usize].kind == MASK && self.nodes[c as usize].color == rgb565(from) {
+            self.set_color(c, to);
+        }
+    }
+
     pub fn set_border(&mut self, id: u16, rgb: u32, width: i32) {
         self.change(id, |n| {
             n.bcol = rgb565(rgb);
             n.bw = width.clamp(0, 255) as u8;
             n.flags &= !F_INSET;
         });
+    }
+
+    /// Draw the border of a box in dashes.
+    pub fn set_dashed(&mut self, id: u16) {
+        self.change(id, |n| n.align = 1);
     }
 
     /// Room for a border of `width` without drawing one.
@@ -846,10 +866,6 @@ impl Tree {
         (self.nodes[id as usize].tx as i32, self.nodes[id as usize].ty as i32)
     }
 
-    pub fn style_y_h(&self, id: u16) -> (i32, i32) {
-        (self.nodes[id as usize].y as i32, self.nodes[id as usize].h as i32)
-    }
-
     fn step(&mut self, now: u32) {
         let mut i = 0;
         while i < self.nanims {
@@ -927,7 +943,9 @@ impl Tree {
                         let g = (n.flags & F_GRAD != 0).then_some(n.grad);
                         gfx::round_rect(cv, clip, &r, n.radius as i32, n.fill, g, n.fill_opa, &mut self.corners);
                     }
-                    if n.bw != 0 && n.flags & F_INSET == 0 {
+                    if n.bw != 0 && n.align != 0 {
+                        gfx::dashes(cv, clip, &r, n.radius as i32, n.bcol, &mut self.corners);
+                    } else if n.bw != 0 && n.flags & F_INSET == 0 {
                         gfx::border(cv, clip, &r, n.radius as i32, n.bw as i32, n.bcol, 255, &mut self.corners);
                     }
                 }
@@ -980,10 +998,12 @@ impl Tree {
         let n = &self.nodes[id as usize];
         let h = n.h as i32 - 2 * n.bw as i32;
         let content = h + max;
-        let sb = (h * h / content).max(10);
-        let top = r.y0 + n.bw as i32 + (n.scroll as i32 * (h - sb)) / max;
+        // 2 px from the edges of the list
+        let long = h - 4;
+        let sb = (long * h / content).max(10);
+        let top = r.y0 + n.bw as i32 + 2 + (n.scroll as i32 * (long - sb)) / max;
         let x1 = r.x1 - n.bw as i32 - 2;
-        let track = Rect { x0: x1 - 2, y0: r.y0 + n.bw as i32, x1, y1: r.y1 - n.bw as i32 };
+        let track = Rect { x0: x1 - 2, y0: r.y0 + n.bw as i32 + 2, x1, y1: r.y1 - n.bw as i32 - 2 };
         gfx::round_rect(cv, vis, &track, 1, self.bar.0, None, 255, &mut self.corners);
         let thumb = Rect { y0: top, y1: top + sb, ..track };
         gfx::round_rect(cv, vis, &thumb, 1, self.bar.1, None, 255, &mut self.corners);
@@ -1065,10 +1085,32 @@ impl Node {
         self.w = w as i16;
         self.h = h as i16;
     }
-    pub fn set_color(&mut self, rgb: u32) {
-        self.color = rgb565(rgb);
-    }
     pub fn set_src(&mut self, p: *const u8) {
         self.src = p;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cut_text_keeps_whole_characters() {
+        let f = FONTS[3];
+        let s = "Невідомий пристрій".as_bytes();
+        for w in 32..text_width(f, s) {
+            each_line(f, s, w, 1, |_, l| {
+                let l = core::str::from_utf8(l).unwrap();
+                assert!(l.ends_with("...") && text_width(f, l.as_bytes()) <= w, "{l}");
+            });
+        }
+    }
+
+    #[test]
+    fn pairs_are_kerned() {
+        let f = FONTS[3];
+        let w = |s: &str| text_width(f, s.as_bytes());
+        assert!(w("ТеТеТе") + 4 <= 3 * (w("Т") + w("е")));
+        assert_eq!(f.kern(f.gid('М' as u32), f.gid('о' as u32)), 0);
     }
 }

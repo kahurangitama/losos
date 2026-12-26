@@ -6,19 +6,23 @@ use losos_wallpaper::{Config, Palette, Renderer, Rgb, Style, Work};
 use sc_image::{Frame, H, W};
 use sc_nui::Obj;
 
-pub const BUILT_IN: [&str; 7] = ["Aurora", "Ocean", "Plasma", "Orbs", "Crystal", "Sunset", "Midnight"];
+pub const BUILT_IN: [&str; 8] = ["Aurora", "Ocean", "Plasma", "Orbs", "Crystal", "Sunset", "Midnight", "Twilight"];
+/// The one of a new phone: the gradient of the design (56:971).
+pub const DEFAULT: usize = BUILT_IN.len() - 1;
 /// How the settings name them; the numbers are saved, so they never change their meaning. `#0` was a picture that is gone:
 /// whoever had it gets the first one.
-pub const TAGS: [&str; 7] = ["#1", "#3", "#5", "#6", "#7", "#2", "#4"];
+pub const TAGS: [&str; 8] = ["#1", "#3", "#5", "#6", "#7", "#2", "#4", "#8"];
 const STYLES: usize = Style::ALL.len();
 /// The look of a wallpaper nobody chose.
 const FIRST_LOOK: u32 = 42;
 
 /// Top, middle and bottom colour of the entries after the styles.
-const GRADIENTS: [[u32; 3]; BUILT_IN.len() - STYLES] = [[0x2b1b4e, 0xb3486b, 0xe8935c], [0x05070f, 0x141c33, 0x2b3152]];
+const GRADIENTS: [[u32; 3]; DEFAULT - STYLES] = [[0x2b1b4e, 0xb3486b, 0xe8935c], [0x05070f, 0x141c33, 0x2b3152]];
 
 #[derive(Clone, Copy)]
 pub enum Wallpaper {
+    /// From the deep to the base colour of the theme.
+    Theme,
     /// Top, middle and bottom colour.
     Gradient([u32; 3]),
     /// A full-screen RGB565 frame.
@@ -27,15 +31,21 @@ pub enum Wallpaper {
 
 impl Wallpaper {
     /// What is shown until the runner has painted or loaded the chosen one.
-    pub(crate) const PLAIN: Wallpaper = Wallpaper::Gradient(GRADIENTS[1]);
+    pub(crate) const PLAIN: Wallpaper = Wallpaper::Theme;
 
     /// The built-in wallpaper `n`, if it needs no frame.
     pub fn gradient(n: usize) -> Option<Wallpaper> {
+        if n == DEFAULT {
+            return Some(Wallpaper::Theme);
+        }
         GRADIENTS.get(n.checked_sub(STYLES)?).map(|&g| Wallpaper::Gradient(g))
     }
 
     pub(crate) fn show(self, root: Obj) {
         match self {
+            Wallpaper::Theme => {
+                root.rect(0, 0, 240, 320).fill(crate::draw::deep(), 0).gradient(crate::draw::bg());
+            }
             Wallpaper::Gradient([top, middle, bottom]) => {
                 root.rect(0, 0, 240, 160).fill(top, 0).gradient(middle);
                 root.rect(0, 160, 240, 160).fill(middle, 0).gradient(bottom);

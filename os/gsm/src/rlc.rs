@@ -1,6 +1,7 @@
 //! Blocks of a packet channel (3GPP TS 44.060): user data cut into numbered blocks and put together again, and the few
 //! control messages a phone needs with coding CS-1.
 use crate::gprs::Bits;
+use crate::rr::Hop;
 
 /// A block with coding CS-1, the first byte being the MAC header.
 pub const BLOCK: usize = 23;
@@ -44,6 +45,8 @@ pub enum Control {
     Receive(Order),
     /// A channel to send on, as asked for with `down_ack`.
     Send(Grant),
+    /// Both flows go on in other slots.
+    Change(Change),
     /// Are you there? To be answered with an ordinary block, or with four access bursts.
     Poll { to: To, block: bool },
     Other(u8),
@@ -113,9 +116,68 @@ pub fn read(b: &[u8]) -> Option<Down<'_>> {
         0b00_1000 if !r.flag() => Control::Release { flow: r.take(5) as u8 },
         0b00_0100 => whom(&mut r).map_or(Control::Other(kind), |to| Control::Poll { to, block: r.flag() }),
         0b00_1010 => grant(&mut r).map_or(Control::Other(kind), Control::Send),
+        0b00_0111 => change(&mut r).map_or(Control::Other(kind), Control::Change),
         0b00_0010 => order(&mut r).map_or(Control::Other(kind), Control::Receive),
         _ => Control::Other(kind),
     }))
+}
+
+/// How a message names the frequency (TS 44.060, 12.8).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Radio {
+    /// ARFCN.
+    Fixed(u16),
+    /// Offset in the hopping sequence; its number and how many frequencies it has, when they are told.
+    Hopping { offset: u8, like: Option<(u8, u8)> },
+}
+
+impl Radio {
+    /// The same for a phone that is on `now`. Hopping only over the frequencies it already uses: others are not followed.
+    pub fn hop(self, now: &Hop) -> Option<Hop> {
+        match (self, *now) {
+            (Radio::Fixed(a), _) => Some(Hop::Fixed(a)),
+            (Radio::Hopping { offset, like }, Hop::Hopping { sequence, list, bytes, .. }) => {
+                let members = list[..bytes as usize].iter().map(|b| b.count_ones() as u8).sum();
+                like.is_none_or(|l| l == (sequence, members)).then_some(Hop::Hopping { offset, sequence, list, bytes })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Training sequence and frequency, if they are there. `Err` = in a form that is not known here.
+fn radio(r: &mut Bits) -> Result<Option<(u8, Radio)>, ()> {
+    if !r.flag() {
+        return Ok(None);
+    }
+    let training = r.take(3) as u8;
+    let radio = match r.take(2) {
+        0 => Radio::Fixed(r.take(10) as u16),
+        1 => {
+            // a list given before: that of the cell, or the one in use
+            let offset = r.take(6) as u8;
+            r.take(4);
+            if r.flag() {
+                r.take(2);
+                if r.flag() {
+                    r.take(2);
+                }
+            }
+            Radio::Hopping { offset, like: None }
+        }
+        2 => {
+            let (offset, sequence) = (r.take(6) as u8, r.take(6) as u8);
+            // out of other lists, or by their places in one
+            if r.flag() || r.flag() {
+                return Err(());
+            }
+            let n = r.take(6) + 1;
+            let members = (0..n).filter(|_| r.flag()).count() as u8;
+            Radio::Hopping { offset, like: Some((sequence, members)) }
+        }
+        _ => return Err(()),
+    };
+    Ok(Some((training, radio)))
 }
 
 /// Whom a message on a packet channel is for.
@@ -130,16 +192,37 @@ pub enum To {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Order {
     pub to: To,
+    /// The flow before it is over (T3192 runs) and this is another one. Otherwise a flow that is not whole yet goes on, also
+    /// under a new number.
+    pub renew: bool,
     /// Bit 7 = slot 0.
     pub slots: u8,
     pub advance: Option<u8>,
     /// Training sequence and frequency, when they are told.
-    pub fixed: Option<(u8, u16)>,
+    pub radio: Option<(u8, Radio)>,
     /// On frequencies told in a way that is not known here; not read any further then.
     pub elsewhere: bool,
     /// What follows the slots, for the test page.
     pub rest: u64,
     pub flow: Option<u8>,
+    /// Power control: tenths of alpha, and gamma of each slot.
+    pub alpha: Option<u8>,
+    pub gammas: [Option<u8>; 8],
+    /// The first frame, as T1 mod 32, T3 and T2.
+    pub start: Option<(u8, u8, u8)>,
+}
+
+impl Order {
+    /// The slots, if a phone may receive in all of them: `most` at once, and a frame needs a break to send and to look around.
+    pub fn within(&self, most: u8) -> Option<u8> {
+        fits(self.slots, most)
+    }
+}
+
+/// Slots of one frame, not more than `most` and all within as many neighbouring ones.
+fn fits(slots: u8, most: u8) -> Option<u8> {
+    let wide = 8 - slots.leading_zeros().min(8) - slots.trailing_zeros().min(8 - slots.leading_zeros().min(8));
+    (slots != 0 && wide <= most as u32).then_some(slots)
 }
 
 /// Leave to send, given on a packet channel (TS 44.060, 11.2.29).
@@ -148,7 +231,7 @@ pub struct Grant {
     pub to: To,
     pub advance: Option<u8>,
     /// Training sequence and frequency, when they are told.
-    pub fixed: Option<(u8, u16)>,
+    pub radio: Option<(u8, Radio)>,
     pub coding: u8,
     pub four: bool,
     pub flow: Option<u8>,
@@ -174,16 +257,7 @@ fn grant(r: &mut Bits) -> Option<Grant> {
     if r.flag() {
         r.take(7);
     }
-    let fixed = if r.flag() {
-        let training = r.take(3) as u8;
-        // hopping told anew is not followed
-        if r.take(2) != 0 {
-            return None;
-        }
-        Some((training, r.take(10) as u16))
-    } else {
-        None
-    };
+    let radio = radio(r).ok()?;
     // whenever the network calls; all slots at once is for other phones
     if r.take(2) != 1 || r.flag() {
         return None;
@@ -208,7 +282,141 @@ fn grant(r: &mut Bits) -> Option<Grant> {
     let power = r.flag();
     let alpha = power.then(|| r.take(4) as u8);
     let turns = core::array::from_fn(|_| r.flag().then(|| (r.take(3) as u8, power.then(|| r.take(5) as u8))));
-    r.within().then_some(Grant { to, advance, fixed, coding, four, flow, alpha, turns, start })
+    r.within().then_some(Grant { to, advance, radio, coding, four, flow, alpha, turns, start })
+}
+
+/// An order to go on in other slots, given while both flows run (TS 44.060, 11.2.31).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Change {
+    pub to: To,
+    /// As in `Order`.
+    pub renew: bool,
+    /// New numbers of the flows; the old ones stay when there are none.
+    pub down: Option<u8>,
+    pub up: Option<u8>,
+    /// To receive in; bit 7 = slot 0.
+    pub slots: u8,
+    pub advance: Option<u8>,
+    pub radio: Option<(u8, Radio)>,
+    pub four: bool,
+    pub alpha: Option<u8>,
+    /// As in `Grant`.
+    pub turns: [Option<(u8, Option<u8>)>; 8],
+    pub start: Option<(u8, u8, u8)>,
+}
+
+/// What a phone may do at once, by its multislot class (TS 45.002, annex B).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Most {
+    pub down: u8,
+    pub up: u8,
+    pub sum: u8,
+}
+impl Most {
+    pub const fn of(class: u8) -> Self {
+        let (down, up, sum) = match class {
+            8 => (4, 1, 5),
+            10 => (4, 2, 5),
+            12 => (4, 4, 5),
+            _ => (1, 1, 2),
+        };
+        Self { down, up, sum }
+    }
+    /// Receiving in `down` along with sending in `up`; bit 7 = slot 0.
+    pub fn allows(self, down: u8, up: u8) -> bool {
+        let (d, u) = (down.count_ones() as u8, up.count_ones() as u8);
+        d <= self.down && u <= self.up && d + u <= self.sum && fits(down | up, self.down).is_some()
+    }
+}
+
+/// Where we send: the slots, bit 7 = slot 0; in each the turn the network calls us with (0xff = not ours), and gamma.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Sending {
+    pub slots: u8,
+    pub turns: [u8; 8],
+    pub gammas: [Option<u8>; 8],
+}
+impl Sending {
+    pub fn one(slot: u8, turn: u8) -> Self {
+        let here = |i: usize| i == slot as usize & 7;
+        Self { slots: 0x80 >> (slot & 7), turns: core::array::from_fn(|i| if here(i) { turn } else { 0xff }), gammas: [None; 8] }
+    }
+    fn of(turns: &[Option<(u8, Option<u8>)>; 8]) -> Self {
+        Self {
+            slots: turns.iter().enumerate().fold(0, |m, (i, t)| m | (t.is_some() as u8) << (7 - i)),
+            turns: turns.map(|t| t.map_or(0xff, |t| t.0)),
+            gammas: turns.map(|t| t.and_then(|t| t.1)),
+        }
+    }
+    pub fn first(&self) -> u8 {
+        self.slots.leading_zeros() as u8 & 7
+    }
+    pub fn count(&self) -> u8 {
+        self.slots.count_ones() as u8
+    }
+}
+
+impl Change {
+    /// The slots to receive in and where to send, if a phone may do so.
+    pub fn slots(&self, most: Most) -> Option<(u8, Sending)> {
+        let up = Sending::of(&self.turns);
+        (self.slots != 0 && up.slots != 0 && most.allows(self.slots, up.slots)).then_some((self.slots, up))
+    }
+}
+
+impl Grant {
+    /// Where to send, if it goes along with receiving in `down`.
+    pub fn sending(&self, down: u8, most: Most) -> Option<Sending> {
+        Some(Sending::of(&self.turns)).filter(|up| up.slots != 0 && most.allows(down, up.slots))
+    }
+}
+
+fn change(r: &mut Bits) -> Option<Change> {
+    if r.flag() {
+        return None;
+    }
+    let to = if r.flag() { To::Down(r.take(5) as u8) } else { To::Up(r.take(5) as u8) };
+    // the form for EDGE
+    if r.flag() {
+        return None;
+    }
+    r.take(2);
+    let advance = r.flag().then(|| r.take(6) as u8);
+    // where the timing is told from now on, up and down
+    for _ in 0..2 {
+        if r.flag() {
+            r.take(7);
+        }
+    }
+    r.take(1);
+    let renew = r.flag();
+    let down = r.flag().then(|| r.take(5) as u8);
+    let up = r.flag().then(|| r.take(5) as u8);
+    let slots = r.take(8) as u8;
+    let radio = radio(r).ok()?;
+    // whenever the network calls; all slots at once is for other phones
+    if r.flag() || r.flag() {
+        return None;
+    }
+    if r.flag() {
+        r.take(5);
+    }
+    let four = r.flag();
+    if r.flag() {
+        r.take(8);
+    }
+    let mut start = None;
+    if r.flag() {
+        if r.flag() {
+            r.take(13);
+        } else {
+            start = Some((r.take(5) as u8, r.take(6) as u8, r.take(5) as u8));
+        }
+    }
+    let power = r.flag();
+    let alpha = power.then(|| r.take(4) as u8);
+    let turns = core::array::from_fn(|_| r.flag().then(|| (r.take(3) as u8, power.then(|| r.take(5) as u8))));
+    r.within().then_some(Change { to, renew, down, up, slots, advance, radio, four, alpha, turns, start })
 }
 
 fn whom(r: &mut Bits) -> Option<To> {
@@ -229,7 +437,8 @@ fn order(r: &mut Bits) -> Option<Order> {
     if r.flag() {
         return None;
     }
-    r.take(4);
+    r.take(3);
+    let renew = r.flag();
     let slots = r.take(8) as u8;
     let mut c = r.clone();
     let rest = (c.take(32) as u64) << 32 | c.take(32) as u64;
@@ -240,14 +449,30 @@ fn order(r: &mut Bits) -> Option<Order> {
     if r.flag() {
         r.take(6);
     }
-    let (mut fixed, mut elsewhere) = (None, false);
-    if r.flag() {
-        let training = r.take(3) as u8;
-        elsewhere = r.take(2) != 0;
-        fixed = (!elsewhere).then(|| (training, r.take(10) as u16));
-    }
+    let told = radio(r);
+    let (radio, elsewhere) = (told.ok().flatten(), told.is_err());
     let flow = if !elsewhere && r.flag() { Some(r.take(5) as u8) } else { None };
-    r.within().then_some(Order { to, slots, advance, fixed, elsewhere, flow, rest })
+    let mut o = Order { to, renew, slots, advance, radio, elsewhere, flow, rest, alpha: None, gammas: [None; 8], start: None };
+    if !r.within() {
+        return None;
+    }
+    if !elsewhere {
+        let alpha = r.flag().then(|| r.take(4) as u8);
+        let gammas = if alpha.is_some() { core::array::from_fn(|_| r.flag().then(|| r.take(5) as u8)) } else { [None; 8] };
+        let mut start = None;
+        if r.flag() {
+            // told as a distance: from the switch on we listen anyway
+            if r.flag() {
+                r.take(13);
+            } else {
+                start = Some((r.take(5) as u8, r.take(6) as u8, r.take(5) as u8));
+            }
+        }
+        if r.within() {
+            (o.alpha, o.gammas, o.start) = (alpha, gammas, start);
+        }
+    }
+    Some(o)
 }
 
 struct Writer {
@@ -319,6 +544,8 @@ pub struct Up<'a> {
     /// carry the name is settled too.
     countdown: u8,
     settled: Option<bool>,
+    /// Slots it goes out in: the countdown runs in all of them at once (TS 44.060, 9.3.1).
+    slots: u8,
     /// Blocks are counted from 0 on; `base` is the oldest not confirmed, `fresh` the next new one, `cut` its place.
     pieces: [Piece; WINDOW as usize],
     base: u16,
@@ -343,6 +570,7 @@ impl<'a> Up<'a> {
             known: false,
             countdown: countdown.min(14),
             settled: None,
+            slots: 1,
             pieces: [Piece::default(); WINDOW as usize],
             base: 0,
             fresh: 0,
@@ -354,6 +582,14 @@ impl<'a> Up<'a> {
     /// The network has everything.
     pub fn done(&self) -> bool {
         self.cut == self.data.len() && self.base == self.fresh
+    }
+    /// The network goes on with this flow under another number.
+    pub fn rename(&mut self, flow: u8) {
+        self.flow = flow;
+    }
+    /// It goes out in so many slots.
+    pub fn spread(&mut self, slots: u8) {
+        self.slots = slots.max(1);
     }
     /// The network knows who is sending.
     pub fn known(&self) -> bool {
@@ -382,7 +618,7 @@ impl<'a> Up<'a> {
         let Piece { from, len, named } = self.pieces[n as usize % WINDOW as usize];
         let (from, len) = (from as usize, len as usize);
         // what is still to be cut, and what was cut after this one
-        let after = (self.data.len() - self.cut).div_ceil(room(named)) + (self.fresh - 1 - n) as usize;
+        let after = ((self.data.len() - self.cut).div_ceil(room(named)) + (self.fresh - 1 - n) as usize).div_ceil(self.slots as usize);
         let count = if after <= self.countdown as usize {
             self.settled.get_or_insert(named);
             after as u8
@@ -445,6 +681,18 @@ pub struct Receiver {
 impl Receiver {
     pub const fn new(flow: u8) -> Self {
         Self { flow, blocks: [[0; MOST + 2]; WINDOW as usize], base: 0, next: 0, got: 0, last: None, frame: [0; FRAME], len: 0, spoilt: false }
+    }
+    /// The network goes on with this flow under another number.
+    pub fn rename(&mut self, flow: u8) {
+        self.flow = flow;
+    }
+    /// An order names `flow` for us; `ours` is the one we had.
+    pub fn follow(&mut self, ours: Option<u8>, flow: u8, renew: bool) {
+        if ours.is_none() || renew && (ours != Some(flow) || self.done()) || self.done() {
+            *self = Self::new(flow);
+        } else {
+            self.rename(flow);
+        }
     }
     pub fn done(&self) -> bool {
         self.last.is_some_and(|l| self.base == (l + 1) & 127)
@@ -687,12 +935,169 @@ mod tests {
     #[test]
     fn an_order_to_receive() {
         let mut w = Writer::new(0b00_0010);
-        for (v, n) in [(0, 2), (0, 1), (2, 2), (NAME, 32), (0, 1), (1, 2), (0, 1), (0, 1), (0x10, 8), (1, 1), (3, 6), (0, 1), (0, 1), (1, 1), (5, 3), (0, 2), (32, 10), (1, 1), (9, 5)] {
+        for (v, n) in [(0, 2), (0, 1), (2, 2), (NAME, 32), (0, 1), (1, 2), (0, 1), (0, 1), (0x10, 8), (1, 1), (3, 6), (0, 1), (0, 1), (1, 1), (5, 3), (0, 2), (32, 10), (1, 1), (9, 5), (0, 1), (0, 1)] {
             w.put(v, n);
         }
         w.block[0] = 0x40;
         let Some(Down::Control(Control::Receive(o))) = read(&w.block) else { panic!() };
-        assert_eq!((o.to, o.slots, o.advance, o.fixed, o.elsewhere, o.flow), (To::Name(NAME), 0x10, Some(3), Some((5, 32)), false, Some(9)));
+        assert_eq!((o.to, o.slots, o.advance, o.radio, o.elsewhere, o.flow), (To::Name(NAME), 0x10, Some(3), Some((5, Radio::Fixed(32))), false, Some(9)));
+        assert_eq!((o.renew, o.within(1), o.alpha, o.start), (false, Some(0x10), None, None));
+    }
+
+    /// The beginning is what the network sent on 2026-12-26 (its bits from the slots on); the power goes on as such messages do.
+    #[test]
+    fn an_order_to_another_slot() {
+        let mut w = Writer::new(0b00_0010);
+        for (v, n) in [(0, 2), (0, 1), (1, 2), (12, 5), (0, 1), (1, 2), (0, 1), (0, 1), (0x01, 8), (0x43c1, 16), (0x5d80 >> 4, 12)] {
+            w.put(v, n);
+        }
+        // nothing for slots 0 to 6, 9 for slot 7, no start
+        for (v, n) in [(0, 7), (1, 1), (9, 5), (0, 1), (0, 1)] {
+            w.put(v, n);
+        }
+        let Some(Down::Control(Control::Receive(o))) = read(&w.block) else { panic!() };
+        assert_eq!((o.to, o.renew, o.within(1), o.advance, o.radio, o.flow), (To::Down(12), false, Some(1), None, None, Some(14)));
+        assert_eq!((o.alpha, o.gammas[7], o.gammas[4]), (Some(8), Some(9), None));
+        assert_eq!([1, 4].map(|most| Order { slots: 0x18, ..o }.within(most)), [None, Some(0x18)]);
+    }
+
+    /// A cell that hops says so in every order. The beginning is what one sent on 2026-12-26, to a phone without a flow.
+    #[test]
+    fn slots_that_a_phone_can_receive_in() {
+        let ok = [0x80, 0x01, 0x18, 0x3c, 0xf0, 0x0f, 0x28, 0x24];
+        assert!(ok.iter().all(|&s| fits(s, 4) == Some(s)));
+        // none, five, four that are too far apart
+        assert!([0, 0x3e, 0x99, 0x81].iter().all(|&s| fits(s, 4).is_none()));
+        assert!(fits(0x18, 1).is_none() && fits(0x08, 1).is_some());
+    }
+
+    #[test]
+    fn an_order_on_a_hopping_cell() {
+        let now = Hop::Hopping { offset: 1, sequence: 21, list: [0b101, 0b1001_0001, 0, 0, 0, 0, 0, 0], bytes: 2 };
+        for (sequence, members, follows) in [(21, 0b11111, true), (22, 0b11111, false), (21, 0b1111, false)] {
+            let mut w = Writer::new(0b00_0010);
+            for (v, n) in [(0, 2), (0, 1), (2, 2), (NAME, 32), (0, 1), (0, 3), (1, 1), (0x02, 8)] {
+                w.put(v, n);
+            }
+            // timing, power, then: training 1, the direct form, offset 0
+            for (v, n) in [(0x4341, 16), (0b1_001_10, 6), (0, 6)] {
+                w.put(v, n);
+            }
+            for (v, n) in [(sequence, 6), (0, 2), (11, 6), (members, 12), (1, 1), (9, 5), (0, 1), (0, 1)] {
+                w.put(v, n);
+            }
+            let Some(Down::Control(Control::Receive(o))) = read(&w.block) else { panic!() };
+            assert_eq!((o.renew, o.within(1), o.flow, o.elsewhere), (true, Some(2), Some(9), false));
+            let (training, radio) = o.radio.unwrap();
+            assert_eq!(training, 1);
+            let there = radio.hop(&now);
+            assert_eq!(there.is_some(), follows);
+            assert!(!follows || matches!(there, Some(Hop::Hopping { offset: 0, sequence: 21, bytes: 2, .. })));
+            assert_eq!(radio.hop(&Hop::Fixed(3)), None);
+        }
+        assert_eq!(Radio::Fixed(5).hop(&now), Some(Hop::Fixed(5)));
+    }
+
+    #[test]
+    fn a_flow_goes_on_under_another_number() {
+        let d: Vec<u8> = (0..40).collect();
+        let first = down(0, false, &[], &d[..20]);
+        let mut second = down(1, true, &[], &d[20..]);
+        second[1] = 14 << 1 | second[1] & 1;
+        for (renew, whole) in [(false, true), (true, false)] {
+            let mut r = Receiver::new(9);
+            r.take(&read(&first).unwrap(), |_| panic!());
+            r.follow(Some(9), 14, renew);
+            let mut got = vec![];
+            r.take(&read(&second).unwrap(), |f| got.push(f.to_vec()));
+            assert_eq!(got == [&d[..]], whole);
+        }
+        // said twice, it changes nothing; after the end it is another flow
+        let mut r = Receiver::new(9);
+        r.take(&read(&first).unwrap(), |_| panic!());
+        r.follow(Some(9), 9, false);
+        assert_eq!(r.next, 1);
+        let mut r = Receiver::new(9);
+        r.take(&read(&down(0, true, &[], &d[..20])).unwrap(), |_| {});
+        assert!(r.done());
+        r.follow(Some(9), 9, false);
+        assert!(!r.done() && r.next == 0);
+    }
+
+    #[test]
+    fn a_change_of_both_flows() {
+        let put = |turn4: u32| {
+            let mut w = Writer::new(0b00_0111);
+            // to flow 27 down; timing told in place 3 of slot 5, up and down; another number down, the same up; slot 5
+            for (v, n) in [(0, 2), (0, 1), (1, 1), (27, 5), (0, 1), (0, 2), (0, 1), (1, 1), (3, 4), (5, 3), (1, 1), (3, 4), (5, 3), (0, 1), (0, 1), (1, 1), (14, 5), (0, 1), (0x04, 8), (0, 1)] {
+                w.put(v, n);
+            }
+            // called by turn, no start, with power: slot 5 turn 2 gamma 9
+            for (v, n) in [(0, 1), (0, 1), (0, 1), (0, 1), (0, 1), (0, 1), (1, 1), (8, 4), (0, 4), (turn4, 1)] {
+                w.put(v, n);
+            }
+            if turn4 == 1 {
+                w.put(3 << 5 | 7, 8);
+                w.put(1, 1);
+            }
+            for (v, n) in if turn4 == 1 { [(2, 3), (9, 5), (0, 2)] } else { [(1, 1), (2 << 5 | 9, 8), (0, 2)] } {
+                w.put(v, n);
+            }
+            w.block
+        };
+        // slot 4 is empty, slot 5 is ours
+        let mut b = put(0);
+        let Some(Down::Control(Control::Change(c))) = read(&b) else { panic!() };
+        assert_eq!((c.to, c.renew, c.down, c.up, c.slots, c.advance, c.radio), (To::Down(27), false, Some(14), None, 0x04, None, None));
+        assert_eq!((c.alpha, c.slots(Most::of(1))), (Some(8), Some((4, Sending { gammas: [None, None, None, None, None, Some(9), None, None], ..Sending::one(5, 2) }))));
+        // more to receive in, for a phone that can
+        assert_eq!([1, 8].map(|k| Change { slots: 0x3c, ..c }.slots(Most::of(k)).map(|(d, u)| (d, u.slots))), [None, Some((0x3c, 4))]);
+        assert_eq!(Change { slots: 0xf0, ..c }.slots(Most::of(8)), None);
+        // two slots to send in are too many for us
+        b = put(1);
+        let Some(Down::Control(Control::Change(c))) = read(&b) else { panic!() };
+        assert_eq!((c.turns[4], c.turns[5], c.slots(Most::of(8))), (Some((3, Some(7))), Some((2, Some(9))), None));
+    }
+
+    #[test]
+    fn a_frame_goes_on_under_another_number() {
+        let data = [7; 50];
+        let mut up = Up::new(&data, 5, NAME, 6).unwrap();
+        let first = up.next().unwrap();
+        up.rename(9);
+        let rest: Vec<_> = (0..4).map(|_| up.next().unwrap()).collect();
+        assert!(rest.iter().all(|b| b[1] >> 1 == 9));
+        // the first one, never confirmed, comes again and carries the new number
+        assert!(first[1] >> 1 == 5 && rest.iter().any(|b| b[2] == first[2] && b[3..] == first[3..]));
+    }
+
+    #[test]
+    fn what_a_class_may_do() {
+        let ten = Most::of(10);
+        // three down and two up, or four and one; five neighbouring slots or six in all are too many
+        assert!(ten.allows(0b0001_1100, 0b0001_1000) && ten.allows(0b0011_1100, 0b0001_0000) && ten.allows(0b0001_0000, 0b0001_1000));
+        assert!(!ten.allows(0b0011_1100, 0b0001_1000) && !ten.allows(0b0001_0000, 0b0001_1100) && !ten.allows(0b1000_0000, 0b0000_1000));
+        let twelve = Most::of(12);
+        assert!(twelve.allows(0b0001_0000, 0b0001_1110) && twelve.allows(0b0001_1000, 0b0001_1100) && !twelve.allows(0b0001_1000, 0b0001_1110));
+        assert!(!Most::of(8).allows(0b0001_1100, 0b0001_1000) && Most::of(1).allows(4, 4) && !Most::of(1).allows(4, 8));
+        let mut turns = [None; 8];
+        (turns[3], turns[4]) = (Some((1, Some(7))), Some((6, None)));
+        let up = Sending::of(&turns);
+        assert_eq!((up.slots, up.first(), up.count()), (0b0001_1000, 3, 2));
+        assert_eq!((up.turns, up.gammas[3]), ([0xff, 0xff, 0xff, 1, 6, 0xff, 0xff, 0xff], Some(7)));
+    }
+
+    #[test]
+    fn the_countdown_runs_in_all_slots() {
+        // 9 blocks with the name in each
+        let data = [7u8; 16 * 9];
+        let counts = |slots: u8| {
+            let mut up = Up::new(&data, 5, NAME, 3).unwrap();
+            up.spread(slots);
+            [(); 9].map(|_| up.next().unwrap()[0] >> 2 & 15)
+        };
+        assert_eq!(counts(1), [15, 15, 15, 15, 15, 3, 2, 1, 0]);
+        assert_eq!(counts(2), [15, 15, 3, 3, 2, 2, 1, 1, 0]);
     }
 
     #[test]
@@ -711,15 +1116,17 @@ mod tests {
             w.put(v, n);
         }
         let Some(Down::Control(Control::Send(g))) = read(&w.block) else { panic!() };
-        assert_eq!((g.to, g.advance, g.fixed, g.four, g.flow, g.alpha), (To::Down(7), Some(33), None, false, Some(9), Some(6)));
+        assert_eq!((g.to, g.advance, g.radio, g.four, g.flow, g.alpha), (To::Down(7), Some(33), None, false, Some(9), Some(6)));
         assert_eq!(g.turns, [None, None, Some((5, Some(12))), None, None, None, None, None]);
+        assert_eq!((g.sending(0x20, Most::of(1)).map(|u| (u.first(), u.turns[2], u.gammas[2])), g.sending(0x10, Most::of(1))), (Some((2, 5, Some(12))), None));
+        assert_eq!((g.sending(0x3c, Most::of(8)).map(|u| u.slots), g.sending(0x0f, Most::of(8))), (Some(0x20), None));
         // by name, with a frequency, a start and no power
         let mut w = Writer::new(0b00_1010);
         for (v, n) in [(0, 2), (0, 1), (2, 2), (0xc123_4567, 32), (0, 1), (0, 2), (1, 1), (0, 1), (0, 1), (1, 1), (3, 3), (0, 2), (32, 10), (1, 2), (0, 1), (0, 1), (1, 1), (1, 1), (4, 5), (0, 1), (1, 1), (0, 1), (3, 5), (40, 6), (7, 5), (0, 1), (0, 6), (1, 1), (2, 3), (0, 1)] {
             w.put(v, n);
         }
         let Some(Down::Control(Control::Send(g))) = read(&w.block) else { panic!() };
-        assert_eq!((g.to, g.fixed, g.four, g.flow, g.start), (To::Name(0xc123_4567), Some((3, 32)), true, Some(4), Some((3, 40, 7))));
+        assert_eq!((g.to, g.radio, g.four, g.flow, g.start), (To::Name(0xc123_4567), Some((3, Radio::Fixed(32))), true, Some(4), Some((3, 40, 7))));
         assert_eq!(g.turns[6], Some((2, None)));
     }
     #[test]

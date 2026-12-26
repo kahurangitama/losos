@@ -4,17 +4,22 @@
 #[cfg(feature = "store")]
 mod caviar;
 mod appui;
+mod book;
 mod call;
 mod bluetooth;
 mod clock;
 mod contacts;
 mod cpuinfo;
 mod draw;
+#[cfg(test)]
+mod design;
 mod editor;
 mod home;
 pub mod lang;
 mod menus;
 mod motion;
+mod online;
+mod options;
 mod launcher;
 mod personal;
 mod charge;
@@ -24,12 +29,16 @@ mod runner;
 mod settings;
 mod sweep;
 mod calls;
+mod journal;
 mod messages;
 mod sms;
 pub mod tests;
 mod testrun;
 mod ussd;
+#[cfg(test)]
+mod walk;
 mod wallpaper;
+mod write;
 pub use wallpaper::Wallpaper;
 
 pub use contacts::Contacts;
@@ -100,8 +109,8 @@ pub struct Info {
     pub phone: Option<(u32, Option<u32>)>,
 }
 
-const BACKLIGHT_TIMES: [(u32, &str); 5] = [(15, "15 seconds"), (30, "30 seconds"), (60, "1 minute"), (300, "5 minutes"), (0, "Never")];
-const LOCK_TIMES: [(u32, &str); 4] = [(0, "Off"), (30, "30 seconds"), (60, "1 minute"), (300, "5 minutes")];
+const BACKLIGHT_TIMES: [(u32, &str); 5] = [(15, "15 s"), (30, "30 s"), (60, "1 min"), (300, "5 min"), (0, "Never")];
+const LOCK_TIMES: [(u32, &str); 4] = [(0, "Never"), (30, "after 30 s"), (60, "after 1 min"), (300, "after 5 min")];
 /// Name and initial number of volume bars.
 const PROFILES: [(&str, usize); 3] = [("General", 4), ("Quiet", 3), ("Silent", 0)];
 const FONT_SIZES: [&str; 2] = ["Normal", "Large"];
@@ -128,11 +137,14 @@ pub enum Action {
     /// Store what [`Shell::edited_contact`] returns.
     SaveContact,
     DeleteContact(usize),
+    /// Make this contact the favourite of a key, 2 to 9; 0 ends it.
+    Favourite(usize, u8),
     /// Send what [`Shell::written`] returns.
     SendMessage,
-    /// Message `id` was opened.
-    ReadMessage(u16),
-    DeleteMessage(u16),
+    /// Read, delete or keep messages: [`Shell::change_messages`].
+    ChangeMessages(sms::Edit),
+    /// Send a message that did not leave once more.
+    ResendMessage(u16),
     /// Call the number [`Shell::dialled`] returns.
     Dial,
     Call(sc_hal::dsp::Order),
@@ -140,10 +152,14 @@ pub enum Action {
     SendCode,
     /// Give up the dialogue with the network.
     StopCode,
-    /// The list of calls was opened.
-    CallsSeen,
+    /// Change the list of calls.
+    ChangeCalls(calls::Edit),
     /// Switch the mobile network on or off.
     Network,
+    /// Switch the torch on or off.
+    Torch,
+    /// Switch the mobile network and Bluetooth off, or put both back.
+    Flight,
     SubmitSimPin,
     /// Add the contacts from the vCard files that are not in the book yet.
     ImportContacts,
@@ -156,8 +172,8 @@ pub enum Action {
     ColorTest,
     /// Start or stop the laptop-side Bluetooth discovery test.
     BtVisible,
-    BtConfirm(bool),
     /// Accept or decline the offered file.
+    BtConfirm(bool),
     /// Send picture `n` of the picture list to the paired device.
     BtSend(usize),
     /// Forget the paired device and switch Bluetooth off.
@@ -179,15 +195,33 @@ pub enum Screen {
     Control,
     Recents,
     Contacts,
+    Favourites,
     Contact,
+    ContactMenu,
     EditContact,
     DeleteContact,
     Calls,
+    /// Everything about one number of the log.
+    CallCard,
+    CallMenu,
+    /// The question before calls are deleted or the totals begin again.
+    AskCalls,
+    ClearCalls,
+    CallMarks,
+    CallTimes,
+    QuickSms,
     Messages,
     Message,
     MessageMenu,
     DeleteMessage,
     WriteMessage,
+    Folders,
+    Drafts,
+    Marks,
+    MessageInfo,
+    Symbols,
+    Templates,
+    Whom,
     Hardware,
     Settings,
     /// A page of rows: entry `settings_sel` of `menus::GROUPS`.
@@ -221,6 +255,8 @@ pub enum Screen {
     Tests,
     /// The result of one test
     Table,
+    /// What the connection to the internet does (`online.rs`)
+    Online,
     /// Bluetooth test details (from the Hardware page).
     /// Settings > Bluetooth.
     BtSettings,
@@ -284,7 +320,6 @@ pub struct Bench {
 
 const MAX_ROWS: usize = 48;
 /// Entry of `Shell::found` that stands for the "New contact" row.
-const NEW_CONTACT: u16 = u16::MAX;
 /// Row widgets kept for a long list. They are recycled as the selection moves: enough for the visible rows plus the
 /// distance a scroll animation covers.
 const POOL: usize = 12;
@@ -315,8 +350,22 @@ pub struct Shell {
     number: [u8; 32],
     number_len: usize,
     dial_from_home: bool,
+    /// The alarm that has a card on Home.
+    next_alarm: Option<(u8, u8)>,
     /// The first key of the unlock sequence has been pressed.
     unlocking: bool,
+    torch: bool,
+    /// In flight mode: whether the mobile network and Bluetooth were on before.
+    flight: Option<(bool, bool)>,
+    /// The profile before the silent one.
+    loud_profile: usize,
+    /// Show what is new on the lock screen.
+    lock_notices: bool,
+    /// The unread messages were put off: no card on the lock screen until the next one, or until this time.
+    put_off: bool,
+    remind_at: Option<u32>,
+    remind: bool,
+    pub(crate) pin_tries: u8,
     settings_sel: usize,
     group_sel: usize,
     brightness: u32,
@@ -381,19 +430,23 @@ pub struct Shell {
     pool: usize,
     shown: [usize; MAX_ROWS],
     row_text: [Option<Obj>; POOL],
+    /// The menu or the question that stands above the screen, if there is one.
+    dialog: Option<Obj>,
+    /// A letter is still being chosen by pressing its key again.
+    tapping: bool,
+    book: book::Book,
+    pub(crate) journal: journal::Journal,
     /// Create only `POOL` rows for long lists (off only to benchmark the difference).
     pub recycle: bool,
     list: Option<Obj>,
     /// Menu title, which shows the name of the selected tile.
     menu_title: Option<Obj>,
-    /// The key of the selected tile, at the right end of the title bar.
-    menu_note: Option<Obj>,
     /// The focus of the launcher grid, under the tiles.
     menu_box: Option<Obj>,
     /// The icons of the page shown.
     tile_icons: [Option<Obj>; launcher::PAGE],
-    /// The keys on the tiles of the page shown.
-    key_labels: [Option<Obj>; launcher::PAGE],
+    /// The key of the tile in the focus.
+    menu_key: Option<Obj>,
     row_h: i32,
     list_h: i32,
     scroll: i32,
@@ -422,6 +475,8 @@ pub struct Shell {
     toast_until: u32,
     notices: [Option<home::Notice>; home::NOTICES],
     notice_sel: Option<usize>,
+    /// The favourite in the focus while Home shows them.
+    faves: Option<usize>,
     /// CRC-32 of the ids of the launched apps, most recent first
     recent: [u32; home::RECENT],
     /// The tile of each row of the recent apps.
@@ -435,6 +490,10 @@ pub struct Shell {
     pub animate: bool,
     pub bench: Bench,
     pub(crate) table: tests::Table,
+    /// The connection to the internet, and the level of the signal.
+    pub(crate) online: (sc_hal::dsp::Online, u8),
+    /// The last wish for one was accepted.
+    pub(crate) online_asked: bool,
     /// PIN typed on a SIM test's table, kept until the phone is switched off or the card refuses it.
     pub(crate) pin: ([u8; 8], usize),
     sim_pin: ([u8; 8], usize),
@@ -454,6 +513,8 @@ pub struct Shell {
     /// State of the mobile network for Settings, and its bars in the status bar.
     pub(crate) net_line: &'static str,
     pub(crate) signal: Option<u8>,
+    /// The cell offers packet data.
+    pub(crate) packets: bool,
     tests_sel: usize,
     last_test: usize,
     test_values: [Text; tests::TESTS.len()],
@@ -495,9 +556,18 @@ impl Shell {
             wallpaper_source: settings::Source::NONE,
             clock_offset: None,
             power_off_armed: false,
+            torch: false,
+            flight: None,
+            loud_profile: 0,
+            lock_notices: true,
+            put_off: false,
+            remind_at: None,
+            remind: false,
+            pin_tries: 0,
             number: [0; 32],
             number_len: 0,
             dial_from_home: false,
+            next_alarm: None,
             unlocking: false,
             settings_sel: 0,
             group_sel: 0,
@@ -532,7 +602,7 @@ impl Shell {
             wallpaper: Wallpaper::PLAIN,
             wallpaper_name: {
                 let mut t = Text::new();
-                let _ = t.write_str(wallpaper::BUILT_IN[0]);
+                let _ = t.write_str(wallpaper::BUILT_IN[wallpaper::DEFAULT]);
                 t
             },
             wallpaper_moves: false,
@@ -549,12 +619,15 @@ impl Shell {
             pool: MAX_ROWS,
             shown: [0; MAX_ROWS],
             row_text: [None; POOL],
+            dialog: None,
+            tapping: false,
+            book: book::Book::new(),
+            journal: journal::Journal::new(),
             recycle: true,
             list: None,
             menu_title: None,
-            menu_note: None,
+            menu_key: None,
             tile_icons: [None; launcher::PAGE],
-            key_labels: [None; launcher::PAGE],
             menu_box: None,
             row_h: 0,
             list_h: 0,
@@ -575,6 +648,7 @@ impl Shell {
             toast_until: 0,
             notices: [None; home::NOTICES],
             notice_sel: None,
+            faves: None,
             recent: [0; home::RECENT],
             recent_tiles: [0; home::RECENT],
             recent_len: 0,
@@ -584,6 +658,8 @@ impl Shell {
             animate: true,
             bench: Bench::default(),
             table: tests::Table::new(),
+            online: (sc_hal::dsp::Online::NONE, 0),
+            online_asked: false,
             pin: ([0; 8], 0),
             sim_pin: ([0; 8], 0),
             sms_to: ([0; 15], 0),
@@ -597,6 +673,7 @@ impl Shell {
             star_at: 0,
             net_line: "Off",
             signal: None,
+            packets: false,
             #[cfg(feature = "store")]
             caviar: caviar::Caviar::new(),
             tests_sel: 0,
@@ -656,8 +733,43 @@ impl Shell {
         self.hardware.jack.is_some_and(|j| (j[1] | j[3]) & 0x20 != 0)
     }
 
-    fn signs(&self) -> draw::Signs {
-        draw::Signs { headset: self.headset_plugged(), bluetooth: self.hardware.bt_sign, alarm: self.alarm_on, silent: self.volume() == 0, signal: self.signal }
+    /// The message the lock screen shows a card of.
+    fn lock_card<H: Host>(&self, host: &H) -> Option<u16> {
+        if self.screen != Screen::Lock || !self.lock_notices || self.put_off {
+            return None;
+        }
+        sms::newest(host.messages()?)
+    }
+
+    /// A message has come: whatever was put off is shown again.
+    pub(crate) fn message_came(&mut self) {
+        (self.put_off, self.remind_at) = (false, None);
+    }
+
+    /// True once when it is time to remind of an unread message.
+    pub(crate) fn take_reminder(&mut self) -> bool {
+        core::mem::take(&mut self.remind)
+    }
+
+    /// The phone is locked, also while a message is read from the lock screen.
+    pub(crate) fn is_locked(&self) -> bool {
+        self.screen == Screen::Lock || self.sms.from_lock
+    }
+
+    fn signs<H: Host>(&self, host: &H) -> draw::Signs {
+        let card = self.lock_card(host).is_some();
+        draw::Signs {
+            headset: self.headset_plugged(),
+            bluetooth: self.hardware.bt_sign,
+            alarm: self.alarm_on,
+            silent: self.volume() == 0,
+            messages: host.messages().is_some_and(|m| m.count_new() > 0),
+            missed: host.calls().is_some_and(|c| c.missed() > 0),
+            locked: matches!(self.screen, Screen::Lock | Screen::SimPin),
+            plain: !card && matches!(self.screen, Screen::Lock | Screen::Messages | Screen::Message | Screen::MessageMenu | Screen::DeleteMessage | Screen::WriteMessage | Screen::Folders | Screen::Drafts | Screen::Marks | Screen::MessageInfo | Screen::Symbols | Screen::Templates | Screen::Whom),
+            time: card || !matches!(self.screen, Screen::Home | Screen::Lock) || self.screen == Screen::Home && (self.faves.is_some() || self.notice_target() == Some(home::NoticeKind::Calls)),
+            sims: [self.signal.map(|bars| draw::Mobile { bars, data: self.packets.then_some("G") }), None],
+        }
     }
 
     /// 0..=`VOLUME_MAX`, of the profile in use.
@@ -671,20 +783,26 @@ impl Shell {
 
     pub fn show<H: Host>(&mut self, ui: &mut Ui, host: &H, screen: Screen, sel: usize) {
         let from = core::mem::replace(&mut self.screen, screen);
+        if screen != Screen::Home {
+            self.faves = None;
+        }
+        self.journal.left &= !matches!(screen, Screen::Home | Screen::Menu | Screen::Contacts | Screen::Calls);
         if from == Screen::SimPin && screen != Screen::SimPin {
             self.sim_pin = ([0; 8], 0);
         }
+        self.sms.from_lock &= screen == Screen::Message;
         self.sel = sel;
         self.rows = [None; MAX_ROWS];
         self.count = 0;
         self.pool = MAX_ROWS;
         self.shown = core::array::from_fn(|i| i);
         self.row_text = [None; POOL];
+        self.dialog = None;
+        self.tapping = false;
         self.list = None;
         self.menu_title = None;
+        self.menu_key = None;
         self.menu_box = None;
-        self.menu_note = None;
-        self.key_labels = [None; launcher::PAGE];
         self.tile_icons = [None; launcher::PAGE];
         self.scroll = 0;
         self.toast = None;
@@ -699,22 +817,40 @@ impl Shell {
         draw::forget_battery_fill();
         let root = ui.clear();
         root.fill(bg(), 0);
+        draw::set_signs(self.signs(host));
+        sc_nui::set_scroll_bar(raised(), accent());
         match screen {
-            Screen::Home => self.home(root),
+            Screen::Home => self.home(root, host),
             Screen::Menu => self.menu(root, host),
             Screen::Widgets => self.widgets_screen(root),
             Screen::Control => self.control_screen(root),
             Screen::Recents => self.recents_screen(root, host),
             Screen::Contacts => self.contacts(root, host),
+            Screen::Favourites => self.favourites_screen(root, host),
             Screen::Contact => self.contact_screen(root, host),
+            Screen::ContactMenu => self.contact_menu_screen(root, host),
             Screen::EditContact => self.edit_contact_screen(root),
             Screen::DeleteContact => self.delete_contact_screen(root, host),
             Screen::Calls => self.calls_screen(root, host),
+            Screen::CallCard => self.call_card_screen(root, host),
+            Screen::CallMenu => self.call_menu_screen(root, host),
+            Screen::AskCalls => self.ask_calls_screen(root, host),
+            Screen::ClearCalls => self.clear_calls_screen(root, host),
+            Screen::CallMarks => self.call_marks_screen(root, host),
+            Screen::CallTimes => self.call_times_screen(root, host),
+            Screen::QuickSms => self.quick_sms_screen(root, host),
             Screen::Messages => self.messages_screen(root, host),
             Screen::Message => self.message_screen(root, host),
             Screen::MessageMenu => self.message_menu_screen(root, host),
-            Screen::DeleteMessage => self.delete_message_screen(root),
+            Screen::DeleteMessage => self.delete_message_screen(root, host),
             Screen::WriteMessage => self.write_screen(root, host),
+            Screen::Folders => self.folders_screen(root, host),
+            Screen::Drafts => self.drafts_screen(root, host),
+            Screen::Marks => self.marks_screen(root, host),
+            Screen::MessageInfo => self.message_info_screen(root, host),
+            Screen::Symbols => self.symbols_screen(root, host),
+            Screen::Templates => self.templates_screen(root),
+            Screen::Whom => self.whom_screen(root, host),
             Screen::Hardware => self.hardware_screen(root),
             Screen::BtSettings => self.bt_settings_screen(root),
             Screen::BtSend => self.bt_send_screen(root, host),
@@ -722,7 +858,7 @@ impl Shell {
             Screen::Dial => self.dial(root, host),
             Screen::Call => self.call_screen(root, host),
             Screen::Code => self.code_screen(root),
-            Screen::Lock => self.lock(root),
+            Screen::Lock => self.lock(root, host),
             Screen::Wallpapers => self.wallpapers(root, host),
             Screen::WallpaperPreview => self.wallpaper_preview(root, host),
             Screen::WallpaperColors => self.wallpaper_colors_screen(root),
@@ -744,6 +880,7 @@ impl Shell {
             Screen::AudioTune => self.tune_screen(root),
             Screen::Tests => self.tests_screen(root),
             Screen::Table => self.table_screen(root),
+            Screen::Online => self.online_screen(root),
             #[cfg(feature = "store")]
             Screen::Caviar => self.caviar_screen(root, host),
             #[cfg(feature = "store")]
@@ -751,10 +888,12 @@ impl Shell {
             #[cfg(feature = "store")]
             Screen::CaviarRemove => self.caviar_remove_screen(root),
         }
-        draw::set_signs(self.signs());
         self.mark = self.row_obj(self.sel).filter(|_| self.count > 0).map(|r| r.under().fill(draw::sel(), 6).border(draw::sel_line(), 1));
         let content = root.child_count();
-        status_bar(root);
+        // a dialog stands above a screen that has its own
+        if self.dialog.is_none() {
+            status_bar(root);
+        }
         for i in 0..self.count.min(MAX_ROWS) {
             self.style_row(i);
         }
@@ -775,22 +914,32 @@ impl Shell {
         }
         let Some(r) = self.rows[slot] else { return };
         let on = i == self.sel;
-        // the mark is under the row; what is in the row is placed inside its border
-        r.inset(1);
         // the value of the row
         let (from, to) = if on { (ink2(), sel_sub()) } else { (sel_sub(), ink2()) };
+        if on {
+            r.recolor_icon(from, ink());
+        } else {
+            r.recolor_icon(ink(), to);
+        }
         r.recolor(from, to);
     }
 
     /// Scroll the list so that the selected row is fully visible.
     fn reveal(&mut self, animated: bool) {
         let Some(list) = self.list else { return };
-        let top = self.sel as i32 * self.row_h;
+        let even = (self.sel as i32 * self.row_h, (self.sel as i32 + 1) * self.row_h);
+        let (top, end) = match self.screen {
+            Screen::Group => self.group_span(),
+            Screen::Contacts | Screen::ContactMenu | Screen::DeleteContact => self.contact_span(),
+            Screen::Calls | Screen::CallMarks | Screen::CallMenu | Screen::AskCalls | Screen::ClearCalls | Screen::QuickSms => self.call_span(),
+            _ => None,
+        }
+        .unwrap_or(even);
         let mut y = self.scroll;
         if top < y {
             y = top;
-        } else if top + self.row_h > y + self.list_h {
-            y = top + self.row_h - self.list_h;
+        } else if end > y + self.list_h {
+            y = end - self.list_h;
         }
         if y != self.scroll {
             // the recycled rows between two far places are not there to be seen
@@ -804,6 +953,18 @@ impl Shell {
         let old = core::mem::replace(&mut self.sel, i);
         self.style_row(old);
         self.populate(host);
+        if self.screen == Screen::Contacts {
+            self.fill_contact(host, old);
+            self.fill_contact(host, i);
+        }
+        if self.lists_calls() {
+            self.fill_call(host, old);
+            self.fill_call(host, i);
+        }
+        if self.lists_talks() {
+            self.fill_talk(host, old);
+            self.fill_talk(host, i);
+        }
         self.style_row(i);
         self.move_mark();
         if self.screen == Screen::Menu {
@@ -824,13 +985,24 @@ impl Shell {
                 continue;
             }
             self.shown[slot] = i;
+            if self.screen == Screen::Contacts {
+                self.place_contact(host, i, slot);
+                continue;
+            }
+            if self.lists_calls() {
+                self.place_call_row(host, i, slot);
+                self.style_row(i);
+                continue;
+            }
             let Some(r) = self.rows[slot] else { continue };
             r.set_y(i as i32 * self.row_h + 1);
+            if self.lists_talks() {
+                self.fill_talk(host, i);
+                continue;
+            }
             if self.screen == Screen::Menu {
                 r.clear();
                 self.menu_row(host, r, i, slot);
-            } else if let Some(t) = self.row_text.get(slot).copied().flatten() {
-                t.set_text(contact_label(host, self.found[i]));
             }
             self.style_row(i);
         }
@@ -879,6 +1051,13 @@ impl Shell {
         draw::charge_animation(now_ms);
         self.update_notices(ui, host);
         self.check_alarm(ui, host);
+        if self.remind_at.is_some_and(|t| now_ms.wrapping_sub(t) < u32::MAX / 2) {
+            self.message_came();
+            self.remind = host.messages().is_some_and(|m| m.count_new() > 0);
+            if self.remind && self.screen == Screen::Lock {
+                self.show(ui, host, Screen::Lock, 0);
+            }
+        }
         let minute = clock::get(now_ms).map(|t| t.minute);
         if minute != self.shown_minute {
             self.shown_minute = minute;
@@ -889,6 +1068,10 @@ impl Shell {
             }
         }
         self.call_waits();
+        self.jump_expires(ui, host);
+        if self.tapping && sc_kernel::input::get().tapping(now_ms).is_none() {
+            self.show(ui, host, self.screen, self.sel);
+        }
         let over = self.toast.filter(|_| now_ms.wrapping_sub(self.toast_until) < u32::MAX / 2);
         if let Some(t) = over.filter(|_| self.animate && !self.toast_leaves) {
             self.toast_leaves = true;
@@ -924,7 +1107,7 @@ impl Shell {
                 self.show(ui, host, Screen::Dial, 0)
             }
             "Contacts" => self.open_contacts(ui, host),
-            "Messages" => self.show(ui, host, Screen::Messages, 0),
+            "Messages" => self.open_messages(ui, host),
             #[cfg(feature = "store")]
             "Caviar" => self.open_caviar(ui, host),
             _ => self.show(ui, host, Screen::Settings, 0),
@@ -950,6 +1133,15 @@ impl Shell {
         self.back = back || k == key::END;
         match self.screen {
             Home => match k {
+                key::LEFT | key::RIGHT if self.faves.is_some() => {
+                    self.move_fave(host, if k == key::LEFT { -1 } else { 1 });
+                    self.show(ui, host, Home, 0)
+                }
+                key::DOWN if self.faves.take().is_some() => self.show(ui, host, Home, 0),
+                key::CALL if self.fave(host).is_some() => {
+                    let Some((_, who)) = self.fave(host) else { return Action::None };
+                    return self.call_contact(ui, host, who);
+                }
                 key::LEFT => {
                     self.show(ui, host, Widgets, 0)
                 }
@@ -957,6 +1149,9 @@ impl Shell {
                     self.show(ui, host, Menu, self.menu_start(host))
                 }
                 key::UP => {
+                    if self.notice_target().is_none() && self.faves.is_none() {
+                        self.faves = (home::faves(host).0 > 0).then_some(0);
+                    }
                     self.move_notice(-1);
                     self.show(ui, host, Home, 0)
                 }
@@ -968,10 +1163,14 @@ impl Shell {
                     Some(home::NoticeKind::LowBattery) => {
                         self.show(ui, host, Control, 0)
                     }
-                    Some(home::NoticeKind::Messages) => self.show(ui, host, Messages, 1),
+                    Some(home::NoticeKind::Messages) => self.open_messages(ui, host),
                     Some(home::NoticeKind::Calls) => {
                         (self.number_len, self.dial_from_home) = (0, true);
-                        return self.open_calls(ui, host);
+                        self.open_calls(ui, host, 1)
+                    }
+                    Some(home::NoticeKind::NextAlarm) => {
+                        self.enter_group(menus::TIME, 1);
+                        self.show(ui, host, Group, 1)
                     }
                     Some(home::NoticeKind::Alarm) => {
                         self.drop_notice(home::NoticeKind::Alarm);
@@ -984,6 +1183,8 @@ impl Shell {
                         self.show(ui, host, DateTime, 0)
                     }
                 },
+                key::SOFT_L if self.notice_target() == Some(home::NoticeKind::Calls) => return Action::ChangeCalls(calls::Edit::Seen(u32::MAX)),
+                key::CALL if self.notice_target() == Some(home::NoticeKind::Calls) => return self.call_back_missed(ui, host),
                 key::SOFT_L | key::OK => self.show(ui, host, Menu, self.menu_start(host)),
                 key::SOFT_R => self.open_contacts(ui, host),
                 _ if k == key::CALL || dial_char(k).is_some() => {
@@ -998,31 +1199,8 @@ impl Shell {
                 }
                 _ => {}
             },
-            Widgets => match k {
-                key::RIGHT | key::SOFT_R | key::OK => {
-                    self.show(ui, host, Home, 0)
-                }
-                _ => {}
-            },
-            Control => match k {
-                key::UP => self.step(host, -1),
-                key::DOWN => self.step(host, 1),
-                key::LEFT | key::RIGHT => {
-                    self.control_adjust(if k == key::LEFT { -1 } else { 1 });
-                    self.show(ui, host, Control, self.sel)
-                }
-                _ if ok && self.sel == home::POWER_OFF_ROW => {
-                    if power_off_armed {
-                        return Action::PowerOff;
-                    }
-                    self.power_off_armed = true;
-                    self.toast(ui, "Press OK again")
-                }
-                _ if back => {
-                    self.show(ui, host, Home, 0)
-                }
-                _ => {}
-            },
+            Widgets => return self.widgets_key(ui, host, k),
+            Control => return self.control_key(ui, host, k),
             Recents => match k {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
@@ -1033,11 +1211,34 @@ impl Shell {
                 _ => {}
             },
             Lock => match k {
+                key::OK if !self.unlocking && self.lock_card(host).is_some() => {
+                    let Some(id) = self.lock_card(host) else { return Action::None };
+                    self.sms.from_lock = true;
+                    self.open_message(ui, host, id);
+                    return Action::ChangeMessages(sms::Edit::Read);
+                }
+                key::SOFT_R | key::DIGIT0 if !self.unlocking && self.lock_card(host).is_some() => {
+                    self.put_off = true;
+                    self.remind_at = (k == key::DIGIT0).then(|| self.now.wrapping_add(10 * 60_000));
+                    self.show(ui, host, Lock, 0);
+                    if k == key::DIGIT0 {
+                        self.toast(ui, "I will remind you in 10 minutes");
+                    }
+                }
                 key::SOFT_L => {
                     self.unlocking = true;
                     self.show(ui, host, Lock, 0)
                 }
-                key::STAR if self.unlocking => self.show(ui, host, Home, 0),
+                key::STAR if self.unlocking => {
+                    // the left key was "Open"
+                    let to = if self.lock_card(host).is_some() { Messages } else { Home };
+                    self.unlocking = false;
+                    if to == Messages {
+                        self.open_messages(ui, host)
+                    } else {
+                        self.show(ui, host, to, 0)
+                    }
+                }
                 _ => {
                     self.unlocking = false;
                     self.shake = self.animate;
@@ -1075,7 +1276,14 @@ impl Shell {
                 }
                 None if back && self.dial_from_home => self.show(ui, host, Home, 0),
                 None if back => self.show(ui, host, Menu, self.menu_sel),
-                None if ok && self.number_len == 0 => return self.open_calls(ui, host),
+                None if ok && self.number_len == 0 => self.open_calls(ui, host, 0),
+                None if ok && self.sel > 0 => return self.call_match(ui, host),
+                None if k == key::SOFT_L => self.dial_options(ui, host),
+                None if k == key::UP || k == key::DOWN => {
+                    let n = self.dial_matches(host).1 + 1;
+                    let sel = (self.sel + if k == key::UP { n - 1 } else { 1 }) % n;
+                    self.show(ui, host, Dial, sel)
+                }
                 None if ok => return self.place_call(ui),
                 None => {}
             },
@@ -1112,77 +1320,21 @@ impl Shell {
                     }
                 }
             },
-            Contacts => match k {
-                key::UP => self.step(host, -1),
-                key::DOWN => self.step(host, 1),
-                _ if back && self.query_len > 0 => {
-                    self.query_len -= 1;
-                    self.show(ui, host, Contacts, 0)
-                }
-                _ if back => self.show(ui, host, Menu, self.menu_sel),
-                _ if ok && self.count > 0 && self.found[self.sel] == NEW_CONTACT => {
-                    self.editor.open(None, "", "");
-                    self.show(ui, host, EditContact, 0)
-                }
-                _ if ok && self.count > 0 => {
-                    self.contact = self.sel;
-                    self.show(ui, host, Contact, 0)
-                }
-                _ => {
-                    if let Some(c @ b'0'..=b'9') = dial_char(k) {
-                        if self.query_len < self.query.len() {
-                            self.query[self.query_len] = c;
-                            self.query_len += 1;
-                            self.show(ui, host, Contacts, 0)
-                        }
+            Contacts | Favourites | Contact | ContactMenu | DeleteContact => return self.book_key(ui, host, k),
+            EditContact => {
+                // the left soft key changes the layout, as Left does
+                let k = if k == key::SOFT_L { key::LEFT } else { k };
+                match self.editor.key(k, |text, len| host.type_key(k, text, len, self.now)) {
+                    editor::Outcome::Editing => self.show(ui, host, EditContact, 0),
+                    editor::Outcome::Save => return Action::SaveContact,
+                    editor::Outcome::Cancel => {
+                        self.back = true;
+                        self.contact_back(ui, host)
                     }
-                }
-            },
-            Contact => match k {
-                key::UP => self.step(host, -1),
-                key::DOWN => self.step(host, 1),
-                _ if back => {
-                    self.show(ui, host, Contacts, self.contact);
-                }
-                _ if ok => match self.sel {
-                    0 => {
-                        let number = host.contacts().number(self.found[self.contact] as usize);
-                        self.number_len = 0;
-                        for b in number.bytes().filter(|b| b.is_ascii_digit() || b"+*#".contains(b)).take(self.number.len()) {
-                            self.number[self.number_len] = b;
-                            self.number_len += 1;
-                        }
-                        return self.place_call(ui);
-                    }
-                    1 => {
-                        let number = host.contacts().number(self.found[self.contact] as usize);
-                        self.write_message(ui, host, number, "", true)
-                    }
-                    2 => {
-                        let i = self.found[self.contact] as usize;
-                        let all = host.contacts();
-                        self.editor.open(Some(i), all.name(i), all.number(i));
-                        self.show(ui, host, EditContact, 0)
-                    }
-                    _ => self.show(ui, host, DeleteContact, 0),
-                },
-                _ => {}
-            },
-            DeleteContact => {
-                if back {
-                    self.show(ui, host, Contact, 3)
-                } else if ok {
-                    return Action::DeleteContact(self.found[self.contact] as usize);
                 }
             }
-            EditContact => match self.editor.key(k, |text, len| host.type_key(k, text, len, self.now)) {
-                editor::Outcome::Editing => self.show(ui, host, EditContact, 0),
-                editor::Outcome::Save => return Action::SaveContact,
-                editor::Outcome::Cancel if self.editor.contact().is_some() => self.show(ui, host, Contact, 2),
-                editor::Outcome::Cancel => self.show(ui, host, Contacts, 0),
-            },
-            Calls => return self.calls_key(ui, host, k),
-            Messages | Message | MessageMenu | DeleteMessage | WriteMessage => return self.messages_key(ui, host, k),
+            Calls | CallCard | CallMenu | AskCalls | ClearCalls | CallMarks | CallTimes | QuickSms => return self.calls_key(ui, host, k),
+            Messages | Message | MessageMenu | DeleteMessage | WriteMessage | Folders | Drafts | Marks | MessageInfo | Symbols | Templates | Whom => return self.messages_key(ui, host, k),
             MenuOptions => match k {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
@@ -1199,7 +1351,7 @@ impl Shell {
                 _ => {}
             },
             Usb | AudioTune => {}
-            Tests | Table => return self.tests_key(ui, host, k),
+            Tests | Table | Online => return self.tests_key(ui, host, k),
             AppInfo => match k {
                 _ if back || ok => self.show(ui, host, Menu, self.menu_sel),
                 _ => {}
@@ -1208,14 +1360,7 @@ impl Shell {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
                 _ if back => self.show(ui, host, Menu, self.menu_sel),
-                _ if ok => {
-                    self.settings_sel = self.sel;
-                    match menus::GROUPS[self.sel].name {
-                        "Profiles" => self.show(ui, host, Profiles, self.profile),
-                        "About phone" => self.show(ui, host, About, 0),
-                        _ => self.show(ui, host, Group, 0),
-                    }
-                }
+                _ if ok => return self.open_group(ui, host, power_off_armed),
                 _ => {}
             },
             Group => return self.group_key(ui, host, k),
@@ -1264,62 +1409,81 @@ impl Shell {
         Action::None
     }
 
-    fn open_contacts<H: Host>(&mut self, ui: &mut Ui, host: &H) {
-        self.query_len = 0;
-        // the first contact, below the "New contact" row
-        self.show(ui, host, Screen::Contacts, (!host.contacts().is_empty()) as usize);
-    }
-
-    fn lock(&mut self, root: Obj) {
+    fn lock<H: Host>(&mut self, root: Obj, host: &H) {
+        if let Some((all, id)) = host.messages().zip(self.lock_card(host)) {
+            return self.lock_message(root, host, all, id);
+        }
         self.wallpaper.show(root);
-        self.clock_face(root);
-        let card = root.rect(14, 222, 212, 62).fill_opa(0x0c1626, 185, 10);
+        self.clock_face(root, 0, 30);
+        let disc = root.rect(96, 213, 48, 48).fill(raised(), 24);
+        disc.icon(12, 12, &icons::LOCK_24, accent());
+        let left = key_chip(root, 100, 278, !self.unlocking);
+        // the strokes of the left soft key
+        left.rect(3, 6, 10, 2).fill(ink(), 1);
+        left.rect(3, 6, 2, 5).fill(ink(), 1);
+        let star = key_face(root, 124, 278, ink3(), if self.unlocking { pressed() } else { off() });
+        star.label(0, -1, 16, Font::Splash, ink(), Align::Center, "*");
         if core::mem::take(&mut self.shake) {
-            card.shake(9, 320);
+            disc.shake(9, 320);
+        } else if self.animate && self.unlocking {
+            star.hop(-5, 230, 0);
+        } else if self.animate && !self.minute_new {
+            left.slide_from(12, 0, 220);
+            star.spring_from(8, 13, 230, 190);
         }
-        card.label(0, 13, 212, Font::S14, ink(), Align::Center, tr("Keypad locked"));
-        let hint = if self.unlocking { "Now press *" } else { "Press Unlock, then *" };
-        card.label(0, 35, 212, Font::S12, if self.unlocking { accent() } else { ink2() }, Align::Center, tr(hint));
-        softkeys(root, "Unlock", "");
     }
 
-    fn dial<H: Host>(&mut self, root: Obj, host: &H) {
-        title(root, "Phone");
-        let typed = &self.number[..self.number_len];
-        let text = core::str::from_utf8(typed).unwrap_or("");
-        let font = match self.number_len {
-            0..=12 => Font::S28,
-            13..=19 => Font::S18,
-            _ => Font::S12,
-        };
-        let card = root.rect(8, 66, 224, 64).fill_opa(card(), 140, 10);
-        if text.is_empty() {
-            card.label(0, 24, 224, Font::S14, ink2(), Align::Center, tr("Enter a number"));
-        } else {
-            let l = card.label(4, if font == Font::S28 { 17 } else { 23 }, 216, font, ink(), Align::Center, text);
-            // the number makes room for the new digit, or closes up
-            if self.animate && self.dial_shown != self.number_len {
-                let half = sc_nui::text_width(font, text.as_bytes()) / self.number_len as i32 / 2;
-                match self.dial_shown {
-                    0 => l.spring_from(0, 18, 220, 0),
-                    n => l.slide_from(if n < self.number_len { half } else { -half }, 0, 100),
-                }
+    /// The lock screen with a card of the newest unread message (51:920).
+    fn lock_message<H: Host>(&mut self, root: Obj, host: &H, all: &Messages, id: u16) {
+        use core::fmt::Write;
+        let Some(m) = all.first(id) else { return };
+        root.fill(deep(), 0).gradient(bg());
+        root.rect(0, 0, 240, 20).fill(bg(), 0);
+        self.clock_face(root, 0, 34);
+        root.rect(8, 104, 224, 128).fill(card(), 8).border(sel_line(), 1);
+        tile(root, 16, 112, &icons::MESSAGE_13, (0x38db86, 0x108a51));
+        root.label(48, 110, 140, Font::Body, ink(), Align::Left, sms::name_of(host.contacts(), m.who).unwrap_or(m.who)).ellipsis(17);
+        root.label(48, 126, 158, Font::Caption, ink2(), Align::Left, tr("New message")).ellipsis(14);
+        let [_, month, day, hour, minute] = m.time;
+        let mut when = Text::new();
+        match clock::get(self.now) {
+            _ if month == 0 => {}
+            Some(t) if (t.month, t.day) != (month, day) => drop(write!(when, "{day:02}.{month:02}")),
+            _ => drop(write!(when, "{hour:02}:{minute:02}")),
+        }
+        root.label(188, 110, 36, Font::Caption, ink2(), Align::Right, when.as_str());
+        let new = all.count_new();
+        draw::badge(root, if new > 9 { 206 } else { 212 }, 128, new);
+        // more than fits in two lines is cut anyway
+        let mut text = Text::new();
+        all.text(id, &mut |s| {
+            for c in s.chars() {
+                let _ = text.write_char(if c < ' ' { ' ' } else { c });
             }
-        }
-        self.dial_shown = self.number_len;
-        if let Some(i) = host.contacts().find_number(typed) {
-            avatar(root, 100, 156, 40, 0x4f7be0);
-            root.label(8, 205, 224, Font::S16, accent(), Align::Center, host.contacts().name(i)).ellipsis(20);
-            root.label(0, 230, 240, Font::S12, ink2(), Align::Center, host.contacts().number(i));
-        }
-        softkeys(root, if text.is_empty() { "Calls" } else { "Call" }, if text.is_empty() { "Back" } else { "Delete" });
+        });
+        root.label(16, 146, 208, Font::Body, ink(), Align::Left, text.as_str()).ellipsis(34);
+        root.rect(16, 196, 208, 1).fill(line(), 0);
+        root.label(16, 204, 208, Font::Caption, ink2(), Align::Left, tr("0 — remind in 10 min"));
+        root.label(8, 272, 224, Font::Caption, ink2(), Align::Center, tr(if self.unlocking { "Now press *" } else { "Keypad locked · Left + *" }));
+        keys(root, "Open", "Read message", "Later");
+        self.shake = false;
     }
 
-    fn home(&mut self, root: Obj) {
+    fn home<H: Host>(&mut self, root: Obj, host: &H) {
         self.wallpaper.show(root);
-        self.clock_face(root);
-        self.notice_cards(root);
-        softkeys(root, "Menu", "Contacts");
+        if self.notice_target() == Some(home::NoticeKind::Calls) && host.calls().is_some_and(|c| c.missed() > 0) {
+            self.clock_face(root, -1, 26);
+            self.missed_on_home(root, host);
+            return keys(root, "Close", "Open", "Contacts");
+        }
+        if self.faves.is_some() {
+            self.clock_face(root, -1, 26);
+            self.faves_card(root, host);
+        } else {
+            self.clock_face(root, -1, 34);
+            self.notice_cards(root, host);
+        }
+        keys(root, "Menu", if self.notice_target().is_some() { "Open" } else { draw::GRID }, "Contacts");
     }
 
     fn make_list(&mut self, root: Obj, y: i32, h: i32, row_h: i32) -> Obj {
@@ -1328,83 +1492,6 @@ impl Shell {
         self.row_h = row_h;
         self.list_h = h;
         l
-    }
-
-    fn contacts<H: Host>(&mut self, root: Obj, host: &H) {
-        title(root, "Contacts");
-        let all = host.contacts();
-        let query = &self.query[..self.query_len];
-        self.count = 0;
-        if query.is_empty() {
-            self.found[0] = NEW_CONTACT;
-            self.count = 1;
-        }
-        for i in 0..all.len() {
-            if all.matches(i, query) {
-                self.found[self.count] = i as u16;
-                self.count += 1;
-            }
-        }
-        self.sel = self.sel.min(self.count.saturating_sub(1));
-        let s = root.rect(12, 53, 216, 30).fill(card(), 8);
-        icon(s, &icons::SEARCH_14, 6, 3, ink2());
-        match core::str::from_utf8(query) {
-            Ok(q) if !q.is_empty() => s.label(34, 7, 170, Font::S14, ink(), Align::Left, q),
-            _ => s.label(34, 8, 170, Font::S12, ink2(), Align::Left, tr("Type to search")),
-        };
-        if all.is_empty() {
-            root.label(0, 180, 240, Font::S14, ink2(), Align::Center, tr("No contacts"));
-            root.label(0, 204, 240, Font::S12, ink2(), Align::Center, tr("Add one, or put .vcf files in the"));
-            root.label(0, 220, 240, Font::S12, ink2(), Align::Center, tr("vCard folder on the memory card"));
-        } else if self.count == 0 {
-            root.label(0, 150, 240, Font::S14, ink2(), Align::Center, tr("No matches"));
-        }
-        softkeys(root, if self.count > 0 { "Open" } else { "" }, if query.is_empty() { "Back" } else { "Delete" });
-        let l = self.make_list(root, 89, 200, 40);
-        let rows = if self.recycle { POOL.min(self.count) } else { self.count.min(MAX_ROWS) };
-        if rows < self.count {
-            self.pool = rows;
-            // gives the list its full scroll height
-            l.rect(0, self.count as i32 * 40 - 1, 1, 1);
-        }
-        let first = self.sel.saturating_sub(rows / 2).min(self.count - rows);
-        for i in first..first + rows {
-            let slot = i % self.pool;
-            let r = l.rect(4, i as i32 * 40 + 1, 232, 38);
-            avatar(r, 8, 3, 30, 0x3a4858);
-            let t = r.label(50, 10, 165, Font::S14, ink(), Align::Left, contact_label(host, self.found[i])).ellipsis(17);
-            self.rows[slot] = Some(r);
-            self.shown[slot] = i;
-            if slot < POOL {
-                self.row_text[slot] = Some(t);
-            }
-        }
-    }
-
-    fn contact_screen<H: Host>(&mut self, root: Obj, host: &H) {
-        let all = host.contacts();
-        let i = self.found[self.contact] as usize;
-        if i >= all.len() {
-            return; // no such contact (the "New contact" entry, or an empty book)
-        }
-        avatar(root, 90, 30, 60, 0x4f7be0);
-        root.label(8, 98, 224, Font::S18, ink(), Align::Center, all.name(i)).ellipsis(22);
-        let number = if all.number(i).is_empty() { tr("No number") } else { all.number(i) };
-        root.label(0, 124, 240, Font::S14, ink(), Align::Center, number);
-        let items = [
-            (&icons::PHONE_14, "Call"),
-            (&icons::MESSAGE_14, "Send message"),
-            (&icons::EDIT_14, "Edit"),
-            (&icons::TRASH_14, "Delete"),
-        ];
-        for (i, (ic, t)) in items.into_iter().enumerate() {
-            let r = root.rect(8, 155 + i as i32 * 34, 224, 33);
-            icon(r, ic, 14, 7, ink());
-            r.label(50, 8, 170, Font::S14, ink(), Align::Left, tr(t));
-            self.rows[i] = Some(r);
-        }
-        self.count = 4;
-        softkeys(root, "Select", "Back");
     }
 
     fn brightness_screen(&mut self, root: Obj) {
@@ -1576,13 +1663,5 @@ impl Shell {
 impl Default for Shell {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-fn contact_label<H: Host>(host: &H, entry: u16) -> &str {
-    if entry == NEW_CONTACT {
-        tr("+  New contact")
-    } else {
-        host.contacts().name(entry as usize)
     }
 }

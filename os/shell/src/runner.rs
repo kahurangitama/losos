@@ -4,7 +4,7 @@ use crate::sweep::{self, sine, Sweep};
 use crate::{contacts::ENCODED_MAX as BOOK_MAX, draw, settings, wallpaper, Wallpaper, Action, Bench, Contacts, Host, Info, Saving, Screen, Shell};
 use crate::home::NoticeKind;
 use crate::calls::Calls;
-use crate::messages::{Messages, State};
+use crate::messages::{Line, Messages, State, TEXT, WHO};
 use crate::ringer::{self, Ringer, Tune};
 use sc_hal::dsp::{CallState, NetState, Sending};
 use sc_hal::records as store;
@@ -165,6 +165,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     shell.set_power_bank_supported(sys.platform.power_bank_supported());
     let mut measured_at = sys.platform.millis();
     let mut jack_at = measured_at;
+    let mut online_at = measured_at;
     let mut saver = Saver::new(&shell);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
     shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Home, 0);
@@ -222,7 +223,14 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         if post.tick(sys, &mut shell, now) {
             match shell.screen() {
                 s @ (Screen::Home | Screen::Lock | Screen::Menu) => shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), s, shell.redraw_sel()),
-                s @ (Screen::Messages | Screen::Message | Screen::Group) => shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), s, shell.sel),
+                Screen::Message if !shell.is_locked() => {
+                    // what comes into the open conversation is read there
+                    shell.change_messages(messages(), crate::sms::Edit::Read);
+                    post.notice(&mut shell);
+                    shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Message, shell.sel)
+                }
+                s @ (Screen::Messages | Screen::Message | Screen::Folders | Screen::Control) => shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), s, shell.sel),
+                Screen::Group | Screen::Settings => shell.show_again(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage))),
                 _ => {}
             }
         }
@@ -230,8 +238,8 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             let net = sys.platform.gsm_net();
             if net.state != NetState::Starting {
                 post.pin_pending = false;
-                if let Some(message) = Post::pin_prompt(net).filter(|_| shell.on_mobile_network()) {
-                    shell.net_line = message;
+                if let Some(message) = Post::pin_prompt(net).filter(|_| shell.on_mobile_network() || shell.screen() == Screen::Control) {
+                    (shell.net_line, shell.pin_tries) = (message, net.pin_tries);
                     shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::SimPin, 0);
                 }
             }
@@ -285,10 +293,19 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Hardware, 0);
             }
         }
+        if shell.screen() == Screen::Online && now.wrapping_sub(online_at) >= crate::online::EVERY_MS {
+            online_at = now;
+            let before = shell.online;
+            shell.set_online(sys.platform.gsm_online(), sys.platform.gsm_net().level);
+            if shell.online != before {
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Online, 0);
+            }
+        }
         if now.wrapping_sub(jack_at) >= JACK_MS {
             jack_at = now;
             let was = (shell.headset_plugged(), shell.hardware.bt_sign);
             shell.hardware.jack = sys.platform.jack_raw();
+            shell.torch = sys.platform.torch_on();
             shell.hardware.bt = sys.platform.bt_probe();
             shell.hardware.bt_sign = sys.platform.bt_indicator();
             let plugged = shell.headset_plugged();
@@ -297,7 +314,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                     s @ (Screen::Home | Screen::Lock | Screen::Menu) => {
                         shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), s, shell.redraw_sel())
                     }
-                    s @ Screen::BtSettings => shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), s, shell.sel),
+                    s @ (Screen::BtSettings | Screen::Control) => shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), s, shell.sel),
                     _ => {}
                 }
             }
@@ -319,9 +336,8 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         });
         if let Some(message) = switched.or(sys.take_power_bank_stop()) {
             shell.set_power_bank(sys.power_bank_on());
-            if shell.screen() == Screen::Control {
-                let sel = shell.sel;
-                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Control, sel);
+            if shell.screen() == Screen::Group {
+                shell.show_again(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)));
             }
             shell.toast(&ui, message);
         }
@@ -365,6 +381,8 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         let ev = after_star.take().or_else(|| sys.next_event(if loading || ui.animating() || held.is_some() || shell.bt.state.sending.is_some() { 4 } else if moving.is_some() { 10 } else { 30 }));
         let now = sys.platform.millis();
         let mut pressed = None;
+        // the digit held on Home whose favourite is to be called
+        let mut speed = None;
         // any key silences the phone, and whatever it opens finds the audio output free
         if ev.is_some_and(|e| e.kind != EV_KEY_UP) {
             ringer.stop(sys);
@@ -379,11 +397,17 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                     continue;
                 }
                 let host = Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage));
+                if shell.is_writing() {
+                    shell.change_messages(messages(), crate::sms::Edit::Keep);
+                    post.changed(&mut shell);
+                    post.say = Some("Draft saved");
+                }
                 // End on Home clears the selected notification instead
                 if shell.screen() == Screen::Home && shell.clear_selected_notice() {
                     shell.show(&mut ui, &host, Screen::Home, 0);
                 } else if shell.screen() != Screen::Lock {
-                    shell.show(&mut ui, &host, Screen::Home, 0);
+                    let to = if shell.is_locked() { Screen::Lock } else { Screen::Home };
+                    shell.show(&mut ui, &host, to, 0);
                 }
             }
             Some(e) if e.kind == EV_KEY_DOWN => {
@@ -414,6 +438,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                     }
                 } else if (shell.screen() == Screen::Home && matches!(e.key, key::UP | key::CALL))
                     || (shell.screen() == Screen::Menu && e.key == key::OK && !shell.is_moving())
+                    || (shell.screen() == Screen::Home && favourite_key(e.key).is_some())
                 {
                     long = Some((e.key, now.wrapping_add(LONG_PRESS_MS)));
                 } else {
@@ -444,8 +469,11 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 if let Some((k, at)) = long {
                     if now.wrapping_sub(at) < u32::MAX / 2 {
                         long = None;
+                        speed = favourite_key(k).filter(|_| shell.screen() == Screen::Home);
                         let host = Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage));
-                        if k == key::OK {
+                        if speed.is_some() {
+                            pressed = Some(k);
+                        } else if k == key::OK {
                             shell.open_options(&mut ui, &host);
                         } else if k == key::UP {
                             shell.open_control(&mut ui, &host);
@@ -487,6 +515,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         let radio = (k == key::EXT_A && before != Screen::Lock).then(|| mgr.find(&mut sys.storage, RADIO_ID)).flatten();
         let action = match radio {
             Some((i, _)) => Action::Launch(i),
+            None if speed.is_some() => shell.speed_dial(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), speed.unwrap_or(0)),
             None => shell.key(&mut ui, &mut Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), k),
         };
         // No card at boot: look again when the launcher is opened (at most every 20 s, the search takes about a second)
@@ -505,6 +534,8 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             let host = Board::<S>::new(&mgr, book_ref(), pictures, None);
             if table {
                 shell.show_table(&mut ui, &host);
+            } else if core::mem::take(&mut shell.online_asked) {
+                shell.show_online(&mut ui, &host);
             } else if next == Action::None {
                 shell.show_tests(&mut ui, &host, i);
             }
@@ -595,9 +626,9 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 sys.touch();
             }
             Action::DefaultWallpaper => {
-                (_, look) = wallpaper::parse("");
+                look = wallpaper::parse("").1;
                 motion.start(look);
-                built_in_wallpaper(sys, &mut shell, 0, look);
+                built_in_wallpaper(sys, &mut shell, wallpaper::DEFAULT, look);
                 // the settings were reset: the tiles go back to their first places
                 mgr.forget(&mut sys.storage);
                 rescan(sys, &mut mgr, &shell);
@@ -639,8 +670,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 match book.put(at, name, number) {
                     Some(i) => {
                         let message = save_book(sys, &mut shell).unwrap_or("Contact saved");
-                        shell.query_len = 0;
-                        shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Contacts, i + 1);
+                        shell.contacts_changed(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), i);
                         shell.toast(&ui, message);
                     }
                     None => shell.toast(&ui, if full { "The contact list is full" } else { "Enter a name or a number" }),
@@ -651,31 +681,41 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 // SAFETY: as above.
                 unsafe { (*core::ptr::addr_of_mut!(CONTACTS)).remove(i) };
                 let message = save_book(sys, &mut shell).unwrap_or("Contact deleted");
-                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Contacts, 0);
+                shell.contacts_changed(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), i);
                 shell.toast(&ui, message);
+            }
+            Action::Favourite(i, digit) => {
+                held = None;
+                // SAFETY: as above.
+                unsafe { (*core::ptr::addr_of_mut!(CONTACTS)).set_key(i, digit) };
+                let message = save_book(sys, &mut shell).unwrap_or(if digit == 0 { "Removed from favourites" } else { "Added to favourites" });
+                shell.favourite_set(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), i, message);
             }
             Action::SendMessage => {
                 held = None;
-                let message = post.send(sys, &shell);
-                if message.is_none() {
-                    shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Messages, 1);
-                }
-                shell.toast(&ui, message.unwrap_or("Sending..."));
-            }
-            Action::ReadMessage(id) => {
-                let all = messages();
-                if all.is_new(id) {
-                    all.set_state(id, State::Read);
-                    post.notice(&mut shell);
+                match post.send(sys, &mut shell, now) {
+                    None => shell.message_leaves(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage))),
+                    Some(wrong) => shell.toast(&ui, wrong),
                 }
             }
-            Action::DeleteMessage(id) => {
+            Action::ResendMessage(id) => {
                 held = None;
-                messages().delete(id);
-                // its number may be given to another message
-                post.sending = post.sending.filter(|&s| s != id);
-                post.notice(&mut shell);
-                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Messages, 0);
+                match post.send_again(sys, id, now) {
+                    None => shell.message_sent_again(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage))),
+                    Some(wrong) => shell.toast(&ui, wrong),
+                }
+            }
+            Action::ChangeMessages(what) => {
+                if what != crate::sms::Edit::Read {
+                    held = None;
+                }
+                let kept = shell.is_writing();
+                shell.change_messages(messages(), what);
+                post.changed(&mut shell);
+                shell.messages_changed(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), what);
+                if what == crate::sms::Edit::Keep && kept {
+                    shell.toast(&ui, "Draft saved");
+                }
             }
             Action::Dial => {
                 held = None;
@@ -706,19 +746,51 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 held = None;
                 sys.platform.gsm_call(order);
             }
-            Action::CallsSeen => {
+            Action::ChangeCalls(what) => {
                 held = None;
-                calls().seen();
-                shell.drop_notice(NoticeKind::Calls);
+                calls().edit(what, crate::clock::get(now));
+                post.missed(&mut shell);
+                shell.calls_changed(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), what);
             }
             Action::Network => {
                 held = None;
-                if let Some(message) = Post::pin_prompt(sys.platform.gsm_net()) {
-                    shell.net_line = message;
+                shell.flight = None;
+                let net = sys.platform.gsm_net();
+                if let Some(message) = Post::pin_prompt(net) {
+                    (shell.net_line, shell.pin_tries) = (message, net.pin_tries);
                     shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::SimPin, 0);
                 } else {
                     post.switch(sys);
                 }
+            }
+            Action::Torch => {
+                if !sys.platform.set_torch(!shell.torch) {
+                    shell.toast(&ui, "This phone has no torch");
+                } else {
+                    shell.torch = sys.platform.torch_on();
+                    shell.show_again(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)));
+                }
+            }
+            Action::Flight => {
+                if let Some((network, bluetooth)) = shell.flight.take() {
+                    if network {
+                        post.switch(sys);
+                    }
+                    if bluetooth {
+                        bt_power_on(sys, &mut ui, &mut shell, &mgr, pictures);
+                    }
+                } else {
+                    let network = !matches!(sys.platform.gsm_net().state, NetState::Off | NetState::NoCard | NetState::Broken | NetState::Refused(_));
+                    let bluetooth = shell.bt.state.ready();
+                    if network {
+                        post.switch(sys);
+                    }
+                    if bluetooth {
+                        let _ = bt_ask(sys, &mut shell, Wish::Off);
+                    }
+                    shell.flight = Some((network, bluetooth));
+                }
+                shell.show_again(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)));
             }
             Action::SubmitSimPin => {
                 held = None;
@@ -792,10 +864,14 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                     shell.toast(&ui, "Could not start pairing");
                 }
             }
-            Action::BtPower(true) => bt_power_on(sys, &mut ui, &mut shell, &mgr, pictures),
+            Action::BtPower(true) => {
+                shell.flight = None;
+                bt_power_on(sys, &mut ui, &mut shell, &mgr, pictures)
+            }
             Action::BtPower(false) => {
                 let _ = bt_ask(sys, &mut shell, Wish::Off);
-                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::BtSettings, 0);
+                let (screen, sel) = bt_page(&shell);
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), screen, sel);
             }
             Action::BtSearch => {
                 shell.bt.busy = Some("Searching...");
@@ -838,7 +914,7 @@ fn bt_ask<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K,
 
 /// Show what happened in the Bluetooth session.
 fn bt_event<D: Display, K: Keypad, S: Storage, P: Platform>(event: Event, sys: &mut System<D, K, S, P>, ui: &mut Ui, shell: &mut Shell, mgr: &AppManager, pictures: &Pictures) {
-    let settings = shell.screen() == Screen::BtSettings;
+    let settings = matches!(shell.screen(), Screen::BtSettings | Screen::Control);
     match event {
         Event::Changed | Event::Paired | Event::NotPaired(_) => {
             if settings {
@@ -866,20 +942,32 @@ fn bt_event<D: Display, K: Keypad, S: Storage, P: Platform>(event: Event, sys: &
     shell.toast(ui, message);
 }
 
+/// Where a change of Bluetooth is shown: on the control panel if that is open, else on its page.
+fn bt_page(shell: &Shell) -> (Screen, usize) {
+    if shell.screen() == Screen::Control { (Screen::Control, shell.sel) } else { (Screen::BtSettings, 0) }
+}
+
 /// Turn the radio on, with "Turning on..." on screen: it takes seconds.
 fn bt_power_on<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui, shell: &mut Shell, mgr: &AppManager, pictures: &Pictures) {
+    let (screen, sel) = bt_page(shell);
     shell.bt.busy = Some("Turning on...");
-    shell.show(ui, &Board::new(mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::BtSettings, 0);
+    shell.show(ui, &Board::new(mgr, book_ref(), pictures, Some(&mut sys.storage)), screen, sel);
     render_fast(sys, ui);
     let done = bt_ask(sys, shell, Wish::On);
     shell.bt.busy = None;
-    shell.show(ui, &Board::new(mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::BtSettings, 0);
+    shell.show(ui, &Board::new(mgr, book_ref(), pictures, Some(&mut sys.storage)), screen, sel);
     if done.is_err() {
         shell.toast(ui, "Could not turn on Bluetooth");
     }
 }
 
 /// The contact book, for reading. Callers must not keep the reference across code that changes the book.
+/// The digit of key `k`, if it has a favourite.
+fn favourite_key(k: u16) -> Option<u8> {
+    let digit = k.checked_sub(key::DIGIT0).filter(|d| (2..=9).contains(d))? as u8;
+    book_ref().favourite(digit).map(|_| digit)
+}
+
 fn book_ref() -> &'static Contacts {
     // SAFETY: single-threaded; see above.
     unsafe { &*core::ptr::addr_of!(CONTACTS) }
@@ -1048,8 +1136,7 @@ fn restore_wallpaper<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut S
             return;
         }
     }
-    let (n, look) = wallpaper::parse("");
-    built_in_wallpaper(sys, shell, n, look);
+    built_in_wallpaper(sys, shell, wallpaper::DEFAULT, wallpaper::parse("").1);
 }
 
 fn built_in_wallpaper<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell, n: usize, look: u32) {
@@ -1693,8 +1780,11 @@ impl Post {
             redraw = true;
         }
         if came {
-            sys.wake_screen();
+            shell.message_came();
             self.say = Some("New message");
+        }
+        if came || shell.take_reminder() {
+            sys.wake_screen();
             if !shell.call_alive() {
                 self.sound = Some(Some((ringer::MESSAGE, false)));
             }
@@ -1717,6 +1807,10 @@ impl Post {
                 redraw = true;
             }
         }
+        if self.sending.is_none() {
+            self.hand_over(sys);
+            redraw |= self.sending.is_some();
+        }
         let line = Self::pin_prompt(n).unwrap_or(match n.state {
             NetState::Off => "Off",
             NetState::Starting => "Starting",
@@ -1736,8 +1830,9 @@ impl Post {
             NetState::Registering => shell.signal.or(Some(0)),
             _ => Some(0),
         };
-        if (line, signal) != (shell.net_line, shell.signal) {
-            (shell.net_line, shell.signal) = (line, signal);
+        let packets = n.packet[1] != 0;
+        if (line, signal, packets) != (shell.net_line, shell.signal, shell.packets) {
+            (shell.net_line, shell.signal, shell.packets) = (line, signal, packets);
             redraw = true;
         }
         if messages().needs_saving() && self.tried_at.is_none_or(|t| now.wrapping_sub(t) >= POST_AGAIN_MS) {
@@ -1824,24 +1919,64 @@ impl Post {
         }
     }
 
-    /// Hand the written message to the network. Returns why not.
-    fn send<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, shell: &Shell) -> Option<&'static str> {
-        let (to, text) = shell.written();
+    /// Put the written message on its way to everyone it is for. Returns why not.
+    fn send<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, shell: &mut Shell, now: u32) -> Option<&'static str> {
         if sys.platform.gsm_net().state != NetState::Home {
             return Some("Not in the network");
         }
-        if self.sending.is_some() {
-            return Some("Another message is on its way");
+        let time = crate::clock::get(now);
+        let mut ids = [0; crate::sms::PEOPLE];
+        let message = shell.written();
+        for (i, who) in message.to().iter().enumerate() {
+            let Some(id) = messages().sending(who.as_str(), message.text.as_str(), time) else {
+                ids[..i].iter().for_each(|id| messages().delete(*id));
+                return Some("No room for messages");
+            };
+            ids[i] = id;
         }
-        if !messages().has_room() {
-            return Some("No room for messages");
-        }
-        if !sys.platform.gsm_send(to, text) {
-            return Some("Message not sent");
-        }
-        self.sending = messages().sending(to, text, crate::clock::get(sys.platform.millis()));
-        self.tried_at = None;
+        message.forget(messages());
+        self.hand_over(sys);
         None
+    }
+
+    /// Send message `id`, which did not leave, once more. Returns why not.
+    fn send_again<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, id: u16, now: u32) -> Option<&'static str> {
+        if sys.platform.gsm_net().state != NetState::Home {
+            return Some("Not in the network");
+        }
+        let m = messages().first(id)?;
+        let (mut who, mut text) = (Line::<WHO>::new(), Line::<TEXT>::new());
+        who.set(m.who);
+        text.set(m.text);
+        messages().delete(id);
+        messages().sending(who.as_str(), text.as_str(), crate::clock::get(now));
+        self.hand_over(sys);
+        None
+    }
+
+    /// Give the network the next message that waits; it takes one at a time.
+    fn hand_over<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>) {
+        if self.sending.is_some() {
+            return;
+        }
+        let mut ids = [0; crate::messages::MAX];
+        let n = messages().only(&mut ids, |m| m.state == State::Leaving);
+        let Some(&id) = ids[..n].last() else { return };
+        let Some(m) = messages().first(id) else { return };
+        if sys.platform.gsm_send(m.who, m.text) {
+            self.sending = Some(id);
+        } else {
+            messages().set_state(id, State::Failed);
+            self.say = Some("Message not sent");
+        }
+        self.tried_at = None;
+    }
+
+    /// Messages were read or deleted.
+    fn changed(&mut self, shell: &mut Shell) {
+        // the number of a deleted one may be given to another message
+        self.sending = self.sending.filter(|id| messages().first(*id).is_some_and(|m| m.state == State::Leaving));
+        self.notice(shell);
     }
 
     fn pin_prompt(net: sc_hal::dsp::Net) -> Option<&'static str> {

@@ -227,7 +227,7 @@ impl Shell {
         }
     }
 
-    fn bt_peer_name(&self) -> &str {
+    pub(crate) fn bt_peer_name(&self) -> &str {
         self.bt.state.peer_name.get().unwrap_or(tr("Unknown device"))
     }
 
@@ -257,8 +257,7 @@ impl Shell {
             key::UP => self.step_redrawn(ui, host, -1),
             key::DOWN => self.step_redrawn(ui, host, 1),
             _ if back => {
-                self.enter_group(crate::menus::CONNECTIONS, 0);
-                self.show_group(ui, host)
+                self.show(ui, host, Screen::Settings, crate::menus::CONNECTIONS + 1)
             }
             key::OK | key::SOFT_L if self.bt.state.status.is_some() => {
                 let (rows, _) = self.bt_list();

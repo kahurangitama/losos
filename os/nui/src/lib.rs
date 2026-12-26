@@ -6,6 +6,7 @@ mod font;
 mod fontdata;
 mod gfx;
 mod icon;
+mod kern;
 pub mod plain;
 #[allow(dead_code)]
 pub mod icons;
@@ -91,7 +92,7 @@ pub enum Font {
     Headline,
     /// 22/26
     DisplayTitle,
-    /// 28/32
+    /// 30/34
     Splash,
     /// 40/44
     Clock,
@@ -100,6 +101,16 @@ pub enum Font {
 /// Width in pixels of the one line `s`.
 pub fn text_width(f: Font, s: &[u8]) -> i32 {
     font::text_width(tree::FONTS[f as usize], s)
+}
+
+/// How many lines `s` takes when it is wrapped at `w`, and the width of the longest.
+pub fn text_block(f: Font, s: &[u8], w: i32) -> (i32, i32) {
+    tree::text_block(tree::FONTS[f as usize], s, w)
+}
+
+/// Calls `cb(number, line)` for each line of `s` wrapped at `w`; the lines are parts of `s`.
+pub fn wrap_lines(f: Font, s: &[u8], w: i32, cb: &mut dyn FnMut(usize, &[u8])) {
+    tree::wrap_lines(tree::FONTS[f as usize], s, w, cb)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -244,6 +255,10 @@ impl Obj {
     pub fn recolor(self, from: u32, to: u32) {
         tree().recolor(self.0, from, to);
     }
+    /// The same for the icon a row starts with.
+    pub fn recolor_icon(self, from: u32, to: u32) {
+        tree().recolor_icon(self.0, from, to);
+    }
     /// Vertical gradient from the fill colour to `rgb`.
     pub fn gradient(self, rgb: u32) -> Obj {
         tree().set_gradient(self.0, rgb);
@@ -251,6 +266,11 @@ impl Obj {
     }
     pub fn border(self, rgb: u32, width: i32) -> Obj {
         tree().set_border(self.0, rgb, width);
+        self
+    }
+    /// The border, one pixel wide, in dashes of 3 px.
+    pub fn dashed(self) -> Obj {
+        tree().set_dashed(self.0);
         self
     }
     pub fn scrollable(self) -> Obj {

@@ -168,6 +168,18 @@ impl Input {
         self.at(i).map(|(m, t9)| (m.map_or("English", |k| text(&self.list[k].name)), t9))
     }
 
+    /// What the letter keys write: the letters of key `d` in the chosen layout, the digit last.
+    pub fn letters(&self, d: u8) -> &str {
+        if self.method == 0 { ENGLISH_KEYS[d as usize] } else { self.head.key(d as usize) }
+    }
+
+    /// The letter still being chosen at the end of the text by pressing a key again: the key, the place of the letter
+    /// in [`Input::letters`], its length in bytes.
+    pub fn tapping(&self, now: u32) -> Option<(u8, usize, usize)> {
+        let (d, presses, _, bytes) = self.tap.filter(|t| now.wrapping_sub(t.2) >= u32::MAX / 2)?;
+        Some((d, presses % self.letters(d).chars().count().max(1), bytes))
+    }
+
     /// The chosen layout, to be saved and given back to [`Input::want`].
     pub fn code(&self) -> Code {
         self.wanted
@@ -248,6 +260,11 @@ impl Input {
     pub fn accept(&mut self) {
         self.tap = None;
         (self.count, self.tail, self.found_len, self.choice) = (0, 0, 0, 0);
+    }
+
+    /// The digits of the word being composed.
+    pub fn typed(&self) -> &[u8] {
+        &self.digits[..self.count]
     }
 
     /// Which of how many words with the keys pressed is shown; `None` while no T9 word is being entered.
@@ -395,7 +412,7 @@ impl Input {
             }
             _ => 0,
         };
-        let keys = if self.method == 0 { ENGLISH_KEYS[d as usize] } else { self.head.key(d as usize) };
+        let keys = self.letters(d);
         let Some(c) = keys.chars().nth(presses % keys.chars().count().max(1)) else { return };
         let c = if self.capital(&buf[..*len]) { upper(c) } else { c };
         if self.put(c, buf, len) {

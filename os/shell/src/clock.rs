@@ -38,7 +38,7 @@ impl DateTime {
         ((days + self.day as u32 - 1) * 24 + self.hour as u32) * 60 + self.minute as u32
     }
 
-    fn from_minutes(n: u32) -> DateTime {
+    pub(crate) fn from_minutes(n: u32) -> DateTime {
         let mut t = DateTime { year: 2000, month: 1, day: 1, hour: 0, minute: 0 };
         t.add_minutes(n);
         t
@@ -69,6 +69,15 @@ impl DateTime {
         (sunday0 as usize + 6) % 7
     }
 
+    /// The number of the week (ISO 8601): that of its Thursday.
+    pub(crate) fn week(&self) -> u32 {
+        let days = |t: &DateTime| t.to_minutes() / 1440;
+        let new_year = |year| days(&DateTime { year, month: 1, day: 1, hour: 0, minute: 0 });
+        let thursday = days(self) + 3 - self.weekday() as u32;
+        let year = (self.year.saturating_sub(1).max(2000)..=self.year + 1).rev().find(|&y| new_year(y) <= thursday).unwrap_or(self.year);
+        (thursday - new_year(year)) / 7 + 1
+    }
+
     /// "09:05"
     pub fn time<'b>(&self, buf: &'b mut [u8; 5]) -> &'b str {
         let d = |v: u8| [b'0' + v / 10, b'0' + v % 10];
@@ -77,14 +86,51 @@ impl DateTime {
         core::str::from_utf8(buf).unwrap_or("")
     }
 
-    /// "Thu, 17 Dec"
+    /// "17 December"
+    pub(crate) fn day_month(&self) -> Text {
+        let mut t = Text::new();
+        t.say("{} {}", &[&self.day, &tr(MONTHS[self.month.clamp(1, 12) as usize - 1])]);
+        t
+    }
+
+    /// "Thursday, 17 December"
     pub fn date(&self) -> Text {
-        const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         let mut t = Text::new();
         t.say("{}, {} {}", &[&tr(DAYS[self.weekday()]), &self.day, &tr(MONTHS[self.month as usize - 1])]);
         t
     }
+}
+
+const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/// The day of a stamp of a message or a call, and how many days ago it was, if the clock is set.
+fn day_of(t: [u8; 5], now: u32) -> (DateTime, Option<u32>) {
+    let d = DateTime { year: 2000 + t[0] as u16, month: t[1].clamp(1, 12), day: t[2].max(1), ..DEFAULT };
+    let midnight = |d: DateTime| d.to_minutes() / 1440;
+    (d, get(now).and_then(|n| midnight(n).checked_sub(midnight(d))))
+}
+
+/// "Today", "Yesterday" or "Sunday, 20 December".
+pub(crate) fn day_name(t: [u8; 5], now: u32) -> Text {
+    let mut s = Text::new();
+    match day_of(t, now) {
+        (_, Some(0)) => s.say("Today", &[]),
+        (_, Some(1)) => s.say("Yesterday", &[]),
+        (d, _) => return d.date(),
+    }
+    s
+}
+
+/// "Today", "Yesterday", the day of the last week, or "02.12".
+pub(crate) fn day_short(t: [u8; 5], now: u32) -> Text {
+    let mut s = Text::new();
+    match day_of(t, now) {
+        (_, Some(0 | 1)) => return day_name(t, now),
+        (d, Some(2..=6)) => s.say("{}", &[&tr(DAYS[d.weekday()])]),
+        _ => s.say("{}", &[&format_args!("{:02}.{:02}", t[2], t[1])]),
+    }
+    s
 }
 
 struct Clock {
@@ -198,7 +244,7 @@ mod tests {
     fn formats() {
         let mut t = [0; 5];
         assert_eq!(at(2026, 12, 17, 9, 5).time(&mut t), "09:05");
-        assert_eq!(at(2026, 12, 17, 9, 5).date().as_str(), "Thu, 17 Dec");
-        assert_eq!(at(2027, 1, 3, 0, 0).date().as_str(), "Sun, 3 Jan");
+        assert_eq!(at(2026, 12, 17, 9, 5).date().as_str(), "Thursday, 17 December");
+        assert_eq!(at(2027, 1, 3, 0, 0).date().as_str(), "Sunday, 3 January");
     }
 }

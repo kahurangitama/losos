@@ -5,7 +5,7 @@ use crate::wallpaper::{swatch, Wallpaper, BUILT_IN, COLORS};
 use crate::{dial_char, Action, Host, Screen, Shell, FONT_SIZES, PROFILES};
 use core::fmt::Write;
 use sc_abi::key;
-use sc_nui::{icons, sym, Align, Font, Obj, Ui};
+use sc_nui::{sym, Align, Font, Obj, Ui};
 
 impl Shell {
     /// Show `paper` as the wallpaper candidate. The memory of a picture must stay valid and unchanged
@@ -58,7 +58,7 @@ impl Shell {
         self.alarm_on = false;
         set_theme(0);
         sc_nui::set_large_text(false);
-        self.set_wallpaper(Wallpaper::PLAIN, BUILT_IN[0]);
+        self.set_wallpaper(Wallpaper::PLAIN, BUILT_IN[crate::wallpaper::DEFAULT]);
         self.wallpaper_source = crate::settings::Source::NONE;
     }
 
@@ -121,7 +121,7 @@ impl Shell {
             Profiles => match k {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
-                _ if back => self.show(ui, host, Settings, self.settings_sel),
+                _ if back => self.show_group(ui, host),
                 _ if ok => {
                     self.profile = self.sel;
                     self.show(ui, host, Profiles, self.sel)
@@ -216,23 +216,23 @@ impl Shell {
         let mut t = Text::new();
         t.say("{}  {} of {}  {}", &[&sym::LEFT, &(self.wallpaper_sel + 1), &(BUILT_IN.len() + host.picture_count()), &sym::RIGHT]);
         card.label(0, 27, 212, Font::S12, ink2(), Align::Center, t.as_str());
-        self.clock_face(root);
+        self.clock_face(root, -1, 34);
         softkeys(root, "Set", "Back");
     }
 
     /// The big time and date of the home and lock screens.
-    pub(crate) fn clock_face(&self, root: Obj) {
+    pub(crate) fn clock_face(&self, root: Obj, x: i32, y: i32) {
         match clock::get(self.now) {
             Some(t) => {
-                let face = root.label(0, 46, 240, Font::S48, ink(), Align::Center, t.time(&mut [0; 5]));
+                let face = root.label(x, y, 240, Font::Clock, ink(), Align::Center, t.time(&mut [0; 5]));
                 if self.minute_new {
                     face.hop(-10, 420, 0);
                 }
-                root.label(0, 104, 240, Font::S16, ink(), Align::Center, t.date().as_str());
+                root.label(0, y + 46, 240, Font::Caption, ink2(), Align::Center, t.date().as_str());
             }
             None => {
-                root.label(0, 46, 240, Font::S48, ink(), Align::Center, "--:--");
-                root.label(0, 104, 240, Font::S12, ink(), Align::Center, tr("Clock is not set"));
+                root.label(x, y, 240, Font::Clock, ink(), Align::Center, "--:--");
+                root.label(0, y + 46, 240, Font::Caption, ink2(), Align::Center, tr("Clock is not set"));
             }
         }
     }

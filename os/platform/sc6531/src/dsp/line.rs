@@ -27,8 +27,8 @@ struct Line {
     tries: u8,
     /// The server has answered.
     reached: bool,
-    /// Bytes for the main program and from it.
-    came: Ring<6144>,
+    /// Bytes for the main program, more than a window, and from it.
+    came: Ring<12_288>,
     goes: Ring<1024>,
     /// How many of `goes` are on their way, and how much room the server was told of.
     sent: usize,
@@ -47,6 +47,7 @@ enum Ear {
     Order,
 }
 
+const _: () = assert!(Stream::WINDOW < 12_288);
 static mut LINE: Line =
     Line { state: State::Idle, host: ([0; HOST], 0), tries: 0, reached: false, came: Ring::new(), goes: Ring::new(), sent: 0, told: 0, since: 0, ear: Ear::Shut };
 
@@ -152,16 +153,21 @@ pub(super) fn take(s: &mut Stream, packet: &[u8]) -> Option<bool> {
     let before = s.connected();
     // the buffers may already belong to the next order
     let open = l.state == State::Open;
-    let (done, new) = s.take(packet, if open { l.goes.len() } else { 0 }, l.came.room())?;
+    let c = s.take(packet, if open { l.goes.len() } else { 0 }, l.came.room())?;
     if !open {
         return Some(false);
     }
-    l.goes.drop_first(done);
-    l.sent = l.sent.saturating_sub(done);
-    l.came.put(new);
+    l.goes.drop_first(c.done);
+    l.sent = l.sent.saturating_sub(c.done);
+    if let Some((at, data)) = c.later {
+        l.came.put_ahead(at, data);
+    }
+    l.came.put(c.new);
+    l.came.grow(c.joined);
     l.since = millis();
     if s.connected() {
         (l.reached, l.ear) = (true, Ear::Stream);
     }
-    Some(!before || !new.is_empty() || s.over())
+    // also about what came before its turn: the server learns of the gap
+    Some(!before || !c.new.is_empty() || c.later.is_some() || s.over())
 }

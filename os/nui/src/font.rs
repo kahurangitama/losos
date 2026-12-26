@@ -1,5 +1,7 @@
 //! Font tables (generated, see tools/gen_fonts.py) and text metrics.
 
+use crate::kern;
+
 /// One glyph. `adv` is the advance in 1/16 pixel; `off` points into the font's 4 bpp bitmap, rows of `(w + 1) / 2` bytes.
 pub struct Glyph {
     pub off: u32,
@@ -45,7 +47,7 @@ pub static F14_BODY: Font = plain(14, 1, 18, 4, 0);
 pub static F15: Font = plain(15, 11, 18, 3, 0);
 pub static F16_HEAD: Font = plain(16, 2, 20, 4, 0);
 pub static F22: Font = plain(22, 12, 26, 5, 8);
-pub static F28_BIG: Font = plain(28, 4, 32, 6, 8);
+pub static F30: Font = plain(30, 14, 34, 7, 8);
 pub static F40: Font = plain(40, 13, 44, 7, 8);
 
 impl Font {
@@ -59,12 +61,30 @@ impl Font {
         self.extra.binary_search_by_key(&(cp.min(0xffff) as u16), |e| e.0).map_or(0, |i| self.extra[i].1 as usize)
     }
 
-    /// Advance of glyph `g` in whole pixels.
+    /// Advance of glyph `g` in 1/16 pixel. Sum them up and round the sum ([`whole`]): rounding each one makes long texts too wide or too narrow.
     #[inline]
     pub fn advance(&self, g: usize) -> i32 {
         let adv = if g & OUTLINE != 0 { crate::svf::advance(self.ppem, g ^ OUTLINE) } else { self.glyphs[g].adv as i32 };
-        (adv + 8 - self.tight as i32) >> 4
+        adv - self.tight as i32
     }
+
+    /// Change of the distance between glyph `a` and the glyph `b` after it, in 1/16 pixel.
+    #[inline]
+    pub fn kern(&self, a: usize, b: usize) -> i32 {
+        if a & b & OUTLINE == 0 {
+            return 0;
+        }
+        let (a, b) = (kern::LEFT.get(a ^ OUTLINE), kern::RIGHT.get(b ^ OUTLINE));
+        let (row, column) = (a.map_or(0, |&v| v as usize), b.map_or(0, |&v| v as usize));
+        let v = kern::PAIRS[row * kern::COLUMNS + column] as i32 * self.ppem as i32 * 16;
+        (v + if v < 0 { -250 } else { 250 }) / 500
+    }
+}
+
+/// 1/16 pixels to the nearest whole pixel.
+#[inline]
+pub fn whole(x: i32) -> i32 {
+    (x + 8) >> 4
 }
 
 /// UTF-8 decoder over a byte slice (the input is a `&str`, so it is valid).
@@ -92,12 +112,13 @@ pub fn next_char(s: &[u8], i: &mut usize) -> u32 {
 
 /// Width in pixels of `s` (one line).
 pub fn text_width(f: &Font, s: &[u8]) -> i32 {
-    let (mut i, mut w) = (0, 0);
+    let (mut i, mut w, mut last) = (0, 0, 0);
     while i < s.len() {
         let g = f.gid(next_char(s, &mut i));
         if g != 0 {
-            w += f.advance(g);
+            w += f.kern(last, g) + f.advance(g);
         }
+        last = g;
     }
-    w
+    whole(w)
 }
