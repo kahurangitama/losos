@@ -858,12 +858,16 @@ impl Requests {
 
 /// Give the DSP data to send; false when its ring is full. Stock 0x36630.
 fn hand_over(e: &uplink::Entry) -> bool {
+    lay(e) && send(e.command)
+}
+/// Put data into the ring without telling the DSP yet: one command tells of several (stock 0x7b7dc).
+fn lay(e: &uplink::Entry) -> bool {
     let entry = (get(SEND_IN) + 1) & 3;
     if entry == get(SEND_OUT) {
         return false;
     }
     e.words.iter().enumerate().for_each(|(k, &w)| put(SENDS + entry as usize * uplink::ENTRY + k, w));
-    put_sure(SEND_IN, entry) && send(e.command)
+    put_sure(SEND_IN, entry)
 }
 
 fn listen(p: &mut DspProbe, body: impl FnOnce(&mut DspProbe)) {

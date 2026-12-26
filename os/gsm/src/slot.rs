@@ -24,21 +24,29 @@ pub fn start(now: u32, (t1, t3, t2): (u8, u8, u8)) -> u32 {
 
 type Block = [u8; BLOCK];
 
-/// Blocks given to the DSP that wait for their turn, and those to be given again. The DSP numbers them by its own frames.
+/// Blocks given to the DSP that wait for their turn, with frame and slot, and those to be given again. The DSP numbers them by
+/// its own frames.
 #[derive(Default)]
 pub struct Handed {
-    waiting: [Option<(u32, Block)>; 4],
-    again: [Option<Block>; 4],
+    waiting: [Option<(u32, u8, Block)>; 8],
+    again: [Option<Block>; 8],
 }
 
 impl Handed {
-    pub fn add(&mut self, frame: u32, block: Block) {
+    pub fn add(&mut self, frame: u32, slot: u8, block: Block) {
         if let Some(w) = self.waiting.iter_mut().find(|w| w.is_none()) {
-            *w = Some((frame, block));
+            *w = Some((frame, slot, block));
         }
     }
-    pub fn full(&self) -> bool {
-        self.waiting.iter().all(|w| w.is_some())
+    /// How many wait in this slot, and the frame of the oldest.
+    pub fn pending(&self, slot: u8) -> (u8, u32) {
+        let mut all = self.waiting.iter().flatten().filter(|w| w.1 == slot);
+        let first = all.next();
+        (first.is_some() as u8 + all.count() as u8, first.map_or(0, |w| w.0))
+    }
+    /// Four for each of the `slots` we send in are under way.
+    pub fn full(&self, slots: u8) -> bool {
+        self.waiting.iter().flatten().count() >= self.waiting.len().min(4 * slots as usize)
     }
     fn missed(&mut self, block: Block) {
         if let Some(a) = self.again.iter_mut().find(|a| a.is_none()) {
@@ -46,10 +54,10 @@ impl Handed {
         }
     }
     /// The DSP tells of the block in `frame` (only the lower 24 bits count, any frame of the block) whether it went out.
-    /// False = not one of ours.
-    pub fn report(&mut self, frame: u32, sent: bool) -> bool {
-        let Some(i) = self.waiting.iter().position(|w| w.is_some_and(|(f, _)| frame.wrapping_sub(f) & 0xff_ffff < 5)) else { return false };
-        let Some((_, block)) = self.waiting[i].take() else { return false };
+    /// Without a slot it is the first one of that frame. False = not one of ours.
+    pub fn report(&mut self, frame: u32, slot: Option<u8>, sent: bool) -> bool {
+        let Some(i) = self.waiting.iter().position(|w| w.is_some_and(|(f, s, _)| frame.wrapping_sub(f) & 0xff_ffff < 5 && slot.is_none_or(|slot| slot == s))) else { return false };
+        let Some((.., block)) = self.waiting[i].take() else { return false };
         self.close(i);
         if !sent {
             self.missed(block);
@@ -58,7 +66,7 @@ impl Handed {
     }
     /// The DSP is at frame `now`: what nobody told of for so long did not go out.
     pub fn tick(&mut self, now: u32) {
-        while let Some((_, block)) = self.waiting[0].filter(|w| now > w.0 + 12) {
+        while let Some((.., block)) = self.waiting[0].filter(|w| now > w.0 + 12) {
             self.waiting[0] = None;
             self.close(0);
             self.missed(block);
@@ -100,20 +108,28 @@ mod tests {
     fn what_was_not_sent_is_given_again() {
         let mut h = Handed::default();
         for i in 0..4 {
-            assert!(!h.full());
-            h.add(100 + 4 * i, [i as u8; BLOCK]);
+            assert!(!h.full(1));
+            h.add(100 + 4 * i, 3, [i as u8; BLOCK]);
         }
-        assert!(h.full());
-        assert!(h.report(100, true) && h.report(107, false) && !h.report(100, true));
+        assert!(h.full(1) && !h.full(2));
+        assert!(!h.report(100, Some(4), true));
+        assert!(h.report(100, Some(3), true) && h.report(107, None, false) && !h.report(100, None, true));
         h.tick(121);
         assert_eq!(h.again(), Some([1; BLOCK]));
         assert_eq!(h.again(), Some([2; BLOCK]));
         assert_eq!(h.again(), None);
-        assert!(h.report(112, true) && !h.full());
+        assert!(h.report(112, None, true) && !h.full(1));
         h.tick(500);
         assert_eq!(h.again(), None);
         // the DSP tells 24 bits
-        h.add(0x100_0002, [9; BLOCK]);
-        assert!(h.report(2, false) && h.again() == Some([9; BLOCK]));
+        h.add(0x100_0002, 3, [9; BLOCK]);
+        assert!(h.report(2, None, false) && h.again() == Some([9; BLOCK]));
+        // two slots in the same frames
+        h.add(600, 3, [1; BLOCK]);
+        h.add(600, 4, [2; BLOCK]);
+        assert_eq!((h.pending(3), h.pending(5)), ((1, 600), (0, 0)));
+        assert!(h.report(601, Some(4), true) && !h.report(601, Some(4), true));
+        h.tick(613);
+        assert_eq!((h.again(), h.again()), (Some([1; BLOCK]), None));
     }
 }

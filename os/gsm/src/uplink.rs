@@ -73,14 +73,19 @@ pub fn cipher(algorithm: u8, key: [u8; 8]) -> [[u16; 5]; 2] {
 pub fn packet(frame: u32, slot: u8, answer: bool, data: &[u8; 23]) -> Entry {
     let Entry { mut words, .. } = entry(8, data);
     (words[0], words[2], words[3]) = (frame as u16, answer as u16, slot as u16);
-    Entry { words, command: [4, 6, 1, 0, 0] }
+    Entry { words, command: packet_command(1) }
+}
+
+/// The command for `n` entries of a packet channel in the ring, not more than one for each slot. Stock 0x7b8f0.
+pub fn packet_command(n: u8) -> [u16; 5] {
+    [4, 6, n as u16, 0, 0]
 }
 
 /// "All received" as four access bursts, of 11 bits when `long` (TS 44.060, 11.2.2; stock 0x58036).
 pub fn packet_bursts(frame: u32, slot: u8, bsic: u8, long: bool) -> Entry {
     let Entry { mut words, .. } = entry(0, &if long { [1, bsic, 7, 0xfc] } else { [0, bsic, 0, 0x7f] });
     (words[0], words[2], words[3]) = (frame as u16, 1, slot as u16);
-    Entry { words, command: [4, 6, 1, 0, 0] }
+    Entry { words, command: packet_command(1) }
 }
 
 /// What the DSP does in a block of a packet channel.
