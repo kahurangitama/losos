@@ -6,7 +6,9 @@ use crate::ip::{Address, HEAD, around, check, head};
 const TCP: u8 = 6;
 /// The longest segment we take: with its headers one frame of the packet network.
 const SEGMENT: u16 = 456;
-const WINDOW: u32 = 5_472;
+/// The most that comes unasked: a second of four slots and more (45 kbit/s), for a word of ours takes half a second and longer to
+/// have an effect.
+const WINDOW: u32 = 24 * SEGMENT as u32;
 const FIN: u8 = 1;
 const SYN: u8 = 2;
 const RST: u8 = 4;
@@ -294,6 +296,8 @@ pub struct Fetch<'a> {
     pub head: u32,
     pub sum: u32,
     pub sure: bool,
+    /// The server is told of no more room than this.
+    pub window: usize,
 }
 
 /// A sum over bytes and their places that may be taken in any order, piece by piece.
@@ -303,7 +307,7 @@ pub fn sum(at: u32, data: &[u8]) -> u32 {
 
 impl<'a> Fetch<'a> {
     pub fn new(us: Address, them: Address, port: u16, first: u32, request: &'a [u8], most: u32) -> Self {
-        Self { stream: Stream::new(us, them, (port, 80), first), request, got: 0, most, status: 0, head: 0, sum: 0, sure: true }
+        Self { stream: Stream::new(us, them, (port, 80), first), request, got: 0, most, status: 0, head: 0, sum: 0, sure: true, window: Stream::WINDOW }
     }
     pub fn connected(&self) -> bool {
         self.stream.connected
@@ -313,7 +317,7 @@ impl<'a> Fetch<'a> {
         self.stream.ended || self.got >= self.most
     }
     pub fn say(&self, out: &mut [u8]) -> usize {
-        self.stream.say(self.request, self.most.saturating_sub(self.got) as usize, out)
+        self.stream.say(self.request, self.window.min(self.most.saturating_sub(self.got) as usize), out)
     }
     pub fn stop(&self, out: &mut [u8]) -> usize {
         self.stream.stop(out)

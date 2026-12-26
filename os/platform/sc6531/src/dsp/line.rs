@@ -27,8 +27,8 @@ struct Line {
     tries: u8,
     /// The server has answered.
     reached: bool,
-    /// Bytes for the main program and from it.
-    came: Ring<6144>,
+    /// Bytes for the main program, more than a window, and from it.
+    came: Ring<12_288>,
     goes: Ring<1024>,
     /// How many of `goes` are on their way, and how much room the server was told of.
     sent: usize,
@@ -47,6 +47,7 @@ enum Ear {
     Order,
 }
 
+const _: () = assert!(Stream::WINDOW < 12_288);
 static mut LINE: Line =
     Line { state: State::Idle, host: ([0; HOST], 0), tries: 0, reached: false, came: Ring::new(), goes: Ring::new(), sent: 0, told: 0, since: 0, ear: Ear::Shut };
 

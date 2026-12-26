@@ -37,6 +37,11 @@ const CLASS: u8 = 10;
 /// To compare them on the same cell: every other connection of a trial build as a phone of class 12. **Only for tests.**
 const COMPARE: bool = cfg!(feature = "ram-trial") && option_env!("E281_COMPARE").is_some();
 static mut NOW: u8 = CLASS;
+/// The same with the window of TCP as it was before, 5,472 bytes (`E281_COMPARE=window`), or the class (any other value).
+fn small_window() -> bool {
+    // SAFETY: in the job
+    COMPARE && option_env!("E281_COMPARE") == Some("window") && unsafe { OPENED } & 1 == 1
+}
 /// The class the network was told of last.
 fn class() -> u8 {
     // SAFETY: one byte, changed only in the job between two connections
@@ -152,7 +157,7 @@ pub fn online() -> Online {
 }
 
 static mut RECEIVER: Receiver = Receiver::new(0);
-static mut INBOX: Inbox = Inbox { bytes: [0; 7_000], used: 0, list: [(0, 0, 0); 32], len: 0, fillers: 0, lost: 0 };
+static mut INBOX: Inbox = Inbox { bytes: [0; 14_000], used: 0, list: [(0, 0, 0); 64], len: 0, fillers: 0, lost: 0 };
 static mut JOINER: sm::Joiner = sm::Joiner::new();
 static mut OPENED: u8 = 0;
 
@@ -212,12 +217,12 @@ fn trace_packet(ms: u32, came: bool, p: &[u8]) {
     trace([ms, 2 + came as u32, (p.len() as u32) << 16 | flags, numbers]);
 }
 
-/// Frames of the network that came in one stay, whole.
+/// Frames of the network that came in one stay, whole: a window of TCP with all heads, and some more.
 struct Inbox {
-    bytes: [u8; 7_000],
+    bytes: [u8; 14_000],
     used: usize,
     /// Where each is, its length and when it came.
-    list: [(u16, u16, u32); 32],
+    list: [(u16, u16, u32); 64],
     len: usize,
     /// Frames that only filled the channel, and frames there was no room for.
     fillers: u16,
@@ -317,7 +322,7 @@ pub(super) fn attach(p: &mut DspProbe, sim: &mut Card, phone: &Phone, cell: &mut
     let Some(si) = gprs::Packet::from_type13(si) else { return d };
     // SAFETY: in the job
     unsafe { ASKED = 0 };
-    if COMPARE && internet {
+    if COMPARE && internet && option_env!("E281_COMPARE") != Some("window") {
         // SAFETY: as in `class`
         unsafe { NOW = if OPENED & 1 == 0 { CLASS } else { 12 } };
     }
@@ -582,7 +587,7 @@ impl Session<'_> {
             let (good, bad, ours) = if round.is_some() { (s.good, s.bad, s.ours) } else { (0, 0, 0) };
             trace([
                 millis(),
-                (what as u32) << 8 | (class() as u32) << 24 | (sends as u32) << 4 | (carried as u32) << 5 | (s.up as u32) << 6 | round.map_or(0, |e| e as u32 + 1) << 16,
+                (what as u32) << 8 | (class() as u32 | (small_window() as u32) << 6) << 24 | (sends as u32) << 4 | (carried as u32) << 5 | (s.up as u32) << 6 | round.map_or(0, |e| e as u32 + 1) << 16,
                 (good as u32) << 16 | (bad as u32) << 8 | ours.min(255) as u32,
                 (self.d.orders.0 as u32) << 24 | (self.d.orders.2 as u32) << 16 | (self.d.grants.0 as u32) << 8 | self.d.grants.1 as u32,
             ]);
@@ -600,6 +605,9 @@ impl Session<'_> {
             let (fillers, lost) = unsafe { (INBOX.fillers, INBOX.lost) };
             self.d.way.other.1 = self.d.way.other.1.saturating_add(fillers);
             self.d.way.lost = self.d.way.lost.saturating_add(lost);
+            if lost > 0 {
+                trace([millis(), 15, lost as u32, 0]);
+            }
             let mut news = false;
             // of the file in this round: when the first packet came, bytes after it, when the last one came
             let mut flow: Option<(u32, u32, u32)> = None;
@@ -823,7 +831,12 @@ impl Session<'_> {
             } else if what == 4 && tries == 0 {
                 wanted = asked;
                 match far {
-                    Some(them) => file = tcp::Fetch::new(us, them, 0xc000 | id >> 2, asked ^ (id as u32) << 16, REQUEST, FILE),
+                    Some(them) => {
+                        file = tcp::Fetch::new(us, them, 0xc000 | id >> 2, asked ^ (id as u32) << 16, REQUEST, FILE);
+                        if small_window() {
+                            file.window = 5_472;
+                        }
+                    }
                     None => what = 5,
                 }
             }
