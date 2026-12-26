@@ -16,7 +16,7 @@
 ## RAM boot
 | Ключ | Значення | Платформа (`soc:*`) | Статус | Розширена нотатка (UA) |
 |---|---|---|---|---|
-| `boot.nor_hook` | `0x90c14 b 0x564 -> b 0x100000` | `soc:sc6531e` | `canonical` | Перехід стоїть після налаштування PSRAM і тактів; раніша точка (0x90bd4) лишала PSRAM неналаштованою. Ref: `tools/mkapp/src/flash.rs` |
+| `boot.nor_hook` | `0x90b34 -> sc_boot_entry; 0x90c14 b 0x564 -> b 0x100000` | `soc:sc6531e` | `canonical` | ОС стартує власним кодом: перша інструкція обробника скидання веде в `boot.rs`, який сам налаштовує такти й PSRAM. Перехід за `0x90c14` потрібен образам без власного старту (bring-up): він стоїть після стокового налаштування, а раніша точка (0x90bd4) лишала PSRAM неналаштованою. Ref: `tools/mkapp/src/flash.rs`, `os/platform/sc6531/src/boot.rs` |
 | `ramboot.trial_region` | `0x04300000..0x04400000` | `soc:sc6531e` | `canonical` | Останній мегабайт PSRAM; адреса має збігатися в приймачі, лінкері пробного образу та інструментах на комп'ютері. Ref: `os/ramboot/src/lib.rs`, `vendor/ergo/e281/trial.x` |
 | `ramboot.signature` | `ed25519(sha256(header56 + image))` | `soc:sc6531e` | `canonical` | Доповнення кадрів нулями не хешується; розбіжність між комп'ютером і резидентом означає відмову прийняти образ. Ref: `os/ramboot/src/lib.rs` |
 

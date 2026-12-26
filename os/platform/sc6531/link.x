@@ -4,6 +4,7 @@
 INCLUDE memory.x
 ENTRY(_start)
 _enter = __main;
+_boot = 0; /* the PSRAM is up already */
 
 SECTIONS
 {

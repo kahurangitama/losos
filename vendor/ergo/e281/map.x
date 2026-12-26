@@ -28,7 +28,7 @@ SECTIONS
   /* runs before anything has been copied: may use nothing of the other sections */
   .boot ORIGIN(NOR) : {
     KEEP(*(.vectors))
-    *(.text.sc_map .text.sc_launch)
+    *(.text.sc_map .text.sc_launch .text.sc_boot .text.sc_boot_init .rodata.sc_boot)
   } > NOR
   .cold : ALIGN(4) {
     INCLUDE cold.x
@@ -79,6 +79,7 @@ SECTIONS
   _arena_start = _low_end;
   _arena_end = ORIGIN(RAM) + LENGTH(RAM);
   _enter = sc_enter_mapped;
+  _boot = sc_boot_entry;
 
   ASSERT(_low_end <= _arena_end, "RAM overflow: the code reaches into the Bluetooth controller's window")
   ASSERT(_arena_end - _arena_start >= 2M, "less than 2 MiB left for apps")

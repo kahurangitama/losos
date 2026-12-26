@@ -239,6 +239,31 @@ class Tests(unittest.TestCase):
         link.send.assert_called_once_with(0x10000000, expected, 4096)
         link.exchange.assert_called_once_with(link.cmd.cmd_reset())
 
+    def test_own_start(self):
+        r = loader.RESET
+        self.stock[r:r+4] = self.template[r:r+4] = loader.RESET_WORD
+        own = self.template.copy()
+        own[r:r+4] = struct.pack("<I", 0xea000000 | ((loader.START+8-r-8)//4))
+        live = self.template.copy()
+        live[0x390000] = 2
+        image = loader.compose(self.stock, live, own, self.fw)
+        self.assertEqual(image[r:r+4], own[r:r+4])
+        self.assertEqual(image[0x390000], 2)
+        self.assertEqual([i for i in range(loader.START) if image[i] != live[i]], [i for i in range(r, r+4) if own[i] != live[i]])
+        # and back to the vendor's start
+        self.assertEqual(loader.compose(self.stock, image, self.template, self.fw), bytes(live))
+        # only a jump into the firmware, and nothing else next to it
+        for word in (0xea000000 | ((loader.START+0x1000-r-8)//4), 0xea000000, 0xe1a00000):
+            bad = own.copy()
+            bad[r:r+4] = struct.pack("<I", word)
+            with self.assertRaises(ValueError):
+                loader.compose(self.stock, live, bad, self.fw)
+        for data in (own, live):
+            bad = data.copy()
+            bad[r+4] ^= 1
+            with self.assertRaises(ValueError):
+                loader.compose(self.stock, bad if data is live else live, bad if data is own else own, self.fw)
+
     def hooked(self):
         hooked = bytearray(self.stock)
         hooked[loader.ADI_WRITE:loader.ADI_WRITE+10] = loader.ADI_DETOUR + bytes(2) + b"\xa1\x38\x3a\x00"

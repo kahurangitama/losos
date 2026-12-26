@@ -1,5 +1,6 @@
-//! Patch a stock SC6531E flash dump so that, after the vendor's hardware init (ADI/pins, clocks,
-//! PSRAM controller, boot stages), control goes to our firmware instead of the vendor RTOS.
+//! Patch a stock SC6531E flash dump so that control goes to our firmware: from the reset handler when it has a start of its own
+//! ([`RESET`]), otherwise after the vendor's hardware init (ADI/pins, clocks, PSRAM controller, boot stages), instead of the
+//! vendor RTOS.
 //!
 //! Stock Ergo E281 reset path (ps at 0x90b34): `blx 0x73a` (ADI/pins), `blx 0x550`, `blx 0xed0`
 //! (hardware init stage: clocks 0x8b00004c, EMC/PSRAM 0x2000_0000), `bl 0x909f8`, `blx 0xee0`,
@@ -27,7 +28,32 @@ pub fn patch(orig: &[u8], fw: &[u8], load_addr: usize) -> Result<Vec<u8>, String
     o[load_addr..load_addr + fw.len()].copy_from_slice(fw);
     let insn = 0xea00_0000u32 | (off as u32 & 0x00ff_ffff);
     o[HOOK..HOOK + 4].copy_from_slice(&insn.to_le_bytes());
+    // With a start of its own none of the vendor's code runs: the reset handler jumps there. Same flash sector as HOOK; the first
+    // sector, which the ROM checks, stays as it is.
+    if let Some(boot) = own_start(fw) {
+        if orig[RESET..RESET + 4] != RESET_ORIG {
+            return Err(format!("unexpected bytes at {RESET:#x}: this is not the Ergo E281 dump the start was made for"));
+        }
+        if boot % 4 != 0 || !(load_addr..load_addr + fw.len()).contains(&boot) {
+            return Err("the start address is not ARM code inside the firmware image".into());
+        }
+        let insn = 0xea00_0000u32 | ((boot - RESET - 8) / 4) as u32;
+        o[RESET..RESET + 4].copy_from_slice(&insn.to_le_bytes());
+    }
     Ok(o)
+}
+
+/// The vendor's reset handler, where the vector at 0 leads: `ldr ip, [pc, #-352]`.
+pub const RESET: usize = 0x90b34;
+const RESET_ORIG: [u8; 4] = 0xe51f_c160u32.to_le_bytes();
+
+/// Where a firmware says that its own start is (os/platform/sc6531/src/lib.rs, `_start`): "BOOT", then the address, or 0 for
+/// one that wants the vendor's start first (bring-up, hooks).
+const BOOT: usize = 0x24;
+
+fn own_start(fw: &[u8]) -> Option<usize> {
+    let word = |at: usize| fw.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    (word(BOOT)? == u32::from_le_bytes(*b"BOOT")).then(|| word(BOOT + 4)).flatten().filter(|&a| a != 0).map(|a| a as usize)
 }
 
 /// Vendor ADI write routine (ps.bin): `push {r3-r7,lr}; movs r6,r0; movs r7,r1; bl 0x15dd2`.

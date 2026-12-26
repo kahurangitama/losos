@@ -28,7 +28,7 @@ canon_ref: docs/guides/CANON.all.md
 
 | Section | Runs at | Content |
 |---|---|---|
-| `.boot` | in place, `0x100000` | `_start`, `sc_enter_mapped`, `sc_launch` |
+| `.boot` | in place, `0x100000` | `_start`, `sc_enter_mapped`, `sc_launch`, `boot.rs` |
 | `.cold` (`cold.x`) | in place | shell screens, tests, HTTPS, store, bundled apps, DSP patch, Bluetooth blob A |
 | `.bt_image` | copied to the window at Bluetooth start | blob B |
 | `.high`, `.low` | copied at boot; VA = PA - `0x03f00000` / PA - `0x03b00000` | hot code |

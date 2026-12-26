@@ -7,6 +7,7 @@
 pub mod audio;
 pub mod bt;
 pub mod board;
+mod boot;
 pub mod bf30a2;
 pub mod camera;
 pub mod camrec;
@@ -52,8 +53,11 @@ _start:
     b .          @ reserved
     b .          @ irq   (never used: the stock image is at 0, see irq.rs)
     b .          @ fiq
-reset:
-    msr cpsr_c, #0xD3          @ SVC mode, IRQ+FIQ masked
+reset:                         @ stays at 0x20: the RAM loader knows an image by its first word
+    b 3f
+    .ascii "BOOT"              @ 0x24, for `mkapp flash`: where the boot ROM goes, see boot.rs; 0: the vendor's start comes first
+    .word _boot
+3:  msr cpsr_c, #0xD3          @ SVC mode, IRQ+FIQ masked
     ldr sp, =_stack_top
     ldr r0, =_sbss
     ldr r1, =_ebss

@@ -152,8 +152,8 @@ make plan         # which flash sectors change vs your stock dump (flashes nothi
 
 What `make emu` builds: `build/e281.bin` (the OS, about 1 MB with fonts and icons), `build/apps/*.cvr`, `build/sd.img`
 (FAT32 with `/apps`), and `build/flash_e281.bin` = your stock dump with our firmware at flash
-0x100000 and the vendor's final `b 0x564` at 0x90c14 (C runtime/RTOS start) redirected to it. The
-vendor `ps` still does its hardware init first (clock, PSRAM controller, ADI); then our OS takes over. **This overwrites the
+0x100000 and the vendor's reset handler at 0x90b34 redirected to it. Our own start (`os/platform/sc6531/src/boot.rs`) sets up the
+clocks and the PSRAM controller; none of the vendor's start runs. **This overwrites the
 vendor user code in the image** (the original is untouched on disk). Do not flash it to a
 phone without a verified backup/recovery path.
 

@@ -63,6 +63,15 @@ fn sample(addr: u32) -> Option<u32> {
         | 0x8c00_019c | 0x8c00_01a0 | 0x8c00_01b4 | 0x8c00_01b8 | 0x8c00_01bc => {
             Some(rd(addr as usize))
         }
+        // What the start sets up (boot.rs): the PSRAM and flash controllers, clocks, the PSRAM chip's id. Always clocked, and
+        // none of these changes by being read.
+        0x2000_0000 | 0x2000_0004 | 0x2000_0008 | 0x2000_0020..=0x2000_0038 | 0x2000_0050 | 0x2000_0054 | 0x2000_005c
+        | 0x2000_0080..=0x2000_008c | 0x2000_0094 | 0x2000_00a0 | 0x20a0_0000 | 0x20a0_0014..=0x20a0_0020 | 0x20a0_0028
+        | 0x20a0_0040..=0x20a0_0048 | 0x20a0_0070 | 0x20a0_0200 | 0x2050_0168 | 0x8b00_01a0 | 0x8d20_002c | 0x8d20_0030
+            if addr & 3 == 0 =>
+        {
+            Some(rd(addr as usize))
+        }
         // Screen backlight (WHTLED_CTRL) and keypad light (KPLED_CTRL).
         0x8200_153c | 0x8200_1540 => Some(adi_read(addr)),
         // Analog-die reset status (base 0x82001400 + 0x168..=0x17c): read-only ADI reads.

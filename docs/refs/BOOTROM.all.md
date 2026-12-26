@@ -76,7 +76,7 @@ Files are in `vendor/ergo/e281/re`.
 | Адреса / Символ вендора | Що робить у стоковій прошивці | Вплив на наш код (файл/символ) |
 |---|---|---|
 | `0x00000020` | Header word `0x36353632` | ROM boots NOR only because of it; images must keep it |
-| `0x00000024` → `0x90b34` | Reset vector and reset handler | Runs before our hook |
+| `0x00000024` → `0x90b34` | Reset vector and reset handler | The first word of the handler is our branch to `sc_boot_entry` (`RESET` in `tools/mkapp/src/flash.rs`) |
 | `0x90b6c` | Sets SP to `0x40002000` | The early stack ends just below the record |
 | `0x90c14` | `b 0x564`, the C runtime and scatter-load | `HOOK` in `tools/mkapp/src/flash.rs` replaces it, so stock scatter-load does not run |
 | `0xa6bd0` | Scatter entry: `0xb0d94` → `0x40002000`, `0x2c` bytes | Installs the boot record; skipped when our OS boots |
