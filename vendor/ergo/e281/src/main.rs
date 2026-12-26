@@ -128,21 +128,20 @@ fn set_lights(percent: u32) {
 
 #[no_mangle]
 pub extern "C" fn __main() -> ! {
-    // Early NOR-only receive window, before enabling the MMU or using SHADOW.
+    // Early receive window, while nothing uses the arena yet and no device runs.
     #[cfg(feature = "ram-resident")]
-    unsafe { soc::usb::ram_boot() };
+    unsafe { soc::usb::ram_boot(soc::arena()) };
     #[cfg(feature = "ram-trial")]
     if !soc::watchdog::set_enabled(true) {
         // The resident already armed the hardware timer. Never run unguarded.
         loop { core::hint::spin_loop(); }
     }
-    // MMU + data cache: the NES app and everything else is several times faster with cached RAM.
-    #[cfg(not(feature = "no-dcache"))]
+    // Otherwise `sc_enter_mapped` has switched on the MMU and the caches.
+    #[cfg(feature = "ram-trial")]
     unsafe {
         soc::cpu::enable_caches()
     };
-    ram_exec(true);
-    // SAFETY: linker symbols (layout.x); free RAM behind the firmware's copy, used by nothing yet.
+    // SAFETY: linker symbols; in a RAM trial the memory outside .bss (layout.x), used by nothing yet, otherwise empty.
     unsafe {
         unsafe extern "C" {
             static mut _sbehind: u32;
@@ -152,7 +151,6 @@ pub extern "C" fn __main() -> ! {
         core::ptr::write_bytes(start as *mut u8, 0, &raw const _ebehind as usize - start as usize);
     }
     // SAFETY: called once, right after the MMU came up; everything is still masked.
-    #[cfg(not(feature = "no-dcache"))]
     unsafe {
         soc::irq::init(crash_screen)
     };
@@ -199,7 +197,7 @@ pub extern "C" fn __main() -> ! {
     }
     // Stays off if no wake-up timer passes the probe.
     soc::sleep::set_enabled(true);
-    sc_shell::run(&mut sys, sc_shell::Hooks { backlight: set_lights, ram_exec, cpu_info, version: env!("OS_VERSION"), bundled: BUNDLED,
+    sc_shell::run(&mut sys, sc_shell::Hooks { backlight: set_lights, ram_exec: |_| true, cpu_info, version: env!("OS_VERSION"), bundled: BUNDLED,
         #[cfg(feature = "store")]
         store: sc_store::Source { url: "https://kahurangitama.github.io/caviar/", keys: &sc_store::KEYS },
     })
@@ -207,28 +205,6 @@ pub extern "C" fn __main() -> ! {
 
 // `BUNDLED`: the packages of the apps that are in the firmware itself. They stay in the flash, read only to start them.
 include!(concat!(env!("OUT_DIR"), "/bundled.rs"));
-
-/// Run the firmware from a copy in PSRAM (`on`) or in place from SPI flash, which is an order of magnitude slower.
-#[cfg(feature = "ram-trial")]
-fn ram_exec(_: bool) -> bool { true }
-
-#[cfg(not(feature = "ram-trial"))]
-fn ram_exec(on: bool) -> bool {
-    extern "C" {
-        static _sdata: u8;
-        static _edata: u8;
-        static _sidata: u8;
-    }
-    const ROM: usize = 0x0010_0000;
-    // the last megabyte of PSRAM, which build.rs keeps out of the linker's RAM region for this build
-    const SHADOW: usize = 0x0430_0000;
-    // SAFETY: caches were enabled at the top of `__main`; SHADOW is reserved as described.
-    unsafe {
-        let data = core::ptr::addr_of!(_edata) as usize - core::ptr::addr_of!(_sdata) as usize;
-        let len = core::ptr::addr_of!(_sidata) as usize + data - ROM;
-        soc::cpu::set_ram_exec(on && !cfg!(feature = "no-dcache"), ROM, len, SHADOW)
-    }
-}
 
 fn cpu_info() -> [u32; 3] {
     [hw::rd(0x8b00_004c), soc::cpu::control_register(), soc::cpu::cache_type()]

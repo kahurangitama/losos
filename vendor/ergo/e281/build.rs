@@ -4,6 +4,10 @@ fn main() {
     let trial = env::var_os("CARGO_FEATURE_RAM_TRIAL").is_some();
     let resident = env::var_os("CARGO_FEATURE_RAM_RESIDENT").is_some();
     assert!(!(trial && resident), "RAM trial and resident are distinct images");
+    for part in ["map.x", "cold.x"] {
+        fs::copy(part, out.join(part)).unwrap();
+        println!("cargo:rerun-if-changed={part}");
+    }
     let memory = if trial { "trial.x" } else { "memory.x" };
     let memory = fs::read_to_string(memory).unwrap() + &fs::read_to_string("layout.x").unwrap();
     fs::write(out.join("memory.x"), memory).unwrap();
@@ -32,7 +36,8 @@ fn main() {
     println!("cargo:rerun-if-changed=../../../.build_number");
     println!("cargo:rerun-if-env-changed=OS_TAG");
     println!("cargo:rustc-link-search={}", out.display());
-    println!("cargo:rustc-link-arg-bins=-Tlink.x");
+    println!("cargo:rustc-link-arg-bin=e281=-T{}", if trial { "link.x" } else { "map.x" });
+    println!("cargo:rustc-link-arg-bin=bringup=-Tlink.x");
     println!("cargo:rerun-if-changed=memory.x");
     println!("cargo:rerun-if-changed=src/pinmap.rs");
     if !Path::new("src/pinmap.rs").exists() {

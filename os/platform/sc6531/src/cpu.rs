@@ -94,6 +94,122 @@ sc_mmu_on:
     nop
     bx lr
 
+    @ The way into a firmware laid out by map.x: MMU and caches on, code copied to RAM, `__main`. Runs in place from the flash
+    @ with interrupts masked. r4 = table; a copy that does not read back equal is made again.
+    .section .text.sc_map,"ax"
+    .arm
+    .global sc_enter_mapped
+    .type sc_enter_mapped, %function
+sc_enter_mapped:
+    ldr r4, =SC_TTB
+    ldr r3, =0xc12                 @ section, full access, uncached
+    mov r1, #0
+1:  orr r2, r3, r1, lsl #20
+    cmp r1, #4                     @ flash: write-through
+    orrcc r2, r2, #0x8
+    str r2, [r4, r1, lsl #2]
+    add r1, r1, #1
+    cmp r1, #4096
+    bne 1b
+    ldr r3, =0x04000c1e            @ PSRAM: write-back
+    add r0, r4, #0x40 * 4
+    add r5, r4, #5 * 4             @ 0x005..0x007: its first three megabytes once more, for .low
+    mov r1, #0
+2:  orr r2, r3, r1, lsl #20
+    str r2, [r0, r1, lsl #2]
+    cmp r1, #3
+    strne r2, [r5, r1, lsl #2]
+    streq r2, [r4, #4 * 4]         @ 0x004: the last one, for .high
+    add r1, r1, #1
+    cmp r1, #4
+    bne 2b
+    mov r2, #0
+    str r2, [r4, #0x3f * 4]        @ nothing below the stack
+
+    mov r1, #0
+    mcr p15, 0, r1, c7, c6, 0      @ invalidate D-cache (it has never been on)
+    mcr p15, 0, r1, c7, c10, 4     @ drain write buffer
+    mcr p15, 0, r1, c8, c7, 0      @ invalidate TLBs
+    mcr p15, 0, r4, c2, c0, 0      @ translation table base
+    mov r1, #1
+    mcr p15, 0, r1, c3, c0, 0      @ domain 0 = client
+    mrc p15, 0, r1, c1, c0, 0
+    orr r1, r1, #5                 @ MMU, D-cache
+    mcr p15, 0, r1, c1, c0, 0
+    nop
+    nop
+    nop
+
+    ldr r0, =_high_load
+    ldr r1, =_high_start
+    ldr r2, =_high_end
+    bl 3f
+    ldr r0, =_low_load
+    ldr r1, =_low_start
+    ldr r2, =_low_end
+    bl 3f
+6:  mrc p15, 0, APSR_nzcv, c7, c14, 3    @ the copies go out to the PSRAM, where they are fetched from
+    bne 6b
+    mov r0, #0
+    mcr p15, 0, r0, c7, c10, 4
+    mcr p15, 0, r0, c7, c5, 0      @ invalidate I-cache
+    ldr r0, =__main
+    bx r0
+
+    @ copy r0 to r1..r2, whole cache lines, and compare
+3:  mov r11, r0
+    mov r12, r1
+4:  cmp r1, r2
+    ldmcc r0!, {{r3-r10}}
+    stmcc r1!, {{r3-r10}}
+    bcc 4b
+    mov r0, r11
+    mov r1, r12
+5:  cmp r1, r2
+    bxcs lr
+    ldmia r0!, {{r3-r6}}
+    ldmia r1!, {{r7-r10}}
+    cmp r3, r7
+    cmpeq r4, r8
+    cmpeq r5, r9
+    cmpeq r6, r10
+    beq 5b
+    mov r0, r11
+    mov r1, r12
+    b 4b
+    .pool
+
+    @ void sc_launch(const void *image, size_t len, void *to): leave this firmware for one that lies in RAM: MMU and caches off,
+    @ copy it over whatever is at `to`, jump. Runs in place from the flash, never returns.
+    .section .text.sc_launch,"ax"
+    .arm
+    .global sc_launch
+    .type sc_launch, %function
+sc_launch:
+    msr cpsr_c, #0xD3
+1:  mrc p15, 0, APSR_nzcv, c7, c14, 3
+    bne 1b
+    mov r3, #0
+    mcr p15, 0, r3, c7, c10, 4
+    mrc p15, 0, r4, c1, c0, 0
+    bic r4, r4, #5
+    mcr p15, 0, r4, c1, c0, 0
+    nop
+    nop
+    nop
+    mcr p15, 0, r3, c8, c7, 0
+    mov r5, r2
+    add r1, r0, r1
+2:  cmp r0, r1
+    ldrcc r4, [r0], #4
+    strcc r4, [r5], #4
+    bcc 2b
+    mcr p15, 0, r3, c7, c10, 4
+    mcr p15, 0, r3, c7, c5, 0
+    bx r2
+
+    .section .text.sc_cpu,"ax"
+    .arm
     @ void sc_mmu_resync(void): after a page-table change. Cleans + invalidates the D-cache (which also pushes the
     @ new descriptor out to RAM, where the table walker reads it), then drops the TLB and the I-cache.
     .global sc_mmu_resync
@@ -174,10 +290,8 @@ pub fn clean_dcache(start: *const u8, len: usize) {
 
 #[repr(C, align(16384))]
 struct Ttb([u32; 4096]);
-static mut TTB: Ttb = Ttb([0; 4096]);
-
-/// The flash megabyte from 0x0010_0000, uncached, also while [`set_ram_exec`] shows the copy in RAM at its own address.
-pub const NOR_ALIAS: usize = 0x0060_0000;
+#[no_mangle]
+static mut SC_TTB: Ttb = Ttb([0; 4096]);
 
 /// Identity-map the address space and turn on the MMU and the data cache.
 ///
@@ -189,9 +303,10 @@ pub const NOR_ALIAS: usize = 0x0060_0000;
 /// (`clean_dcache`) before starting a transfer. Everything else is PIO.
 ///
 /// # Safety
-/// Call once, early, from SVC mode with the D-cache and MMU off.
+/// Call once, early, from SVC mode with the D-cache and MMU off. Not in a firmware laid out by map.x: there `sc_enter_mapped` has
+/// done it.
 pub unsafe fn enable_caches() {
-    let ttb = &mut *core::ptr::addr_of_mut!(TTB);
+    let ttb = &mut *core::ptr::addr_of_mut!(SC_TTB);
     for (i, e) in ttb.0.iter_mut().enumerate() {
         let base = (i as u32) << 20;
         // section | bit 4 (ARMv5 SBO) | AP = 0b11 (full access), domain 0
@@ -203,7 +318,6 @@ pub unsafe fn enable_caches() {
         }
         *e = d;
     }
-    ttb.0[NOR_ALIAS >> 20] = 0x0010_0000 | 0xc12;
     sc_mmu_on(ttb.0.as_ptr());
 }
 
@@ -223,7 +337,7 @@ pub unsafe fn map_high_vectors(phys: u32) {
     }
     t.0[0xf0] = phys | 0xffa; // cacheable, write-through
     let table = t.0.as_ptr() as u32;
-    core::ptr::write_volatile(&mut (*core::ptr::addr_of_mut!(TTB)).0[0xfff], table | 0x11); // coarse table, domain 0
+    core::ptr::write_volatile(&mut (*core::ptr::addr_of_mut!(SC_TTB)).0[0xfff], table | 0x11); // coarse table, domain 0
     sc_mmu_resync();
     sc_high_vectors();
 }
@@ -255,7 +369,25 @@ pub fn cache_type() -> u32 {
 
 /// Whether the 1 MiB section at `rom` is currently served from the copy at `shadow` (see [`set_ram_exec`]).
 pub fn runs_from(rom: usize, shadow: usize) -> bool {
-    control_register() & 1 != 0 && unsafe { (*core::ptr::addr_of!(TTB)).0[rom >> 20] } & 0xfff0_0000 == shadow as u32
+    control_register() & 1 != 0 && unsafe { (*core::ptr::addr_of!(SC_TTB)).0[rom >> 20] } & 0xfff0_0000 == shadow as u32
+}
+
+/// Whether the code at `f` lies in RAM although the flash cannot be read: a firmware laid out by map.x is linked into
+/// 0x0040_0000..0x0080_0000, which shows the PSRAM.
+pub fn in_ram(f: usize) -> bool {
+    control_register() & 1 != 0 && (0x0040_0000..0x0080_0000).contains(&f)
+}
+
+/// Start the firmware `image`, which was linked for `to` in the PSRAM and expects the MMU to be off.
+///
+/// # Safety
+/// Only from a firmware laid out by map.x. Nothing may be left running that writes to memory.
+#[cfg(feature = "ram-resident")]
+pub unsafe fn launch(image: &[u8], to: usize) -> ! {
+    extern "C" {
+        fn sc_launch(image: *const u8, len: usize, to: usize) -> !;
+    }
+    sc_launch(image.as_ptr(), image.len(), to)
 }
 
 /// Drop everything cached, for when memory changed underneath the caches.
@@ -280,7 +412,7 @@ pub unsafe fn set_ram_exec(on: bool, rom: usize, len: usize, shadow: usize) -> b
         let words = len.div_ceil(4);
         let src = core::slice::from_raw_parts(rom as *const u32, words);
         let dst = core::slice::from_raw_parts_mut(shadow as *mut u32, words);
-        if control_register() & 1 != 0 && (*core::ptr::addr_of!(TTB)).0[rom / MIB] & 0xfff0_0000 == shadow as u32 {
+        if control_register() & 1 != 0 && (*core::ptr::addr_of!(SC_TTB)).0[rom / MIB] & 0xfff0_0000 == shadow as u32 {
             true // already remapped: `src` reads the copy
         } else {
             dst.copy_from_slice(src);
@@ -288,7 +420,7 @@ pub unsafe fn set_ram_exec(on: bool, rom: usize, len: usize, shadow: usize) -> b
         }
     };
     let desc = if on { shadow as u32 | 0xc1e } else { rom as u32 | 0xc1a };
-    core::ptr::write_volatile(&mut (*core::ptr::addr_of_mut!(TTB)).0[rom / MIB], desc);
+    core::ptr::write_volatile(&mut (*core::ptr::addr_of_mut!(SC_TTB)).0[rom / MIB], desc);
     sc_mmu_resync();
     on
 }

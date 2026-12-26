@@ -19,7 +19,9 @@ pub(crate) use packet::trace_word;
 pub use packet::online;
 mod voice;
 
-static PATCH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dsp_patch.bin"));
+const PATCH_LEN: usize = include_bytes!(concat!(env!("OUT_DIR"), "/dsp_patch.bin")).len();
+#[link_section = ".rodata.once"]
+static PATCH: [u8; PATCH_LEN] = *include_bytes!(concat!(env!("OUT_DIR"), "/dsp_patch.bin"));
 
 /// Shared memory, 16-bit accesses only.
 const SHARED: usize = 0x3000_0000;

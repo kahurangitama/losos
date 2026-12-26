@@ -68,8 +68,8 @@ reset:
     ldrcc r3, [r2], #4
     strcc r3, [r0], #4
     bcc 2b
-    bl __main
-    b .
+    ldr r0, =_enter            @ __main, or what sets up its memory first (map.x)
+    bx r0
     .pool
 "#
 );
@@ -77,7 +77,7 @@ reset:
 /// RAM region apps are loaded into (sized by the device's `memory.x`).
 ///
 /// # Safety
-/// Call exactly once.
+/// Call once; a resident image has used it before that for its receive window.
 pub unsafe fn arena() -> &'static mut [u32] {
     extern "C" {
         static mut _arena_start: u32;

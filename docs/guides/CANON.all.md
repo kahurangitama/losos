@@ -47,7 +47,7 @@
 | Ключ | Значення | Платформа (`soc:*`) | Статус | Розширена нотатка (UA) |
 |---|---|---|---|---|
 | `sysapi.table` | `v1_exact_match_append_only_size_gated` | `soc:all` | `canonical` | Зміна порядку або сигнатури ламає всі зібрані застосунки, бо вони викликають функції за місцем у таблиці. Новий виклик додають у кінець, а в `apps/gb` оновлюють власну повну таблицю. Ref: `os/abi/src/sysapi.rs`, `os/kernel/src/shims.rs`, `apps/gb/src/lib.rs` |
-| `sysapi.app_memory` | `arena_1MiB_trial_896KiB_stack_64KiB_shared` | `soc:sc6531e` | `canonical` | Стек спільний з ОС, купи немає; 32 KiB у старому документі застаріло. На іншому SoC розміри задає його лінкер, тож великий застосунок може не вміститися. Ref: `vendor/ergo/e281/memory.x`, `vendor/ergo/e281/trial.x` |
+| `sysapi.app_memory` | `arena_2MiB_trial_896KiB_stack_128KiB_shared` | `soc:sc6531e` | `canonical` | Стек спільний з ОС, купи немає; 32 KiB у старому документі застаріло. На іншому SoC розміри задає його лінкер, тож великий застосунок може не вміститися. Ref: `vendor/ergo/e281/map.x`, `vendor/ergo/e281/trial.x` |
 | `file.append` | `existing_file_only` | `soc:all` | `canonical` | Драйвер FAT повертає `NotFound`, якщо файлу немає; коментар в ABI обіцяє створення, і симулятор справді створює. Застосунок, перевірений лише в симуляторі, на телефоні втратить запис, тож спершу потрібен `write_file`. Ref: `os/fat/src/write.rs`, `os/abi/src/sysapi.rs`, `tools/sim/src/lib.rs` |
 
 ## 3D Engine
@@ -73,7 +73,7 @@
 ## Memory / Flash
 | Ключ | Значення | Платформа (`soc:*`) | Статус | Розширена нотатка (UA) |
 |---|---|---|---|---|
-| `image.cold_code` | `nor_0x200000_never_during_nor_write` | `soc:sc6531e` | `canonical` | Холодний код виконується прямо з флешки, а під час стирання й запису вона не читається. Виклик звідти посеред запису зупинить телефон. Нову секцію в `.cold` додають лише з цією перевіркою. Ref: `vendor/ergo/e281/memory.x`, `os/platform/sc6531/src/nor.rs` |
+| `image.cold_code` | `nor_never_during_nor_write` | `soc:sc6531e` | `canonical` | Холодний код виконується прямо з флешки, а під час стирання й запису вона не читається. Виклик звідти посеред запису зупинить телефон. Нову секцію в `.cold` додають лише з цією перевіркою. Ref: `vendor/ergo/e281/cold.x`, `os/platform/sc6531/src/nor.rs` |
 | `flash.os_records` | `0x390000..0x3a0000_only_os_writable` | `soc:sc6531e` | `canonical` | Єдиний діапазон, куди пише сама ОС: налаштування, контакти, SMS. Вище лежать калібрування й IMEI, які не відновити. Розмітка оновлення не може займати ці адреси. Ref: `os/platform/sc6531/src/nor.rs`, `os/hal/src/records.rs` |
 | `build.local_blobs` | `missing_bt_or_dsp_drops_feature_silently` | `soc:sc6531e` | `canonical` | Без `build/bt` чи `build/dsp/patch.bin` збірка успішна, але Bluetooth або модем не працюють, а лінкер викидає їхній код. `check-release` цього не ловить, а розміри такої збірки занижені. Ref: `os/platform/sc6531/build.rs`, `os/platform/sc6531/src/bt.rs`, `os/platform/sc6531/src/dsp.rs` |
 

@@ -2,7 +2,7 @@
 //!
 //! The serial-flash controller sequences are those of the hardware-proven fpdoom project (`sfc.c`, Unlicense). While a
 //! command is running the flash is not memory-mapped, so this only works when the firmware executes from its copy in
-//! RAM (`cpu::set_ram_exec`); it refuses otherwise. Interrupts are masked for the whole session, so nothing else can run meanwhile.
+//! RAM (`in_ram`); it refuses otherwise. Interrupts are masked for the whole session, so nothing else can run meanwhile.
 //!
 //! Everything else on the chip (bootloader, this firmware, calibration, the stock user disk) must never change, so:
 //! * erase and program take offsets into [`REGION`] and reject anything outside it;
@@ -19,9 +19,14 @@ use sc_hal::{Error, FlashProbe};
 pub const REGION: usize = 0x39_0000;
 const _: () = assert!(REGION % SECTOR == 0 && REGION + SIZE <= 0x3a_0000);
 
-/// The megabyte of flash this code runs from, remapped to RAM. The `adcfind` hook lives in the fourth.
-const ROM: usize = if cfg!(any(feature = "adcfind", feature = "camhook")) { 0x0030_0000 } else { 0x0010_0000 };
-const SHADOW: usize = 0x0430_0000;
+/// Whether this code can go on while the flash cannot be read.
+fn in_ram() -> bool {
+    // the hooks run from a copy of the fourth megabyte, shown at its own address
+    #[cfg(any(feature = "adcfind", feature = "camhook"))]
+    return cpu::runs_from(0x0030_0000, 0x0430_0000);
+    #[cfg(not(any(feature = "adcfind", feature = "camhook")))]
+    cpu::in_ram(run as *const () as usize)
+}
 
 const SFC: usize = 0x20a0_0000;
 const CMD_SET: usize = SFC;
@@ -139,7 +144,7 @@ fn session(f: impl FnOnce() -> Result<()>) -> (u32, u8, Result<()>) {
 }
 
 fn session_masked(f: impl FnOnce() -> Result<()>) -> (u32, u8, Result<()>) {
-    if !cpu::runs_from(ROM, SHADOW) {
+    if !in_ram() {
         return (0, 0, Err("not running from RAM"));
     }
     let expect = SAMPLES.map(mapped);
@@ -221,7 +226,7 @@ pub fn save_capture(data: &[u8]) -> bool {
 /// vendor.
 #[cfg(any(feature = "adcfind", feature = "camhook"))]
 pub fn leave_qpi() {
-    if !cpu::runs_from(ROM, SHADOW) {
+    if !in_ram() {
         return;
     }
     set(IEN, 3);
