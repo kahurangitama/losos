@@ -37,6 +37,10 @@ pub mod watchdog;
 pub mod usb;
 pub mod vibra;
 
+/// Read the flash as fast as the chip allows, see `nor::speed`.
+#[cfg(not(any(feature = "adcfind", feature = "camhook")))]
+pub use nor::speed::fastest as fast_flash;
+
 use core::arch::global_asm;
 
 global_asm!(

@@ -154,6 +154,7 @@ pub extern "C" fn __main() -> ! {
     unsafe {
         soc::irq::init(crash_screen)
     };
+    soc::fast_flash();
     hw::apply_pinmap(&pinmap::PINMAP);
     // the power bank's converter stays off until asked for, also after a reset that caught it on
     soc::board::gpio_out(soc::board::POWER_BANK_GPIO, false);

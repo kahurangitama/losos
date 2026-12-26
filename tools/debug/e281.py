@@ -225,6 +225,22 @@ class Console:
                 path.write_text(json.dumps(snap, indent=1))
                 print(path, len(snap), "words")
                 row["file"] = path.name
+            elif op == "flash":
+                # Every way to read the flash (opcode 19), fastest first; nothing is written. flash:qpi (RAM trial) stays in QPI, for a
+                # look at what a reset makes of it.
+                if args:
+                    row["qpi"] = self.request(19, 0xfe)[0]
+                    print("stays in QPI:", row["qpi"])
+                else:
+                    ident, status = struct.unpack_from("<II", self.request(19, 0xff))
+                    row.update(id=f"{ident:06x}", status=[status >> n & 255 for n in (0, 8, 16)], modes=[])
+                    print(f"id {ident:06x}, status registers", *(f"{v:02x}" for v in row["status"]), "QE", status >> 9 & 1)
+                    for j in range(5):
+                        rep = self.request(19, j)
+                        speed, state, active = struct.unpack_from("<IBB", rep)
+                        name = rep[8:40].rstrip(b"\0").decode("ascii")
+                        row["modes"].append([name, speed, state, active])
+                        print(f"{name:>18}: {speed:6} KiB/s", ("cannot", "WRONG DATA", "ok")[state], "<- in use" if active else "")
             elif op == "btlast":
                 # The driver's last start or search: 0x10 = started, 0x11..0x13 = searched, 0xe0.. = error, then its details.
                 row["last"] = [f"{struct.unpack_from('<I', self.request(10, j))[0]:x}" for j in range(1929, 1933)]
@@ -282,7 +298,7 @@ def validate(steps):
         op, *a = step.split(":")
         if op == "regs" and len(a) == 1 and a[0] in GROUPS:
             continue
-        if op in ("shot", "snap", "msclog", "btlast") and not a:
+        if op in ("shot", "snap", "msclog", "btlast", "flash") and not a or op == "flash" and a == ["qpi"]:
             continue
         if op == "key" and len(a) in (1, 2) and a[0] in KEYS and (len(a) == 1 or 20 <= int(a[1]) <= 5000):
             continue

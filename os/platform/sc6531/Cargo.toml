@@ -21,6 +21,8 @@ ram-resident = ["usb-debug", "dep:sc-ramboot"]
 ram-trial = ["usb-debug"]
 usb-debug = []
 adc-capture = []
+# `Platform::set_watchdog`
+watchdog = []
 adcfind = []
 # the camera capture hook inside the stock firmware (vendor/ergo/e281-hook, feature camhook)
 camhook = []

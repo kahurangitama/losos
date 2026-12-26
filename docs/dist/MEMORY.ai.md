@@ -54,6 +54,17 @@ canon_ref: docs/guides/CANON.all.md
 
 **Caches** (ARM926EJ-S, 8 KiB I + 8 KiB D, 4-way, 32-byte lines): flash megabytes 0-3 write-through, PSRAM and its views at `0x00400000..0x00800000` write-back, everything else uncached. The cache is indexed by virtual address: read hot code only where it is linked.
 
+**Flash reads**, `nor/speed.rs`: at start the driver takes the first mode that the chip reports and that reads the same data as the ROM's.
+
+| Mode | E281, measured on the phone |
+|---|---|
+| QPI, fast clock | 24.4 MiB/s; not while the watchdog runs |
+| Quad (`0xEB`, command on one line), fast clock | 23.3 MiB/s |
+| QPI / Quad, slow clock | 7.2 / 6.7 MiB/s |
+| One line (`0x03`), what the ROM leaves | 2.0 MiB/s |
+
+DTR: not in chips with id `ef4016`. Page "Flash speed" of the tests and `tools/e281 run flash` measure all modes.
+
 ## Entrypoints & Refs
 
 - layout -> `vendor/ergo/e281/map.x`, `.cold` list -> `cold.x`; trial image -> `trial.x`, `layout.x`, `os/platform/sc6531/link.x`

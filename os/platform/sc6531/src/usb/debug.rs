@@ -277,6 +277,26 @@ impl Console {
                 Some(v) => reply[8..12].copy_from_slice(&v.to_le_bytes()),
                 None => reply[5] = 1,
             },
+            // The flash: 0xff its id and status registers, 0xfe (RAM trial) stays in QPI, otherwise the speed of mode `arg`:
+            // KiB/s, state, in use, name.
+            #[cfg(feature = "usb-debug")]
+            19 if arg == 0xff => {
+                for (out, v) in reply[8..16].chunks_exact_mut(4).zip(crate::nor::speed::registers()) {
+                    out.copy_from_slice(&v.to_le_bytes());
+                }
+            }
+            #[cfg(feature = "ram-trial")]
+            19 if arg == 0xfe => reply[8] = crate::nor::speed::stay_in_qpi() as u8,
+            #[cfg(feature = "usb-debug")]
+            19 => match crate::nor::speed::measure(arg as usize) {
+                Some(s) => {
+                    reply[8..12].copy_from_slice(&s.kib_s.to_le_bytes());
+                    (reply[12], reply[13]) = (s.state as u8, s.active as u8);
+                    let n = s.name.len().min(32);
+                    reply[16..16 + n].copy_from_slice(&s.name.as_bytes()[..n]);
+                }
+                None => reply[5] = 1,
+            },
             #[cfg(any(feature = "ram-resident", feature = "ram-trial"))]
             7 => {
                 reply[8..12].copy_from_slice(b"RAM1");

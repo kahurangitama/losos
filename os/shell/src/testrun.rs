@@ -26,6 +26,7 @@ pub fn refresh_switches<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mu
     shell.set_test_value(index_of("Light sleep"), if sys.platform.sleep_on() { "On" } else { "Off" });
     shell.set_test_value(index_of("Torch"), if sys.platform.torch_on() { "On" } else { "Off" });
     shell.set_test_value(index_of("Keypad light"), if sys.platform.keypad_light_on() { "On" } else { "Off" });
+    #[cfg(feature = "watchdog")]
     shell.set_test_value(index_of("Watchdog"), if sys.platform.watchdog_on() { "On, 20 s" } else { "Off" });
     let mode = sys.storage.raw_device().map(|d| d.bus_mode()).unwrap_or_default();
     shell.set_test_value(index_of("SD bus mode"), SD_MODES.iter().find(|m| m.1 == mode).map(|m| m.0).unwrap_or("Custom"));
@@ -38,6 +39,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     let table = match TESTS[i].0 {
         "SD card speed" => {
             sd_speed(sys, &mut t);
+            true
+        }
+        "Flash speed" => {
+            flash_speed(sys, &mut t);
             true
         }
         "Colour depth" => {
@@ -163,6 +168,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             sys.platform.vibrate(300);
             false
         }
+        #[cfg(feature = "watchdog")]
         "Watchdog" => {
             let want = !sys.platform.watchdog_on();
             sys.platform.set_watchdog(want);
@@ -188,6 +194,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         "UI benchmark" => Action::Benchmark,
         "Display test" => Action::DisplayTest,
         "Colour gradients" => Action::ColorTest,
+        #[cfg(feature = "watchdog")]
         "Watchdog reset test" => {
             watchdog_reset(sys);
             Action::None
@@ -419,8 +426,39 @@ fn idle_hold<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D,
     sys.display.set_backlight((backlight_percent * 255 / 100) as u8);
 }
 
+/// Every way to read the flash, compared with the slowest one, which always works.
+fn flash_speed<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, t: &mut Table) {
+    use sc_hal::FlashState;
+    t.reset("Flash speed", ["MB/s", "Gain", "Check"]);
+    let mut found = [None; crate::tests::ROWS];
+    for (i, f) in found.iter_mut().enumerate() {
+        *f = sys.platform.flash_speed(i);
+        sys.platform.watchdog_feed();
+    }
+    let Some(slowest) = found.iter().flatten().last().map(|f| f.kib_s.max(1)) else {
+        let _ = t.note[0].write_str("Not on this phone");
+        return;
+    };
+    for f in found.iter().flatten() {
+        let row = t.add(f.name);
+        if f.state == FlashState::Unsupported {
+            let _ = row[2].write_str("no");
+            continue;
+        }
+        tenths(&mut row[0], f.kib_s * 10 / 1024);
+        tenths(&mut row[1], f.kib_s * 10 / slowest);
+        let _ = row[1].write_str("x");
+        let _ = row[2].write_str(if f.state == FlashState::Good { "ok" } else { "errors" });
+        if f.active {
+            let _ = write!(t.note[0], "In use: {}", f.name);
+        }
+    }
+    let _ = t.note[1].write_str("no: the flash chip cannot do it");
+}
+
 /// Stop feeding the watchdog and wait for it to reset the phone. Gives up after 40 s so a watchdog that does nothing cannot
 /// freeze the phone for good.
+#[cfg(feature = "watchdog")]
 fn watchdog_reset<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>) {
     use sc_gfx::{draw_text, fill_rect, rgb};
     let (bg, fg) = (rgb(8, 16, 28), rgb(240, 240, 240));
