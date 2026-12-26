@@ -9,7 +9,7 @@ Usage: bt_extract.py [path/to/user.bin]   (default ~/gigos/unpacked/user.bin)
 import hashlib, os, struct, sys
 
 src = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~/gigos/unpacked/user.bin")
-out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "out", "bt")
+out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "bt")
 os.makedirs(out, exist_ok=True)
 if not os.path.exists(src):
     print("no", src, "- writing empty blobs (BT start test will report 'no image')")
