@@ -41,7 +41,7 @@ Done: own no-heap core (`apps/nes/core`: 6502 + scanline PPU, mappers 0/1/2/3/4/
 - [ ] Save RAM persistence (needs FAT write); battery-backed games lose saves on exit.
 - [ ] Long file names in the list (FAT LFN read) - ROMs must currently have 8.3 names.
 - [ ] Accuracy: sprite-0 hit/NMI timing is line-granular; mid-line scroll tricks, 8-sprite overflow bug, emphasis bits, DMC DMA stalls not modelled.
-- [ ] More mappers (MMC2/MMC5/VRC, 9, 10, 19, 23/25, 69...). ROM size cap 640 KB (arena is 1 MiB).
+- [ ] More mappers (MMC2/MMC5/VRC, 9, 10, 19, 23/25, 69...). ROM size cap 640 KB (`ROM_MAX`; the arena would hold more now).
 - [ ] Save states, pause menu, scaling/cropping options.
 
 ## Game Boy / Game Boy Color emulator app (v1 done, host- and emulator-verified; not yet tried on the phone)

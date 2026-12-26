@@ -128,7 +128,7 @@ mid-instruction memory timing (Blargg `mem_timing` fails), no save states or pau
 | **Memory** | 4 MB PSRAM, 4 MB NOR flash |
 | **Screen** | 240x320 RGB565, one 150 KB framebuffer |
 | **Code** | Rust `no_std`, no heap; ARM assembly for the hot memory routines, boot and interrupts |
-| **Apps** | position-independent ELF packed as `.cvr`, one at a time in a 1 MiB arena |
+| **Apps** | position-independent ELF packed as `.cvr`, one at a time in a 2 MiB arena |
 | **Protocols** | GSM and Bluetooth code without hardware access, tested on the host |
 | **Tests without a phone** | host tests, simulator, emulator |
 
@@ -188,7 +188,7 @@ build/       everything generated (git-ignored): target/ (cargo), images, apps, 
 <details>
 <summary><b>Memory model</b></summary>
 
-No allocator. One fixed app arena (1 MiB, set in the device's `memory.x`), one foreground
+No allocator. One fixed app arena (about 2 MiB on the E281: what `map.x` leaves over), one foreground
 app, one RGB565 framebuffer (150 KB, in RAM) presented by the LCDC on `Display::flush()`. Apps are `-pie` ELF → flat image + `R_ARM_RELATIVE` table, relocated into the
 arena at load, then the CP15 I/D caches are synced.
 

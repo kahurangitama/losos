@@ -168,8 +168,9 @@ struct Exec {
 
 /// Shorter runs of zeros stay in the file.
 const HOLE_MIN: usize = 256;
-/// RAM for an app on the phone: the packed and the unpacked executable must fit in it together.
-const ARENA: usize = 1 << 20;
+/// RAM for an app on the phone, which vendor/ergo/e281/map.x asserts. Image and BSS must fit in it, and while the app is loaded the packed
+/// and the unpacked executable together. A RAM trial has only 896 KiB.
+const ARENA: usize = 2 << 20;
 
 /// The longest runs of zeros, in order.
 fn holes(image: &[u8]) -> Vec<Hole> {
@@ -243,6 +244,9 @@ fn pack(spec: &AppSpec, x: Exec) -> Result<(Vec<u8>, Report), String> {
         bss_size: x.bss,
         reloc_count: x.relocs.len() as u32,
     };
+    if hdr.mem_size().is_none_or(|n| n as usize > ARENA) {
+        return Err(format!("the app needs {} bytes of memory (image and BSS), the phone has {ARENA}", x.image.len() as u64 + x.bss as u64));
+    }
     let total = HEADER_SIZE + meta_bytes.len() + exec.len() + x.relocs.len() * 4 + res.len();
     let hdr = Header { total_size: u32::try_from(total).map_err(|_| "package larger than 4 GiB")?, ..hdr };
     let mut hb = [0u8; HEADER_SIZE];
@@ -284,4 +288,37 @@ pub fn elf_app(spec: &AppSpec, elf_bytes: &[u8]) -> Result<(Vec<u8>, Report), St
     let bss = img.mem_size - img.bytes.len() as u32;
     let x = Exec { code: img.code_size, bss, entry: img.entry, relocs: img.relocs, image: img.bytes, flags: 0 };
     pack(spec, x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An app with `image` bytes that hardly pack and `bss` bytes.
+    fn app(len: usize, bss: u32) -> Result<Report, String> {
+        let spec = AppSpec { id: "test.big".into(), name: "Big".into(), ..Default::default() };
+        let mut x = 1u32;
+        let image = std::iter::repeat_with(|| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as u8
+        });
+        let image: Vec<u8> = image.take(len).collect();
+        pack(&spec, Exec { code: image.len() as u32, image, bss, entry: 0, relocs: vec![], flags: 0 }).map(|p| p.1)
+    }
+
+    #[test]
+    fn an_app_may_use_the_whole_arena_but_no_more() {
+        let image = 4096;
+        let room = (ARENA - image) as u32;
+        assert_eq!(app(image, room).unwrap().ram as usize, ARENA);
+        assert!(app(image, room + 4).err().unwrap().contains("image and BSS"));
+    }
+
+    #[test]
+    fn packed_and_unpacked_must_fit_together() {
+        assert!(app(700 << 10, 0).is_ok()); // refused with an arena of 1 MiB
+        assert!(app(1100 << 10, 0).err().unwrap().contains("together"));
+    }
 }

@@ -62,7 +62,7 @@ canon_ref: docs/canon.ai.md
 ## Hard Constraints
 
 - Validate header, metadata, layout and `code+data+bss <= arena` before writing to the arena.
-- Packed bytes (at the arena end) and the body (at its start) must fit together, both on 32-byte boundaries. The packer checks this against 1 MiB, not against the smaller trial arena.
+- Packed bytes (at the arena end) and the body (at its start) must fit together, both on 32-byte boundaries. The packer checks this, and image + BSS, against 2 MiB, not against the smaller trial arena. OS before 0.9.0 has 1 MiB and answers `TooBig`: a larger app needs `"min_os": "0.9.0"`.
 - A hardware error, wrong length or wrong CRC falls back to software; a second failure is `LoadError::Damaged`.
 - Clean the D-cache and invalidate the I-cache over the image before the jump. `soc:sc6531e`
 - LZMA block: source, destination and output room on 32-byte boundaries, first byte `0x5a`; clean the source and flush the destination first; reset the block after a failure. `soc:sc6531e`
