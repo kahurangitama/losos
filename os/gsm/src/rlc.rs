@@ -213,10 +213,16 @@ pub struct Order {
 }
 
 impl Order {
-    /// The slot, if it is a single one.
-    pub fn slot(&self) -> Option<u8> {
-        (self.slots.count_ones() == 1).then(|| self.slots.leading_zeros() as u8)
+    /// The slots, if a phone may receive in all of them: `most` at once, and a frame needs a break to send and to look around.
+    pub fn within(&self, most: u8) -> Option<u8> {
+        fits(self.slots, most)
     }
+}
+
+/// Slots of one frame, not more than `most` and all within as many neighbouring ones.
+fn fits(slots: u8, most: u8) -> Option<u8> {
+    let wide = 8 - slots.leading_zeros().min(8) - slots.trailing_zeros().min(8 - slots.leading_zeros().min(8));
+    (slots != 0 && wide <= most as u32).then_some(slots)
 }
 
 /// Leave to send, given on a packet channel (TS 44.060, 11.2.29).
@@ -300,11 +306,24 @@ pub struct Change {
 }
 
 impl Change {
-    /// The slot, if there is a single one to receive and to send in, with our turn and gamma there.
-    pub fn slot(&self) -> Option<(u8, u8, Option<u8>)> {
-        let slot = self.slots.leading_zeros() as u8;
-        let alone = self.slots.count_ones() == 1 && self.turns.iter().flatten().count() == 1;
-        self.turns.get(slot as usize).copied().flatten().filter(|_| alone).map(|(turn, gamma)| (slot, turn, gamma))
+    /// The slots to receive in, `most` at once, and the one to send in with our turn and gamma there, if it is a single one.
+    pub fn slots(&self, most: u8) -> Option<(u8, u8, u8, Option<u8>)> {
+        let (slot, turn, gamma) = alone(&self.turns)?;
+        fits(self.slots | 0x80 >> slot, most)?;
+        fits(self.slots, most).map(|down| (down, slot, turn, gamma))
+    }
+}
+
+/// The only slot we are called in.
+fn alone(turns: &[Option<(u8, Option<u8>)>; 8]) -> Option<(u8, u8, Option<u8>)> {
+    let mut all = turns.iter().enumerate().filter_map(|(i, t)| t.map(|(turn, gamma)| (i as u8, turn, gamma)));
+    all.next().filter(|_| all.next().is_none())
+}
+
+impl Grant {
+    /// The slot to send in, if it is a single one that goes along with receiving in `down`, `most` at once; our turn and gamma.
+    pub fn slot(&self, down: u8, most: u8) -> Option<(u8, u8, Option<u8>)> {
+        alone(&self.turns).filter(|t| fits(down | 0x80 >> t.0, most).is_some())
     }
 }
 
@@ -871,7 +890,7 @@ mod tests {
         w.block[0] = 0x40;
         let Some(Down::Control(Control::Receive(o))) = read(&w.block) else { panic!() };
         assert_eq!((o.to, o.slots, o.advance, o.radio, o.elsewhere, o.flow), (To::Name(NAME), 0x10, Some(3), Some((5, Radio::Fixed(32))), false, Some(9)));
-        assert_eq!((o.renew, o.slot(), o.alpha, o.start), (false, Some(3), None, None));
+        assert_eq!((o.renew, o.within(1), o.alpha, o.start), (false, Some(0x10), None, None));
     }
 
     /// The beginning is what the network sent on 2026-12-26 (its bits from the slots on); the power goes on as such messages do.
@@ -886,12 +905,21 @@ mod tests {
             w.put(v, n);
         }
         let Some(Down::Control(Control::Receive(o))) = read(&w.block) else { panic!() };
-        assert_eq!((o.to, o.renew, o.slot(), o.advance, o.radio, o.flow), (To::Down(12), false, Some(7), None, None, Some(14)));
+        assert_eq!((o.to, o.renew, o.within(1), o.advance, o.radio, o.flow), (To::Down(12), false, Some(1), None, None, Some(14)));
         assert_eq!((o.alpha, o.gammas[7], o.gammas[4]), (Some(8), Some(9), None));
-        assert_eq!(Order { slots: 0x18, ..o }.slot(), None);
+        assert_eq!([1, 4].map(|most| Order { slots: 0x18, ..o }.within(most)), [None, Some(0x18)]);
     }
 
     /// A cell that hops says so in every order. The beginning is what one sent on 2026-12-26, to a phone without a flow.
+    #[test]
+    fn slots_that_a_phone_can_receive_in() {
+        let ok = [0x80, 0x01, 0x18, 0x3c, 0xf0, 0x0f, 0x28, 0x24];
+        assert!(ok.iter().all(|&s| fits(s, 4) == Some(s)));
+        // none, five, four that are too far apart
+        assert!([0, 0x3e, 0x99, 0x81].iter().all(|&s| fits(s, 4).is_none()));
+        assert!(fits(0x18, 1).is_none() && fits(0x08, 1).is_some());
+    }
+
     #[test]
     fn an_order_on_a_hopping_cell() {
         let now = Hop::Hopping { offset: 1, sequence: 21, list: [0b101, 0b1001_0001, 0, 0, 0, 0, 0, 0], bytes: 2 };
@@ -908,7 +936,7 @@ mod tests {
                 w.put(v, n);
             }
             let Some(Down::Control(Control::Receive(o))) = read(&w.block) else { panic!() };
-            assert_eq!((o.renew, o.slot(), o.flow, o.elsewhere), (true, Some(6), Some(9), false));
+            assert_eq!((o.renew, o.within(1), o.flow, o.elsewhere), (true, Some(2), Some(9), false));
             let (training, radio) = o.radio.unwrap();
             assert_eq!(training, 1);
             let there = radio.hop(&now);
@@ -970,11 +998,14 @@ mod tests {
         let mut b = put(0);
         let Some(Down::Control(Control::Change(c))) = read(&b) else { panic!() };
         assert_eq!((c.to, c.renew, c.down, c.up, c.slots, c.advance, c.radio), (To::Down(27), false, Some(14), None, 0x04, None, None));
-        assert_eq!((c.alpha, c.slot()), (Some(8), Some((5, 2, Some(9)))));
+        assert_eq!((c.alpha, c.slots(1)), (Some(8), Some((4, 5, 2, Some(9)))));
+        // more to receive in, for a phone that can
+        assert_eq!([1, 4].map(|most| Change { slots: 0x3c, ..c }.slots(most)), [None, Some((0x3c, 5, 2, Some(9)))]);
+        assert_eq!(Change { slots: 0xf0, ..c }.slots(4), None);
         // two slots to send in are too many for us
         b = put(1);
         let Some(Down::Control(Control::Change(c))) = read(&b) else { panic!() };
-        assert_eq!((c.turns[4], c.turns[5], c.slot()), (Some((3, Some(7))), Some((2, Some(9))), None));
+        assert_eq!((c.turns[4], c.turns[5], c.slots(4)), (Some((3, Some(7))), Some((2, Some(9))), None));
     }
 
     #[test]
@@ -1007,6 +1038,8 @@ mod tests {
         let Some(Down::Control(Control::Send(g))) = read(&w.block) else { panic!() };
         assert_eq!((g.to, g.advance, g.radio, g.four, g.flow, g.alpha), (To::Down(7), Some(33), None, false, Some(9), Some(6)));
         assert_eq!(g.turns, [None, None, Some((5, Some(12))), None, None, None, None, None]);
+        assert_eq!((g.slot(0x20, 1), g.slot(0x10, 1)), (Some((2, 5, Some(12))), None));
+        assert_eq!((g.slot(0x3c, 4), g.slot(0x0f, 4)), (Some((2, 5, Some(12))), None));
         // by name, with a frequency, a start and no power
         let mut w = Writer::new(0b00_1010);
         for (v, n) in [(0, 2), (0, 1), (2, 2), (0xc123_4567, 32), (0, 1), (0, 2), (1, 1), (0, 1), (0, 1), (1, 1), (3, 3), (0, 2), (32, 10), (1, 2), (0, 1), (0, 1), (1, 1), (1, 1), (4, 5), (0, 1), (1, 1), (0, 1), (3, 5), (40, 6), (7, 5), (0, 1), (0, 6), (1, 1), (2, 3), (0, 1)] {

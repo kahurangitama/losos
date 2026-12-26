@@ -19,8 +19,9 @@ fn speed(bytes: u32, ms: u32) -> u32 {
 /// What goes on, in words.
 fn stage(o: &Online) -> &'static str {
     match (o.running, o.step, o.end) {
-        (_, 0, _) => "Waiting for the network",
+        (false, 0, _) => "Waiting for the network",
         (true, ..) if o.quiet > 2000 => "The network is silent",
+        (true, 0, _) => "Joining the data network",
         (true, 1, _) => "Connecting",
         (true, 2, _) => "Looking for the server",
         (true, 3 | 4, _) if o.file.0 == 0 => "Asking the server",
@@ -126,6 +127,8 @@ mod tests {
         assert_eq!(stage(&o), "Loading");
         (o.running, o.step, o.end, o.quiet) = (false, 6, 1, 9000);
         assert_eq!(stage(&o), "Done");
+        assert_eq!(stage(&Online { running: true, ..Online::NONE }), "Joining the data network");
+        assert_eq!(stage(&Online::NONE), "Waiting for the network");
         o.step = 3;
         assert_eq!(stage(&o), "Failed");
     }

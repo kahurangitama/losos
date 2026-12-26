@@ -885,8 +885,13 @@ fn serve(p: &mut DspProbe, sim: &mut Card, imsi: sc_gsm::bcd::Digits, centre: Op
                 // SAFETY: in the job
                 unsafe { INTERNET |= internet && n.data.tries < 2 * DATA_TRIES };
             }
+            // sent away before anything was open: the network wants us to come in anew, and that at once
+            let anew = internet && n.data.way.step == 1 && n.data.way.end == 8 && n.data.tries < 2 * DATA_TRIES;
             // SAFETY: in the job
-            unsafe { DATA_AT = millis() };
+            unsafe {
+                INTERNET |= anew;
+                DATA_AT = if anew { millis().wrapping_sub(DATA_AGAIN) } else { millis() };
+            }
             if !renew(p, &mut cell, &mut number) {
                 return set(NetState::Broken);
             }

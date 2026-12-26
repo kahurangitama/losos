@@ -92,12 +92,29 @@ pub enum Packet {
     Both,
 }
 
-/// Frame record of a packet channel in one slot, for part 0-3 of a block. **All but `Listen` may switch the transmitter
+/// The slots of a packet channel in one frame, a bit each, bit 7 = slot 0.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Slots {
+    pub down: u8,
+    pub up: u8,
+}
+impl Slots {
+    pub fn one(slot: u8) -> Self {
+        Self { down: 0x80 >> (slot & 7), up: 0x80 >> (slot & 7) }
+    }
+    /// The first slot of all, and both sets counted from it (stock 0x5c8b2).
+    fn placed(self) -> (u16, u16, u16) {
+        let first = (self.down | self.up).leading_zeros().min(7);
+        (first as u16, (self.down << first) as u16, (self.up << first) as u16)
+    }
+}
+
+/// Frame record of a packet channel, for part 0-3 of a block. **All but `Listen` may switch the transmitter
 /// on.** Stock 0x5dad8, 0x5c6a0, 0x5cc2e, 0x5c7ce. `frame` is the network's number; `four`: a call is for four blocks.
 #[allow(clippy::too_many_arguments)]
-pub fn packet_record(what: Packet, ours: u32, frame: u32, part: u8, slot: u8, training: u8, radio: u16, gain: u8, flow: Option<bool>) -> [u16; 11] {
-    let (slot, part) = ((slot as u16 & 7) << 8, part as u16 & 3);
-    let mut r = [0xe, ((ours >> 16) as u16) << 9 | 0xa0 | part << 2 | part, ours as u16, 0x6000 | slot, (training as u16 & 7) << 8 | 0x80, 0, 0xffff, 0xffff, 0xffff, 0xffff, 0x3ff];
+pub fn packet_record(what: Packet, ours: u32, frame: u32, part: u8, slots: Slots, training: u8, radio: u16, gain: u8, flow: Option<bool>) -> [u16; 11] {
+    let ((first, down, up), part) = (slots.placed(), part as u16 & 3);
+    let mut r = [0xe, ((ours >> 16) as u16) << 9 | 0xa0 | part << 2 | part, ours as u16, 0x6000 | first << 8, (training as u16 & 7) << 8 | down, 0, 0xffff, 0xffff, 0xffff, 0xffff, 0x3ff];
     if frame % 104 == 9 {
         r[4] |= 0x8000;
     }
@@ -109,22 +126,20 @@ pub fn packet_record(what: Packet, ours: u32, frame: u32, part: u8, slot: u8, tr
     r[6] = (gain as u16) << 10 | radio;
     if what != Packet::Listen {
         r[0] = if what == Packet::Send { 0xf } else { 0x10 };
-        r[3] |= 0x80;
+        r[3] |= up;
         r[7] = 0xfc00 | radio;
     }
     r
 }
 
 /// What the DSP works out its power on a packet channel from: the cell's settings, the received level, alpha and gamma of
-/// our slot. Stock 0x63d3e.
-pub fn packet_power(cell: &crate::gprs::Packet, level: u8, alpha: u8, slot: u8, gamma: u8) -> [[u16; 5]; 4] {
+/// each slot (0xff = not ours). Stock 0x63d3e.
+pub fn packet_power(cell: &crate::gprs::Packet, level: u8, alpha: u8, g: &[u8; 8]) -> [[u16; 5]; 4] {
     // 2^(k/2)
     let long = |k: u8| {
         let whole = 1u32 << (k / 2).min(15);
         (if k & 1 == 1 { whole + whole * 42 / 100 } else { whole }) as u16
     };
-    let mut g = [0xff; 8];
-    g[slot as usize & 7] = gamma;
     let g = |i: usize| (g[2 * i] as u16) << 8 | g[2 * i + 1] as u16;
     let (wait, transfer, noise) = cell.averages;
     [[0x15, long(wait), level as u16, 0, 0], [0x16, noise as u16, long(transfer), 0, 0], [0x17, alpha as u16, 0, 0, 0], [0x19, g(0), g(1), g(2), g(3)]]
@@ -174,17 +189,31 @@ mod tests {
         assert_eq!(cipher(3, [0; 8])[0][2], 2);
     }
 
+    /// Receiving in slots 2 to 5, sending in 3: counted from slot 2. Alone, slot 3 counts from itself.
+    #[test]
+    fn several_slots() {
+        let both = Slots { down: 0b0011_1100, up: 0b0001_0000 };
+        let r = packet_record(Packet::Both, 0, 0, 0, both, 5, 32, 7, Some(false));
+        assert_eq!((r[3], r[4]), (0x6200 | 0b0100_0000, 0x500 | 0b1111_0000));
+        let r = packet_record(Packet::Listen, 0, 0, 0, both, 5, 32, 7, None);
+        assert_eq!((r[3], r[4]), (0x6200, 0x5f0));
+        // the slot to send in may come first
+        let r = packet_record(Packet::Both, 0, 0, 0, Slots { down: 0b0001_1000, up: 0b0010_0000 }, 0, 32, 7, Some(false));
+        assert_eq!((r[3], r[4]), (0x6280, 0x60));
+        assert_eq!(packet_record(Packet::Both, 0, 0, 0, Slots { down: 1, up: 1 }, 0, 32, 7, None)[3..5], [0x6780, 0x80]);
+    }
+
     #[test]
     fn packet_channel() {
         let data = core::array::from_fn(|i| i as u8 + 1);
         let e = packet(0x12345, 3, true, &data);
         assert_eq!(e.words[..6], [0x2345, 8, 1, 3, 0x0102, 0x0304]);
         assert_eq!((e.words[15], e.words[16], e.command), (0x1700, 0, [4, 6, 1, 0, 0]));
-        let r = packet_record(Packet::Both, 0x12345, 13, 2, 3, 5, 32, 7, Some(true));
+        let r = packet_record(Packet::Both, 0x12345, 13, 2, Slots::one(3), 5, 32, 7, Some(true));
         assert_eq!(r, [0x10, 0x2aa, 0x2345, 0x6380, 0x580, 0x5000, 7 << 10 | 32, 0xfc20, 0xffff, 0xffff, 0x3ff]);
-        let r = packet_record(Packet::Listen, 5, 9, 1, 3, 5, 32, 7, None);
+        let r = packet_record(Packet::Listen, 5, 9, 1, Slots::one(3), 5, 32, 7, None);
         assert_eq!(r, [0xe, 0xa5, 5, 0x6300, 0x8580, 0, 7 << 10 | 32, 0xffff, 0xffff, 0xffff, 0x3ff]);
         let cell = crate::gprs::Packet { averages: (10, 7, 2), ..Default::default() };
-        assert_eq!(packet_power(&cell, 40, 6, 3, 9), [[0x15, 32, 40, 0, 0], [0x16, 2, 11, 0, 0], [0x17, 6, 0, 0, 0], [0x19, 0xffff, 0xff09, 0xffff, 0xffff]]);
+        assert_eq!(packet_power(&cell, 40, 6, &[0xff, 0xff, 0xff, 9, 0xff, 0xff, 0xff, 0xff]), [[0x15, 32, 40, 0, 0], [0x16, 2, 11, 0, 0], [0x17, 6, 0, 0, 0], [0x19, 0xffff, 0xff09, 0xffff, 0xffff]]);
     }
 }

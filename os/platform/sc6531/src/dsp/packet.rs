@@ -31,8 +31,20 @@ const PATIENCE: u32 = 1500;
 const ROUNDS: u8 = 14;
 /// The longest frame to send.
 const OUT: usize = 540;
-/// Slots at once, as the network is told.
-const CLASS: u8 = 1;
+/// Slots at once, as the network is told (multislot class, TS 45.002, annex B): receiving in 4 and sending in 1.
+const CLASS: u8 = 8;
+/// To compare them on the same cell: every other connection of a trial build as a phone of class 1. **Only for tests.**
+const COMPARE: bool = cfg!(feature = "ram-trial") && option_env!("E281_COMPARE").is_some();
+static mut NOW: u8 = CLASS;
+/// The class the network was told of last.
+fn class() -> u8 {
+    // SAFETY: one byte, changed only in the job between two connections
+    unsafe { core::ptr::read_volatile(&raw const NOW) }
+}
+/// Slots to receive in at once.
+fn most() -> u8 {
+    if class() >= 8 { 4 } else { 1 }
+}
 
 /// What the test of the internet may use: connections since the phone started, bytes of IP packets in each, milliseconds.
 const OPENS: u8 = 20;
@@ -71,7 +83,7 @@ fn shown() -> &'static mut Shown {
 impl Shown {
     fn begin(&mut self) {
         let now = millis();
-        self.now = Online { running: true, step: 1, class: CLASS, total: self.now.total, count: self.now.count.saturating_add(1), ..Online::NONE };
+        self.now = Online { running: true, class: class(), total: self.now.total, count: self.now.count, ..Online::NONE };
         (self.began, self.heard, self.second) = (now, now, 0);
     }
     /// Move `rate` on to this second.
@@ -103,9 +115,8 @@ impl Shown {
         self.now.holes += (quiet > HOLE_MS) as u16;
         self.heard = now;
     }
-    fn slots(&mut self, down: Option<u8>, up: Option<u8>) {
-        let bit = |s: Option<u8>| s.map_or(0, |s| 0x80 >> (s & 7));
-        (self.now.down, self.now.up) = (bit(down), bit(up));
+    fn slots(&mut self, down: u8, up: u8) {
+        (self.now.down, self.now.up) = (down, up);
     }
 }
 
@@ -114,7 +125,7 @@ pub(super) fn expect() {
     crate::irq::masked(|| {
         let now = &mut shown().now;
         if !now.running {
-            *now = Online { class: CLASS, total: now.total, count: now.count, ..Online::NONE };
+            *now = Online { class: class(), total: now.total, count: now.count, ..Online::NONE };
         }
     })
 }
@@ -245,9 +256,13 @@ struct Carried {
     up: Option<Assignment>,
     down: Assignment,
     due: Option<Due>,
+    /// All slots to receive in, and gamma of each slot that may be ours.
+    slots: u8,
+    gammas: [u8; 8],
 }
-/// An answer that is due: its first frame in the network's count and what to say; None = four access bursts.
-type Due = (u32, Option<[u8; rlc::BLOCK]>);
+/// An answer that is due: its first frame in the network's count, the slot it was asked in and what to say; None = four access
+/// bursts.
+type Due = (u32, u8, Option<[u8; rlc::BLOCK]>);
 
 struct Session<'a> {
     p: &'a mut DspProbe,
@@ -274,23 +289,33 @@ pub(super) fn attach(p: &mut DspProbe, sim: &mut Card, phone: &Phone, cell: &mut
     let Some(si) = gprs::Packet::from_type13(si) else { return d };
     // SAFETY: in the job
     unsafe { ASKED = 0 };
-    let mut me = gmm::Packet::new(phone.imsi, CLASS, millis().wrapping_mul(0x9e37_79b1) ^ *number);
+    if COMPARE && internet {
+        // SAFETY: as in `class`
+        unsafe { NOW = if OPENED & 1 == 0 { 1 } else { CLASS } };
+    }
+    let mut me = gmm::Packet::new(phone.imsi, class(), millis().wrapping_mul(0x9e37_79b1) ^ *number);
     (me.imei, me.imei_version) = (phone.imei, phone.imei_version);
     d.stage = 1;
     let mut s = Session { p, cell, number, si, level: service::net().level, me, next: 0, out: [[0; OUT]; 3], len: [0; 3], next_data: 0, d, alone: tried & 1 == 1, carried: None };
+    if internet || line::wanted() {
+        shown().begin();
+    }
     let first = s.me.attach();
     s.say(&first);
     s.run(sim, access);
     if s.d.attached && s.settle(access) && (internet || line::wanted()) {
-        shown().begin();
+        shown().now.count = shown().now.count.saturating_add(1);
         s.internet(access);
         s.show_way();
-        let _ = online();
-        let now = &mut shown().now;
-        (now.running, now.down, now.up, now.quiet) = (false, 0, 0, 0);
         line::listen_for_orders(false);
         let refused = matches!(s.d.way.end, 3 | 4 | 6 | 7);
         line::ended(!refused);
+    }
+    if shown().now.running {
+        // the time it took
+        let _ = online();
+        let now = &mut shown().now;
+        (now.running, now.down, now.up, now.quiet) = (false, 0, 0, 0);
     }
     s.d
 }
@@ -529,7 +554,7 @@ impl Session<'_> {
             let (good, bad, ours) = if round.is_some() { (s.good, s.bad, s.ours) } else { (0, 0, 0) };
             trace([
                 millis(),
-                (what as u32) << 8 | (sends as u32) << 4 | (carried as u32) << 5 | (s.up as u32) << 6 | round.map_or(0, |e| e as u32 + 1) << 16,
+                (what as u32) << 8 | (class() as u32) << 24 | (sends as u32) << 4 | (carried as u32) << 5 | (s.up as u32) << 6 | round.map_or(0, |e| e as u32 + 1) << 16,
                 (good as u32) << 16 | (bad as u32) << 8 | ours.min(255) as u32,
                 (self.d.orders.0 as u32) << 24 | (self.d.orders.2 as u32) << 16 | (self.d.grants.0 as u32) << 8 | self.d.grants.1 as u32,
             ]);
@@ -910,16 +935,22 @@ impl Session<'_> {
         // something came that wants an answer; leave to give it
         let mut wants = carried.is_some() && up.is_none() && self.len[0] > 0;
         // another slot to go on in, and whether the flow there is a new one
-        let mut moving: Option<(Assignment, bool)> = None;
+        let mut moving: Option<(Assignment, u8, bool)> = None;
+        let mut new_gammas = [0xff; 8];
         // the same for both flows at once, without leaving
         let mut change: Option<Change> = None;
         // when we last asked for it: again only when T3168 is over, or the network gives it twice
         let mut begged: Option<u32> = None;
         let answer = self.si.answer_ms as u32 * 13 / 60;
         let mut granted: Option<Assignment> = None;
-        (0..8).for_each(|i| put(TURNS + i, turn));
+        // where we listen; we send in the slot of `c`, and answer where we are asked
+        let mut slots = carried.map_or(0x80 >> c.slot, |k| k.slots);
+        let mut next_slots = slots;
+        let mut gammas = carried.map_or([0xff; 8], |k| k.gammas);
+        gammas[c.slot as usize & 7] = a.gamma;
+        turns(c.slot, turn);
         put_sure(TIMING, c.advance as u16);
-        for w in uplink::packet_power(&self.si, self.level, a.alpha.unwrap_or(self.si.alpha), c.slot, a.gamma) {
+        for w in uplink::packet_power(&self.si, self.level, a.alpha.unwrap_or(self.si.alpha), &gammas) {
             self.d.trouble += !send(w) as u8;
         }
         let offset = self.cell.offset;
@@ -937,7 +968,7 @@ impl Session<'_> {
         let received = |block: bool| block.then(|| rlc::control_ack(name));
         let mut due: Option<Due> = match carried {
             Some(c) => c.due,
-            None => asked.then(|| (net(start), received(self.si.block_ack))),
+            None => asked.then(|| (net(start), c.slot, received(self.si.block_ack))),
         };
         let (bsic, long) = ((self.cell.sync[9] >> 10) as u8 & 63, self.si.long_access);
         let mut heard = start;
@@ -947,6 +978,8 @@ impl Session<'_> {
         let mut result = End::Done;
         // what the block being queued does; the timing and the start are told once
         let (mut what, mut fresh, mut last_answer) = (Do::Listen, true, 0);
+        // the slot, as a bit, that this block goes out in
+        let mut sending = 0;
         let mut moved = millis();
         let linger = self.si.linger_ms as u32 * 13 / 60;
         loop {
@@ -966,7 +999,9 @@ impl Session<'_> {
                     self.d.matched = self.d.matched.saturating_add(handed.report(frame, sent) as u16);
                 }
             }
+            let mut came = false;
             if let Some(w) = burst::<36>() {
+                came = true;
                 let ours = w[2] as u32 | (w[3] as u32 & 0xff) << 16;
                 if w[0] == PACKET {
                     let good = w[1] == 0;
@@ -999,13 +1034,15 @@ impl Session<'_> {
                         let b = &bytes[..[23, 34, 40, 54][(w[4] & 3) as usize]];
                         let first = net(ours) - at.unwrap_or(4) as u32;
                         let head = rlc::header(b);
-                        self.d.turns = self.d.turns.saturating_add((up.is_some() && head.turn as u16 == turn) as u16);
+                        let place = w[8] as u8 & 7;
+                        let called = up.is_some() && head.turn as u16 == turn && place == c.slot;
+                        self.d.turns = self.d.turns.saturating_add(called as u16);
                         let (mut for_us, mut data, mut as_block) = (false, false, self.si.block_ack);
-                        if up.is_some() && head.turn as u16 == turn {
+                        if called {
                             noticed = *self.number;
                         }
                         // the turn told in one block is for the next: no other word comes of what went out
-                        if let (true, Some(at)) = (up.is_some() && head.turn as u16 == turn, at) {
+                        if let (true, Some(at)) = (called, at) {
                             let next = if first % 13 == 8 { 5 } else { 4 };
                             handed.report(ours.wrapping_sub(at as u32) + next, true);
                         }
@@ -1050,7 +1087,7 @@ impl Session<'_> {
                                             if len >= self.d.way.up.0 {
                                                 self.d.way.up = (len, (*self.number - began) as u16);
                                             }
-                                            (0..8).for_each(|i| put(TURNS + i, 0xff));
+                                            turns(c.slot, 0xff);
                                         }
                                     }
                                     (Control::Release { flow: f }, _) if f == flow => {
@@ -1065,11 +1102,11 @@ impl Session<'_> {
                                         for_us = true;
                                         self.d.grants.0 = self.d.grants.0.saturating_add(1);
                                         let here = g.radio.is_none_or(|(t, a)| t == c.training && a.hop(&c.hop) == Some(c.hop));
-                                        match (g.flow, g.turns[c.slot as usize & 7], down) {
-                                            (Some(flow), Some((turn, gamma)), Some(_)) if here && *sent_all => {
+                                        match (g.flow, g.slot(slots, most()), down) {
+                                            (Some(flow), Some((slot, turn, gamma)), Some(_)) if here && *sent_all => {
                                                 let mut channel = c;
-                                                channel.advance = g.advance.unwrap_or(c.advance);
-                                                granted = Some(Assignment { channel, flow: Flow::Up { flow, turn, four: g.four, coding: g.coding, asked: false }, alpha: g.alpha.or(a.alpha), gamma: gamma.unwrap_or(a.gamma), start: g.start });
+                                                (channel.slot, channel.advance) = (slot, g.advance.unwrap_or(c.advance));
+                                                granted = Some(Assignment { channel, flow: Flow::Up { flow, turn, four: g.four, coding: g.coding, asked: false }, alpha: g.alpha.or(a.alpha), gamma: gamma.unwrap_or(gammas[slot as usize & 7].min(31)), start: g.start });
                                             }
                                             // another slot or frequency: not followed
                                             _ => self.d.grants.1 = self.d.grants.1.saturating_add(1),
@@ -1079,7 +1116,7 @@ impl Session<'_> {
                                         for_us = true;
                                         self.d.orders.0 = self.d.orders.0.saturating_add(1);
                                         self.d.orders.1 = o.slots;
-                                        let to = o.slot().filter(|_| granted.is_none() && moving.is_none() && o.radio.is_none_or(|(_, a)| a.hop(&c.hop).is_some()));
+                                        let to = o.slots(most()).filter(|_| granted.is_none() && moving.is_none() && o.radio.is_none_or(|(_, a)| a.hop(&c.hop).is_some()));
                                         trace([
                                             millis(),
                                             10 | (o.slots as u32) << 8 | (c.slot as u32) << 16 | (to.is_some() as u32) << 24 | (o.renew as u32) << 25 | (*sent_all as u32) << 26,
@@ -1107,25 +1144,39 @@ impl Session<'_> {
                                         let hop = o.radio.map_or(Some(c.hop), |(_, a)| a.hop(&c.hop));
                                         let same = hop == Some(c.hop) && o.radio.is_none_or(|(t, _)| t == c.training);
                                         match o.flow.or(down) {
-                                            // first the answer here, then over there; not while we send ourselves
-                                            Some(f) if hop.is_some() && !o.elsewhere && *sent_all && granted.is_none() && o.slot().is_some_and(|s| s != c.slot || !same) => {
-                                                let mut channel = c;
-                                                channel.slot = o.slot().unwrap_or(c.slot);
-                                                channel.advance = o.advance.unwrap_or(c.advance);
-                                                channel.training = o.radio.map_or(c.training, |(t, _)| t);
-                                                channel.hop = hop.unwrap_or(c.hop);
-                                                let gamma = o.gammas[channel.slot as usize & 7].unwrap_or(a.gamma);
-                                                let flow = Flow::Down { name, flow: f, acknowledged: true, asked: false };
-                                                moving = Some((Assignment { channel, flow, alpha: o.alpha.or(a.alpha), gamma, start: o.start }, o.renew));
-                                            }
-                                            Some(f) if same && !o.elsewhere && o.slots & 0x80 >> c.slot != 0 => {
+                                            // our slot is among them: from the next block on we listen in all, also while we send
+                                            Some(f) if same && !o.elsewhere && o.slots & 0x80 >> c.slot != 0 && o.within(most()).is_some() => {
                                                 if down != Some(f) || receiver.done() {
                                                     receiver.follow(down, f, o.renew);
                                                     down = Some(f);
                                                     over = None;
                                                 }
+                                                if o.slots != next_slots {
+                                                    next_slots = o.slots;
+                                                    shown().now.moves += 1;
+                                                    for (i, g) in gammas.iter_mut().enumerate().filter(|(i, _)| *i != c.slot as usize) {
+                                                        *g = if o.slots & 0x80 >> i != 0 { o.gammas[i].unwrap_or(a.gamma) } else { 0xff };
+                                                    }
+                                                    for w in uplink::packet_power(&self.si, self.level, o.alpha.or(a.alpha).unwrap_or(self.si.alpha), &gammas) {
+                                                        self.d.trouble += !send(w) as u8;
+                                                    }
+                                                }
                                             }
-                                            // several slots, or while we send: not followed yet
+                                            // first the answer here, then over there; not while we send ourselves
+                                            Some(f) if hop.is_some() && !o.elsewhere && *sent_all && granted.is_none() && o.within(most()).is_some_and(|s| s != slots || !same) => {
+                                                let mut channel = c;
+                                                if o.slots & 0x80 >> c.slot == 0 {
+                                                    channel.slot = o.slots.leading_zeros() as u8 & 7;
+                                                }
+                                                channel.advance = o.advance.unwrap_or(c.advance);
+                                                channel.training = o.radio.map_or(c.training, |(t, _)| t);
+                                                channel.hop = hop.unwrap_or(c.hop);
+                                                let gamma = o.gammas[channel.slot as usize & 7].unwrap_or(a.gamma);
+                                                new_gammas = core::array::from_fn(|i| if o.slots & 0x80 >> i != 0 { o.gammas[i].unwrap_or(a.gamma) } else { 0xff });
+                                                let flow = Flow::Down { name, flow: f, acknowledged: true, asked: false };
+                                                moving = Some((Assignment { channel, flow, alpha: o.alpha.or(a.alpha), gamma, start: o.start }, o.slots, o.renew));
+                                            }
+                                            // too many or too far apart, or away from the slot we send in: not followed yet
                                             _ => self.d.orders.2 = self.d.orders.2.saturating_add(1),
                                         }
                                     }
@@ -1159,7 +1210,7 @@ impl Session<'_> {
                                 }
                                 None => received(as_block),
                             };
-                            due = Some((slot::answer(first, after) % HYPERFRAME, say));
+                            due = Some((slot::answer(first, after) % HYPERFRAME, place, say));
                             self.d.stays[3].asked += 1;
                             self.d.polls = self.d.polls.saturating_add(1);
                         }
@@ -1174,7 +1225,10 @@ impl Session<'_> {
                     self.d.stopped = true;
                     return End::Failed;
                 }
-                rest();
+                // several slots bring several blocks in the time of one
+                if !came {
+                    rest();
+                }
                 continue;
             }
             moved = millis();
@@ -1183,17 +1237,17 @@ impl Session<'_> {
             let part = slot::part(frame);
             self.d.stays[3].frames = (number - began) as u16;
             if part == Some(0) {
-                what = Do::Listen;
-                shown().slots(down.map(|_| c.slot), (up.is_some() && !*sent_all).then_some(c.slot));
-                if let Some((there, renew)) = moving.filter(|_| due.is_none() && (last_answer == 0 || number >= last_answer + 8)) {
+                (what, sending, slots) = (Do::Listen, 0, next_slots);
+                shown().slots(down.map_or(0, |_| slots), if up.is_some() && !*sent_all { 0x80 >> c.slot } else { 0 });
+                if let Some((there, slots, renew)) = moving.filter(|_| due.is_none() && (last_answer == 0 || number >= last_answer + 8)) {
                     if let Flow::Down { flow, .. } = there.flow {
                         receiver.follow(down, flow, renew);
                     }
                     shown().now.moves += 1;
-                    self.carried = Some(Carried { up: None, down: there, due: None });
+                    self.carried = Some(Carried { up: None, down: there, due: None, slots, gammas: new_gammas });
                     return End::Moved;
                 }
-                if let Some((o, (slot, new_turn, gamma))) = change.and_then(|o| Some((o, o.slot()?))).filter(|_| due.is_none() && (last_answer == 0 || number >= last_answer + 8)) {
+                if let Some((o, (new_slots, slot, new_turn, gamma))) = change.and_then(|o| Some((o, o.slots(most())?))).filter(|_| due.is_none() && (last_answer == 0 || number >= last_answer + 8)) {
                     change = None;
                     let mut there = c;
                     (there.slot, there.advance) = (slot, o.advance.unwrap_or(c.advance));
@@ -1213,9 +1267,13 @@ impl Session<'_> {
                         (flow, turn, four) = (o.up.unwrap_or(flow), new_turn as u16, Some(o.four));
                         up.rename(flow);
                     }
-                    (0..8).for_each(|i| put(TURNS + i, if *sent_all { 0xff } else { turn }));
+                    turns(c.slot, if *sent_all { 0xff } else { turn });
+                    // only the slot to send in has its power told: answers in the others go with the same
+                    let own = gamma.unwrap_or(a.gamma);
+                    (slots, next_slots) = (new_slots, new_slots);
+                    gammas = core::array::from_fn(|i| if (slots | 0x80 >> slot) & 0x80 >> i != 0 { own } else { 0xff });
                     put_sure(TIMING, c.advance as u16);
-                    for w in uplink::packet_power(&self.si, self.level, o.alpha.or(a.alpha).unwrap_or(self.si.alpha), c.slot, gamma.unwrap_or(a.gamma)) {
+                    for w in uplink::packet_power(&self.si, self.level, o.alpha.or(a.alpha).unwrap_or(self.si.alpha), &gammas) {
                         self.d.trouble += !send(w) as u8;
                     }
                     start = number + o.start.map_or(0, |s| slot::start(frame, s).wrapping_sub(frame));
@@ -1244,21 +1302,21 @@ impl Session<'_> {
                     // the last answer is on its way, nothing of it is left in the ring
                     if last_answer == 0 || number >= last_answer + 8 {
                         let down = Assignment { channel: up.channel, flow: Flow::Down { name, flow, acknowledged: true, asked: false }, start: None, ..*a };
-                        self.carried = Some(Carried { up: Some(up), down, due });
+                        self.carried = Some(Carried { up: Some(up), down, due, slots: next_slots, gammas });
                         return End::Granted;
                     }
                 }
                 handed.tick(number - queued() as u32);
-                if let Some((at, say)) = due {
+                if let Some((at, slot, say)) = due {
                     // missed, unless it is still to come within a second
                     let ahead = (at + HYPERFRAME - frame) % HYPERFRAME;
                     if ahead == 0 && number >= start {
                         let entry = match &say {
-                            Some(b) => uplink::packet(number, c.slot, true, b),
-                            None => uplink::packet_bursts(number, c.slot, bsic, long),
+                            Some(b) => uplink::packet(number, slot, true, b),
+                            None => uplink::packet_bursts(number, slot, bsic, long),
                         };
                         if hand_over(&entry) {
-                            (what, last_answer) = (Do::Both, number);
+                            (what, last_answer, sending) = (Do::Both, number, 0x80 >> slot);
                             self.d.stays[3].answered += 1;
                             self.d.answers = self.d.answers.saturating_add(1);
                         }
@@ -1272,6 +1330,7 @@ impl Session<'_> {
                     if let Some(b) = core::iter::from_fn(|| handed.again()).find(|b| up.open(b)).or_else(|| up.next()) {
                         if hand_over(&uplink::packet(number, c.slot, false, &b)) {
                             what = if self.alone && down.is_none() { Do::Send } else { Do::Both };
+                            sending = 0x80 >> c.slot;
                             self.d.given = self.d.given.saturating_add(1);
                         } else {
                             self.d.trouble = self.d.trouble.saturating_add(1);
@@ -1285,7 +1344,7 @@ impl Session<'_> {
             match part.filter(|_| number >= start) {
                 Some(part) => {
                     let radio = dsp_number(sequence.channel(&c.hop, frame)).unwrap_or(0);
-                    let mut r = uplink::packet_record(what, number, frame, part, c.slot, c.training, radio, gain.now, four);
+                    let mut r = uplink::packet_record(what, number, frame, part, uplink::Slots { down: slots, up: sending }, c.training, radio, gain.now, four);
                     if core::mem::take(&mut fresh) {
                         // timing place 0, and that a flow begins
                         r[5] |= 0x40 | (four.is_some() as u16) << 15;
@@ -1299,6 +1358,11 @@ impl Session<'_> {
             *self.number += 1;
         }
     }
+}
+
+/// Tell the DSP when we are called: in our slot only, so that it never sends in another one.
+fn turns(slot: u8, turn: u16) {
+    (0..8).for_each(|i| put(TURNS + i, if i == slot as usize & 7 { turn } else { 0xff }));
 }
 
 /// The message in a frame of the signalling, if it is one.

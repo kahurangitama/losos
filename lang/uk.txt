@@ -550,6 +550,7 @@ The server is not trusted = Сервер не підтвердив, що він 
 No connection, the list may be old = Немає з'єднання, список може бути старий
 Internet = Інтернет
 Waiting for the network = Чекаю на мережу
+Joining the data network = Входжу в мережу даних
 The network is silent = Мережа мовчить
 Connecting = З'єдную
 Looking for the server = Шукаю сервер
@@ -569,4 +570,3 @@ Blocks = Блоки
 Pauses = Паузи
 Slot changed = Зміна слота
 Since start = Від старту
-
