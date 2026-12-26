@@ -771,6 +771,8 @@ const ASK_LEVELS: [u8; ASK_LIMIT as usize] = [15, 10, 6, 3, 0];
 const SENDS: usize = 0x240 / 2;
 const SEND_IN: usize = 0x338 / 2;
 const SEND_OUT: usize = 0x33a / 2;
+/// Set when the fourth entry fills the ring of a packet channel, for "in" is "out" then as in an empty one; the DSP takes it back.
+const SEND_FULL: usize = 0xf86 / 2;
 /// Two places for a new power level. Stock 0x36a90.
 const POWER: usize = 0x3ec / 2;
 /// Command: the strongest level allowed at 900, 1800, 1900 and 850.
@@ -863,9 +865,21 @@ fn hand_over(e: &uplink::Entry) -> bool {
 /// Put data into the ring without telling the DSP yet: one command tells of several (stock 0x7b7dc).
 fn lay(e: &uplink::Entry) -> bool {
     let entry = (get(SEND_IN) + 1) & 3;
-    if entry == get(SEND_OUT) {
+    entry != get(SEND_OUT) && place(e, entry)
+}
+/// The same on a packet channel, where the ring takes a fourth entry. Stock 0x375cc.
+fn lay_packet(e: &uplink::Entry) -> bool {
+    let entry = (get(SEND_IN) + 1) & 3;
+    if get(SEND_FULL) != 0 {
         return false;
     }
+    if entry == get(SEND_OUT) {
+        // not read back: the DSP may be quicker
+        put(SEND_FULL, 1);
+    }
+    place(e, entry)
+}
+fn place(e: &uplink::Entry, entry: u16) -> bool {
     e.words.iter().enumerate().for_each(|(k, &w)| put(SENDS + entry as usize * uplink::ENTRY + k, w));
     put_sure(SEND_IN, entry)
 }

@@ -317,6 +317,7 @@ impl Most {
         let (down, up, sum) = match class {
             8 => (4, 1, 5),
             10 => (4, 2, 5),
+            12 => (4, 4, 5),
             _ => (1, 1, 2),
         };
         Self { down, up, sum }
@@ -1076,6 +1077,8 @@ mod tests {
         // three down and two up, or four and one; five neighbouring slots or six in all are too many
         assert!(ten.allows(0b0001_1100, 0b0001_1000) && ten.allows(0b0011_1100, 0b0001_0000) && ten.allows(0b0001_0000, 0b0001_1000));
         assert!(!ten.allows(0b0011_1100, 0b0001_1000) && !ten.allows(0b0001_0000, 0b0001_1100) && !ten.allows(0b1000_0000, 0b0000_1000));
+        let twelve = Most::of(12);
+        assert!(twelve.allows(0b0001_0000, 0b0001_1110) && twelve.allows(0b0001_1000, 0b0001_1100) && !twelve.allows(0b0001_1000, 0b0001_1110));
         assert!(!Most::of(8).allows(0b0001_1100, 0b0001_1000) && Most::of(1).allows(4, 4) && !Most::of(1).allows(4, 8));
         let mut turns = [None; 8];
         (turns[3], turns[4]) = (Some((1, Some(7))), Some((6, None)));

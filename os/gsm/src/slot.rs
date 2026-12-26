@@ -28,8 +28,8 @@ type Block = [u8; BLOCK];
 /// its own frames.
 #[derive(Default)]
 pub struct Handed {
-    waiting: [Option<(u32, u8, Block)>; 8],
-    again: [Option<Block>; 8],
+    waiting: [Option<(u32, u8, Block)>; 16],
+    again: [Option<Block>; 16],
 }
 
 impl Handed {

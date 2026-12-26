@@ -32,9 +32,9 @@ const ROUNDS: u8 = 14;
 /// The longest frame to send.
 const OUT: usize = 540;
 /// Slots at once, as the network is told (multislot class, TS 45.002, annex B): receiving in 4 and sending in 2, not
-/// more than 5 together.
+/// more than 5 together. Class 12 (4 and 4) works too, but this network gives it no more and an echo takes longer (E-147).
 const CLASS: u8 = 10;
-/// To compare them on the same cell: every other connection of a trial build as a phone of class 8. **Only for tests.**
+/// To compare them on the same cell: every other connection of a trial build as a phone of class 12. **Only for tests.**
 const COMPARE: bool = cfg!(feature = "ram-trial") && option_env!("E281_COMPARE").is_some();
 static mut NOW: u8 = CLASS;
 /// The class the network was told of last.
@@ -319,7 +319,7 @@ pub(super) fn attach(p: &mut DspProbe, sim: &mut Card, phone: &Phone, cell: &mut
     unsafe { ASKED = 0 };
     if COMPARE && internet {
         // SAFETY: as in `class`
-        unsafe { NOW = if OPENED & 1 == 0 { 8 } else { CLASS } };
+        unsafe { NOW = if OPENED & 1 == 0 { CLASS } else { 12 } };
     }
     let mut me = gmm::Packet::new(phone.imsi, class(), millis().wrapping_mul(0x9e37_79b1) ^ *number);
     (me.imei, me.imei_version) = (phone.imei, phone.imei_version);
@@ -1365,7 +1365,7 @@ impl Session<'_> {
                         };
                         let (waiting, oldest) = handed.pending(slot);
                         trace([millis(), 13 | (slot as u32) << 8 | (waiting as u32) << 12 | (say.is_some() as u32) << 16 | (sending as u32) << 24, at, if waiting > 0 { number.wrapping_sub(oldest) } else { 0 }]);
-                        if lay(&entry) {
+                        if lay_packet(&entry) {
                             (what, last_answer) = (Do::Both, number);
                             sending |= 0x80 >> slot;
                             laid += 1;
@@ -1392,9 +1392,11 @@ impl Session<'_> {
                         first = first.or(Some(b[2]));
                         // if there is no room it is given again later
                         handed.add(number, slot, b);
-                        if !lay(&uplink::packet(number, slot, false, &b)) {
+                        if !lay_packet(&uplink::packet(number, slot, false, &b)) {
                             self.d.trouble = self.d.trouble.saturating_add(1);
+                            trace([millis(), 14 | (get(SEND_IN) as u32) << 8 | (get(SEND_OUT) as u32) << 16 | (get(SEND_FULL) as u32) << 24, laid as u32, 0]);
                             if laid == 0 {
+                                put(SEND_FULL, 0);
                                 put(SEND_IN, 0);
                                 put(SEND_OUT, 0);
                             }
