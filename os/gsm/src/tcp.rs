@@ -199,7 +199,8 @@ impl Stream {
         let gap = number.wrapping_sub(self.wants) as usize;
         if flags & SYN == 0 && (1..Self::WINDOW).contains(&gap) {
             // before its turn; the end of all is kept in mind too
-            if gap + data.len() > room || !self.keep(number, last) {
+            let had = self.ahead.iter().any(|p| p.0 != p.1 && number.wrapping_sub(p.0) < WINDOW * 2 && p.1.wrapping_sub(last) < WINDOW * 2);
+            if gap + data.len() > room || had || !self.keep(number, last) {
                 return Some(nothing);
             }
             if flags & FIN != 0 {
@@ -288,11 +289,21 @@ pub struct Fetch<'a> {
     most: u32,
     /// The status in the first line of the answer.
     pub status: u16,
+    /// Bytes of the head of the answer, 0 = not seen whole yet; the sum of what came behind it, and whether nothing is missing
+    /// in it.
+    pub head: u32,
+    pub sum: u32,
+    pub sure: bool,
+}
+
+/// A sum over bytes and their places that may be taken in any order, piece by piece.
+pub fn sum(at: u32, data: &[u8]) -> u32 {
+    data.iter().zip(at..).fold(0u32, |s, (&b, i)| s.wrapping_add((b as u32 + 1).wrapping_mul(i.wrapping_mul(0x9e37_79b1) | 1)))
 }
 
 impl<'a> Fetch<'a> {
     pub fn new(us: Address, them: Address, port: u16, first: u32, request: &'a [u8], most: u32) -> Self {
-        Self { stream: Stream::new(us, them, (port, 80), first), request, got: 0, most, status: 0 }
+        Self { stream: Stream::new(us, them, (port, 80), first), request, got: 0, most, status: 0, head: 0, sum: 0, sure: true }
     }
     pub fn connected(&self) -> bool {
         self.stream.connected
@@ -309,7 +320,11 @@ impl<'a> Fetch<'a> {
     }
     /// A packet for us; how many more bytes of the answer are there now, `None` = not of this connection or damaged.
     pub fn take(&mut self, packet: &[u8]) -> Option<usize> {
-        let Came { done, new, joined, .. } = self.stream.take(packet, self.request.len(), usize::MAX)?;
+        let Came { done, new, joined, later } = self.stream.take(packet, self.request.len(), usize::MAX)?;
+        self.count(self.got, new);
+        if let Some((gap, data)) = later {
+            self.count(self.got + gap as u32, data);
+        }
         self.request = &self.request[done..];
         if self.got == 0 {
             if let Some([a, b, c]) = new.get(9..12).filter(|_| new.starts_with(b"HTTP/1.")).and_then(|s| <[u8; 3]>::try_from(s).ok()) {
@@ -318,6 +333,22 @@ impl<'a> Fetch<'a> {
         }
         self.got += (new.len() + joined) as u32;
         Some(new.len() + joined)
+    }
+    fn count(&mut self, at: u32, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        let mut body = data;
+        let mut place = at.wrapping_sub(self.head);
+        if self.head == 0 {
+            // the head comes in one piece, first; else there is no telling where the body begins
+            let Some(n) = data.windows(4).position(|w| w == b"\r\n\r\n").filter(|_| at == 0) else {
+                self.sure = false;
+                return;
+            };
+            (self.head, body, place) = (n as u32 + 4, &data[n + 4..], 0);
+        }
+        self.sum = self.sum.wrapping_add(sum(place, body));
     }
 }
 
@@ -422,6 +453,32 @@ mod tests {
             got.extend_from_slice(&b[..n]);
             assert!(got == data, "{round}");
         }
+    }
+
+    #[test]
+    fn the_sum_does_not_mind_the_order() {
+        let mut answer = b"HTTP/1.1 206 Partial\r\nX: 1\r\n\r\n".to_vec();
+        let head = answer.len();
+        answer.extend((0..4000u32).map(|i| (i * 31 >> 3) as u8));
+        let want = sum(0, &answer[head..]);
+        let piece = |i: usize| from_them(101 + i as u32 * 456, 10, if i == 8 { ACK | FIN } else { ACK }, &answer[i * 456..((i + 1) * 456).min(answer.len())]);
+        for order in [&[0, 1, 2, 3, 4, 5, 6, 7, 8][..], &[0, 2, 3, 2, 5, 1, 4, 4, 8, 7, 6], &[0, 8, 8, 7, 6, 5, 4, 3, 2, 1]] {
+            let mut f = Fetch::new(US, THEM, 5000, 9, b"", 99_999);
+            f.take(&from_them(100, 10, SYN | ACK, &[]));
+            order.iter().for_each(|&i| {
+                f.take(&piece(i));
+            });
+            assert_eq!((f.got as usize, f.head as usize, f.sum, f.sure, f.over()), (answer.len(), head, want, true, true));
+        }
+        // one byte otherwise, or two that changed places
+        let mut other = answer[head..].to_vec();
+        other[1000] ^= 1;
+        assert_ne!(sum(0, &other), want);
+        assert_ne!(sum(0, &[1, 2]), sum(0, &[2, 1]));
+        let mut f = Fetch::new(US, THEM, 5000, 9, b"", 99_999);
+        f.take(&from_them(100, 10, SYN | ACK, &[]));
+        f.take(&piece(1));
+        assert!(!f.sure);
     }
 
     #[test]

@@ -48,16 +48,22 @@ fn most() -> u8 {
 
 /// What the test of the internet may use: connections since the phone started, bytes of IP packets in each, milliseconds.
 const OPENS: u8 = 20;
-const MOST_BYTES: u32 = 20_000;
-const MOST_TIME: u32 = 120_000;
+/// A trial build may load 200 KB, to see how a longer connection does. **Only for tests, costs data.**
+const LARGE: bool = cfg!(feature = "ram-trial") && option_env!("E281_LARGE").is_some();
+const MOST_BYTES: u32 = if LARGE { 320_000 } else { 20_000 };
+const MOST_TIME: u32 = if LARGE { 600_000 } else { 120_000 };
 const ACCESS_POINT: &str = "internet";
 /// A file to measure the speed with: a public one for that, only its beginning. The server closes a request without a User-Agent unanswered.
 const NAME: &str = "fsn1-speed.hetzner.com";
-const REQUEST: &[u8] = b"GET /100MB.bin HTTP/1.1\r\nHost: fsn1-speed.hetzner.com\r\nUser-Agent: phone\r\nRange: bytes=0-10239\r\nConnection: close\r\n\r\n";
+const REQUEST: &[u8] = if LARGE {
+    b"GET /100MB.bin HTTP/1.1\r\nHost: fsn1-speed.hetzner.com\r\nUser-Agent: phone\r\nRange: bytes=0-204799\r\nConnection: close\r\n\r\n"
+} else {
+    b"GET /100MB.bin HTTP/1.1\r\nHost: fsn1-speed.hetzner.com\r\nUser-Agent: phone\r\nRange: bytes=0-10239\r\nConnection: close\r\n\r\n"
+};
 /// The file and the head of the answer, as this server sends them: for the page only.
-const FILE_SIZE: u32 = 10_518;
+const FILE_SIZE: u32 = if LARGE { 205_080 } else { 10_518 };
 /// The most of the answer that is taken, with its head.
-const FILE: u32 = 11_000;
+const FILE: u32 = if LARGE { 206_000 } else { 11_000 };
 /// What one stay in the internet for the main program (`line`) may use.
 const LOAD_BYTES: u32 = 1_000_000;
 const LOAD_TIME: u32 = 900_000;
@@ -185,6 +191,10 @@ fn trace(_row: [u32; 4]) {
     #[cfg(feature = "ram-trial")]
     // SAFETY: in the job, the only writer
     unsafe {
+        // of a long connection only the course: rounds, orders, holes and the file
+        if LARGE && matches!(_row[1] & 0xff, 2 | 3 | 7 | 8 | 9) {
+            return;
+        }
         let t = &mut *(&raw mut TRACE);
         if let Some(to) = t.0.get_mut(t.1) {
             *to = _row;
@@ -564,6 +574,9 @@ impl Session<'_> {
                     self.d.way.end = 5;
                     return;
                 }
+            }
+            if LARGE {
+                trace([millis(), 11 | (file.sure as u32) << 8 | (file.over() as u32) << 9 | file.head << 16, file.got, file.sum]);
             }
             // SAFETY: in the job
             let (fillers, lost) = unsafe { (INBOX.fillers, INBOX.lost) };
