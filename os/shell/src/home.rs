@@ -466,7 +466,10 @@ impl Shell {
             r.label(25, 7, 108, Font::Body, ink(), Align::Left, tr(name)).ellipsis(17);
             if i == BRIGHTNESS {
                 let level = self.brightness as i32;
-                segments(r, 138, 9, level, self.level_change(0, level as usize));
+                let d = self.level_change(0, level as usize);
+                for b in 0..16 {
+                    segment_of(r.rect(138 + b * 5, 9, 4, 14), b, b / 2, level, d);
+                }
             } else {
                 // the louder, the higher
                 let level = self.volume() as i32;
@@ -520,7 +523,7 @@ impl Shell {
             key::LEFT | key::RIGHT => {
                 let d = if k == key::LEFT { -1 } else { 1 };
                 match sel {
-                    BRIGHTNESS => self.brightness = (self.brightness as i32 + d).clamp(1, 8) as u32,
+                    BRIGHTNESS => self.brightness = (self.brightness as i32 + d).clamp(1, crate::BRIGHTEST as i32) as u32,
                     VOLUME => {
                         self.change_volume(d);
                     }

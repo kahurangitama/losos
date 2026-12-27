@@ -144,9 +144,9 @@ The analog die keeps these across firmware restarts. Test any init change from a
 
 **Playback** (`write` → `push`):
 
-1. Collect samples in a 2,048-sample stage. Push after 64 ms of data or waiting, when the stage is full, or with under 15 ms left to play.
+1. Collect samples in a 2,048-sample stage. Push after 64 ms of data or waiting, when the stage is full, or with under 60 ms left to play.
 2. Copy the unplayed rest into the other buffer, append the new samples resampled to 96 kHz, add a silent tail, clean the cache.
-3. Stop both channels and restart each at its own position in the new buffer.
+3. Pause both channels, wait until each has finished its fragment (`CHN_PAUSE`, bit 16), then restart each at its own position in the new buffer (`halt`). Switched off within a fragment, one of them now and then stood still: the queue looked full and there was a gap of 30 ms or more, up to 4 in 5 s in Tiny Kingdoms; none since (phone, 2026-12-27, console command 24).
 
 - The queue holds 150 ms. The first push, and each one after an underrun, begins with 50 ms of silence.
 - No interrupt is wired: collected samples move only when the app calls `audio_write` or `audio_space`.

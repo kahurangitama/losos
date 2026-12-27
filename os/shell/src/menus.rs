@@ -2,7 +2,7 @@
 use crate::clock;
 use crate::draw::*;
 use crate::wallpaper::{COLORS, SPEEDS};
-use crate::{Action, Host, Screen, Shell, BACKLIGHT_TIMES, LOCK_TIMES, LOUDEST, MENU_LAYOUTS, PROFILES};
+use crate::{Action, BRIGHTEST, Host, Screen, Shell, BACKLIGHT_TIMES, LOCK_TIMES, LOUDEST, MENU_LAYOUTS, PROFILES};
 use core::fmt::Write;
 use sc_abi::key;
 use sc_nui::{icons, Align, Font, Obj, Ui};
@@ -120,7 +120,7 @@ impl Shell {
         let mut t = Text::new();
         match name {
             "Sound" => t.say("{} · volume {}%", &[&tr(PROFILES[self.profile]), &(self.volume() as u32 * 100 / LOUDEST as u32)]),
-            "Display & theme" => t.say("{} · brightness {}%", &[&tr(THEMES[theme_index()]), &(self.brightness * 100 / 8)]),
+            "Display & theme" => t.say("{} · brightness {}%", &[&tr(THEMES[theme_index()]), &(self.brightness * 100 / BRIGHTEST)]),
             "Connections" if self.net_line == "On" && self.packets => t.say("SIM 1 · data", &[]),
             "Connections" if self.net_line == "On" => t.say("SIM 1", &[]),
             "Connections" => t.say(self.net_line, &[]),
@@ -200,7 +200,10 @@ impl Shell {
                 "Brightness" => {
                     let level = self.brightness as usize;
                     r.texts_until(144);
-                    segments(r, 148, 6 + (row_h() - 28) / 2, level as i32, self.level_change(0, level));
+                    let d = self.level_change(0, level);
+                    for b in 0..16 {
+                        segment_of(r.rect(148 + b * 5, 6 + (row_h() - 28) / 2, 4, 14), b, b / 2, level as i32, d);
+                    }
                 }
                 "Moving wallpaper" if no_engine => row_value(r, tr("No extension"), true),
                 "Moving wallpaper" => row_switch(r, self.wallpaper_moves),
@@ -340,7 +343,7 @@ impl Shell {
             key::LEFT | key::RIGHT => {
                 let d = if k == key::LEFT { -1 } else { 1 };
                 match GROUPS[self.settings_sel].items[self.sel].1 {
-                    "Brightness" => self.brightness = (self.brightness as i32 + d).clamp(1, 8) as u32,
+                    "Brightness" => self.brightness = (self.brightness as i32 + d).clamp(1, BRIGHTEST as i32) as u32,
                     _ => return Action::None,
                 }
                 self.show_again(ui, host)

@@ -30,7 +30,7 @@ const IDLE_FRAME_MS: u32 = 200;
 /// Without a key for this long the picture stands still, to spare the battery.
 const REST_AFTER_MS: u32 = 60_000;
 /// The output has to be filled this often.
-const SOUND_MS: u32 = 40;
+const SOUND_MS: u32 = 20;
 /// The music fades before another takes its place.
 const FADE_MS: u32 = 300;
 const REPEAT_DELAY_MS: u32 = 400;
@@ -386,15 +386,26 @@ impl<'a, O: Os> App<'a, O> {
             self.screen.focus(self.focus);
         }
         let view = self.view();
-        self.scene.update(&self.game, view);
+        let sounds = self.sounds();
+        let Self { scene, game, os, .. } = self;
+        scene.update_with(game, view, &mut || {
+            if sounds {
+                os.pump();
+            }
+        });
         self.scene.move_units(&self.game, None);
+    }
+
+    /// The sound is to be kept going, also in the middle of work.
+    fn sounds(&self) -> bool {
+        self.sound != Mode::Off && self.os.has_sound() && self.os.millis().wrapping_sub(self.last_key) < REST_AFTER_MS
     }
 
     /// `all`: also the header, the command bar and menus, which only keys change.
     fn paint(&mut self, all: bool) {
         let now = self.os.millis();
         self.painted = now;
-        let sounds = self.sound != Mode::Off && self.os.has_sound() && now.wrapping_sub(self.last_key) < REST_AFTER_MS;
+        let sounds = self.sounds();
         if let Some((before, since)) = &self.motion {
             let t = now.wrapping_sub(*since);
             if t < TWEEN_MS {

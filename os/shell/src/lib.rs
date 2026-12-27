@@ -134,6 +134,8 @@ const RING: usize = 1;
 const VOICE: usize = 2;
 const LEVELS: [u8; 3] = [10, 12, 7];
 const LOUDEST: u8 = sc_hal::mixer::STEPS;
+/// Steps of the brightness, those the backlight has.
+const BRIGHTEST: u32 = 16;
 const MENU_LAYOUTS: [&str; 2] = ["Grid 3x4", "List"];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -657,7 +659,7 @@ impl Shell {
             unlocking: false,
             settings_sel: 0,
             group_sel: 0,
-            brightness: 8,
+            brightness: BRIGHTEST,
             mixer: LEVELS,
             level_try: None,
             profile: 0,
@@ -817,7 +819,7 @@ impl Shell {
     }
 
     pub fn backlight_percent(&self) -> u32 {
-        self.light().0 * 100 / 8
+        self.light().0 * 100 / BRIGHTEST
     }
 
     /// 0 = never.
@@ -1551,7 +1553,7 @@ impl Shell {
             Brightness => match k {
                 key::LEFT | key::DOWN | key::RIGHT | key::UP => {
                     let up = k == key::RIGHT || k == key::UP;
-                    self.brightness = if up { (self.brightness + 1).min(8) } else { (self.brightness - 1).max(1) };
+                    self.brightness = if up { (self.brightness + 1).min(BRIGHTEST) } else { (self.brightness - 1).max(1) };
                     self.show(ui, host, Brightness, 0);
                 }
                 _ if ok || back => self.show_group(ui, host),
@@ -1680,7 +1682,7 @@ impl Shell {
         title(root, "Brightness");
         let icon = root.icon(104, 82, &icons::BRIGHTNESS_32, accent());
         let d = self.level_change(0, self.brightness as usize);
-        level_blocks(root, icon, self.brightness as i32, d);
+        level_blocks16(root, icon, self.brightness as i32, d);
         for (x, s) in [(32, sym::MINUS), (148, sym::PLUS)] {
             let b = root.rect(x, 206, 60, 34).fill(card(), 10);
             b.label(0, 9, 60, Font::S16, ink(), Align::Center, s);

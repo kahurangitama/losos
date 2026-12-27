@@ -439,13 +439,6 @@ pub fn row_opens(r: Obj, two_lines: bool) {
     r.icon(217, if two_lines { mid2(10) + 1 } else { 8 + (row_h() - 28) / 2 }, &icons::CHEV_R_9, if two_lines { ink2() } else { ink3() });
 }
 
-/// The eight blocks of a level, 78 px wide in all, from (x, y) of `p`; `d` is the change since they were last drawn.
-pub fn segments(p: Obj, x: i32, y: i32, level: i32, d: i32) {
-    for b in 0..8 {
-        segment(p.rect(x + b * 10, y, 8, 14), b, level, d);
-    }
-}
-
 /// The sixteen steps of the mixer over the width of a row.
 pub fn segments16(p: Obj, x: i32, y: i32, h: i32, level: i32, d: i32) {
     for b in 0..16 {
@@ -550,10 +543,10 @@ pub fn hop_changed(block: Obj, b: i32, level: i32, d: i32) {
     }
 }
 
-/// The eight large blocks of a level, under its `icon`.
-pub fn level_blocks(root: Obj, icon: Obj, level: i32, d: i32) {
-    for b in 0..8 {
-        let block = root.rect(21 + b * 25, 160, 22, 22).fill(if b < level { accent() } else { off() }, 5);
+/// The steps of the brightness on its page, in two rows.
+pub fn level_blocks16(root: Obj, icon: Obj, level: i32, d: i32) {
+    for b in 0..16 {
+        let block = root.rect(21 + b % 8 * 25, 148 + b / 8 * 25, 22, 22).fill(if b < level { accent() } else { off() }, 5);
         hop_changed(block, b, level, d);
     }
     if d != 0 {

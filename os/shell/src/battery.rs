@@ -16,7 +16,7 @@ const LEAST_MS: u32 = 20 * 60_000;
 const LEAST_PERCENT: u8 = 2;
 /// The saving mode may begin by itself at this charge, and its limits.
 const LOW: u8 = 20;
-const SAVING_LIGHT: u32 = 3;
+const SAVING_LIGHT: u32 = 6;
 const SAVING_SCREEN_MS: u32 = 15_000;
 
 /// What the charge did since the phone was switched on.
@@ -264,9 +264,9 @@ mod tests {
     fn saving_limits_the_screen_and_begins_by_itself() {
         let mut s = Shell::new();
         let battery = |percent, charging| Some(sc_hal::Battery { percent, millivolts: 3700, raw: 0, calibration: (0, 0), charging, charger: 0, detect: 0, present: true });
-        assert_eq!(s.light().0, 8);
+        assert_eq!(s.light().0, 16);
         s.saving = true;
-        assert_eq!(s.light(), (3, 15_000));
+        assert_eq!(s.light(), (6, 15_000));
         s.brightness = 2;
         assert_eq!(s.light().0, 2);
         (s.saving, s.saving_low) = (false, true);

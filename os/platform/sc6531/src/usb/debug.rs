@@ -307,6 +307,13 @@ impl Console {
                 }
                 None => reply[5] = 1,
             },
+            // How well the sound is kept going, see `audio::meter`.
+            #[cfg(feature = "usb-debug")]
+            24 if arg <= 100 => {
+                for (out, v) in reply[8..56].chunks_exact_mut(4).zip(crate::audio::meter::ask(arg as usize)) {
+                    out.copy_from_slice(&v.to_le_bytes());
+                }
+            }
             // When the start got where, see `cpu::marks`.
             #[cfg(feature = "usb-debug")]
             20 => {

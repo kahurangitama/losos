@@ -17,7 +17,7 @@ status: active
 
 ## Hard Constraints
 
-- The loudspeaker's analog gain (`T_GAIN[2]`) is 1 of 3. 3 would add 4.5 dB; the development phone's speaker was damaged once: raise it only step by step with somebody listening.
+- The loudspeaker's analog gain (`T_GAIN[2]`) is 3, all there is, by the user's decision of 2026-12-27. Only the level of the mixer holds it down.
 - The network job no longer waits for the amplifier to be off: it did, and with the loudspeaker on no call would have been answered while music played.
 
 ## Verified

@@ -31,7 +31,7 @@ status: active
 
 ## Hard Constraints
 
-- Call `pump` every 80 ms or oftener, also in long work: the output queues 150 ms. `soc:sc6531e`
+- Call `pump` every 80 ms or oftener, also in long work: the output queues 150 ms. `soc:sc6531e` An app that calculates longer passes a callback through its work (`Scene::update_with`, `Game::end_turn_with` in Tiny Kingdoms).
 - The samples are under GPL-2 (`ext/synth/licence`): with the package goes the offer of their source.
 - `engine/tests/fingerprint.rs` proves that the sound is that of the original; run it after any change of the engine.
 

@@ -11,7 +11,7 @@ pub use sc_abi::synth::*;
 use sc_abi::SysApi;
 
 /// A write to the output costs the phone the same whether it is short or long.
-const CHUNK: usize = 512;
+const CHUNK: usize = 256;
 /// Effects are heard after this time at most.
 const QUEUE_MS: usize = 150;
 

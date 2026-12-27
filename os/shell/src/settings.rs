@@ -13,7 +13,7 @@ const VERSION: u8 = 2;
 const V1_MENU: [&str; 9] = ["Phone", "Contacts", "Messages", "Music", "Camera", "Gallery", "Files", "Settings", "Tools"];
 const PATH: usize = 160;
 /// Enough for [`Shell::encode_settings`].
-pub const ENCODED_MAX: usize = 24 + PATH + 4 + 2 * MAX_TILES + 12 + Templates::SAVED + 1 + BOND + 1 + Grants::MOST * 8 + 2 * (1 + PATH) + 4;
+pub const ENCODED_MAX: usize = 24 + PATH + 4 + 2 * MAX_TILES + 12 + Templates::SAVED + 1 + BOND + 1 + Grants::MOST * 8 + 2 * (1 + PATH) + 5;
 /// `sc_kernel::System::bt_bond`
 const BOND: usize = core::mem::size_of::<sc_kernel::bluetooth::Bond>();
 const _: () = assert!(ENCODED_MAX <= sc_hal::records::capacity(sc_hal::records::SETTINGS));
@@ -104,7 +104,7 @@ impl Shell {
         out.fill(0);
         out[0] = VERSION;
         // brightness is 1..=8 (bits 0-3), the layout is 0 or 1 (bits 4-5; 2 and 3 were layouts of older versions), bit 6 = moving wallpaper, bit 7 = loudspeaker amplifier off
-        out[1] = self.brightness as u8 | (self.menu_layout as u8) << 4 | (self.wallpaper_moves as u8) << 6 | (self.speaker_off as u8) << 7;
+        out[1] = self.brightness.div_ceil(2) as u8 | (self.menu_layout as u8) << 4 | (self.wallpaper_moves as u8) << 6 | (self.speaker_off as u8) << 7;
         // older versions: eight steps for each profile
         (out[2], out[3]) = (self.mixer[0] / 2, self.mixer[0] / 2);
         out[5] = self.profile as u8;
@@ -164,7 +164,8 @@ impl Shell {
         }
         out[end..end + 3].copy_from_slice(&self.mixer);
         out[end + 3] = self.speaker_off as u8;
-        end + 4
+        out[end + 4] = self.brightness as u8;
+        end + 5
     }
 
     /// Apply saved settings. Values this version does not know are clamped; anything unreadable is ignored.
@@ -186,7 +187,7 @@ impl Shell {
             return;
         }
         let index = |v: u8, len: usize| (v as usize).min(len - 1);
-        self.brightness = (data[1] as u32 & 0xf).clamp(1, 8);
+        self.brightness = (data[1] as u32 & 0xf).clamp(1, 8) * 2;
         self.menu_layout = ((data[1] >> 4) & 3 == 1) as usize;
         self.wallpaper_moves = data[1] & 0x40 != 0;
         // until there was a mixer the loudspeaker could be off, and was forgotten so: it is on again, and nothing begins loud on it
@@ -244,6 +245,9 @@ impl Shell {
                 if let &[a, b, c, off, ..] = tones {
                     self.mixer = [a, b, c].map(|v| v.min(crate::LOUDEST));
                     self.speaker_off = off == 1;
+                    if let Some(&b) = tones.get(4) {
+                        self.brightness = (b as u32).clamp(1, crate::BRIGHTEST);
+                    }
                 }
             }
         }
@@ -398,9 +402,9 @@ mod tests {
         assert!(b.saving && b.saving_low && b.charge_limit && hue() == 3);
         assert_eq!((b.templates.count(), b.templates.get(0), b.templates.get(1), b.templates.get(6)), (7, Some("Буду за годину"), Some("I cannot talk, please write an SMS"), Some("Ok")));
         // a save from before there was a mixer: no louder than the middle, and the loudspeaker is on
-        let n = n - 4;
+        let n = n - 5;
         b.decode_settings(&buf[..n]);
-        assert_eq!((b.mixer, b.speaker_off, b.ring_tones[0].as_str()), ([6, 8, 7], false, "/Мелодії/Марш.mid"));
+        assert_eq!((b.mixer, b.speaker_off, b.ring_tones[0].as_str(), b.brightness), ([6, 8, 7], false, "/Мелодії/Марш.mid", 4));
         // a save from before there were tones
         let n = n - 2 - a.ring_tones[0].as_str().len();
         b.decode_settings(&buf[..n]);
@@ -457,11 +461,11 @@ mod tests {
         let _themed = THEMED.lock();
         let mut s = Shell::new();
         s.decode_settings(&[9; 10]);
-        assert_eq!(s.brightness, 8);
+        assert_eq!(s.brightness, 16);
         let mut d = [255u8; 24];
         d[0] = VERSION;
         d[23] = 0;
         s.decode_settings(&d);
-        assert!(s.brightness == 8 && s.mixer == [8, 10, 7] && s.profile == 2);
+        assert!(s.brightness == 16 && s.mixer == [8, 10, 7] && s.profile == 2);
     }
 }
