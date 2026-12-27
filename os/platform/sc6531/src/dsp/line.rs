@@ -7,6 +7,9 @@ use sc_gsm::tcp::{Ring, Stream};
 pub const HOST: usize = 64;
 /// After so long without a byte from the server the main program is told that the connection broke.
 const STALL_MS: u32 = 120_000;
+/// So long after the main program's last word another one may follow: the end of the handshake and the request then go in one packet. Each
+/// packet needs leave from the network to send.
+const MORE_MS: u32 = 60;
 /// Tries to reach a server before that.
 const TRIES: u8 = 2;
 
@@ -33,6 +36,8 @@ struct Line {
     /// How many of `goes` are on their way, and how much room the server was told of.
     sent: usize,
     told: usize,
+    /// When the main program last gave something to send.
+    given: u32,
     /// When the server last sent something.
     since: u32,
     /// What the job listens for beside the network.
@@ -49,7 +54,7 @@ enum Ear {
 
 const _: () = assert!(Stream::WINDOW < 12_288);
 static mut LINE: Line =
-    Line { state: State::Idle, host: ([0; HOST], 0), tries: 0, reached: false, came: Ring::new(), goes: Ring::new(), sent: 0, told: 0, since: 0, ear: Ear::Shut };
+    Line { state: State::Idle, host: ([0; HOST], 0), tries: 0, reached: false, came: Ring::new(), goes: Ring::new(), sent: 0, told: 0, given: 0, since: 0, ear: Ear::Shut };
 
 /// Only for the job, or with interrupts masked; no reference is kept.
 fn line() -> &'static mut Line {
@@ -130,6 +135,7 @@ pub fn send(data: &[u8]) -> Option<usize> {
         if dead(l) {
             return Some(0);
         }
+        l.given = millis();
         Some(l.goes.put(data)).filter(|&n| n > 0)
     })
 }
@@ -181,17 +187,22 @@ pub(super) fn calls() -> bool {
         Ear::Shut => false,
         Ear::Order => l.state == State::Wanted,
         // the server was told that there is hardly any room, and now there is
-        Ear::Stream => l.state != State::Open || l.sent == 0 && !l.goes.is_empty() || l.told < Stream::PIECE && l.came.room() >= Stream::WINDOW / 2,
+        Ear::Stream => l.state != State::Open || l.sent < l.goes.len() && millis().wrapping_sub(l.given) >= MORE_MS || l.told < Stream::PIECE && l.came.room() >= Stream::WINDOW / 2,
     }
 }
-/// The packet to send now; its length. What is on its way already goes only `again` when nothing came for long.
+/// The packet to send now; its length. What is on its way already goes only `again`, from the first byte that is not confirmed, when nothing
+/// came for long.
 pub(super) fn say(s: &Stream, again: bool, out: &mut [u8]) -> usize {
     let l = line();
     let mut piece = [0; Stream::PIECE];
-    let n = if s.connected() && (again || l.sent == 0) { l.goes.look(&mut piece) } else { 0 };
+    if again {
+        l.sent = 0;
+    }
+    let before = l.sent;
+    let n = if s.connected() { l.goes.look_behind(before, &mut piece) } else { 0 };
     let room = l.came.room();
-    (l.sent, l.told) = (l.sent.max(n), room);
-    s.say(&piece[..n], room, out)
+    (l.sent, l.told) = (before + n, room);
+    s.say_behind(before, &piece[..n], room, out)
 }
 /// A packet came. `None` = not of this connection, else whether the server waits for a word from us.
 pub(super) fn take(s: &mut Stream, packet: &[u8]) -> Option<bool> {
