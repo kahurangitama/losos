@@ -19,7 +19,7 @@ const SYM_LIST: &str = "\u{f00b}";
 const SYM_IMAGE: &str = "\u{f03e}";
 const SYM_RIGHT: &str = "\u{f054}";
 const SYM_DIRECTORY: &str = "\u{f07b}";
-const SYM_FILE: &str = "\u{f15b}";
+const SYM_FILE: &str = "\u{f0c5}";
 const SYM_SETTINGS: &str = "\u{f013}";
 
 const MAX: usize = 256;
