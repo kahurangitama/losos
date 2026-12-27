@@ -31,7 +31,7 @@ KEYS        ?= 8:60000000:300000,15:62000000:300000,8:64000000:300000
 STOP_US     ?= 70000000
 BRINGUP_STOP_US ?= 120000000
 APPS         = books browser calculator calendar clock keys files radio
-FAST_APPS    = nes gb music gallery video demo3d racer camera recorder
+FAST_APPS    = nes gb music gallery video demo3d racer kingdoms camera recorder
 
 .PHONY: bundled store store-sim store-serve lang input fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot
 test:
@@ -116,6 +116,7 @@ fw: vendor/ergo/e281/src/pinmap.rs bundled
 	arm-none-eabi-objcopy -O binary build/target/$(TARGET)/release/bringup build/bringup.bin
 	arm-none-eabi-size build/target/$(TARGET)/release/e281 build/target/$(TARGET)/release/bringup
 	python3 -B tools/ramgaps.py build/target/$(TARGET)/release/e281
+	./tools/check_release.sh build/target/$(TARGET)/release/e281 build/e281.bin
 
 # Debug artifact: separate target dir so the release build is never contaminated by the feature.
 DEBUG_DIR = build/target/debug-console
@@ -125,9 +126,8 @@ fw-debug: vendor/ergo/e281/src/pinmap.rs bundled
 	OS_TAG=dbg $(CARGO) build -p dev-e281 --bin e281 --features usb-debug --release --target $(TARGET) $(BUILD_STD) --target-dir $(DEBUG_DIR)
 	arm-none-eabi-objcopy -O binary $(DEBUG_DIR)/$(TARGET)/release/e281 build/e281-debug.bin
 
-# Release must carry no debug console: symbols and the protocol magic are searched in the ELF and the raw image.
+# Release must carry nothing that only developers need: `fw` fails otherwise, see tools/check_release.sh.
 check-release: fw
-	./tools/check_release.sh build/target/$(TARGET)/release/e281 build/e281.bin
 
 flash: fw
 	$(CARGO) run -q -p mkapp -- flash --orig $(STOCK_FLASH) --fw build/e281.bin --at 0x100000 -o build/flash_e281.bin

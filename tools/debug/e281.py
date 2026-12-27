@@ -230,6 +230,17 @@ class Console:
                 names = "before the copy", "main", "splash on", "card tried", "shell called", "shell runs"
                 row["ms"] = dict(zip(names, struct.unpack_from("<6I", self.request(20))))
                 print(*(f"{k}: {v} ms" for k, v in row["ms"].items()), sep="\n")
+            elif op == "net":
+                # How long the last connections took to get where (opcode 21); names of servers are not kept.
+                names = "job", "in GPRS", "way open", "name", "connected", "secured", "first data", "over"
+                row["connections"] = []
+                for j in range(4):
+                    w = struct.unpack_from("<11I", self.request(21, j))
+                    if not w[0]:
+                        continue
+                    row["connections"].append(w)
+                    at = "  ".join(f"{n} {(t - w[0]) / 1000:.1f}" for n, t in zip(names, w[1:9]) if t)
+                    print(f"seconds: {at}  | own work {w[9] / 1000:.1f}{', kept stay' if w[10] else ''}")
             elif op == "flash":
                 # Every way to read the flash (opcode 19), fastest first; nothing is written. flash:qpi (RAM trial) stays in QPI, for a
                 # look at what a reset makes of it.
@@ -303,7 +314,7 @@ def validate(steps):
         op, *a = step.split(":")
         if op == "regs" and len(a) == 1 and a[0] in GROUPS:
             continue
-        if op in ("shot", "snap", "msclog", "btlast", "flash", "boot") and not a or op == "flash" and a == ["qpi"]:
+        if op in ("shot", "snap", "msclog", "btlast", "flash", "boot", "net") and not a or op == "flash" and a == ["qpi"]:
             continue
         if op == "key" and len(a) in (1, 2) and a[0] in KEYS and (len(a) == 1 or 20 <= int(a[1]) <= 5000):
             continue
@@ -338,6 +349,8 @@ def main():
             entry = q.add_mutually_exclusive_group()
             entry.add_argument("--manual", action="store_true", help="wait for manual BootROM entry")
             entry.add_argument("--hub", metavar="LOCATION:PORT", help="power-cycle dedicated uhubctl port")
+        if cmd == "ram-cycle":
+            q.add_argument("--build-id", help="try an image that is there already, instead of compiling")
         if cmd in ("run", "cycle", "ram-cycle"):
             q.add_argument("steps", nargs="*", help="key:ok[:ms] wait:500 shot reg:clock[:expected] regs:usb")
     args = p.parse_args()
@@ -384,9 +397,9 @@ def main():
     if args.op.startswith("ram-"):
         import ram
         if args.op == "ram-cycle":
-            ram.cycle(sys.modules[__name__], out, tag, steps)
+            ram.cycle(sys.modules[__name__], out, tag, steps, args.build_id)
         else:
-            ram.build(sys.modules[__name__], out, tag, args.op == "ram-resident")
+            ram.build(sys.modules[__name__], out, tag)
         return
     if args.op == "build" or (args.op == "cycle" and args.build_id is None):
         build(out, tag)

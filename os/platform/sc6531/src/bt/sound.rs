@@ -72,12 +72,12 @@ pub fn set_volume(volume: u8) {
 }
 
 /// For the console: times it ran dry, samples in the queue, samples that found no room.
-#[cfg(feature = "ram-trial")]
+#[cfg(feature = "lab")]
 pub fn seen() -> [u32; 3] {
     let s = sound();
     [s.dry, s.len as u32, unsafe { REFUSED }]
 }
-#[cfg(feature = "ram-trial")]
+#[cfg(feature = "lab")]
 static mut REFUSED: u32 = 0;
 
 pub fn dry() -> u32 {
@@ -100,7 +100,7 @@ pub fn space() -> usize {
 
 pub fn write(pcm: &[i16]) -> usize {
     let n = pcm.len().min(space());
-    #[cfg(feature = "ram-trial")]
+    #[cfg(feature = "lab")]
     unsafe {
         REFUSED = REFUSED.wrapping_add((pcm.len() - n) as u32);
     }

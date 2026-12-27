@@ -200,7 +200,15 @@ impl Platform for Sc6531ePlatform {
     fn http_get(&mut self, url: &str, from: u32) -> bool {
         self.http_stop();
         if self.preview.is_none() {
-            self.load = crate::net::Load::start(url, from);
+            self.load = crate::net::Load::start(url, Some(from));
+        }
+        self.load.is_some()
+    }
+    #[cfg(feature = "https")]
+    fn http_page(&mut self, url: &str) -> bool {
+        self.http_stop();
+        if self.preview.is_none() {
+            self.load = crate::net::Load::start(url, None);
         }
         self.load.is_some()
     }
@@ -212,6 +220,10 @@ impl Platform for Sc6531ePlatform {
             self.load = None;
         }
         r
+    }
+    #[cfg(feature = "https")]
+    fn http_step(&self) -> u32 {
+        if self.load.is_some() { crate::net::step() } else { 0 }
     }
     #[cfg(feature = "https")]
     fn http_stop(&mut self) {
@@ -274,7 +286,11 @@ impl Platform for Sc6531ePlatform {
     fn watchdog_on(&self) -> bool {
         crate::watchdog::enabled()
     }
+    /// To the serial port, in a debug build.
     fn log(&mut self, msg: &str) {
+        if !cfg!(feature = "usb-debug") {
+            return;
+        }
         for b in msg.bytes().chain(core::iter::once(b'\n')) {
             wr(UART0_TX, b as u32);
         }
@@ -282,14 +298,16 @@ impl Platform for Sc6531ePlatform {
     fn load_record(&mut self, slot: usize, buf: &mut [u8]) -> Result<usize, Error> {
         sc_hal::records::load(&mut crate::nor::Records, slot, buf)
     }
-    #[cfg(not(feature = "ram-trial"))]
     fn save_record(&mut self, slot: usize, data: &[u8]) -> Result<(), Error> {
+        if crate::cpu::trial() {
+            return Err(Error::Unsupported);
+        }
         crate::dsp::service::quiet(|| sc_hal::records::save(&mut crate::nor::Records, slot, data)).unwrap_or(Err(Error::Busy))
     }
-    #[cfg(not(feature = "ram-trial"))]
     fn probe_flash(&mut self) -> Option<sc_hal::FlashProbe> {
         Some(crate::nor::probe())
     }
+    #[cfg(not(any(feature = "adcfind", feature = "camhook")))]
     fn flash_speed(&mut self, index: usize) -> Option<sc_hal::FlashSpeed> {
         crate::nor::speed::measure(index)
     }

@@ -18,11 +18,11 @@ canon_ref: docs/canon.ai.md
 `soc:all` unless marked.
 
 - **Entry**: `extern "C" fn app_main(api: *const SysApi, launch_uri: *const u8) -> i32`; the one-argument form also works. Return = exit.
-- **`SysApi`**: `repr(C) {u16 abi_version, u16 size, *mut ctx, fns...}`, 51 functions. `ABI_VERSION = 1`, exact match. `ctx` is the first argument. The first seven functions need no check; every later one needs `size` to cover it.
+- **`SysApi`**: `repr(C) {u16 abi_version, u16 size, *mut ctx, fns...}`, 55 functions. `ABI_VERSION = 1`, exact match. `ctx` is the first argument. The first seven functions need no check; every later one needs `size` to cover it.
 - **`UiApi`**: separate append-only table, starts with `u32 size`, no `ctx`. Null if the firmware has no toolkit.
 - **Results**: mostly `>= 0` success, `< 0` failure. Exceptions: `camera_open`, `radio_*`, `input_select` return 1 or 0 (0 = failed).
 - **Strings**: pointer + length, UTF-8, no NUL (except `launch_uri`). Pointers live for the call only, except `UiApi::image` pixels, which must outlive the object.
-- **Memory** `[UPDATED_FROM_CODE]`: image + BSS in the arena, no heap, runs on the OS stack. `soc:sc6531e`: arena 2 MiB, stack 128 KiB; in a trial image 896 KiB and 64 KiB. `mkapp` refuses image + BSS above 2 MiB.
+- **Memory** `[UPDATED_FROM_CODE]`: image + BSS in the arena, no heap, runs on the OS stack. `soc:sc6531e`: arena 2 MiB, stack 128 KiB; tried from RAM about 1.4 MiB. `mkapp` refuses image + BSS above 2 MiB.
 
 **Events** `{u16 kind, u16 key, u32 arg}` from `poll_event(timeout_ms)`: 0 = poll, `u32::MAX` = forever.
 
@@ -53,6 +53,8 @@ Keys: 1-4 up/down/left/right, 5 OK, 6/7 soft left/right, 8 Call, 9 End, 10 `*`, 
 | `radio_*` | - | 87500..108000 kHz, volume 0..10, starts silent |
 | `picture_load`, `film_frame` | - | Hardware JPEG, 64 KiB work; `picture_load` up to 1024x1024. `< 0` = decode it yourself |
 | `bt_send*` | `bluetooth` | `size` must equal the file size. Moves only inside `poll_event`; cancelled on exit |
+| `net_get/poll/stop/step` | `internet` | One text page over `https://`, TLS 1.3 only, moves on only in `net_poll`; codes `net::*`. `MOVED`: the bytes were the new address. `net_step`: what it waits for, `STEP_*`. The OS never switches the mobile network on; closed by the camera and at exit |
+| `language` | - | Code of the language to speak, 4 bytes in a u32, first letter lowest; one of the package's `languages` if it lists any. OS 0.9.2 |
 | `input_*` | - | Layouts and T9; `input_select` changes the layout of the whole phone |
 
 `bt_send` codes: `DONE` 101, `NO_SERVICE` -2, `REFUSED` -5, `DENIED` -101, `UNSUPPORTED` -102, `OFF` -103, `NOT_PAIRED` -104, `BUSY` -105, `BAD_FILE` -106, `IDLE` -107.
@@ -79,7 +81,7 @@ Keys: 1-4 up/down/left/right, 5 OK, 6/7 soft left/right, 8 Call, 9 End, 10 `*`, 
 - On target a panic never returns to the OS. `Obj::image` panics if the slice is too short.
 - Camera and HTTP share a buffer: `camera_open` stops a download. `soc:sc6531e` `[CANON_MATCH]`
 - `audio_open` plays through connected Bluetooth headphones, otherwise the speaker path; the app cannot choose. `soc:sc6531e`
-- Permissions are consent, not a sandbox. Radio and files have none.
+- Permissions are consent, not a sandbox: an app runs in the CPU mode of the OS and can reach all memory and registers. Radio and files have none.
 
 ## Open Hypotheses
 

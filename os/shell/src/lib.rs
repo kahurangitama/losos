@@ -9,6 +9,7 @@ mod call;
 mod bluetooth;
 mod clock;
 mod contacts;
+#[cfg(feature = "dev")]
 mod cpuinfo;
 mod draw;
 #[cfg(test)]
@@ -18,6 +19,7 @@ mod home;
 pub mod lang;
 mod menus;
 mod motion;
+#[cfg(feature = "dev")]
 mod online;
 mod options;
 mod launcher;
@@ -27,12 +29,15 @@ mod pictures;
 mod ringer;
 mod runner;
 mod settings;
+#[cfg(feature = "dev")]
 mod sweep;
 mod calls;
 mod journal;
 mod messages;
 mod sms;
+#[cfg(feature = "dev")]
 pub mod tests;
+#[cfg(feature = "dev")]
 mod testrun;
 mod ussd;
 #[cfg(test)]
@@ -123,8 +128,10 @@ pub enum Action {
     Launch(usize),
     /// Let two tiles change places, then [`Shell::tile_moved`].
     MoveTile(usize, usize),
+    #[cfg(feature = "dev")]
     Benchmark,
     PowerOff,
+    #[cfg(feature = "dev")]
     DisplayTest,
     /// Load wallpaper choice `n` and show it with [`Shell::preview_wallpaper`].
     PreviewWallpaper(usize),
@@ -166,8 +173,10 @@ pub enum Action {
     /// Give the SD card to a computer over USB until the user stops it; the host shows progress with
     /// [`Shell::set_usb_line`].
     UsbStorage,
+    #[cfg(feature = "dev")]
     /// Play a test signal and tune the output chain live; the host runs it (see `Shell::set_tune_rows`).
     AudioTest,
+    #[cfg(feature = "dev")]
     /// Colour test page: gradients in RGB565 and RGB666 on the panel, for comparing; the host runs it.
     ColorTest,
     /// Start or stop the laptop-side Bluetooth discovery test.
@@ -183,6 +192,7 @@ pub enum Action {
     BtPower(bool),
     /// Settings > Bluetooth: extended inquiry, names included.
     BtSearch,
+    #[cfg(feature = "dev")]
     /// Run entry `n` of [`tests::TESTS`]; the host does it and shows the result with `show_table` or goes back with `show_tests`.
     RunTest(usize),
 }
@@ -222,6 +232,7 @@ pub enum Screen {
     Symbols,
     Templates,
     Whom,
+    #[cfg(feature = "dev")]
     Hardware,
     Settings,
     /// A page of rows: entry `settings_sel` of `menus::GROUPS`.
@@ -245,16 +256,21 @@ pub enum Screen {
     Reset,
     Language,
     About,
+    #[cfg(feature = "dev")]
     Results,
     /// Hold OK on a launcher entry: Move / Info.
     MenuOptions,
     AppInfo,
     Usb,
+    #[cfg(feature = "dev")]
     AudioTune,
+    #[cfg(feature = "dev")]
     /// The service menu (`tests::CODE`)
     Tests,
+    #[cfg(feature = "dev")]
     /// The result of one test
     Table,
+    #[cfg(feature = "dev")]
     /// What the connection to the internet does (`online.rs`)
     Online,
     /// Bluetooth test details (from the Hardware page).
@@ -306,8 +322,10 @@ pub struct Hardware {
     pub flash: Option<sc_hal::FlashProbe>,
 }
 
+#[cfg(feature = "dev")]
 pub const BENCH_ROWS: usize = 6;
 
+#[cfg(feature = "dev")]
 #[derive(Clone, Copy, Default)]
 pub struct Bench {
     /// (what was timed, average milliseconds)
@@ -392,7 +410,9 @@ pub struct Shell {
     /// Arrow keys move the selected launcher entry.
     moving: bool,
     usb_line: &'static str,
+    #[cfg(feature = "dev")]
     tune_rows: [(&'static str, u8, u8); 12],
+    #[cfg(feature = "dev")]
     tune_len: usize,
     /// The power bank output is on (the kernel switches it, and off again when the battery is low).
     power_bank: bool,
@@ -488,15 +508,21 @@ pub struct Shell {
     now: u32,
     /// Motion of all kinds. The benchmark turns it off to time complete frames.
     pub animate: bool,
+    #[cfg(feature = "dev")]
     pub bench: Bench,
+    #[cfg(feature = "dev")]
     pub(crate) table: tests::Table,
+    #[cfg(feature = "dev")]
     /// The connection to the internet, and the level of the signal.
     pub(crate) online: (sc_hal::dsp::Online, u8),
+    #[cfg(feature = "dev")]
     /// The last wish for one was accepted.
     pub(crate) online_asked: bool,
+    #[cfg(feature = "dev")]
     /// PIN typed on a SIM test's table, kept until the phone is switched off or the card refuses it.
     pub(crate) pin: ([u8; 8], usize),
     sim_pin: ([u8; 8], usize),
+    #[cfg(feature = "dev")]
     /// Digits of a phone number typed for a test, without the +; forgotten when used.
     pub(crate) sms_to: ([u8; 15], usize),
     sms: sms::Sms,
@@ -515,8 +541,11 @@ pub struct Shell {
     pub(crate) signal: Option<u8>,
     /// The cell offers packet data.
     pub(crate) packets: bool,
+    #[cfg(feature = "dev")]
     tests_sel: usize,
+    #[cfg(feature = "dev")]
     last_test: usize,
+    #[cfg(feature = "dev")]
     test_values: [Text; tests::TESTS.len()],
     #[cfg(feature = "store")]
     caviar: caviar::Caviar,
@@ -587,7 +616,9 @@ impl Shell {
             saved_len: 0,
             moving: false,
             usb_line: "",
+            #[cfg(feature = "dev")]
             tune_rows: [("", 0, 0); 12],
+            #[cfg(feature = "dev")]
             tune_len: 0,
             power_bank: false,
             power_bank_request: None,
@@ -656,12 +687,18 @@ impl Shell {
             clock_notice_posted: false,
             now: 0,
             animate: true,
+            #[cfg(feature = "dev")]
             bench: Bench::default(),
+            #[cfg(feature = "dev")]
             table: tests::Table::new(),
+            #[cfg(feature = "dev")]
             online: (sc_hal::dsp::Online::NONE, 0),
+            #[cfg(feature = "dev")]
             online_asked: false,
+            #[cfg(feature = "dev")]
             pin: ([0; 8], 0),
             sim_pin: ([0; 8], 0),
+            #[cfg(feature = "dev")]
             sms_to: ([0; 15], 0),
             sms: sms::Sms::new(),
             call: Default::default(),
@@ -676,8 +713,11 @@ impl Shell {
             packets: false,
             #[cfg(feature = "store")]
             caviar: caviar::Caviar::new(),
+            #[cfg(feature = "dev")]
             tests_sel: 0,
+            #[cfg(feature = "dev")]
             last_test: 0,
+            #[cfg(feature = "dev")]
             test_values: core::array::from_fn(|i| {
                 let mut t = Text::new();
                 let _ = t.write_str(if i == 7 { "1-bit (old)" } else { "Off" });
@@ -851,6 +891,7 @@ impl Shell {
             Screen::Symbols => self.symbols_screen(root, host),
             Screen::Templates => self.templates_screen(root),
             Screen::Whom => self.whom_screen(root, host),
+            #[cfg(feature = "dev")]
             Screen::Hardware => self.hardware_screen(root),
             Screen::BtSettings => self.bt_settings_screen(root),
             Screen::BtSend => self.bt_send_screen(root, host),
@@ -873,13 +914,18 @@ impl Shell {
             Screen::SimPin => self.sim_pin_screen(root),
             Screen::Brightness => self.brightness_screen(root),
             Screen::About => self.about(root, host),
+            #[cfg(feature = "dev")]
             Screen::Results => self.results(root),
             Screen::MenuOptions => self.menu_options_screen(root),
             Screen::AppInfo => self.app_info_screen(root),
             Screen::Usb => self.usb_screen(root),
+            #[cfg(feature = "dev")]
             Screen::AudioTune => self.tune_screen(root),
+            #[cfg(feature = "dev")]
             Screen::Tests => self.tests_screen(root),
+            #[cfg(feature = "dev")]
             Screen::Table => self.table_screen(root),
+            #[cfg(feature = "dev")]
             Screen::Online => self.online_screen(root),
             #[cfg(feature = "store")]
             Screen::Caviar => self.caviar_screen(root, host),
@@ -1262,12 +1308,13 @@ impl Shell {
                     self.star_at = self.now;
                     self.number[self.number_len] = c;
                     self.number_len += 1;
+                    #[cfg(feature = "dev")]
                     if self.dialled() == tests::CODE {
                         self.number_len = 0;
-                        self.show(ui, host, Tests, 0)
-                    } else {
-                        self.show(ui, host, Dial, 0)
+                        self.show(ui, host, Tests, 0);
+                        return Action::None;
                     }
+                    self.show(ui, host, Dial, 0)
                 }
                 Some(_) => {}
                 None if back && self.number_len > 0 => {
@@ -1350,7 +1397,10 @@ impl Shell {
                 }
                 _ => {}
             },
-            Usb | AudioTune => {}
+            Usb => {}
+            #[cfg(feature = "dev")]
+            AudioTune => {}
+            #[cfg(feature = "dev")]
             Tests | Table | Online => return self.tests_key(ui, host, k),
             AppInfo => match k {
                 _ if back || ok => self.show(ui, host, Menu, self.menu_sel),
@@ -1387,6 +1437,7 @@ impl Shell {
             Wallpapers | WallpaperPreview | WallpaperColors | Theme | FontSize | Profiles | DateTime | Reset | Language => {
                 return self.personal_key(ui, host, k);
             }
+            #[cfg(feature = "dev")]
             Hardware => {
                 if back {
                     self.show(ui, host, Tests, self.tests_sel)
@@ -1400,7 +1451,13 @@ impl Shell {
                 key::OK | key::SOFT_L if host.picture_count() > 0 => return Action::BtSend(self.sel),
                 _ => {}
             },
-            About | Results => {
+            About => {
+                if ok || back {
+                    self.show_group(ui, host)
+                }
+            }
+            #[cfg(feature = "dev")]
+            Results => {
                 if ok || back {
                     self.show_group(ui, host)
                 }
@@ -1573,6 +1630,7 @@ impl Shell {
         softkeys(root, "", "Back");
     }
 
+    #[cfg(feature = "dev")]
     fn hardware_screen(&mut self, root: Obj) {
         title(root, "Hardware");
         let h = self.hardware;
@@ -1641,6 +1699,7 @@ impl Shell {
         softkeys(root, "", "Back");
     }
 
+    #[cfg(feature = "dev")]
     fn results(&mut self, root: Obj) {
         title(root, "UI benchmark");
         let b = self.bench;

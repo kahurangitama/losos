@@ -44,7 +44,8 @@ fn seed() -> [u8; 32] {
 
 impl Load {
     /// The caller has dropped the load before and keeps the camera closed as long as this one lives. `None` = no network.
-    pub fn start(url: &str, from: u32) -> Option<Self> {
+    /// `from`: a file from that byte on; `None`: a web page.
+    pub fn start(url: &str, from: Option<u32>) -> Option<Self> {
         use sc_hal::dsp::NetState;
         // SAFETY: main program only
         let Some((then, at)) = (unsafe { TIME }) else { return Some(Self(Err(HttpProblem::Date))) };
@@ -60,17 +61,40 @@ impl Load {
         }
         // SAFETY: see above; the buffer is larger and aligned to a cache line
         let memory = unsafe { Memory::at(crate::camera::spare(size_of::<Memory>())) };
-        Some(Self(Download::over(memory, Calls { recv: line::recv, send: line::send }, url, from, now, seed())))
+        let link = Calls { recv: line::recv, send: line::send };
+        Some(Self(match from {
+            Some(from) => Download::over(memory, link, url, from, now, seed()),
+            None => Download::page(memory, link, url, now, seed()),
+        }))
     }
     pub fn poll(&mut self, to: &mut [u8]) -> Http {
-        match &mut self.0 {
-            Ok(d) => d.poll(to),
-            Err(p) => Http::Failed(*p),
+        let Ok(d) = &mut self.0 else { return Http::Failed(self.0.as_ref().err().copied().unwrap_or(HttpProblem::Network)) };
+        let began = millis();
+        let r = d.poll(to);
+        line::worked(millis().wrapping_sub(began));
+        if d.secured() {
+            line::mark(6);
         }
+        match r {
+            Http::Waiting => {}
+            Http::Data(_) => line::mark(7),
+            Http::End | Http::Failed(_) => line::mark(line::OVER),
+        }
+        r
     }
 }
+/// Where the download is, see `Platform::http_step`.
+pub fn step() -> u32 {
+    line::step()
+}
+#[cfg(feature = "usb-debug")]
+pub fn logs() -> [line::Log; 4] {
+    line::logs()
+}
+
 impl Drop for Load {
     fn drop(&mut self) {
+        line::mark(line::OVER);
         line::close();
     }
 }

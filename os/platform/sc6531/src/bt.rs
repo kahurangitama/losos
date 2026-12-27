@@ -7,8 +7,7 @@ use crate::hw::{clr, delay_ms, millis, rd, wr};
 /// The controller's code, cut from the phone's own stock firmware (tools/bt_extract.py). All zeros when not extracted.
 #[link_section = ".rodata.once"]
 static IMAGE_A: [u8; 0x37d4] = *include_bytes!(concat!(env!("OUT_DIR"), "/blob_a.bin"));
-/// Stays in the flash; `fresh` copies it to the controller's window, which the layout keeps free (vendor/ergo/e281/map.x). In a RAM
-/// trial it is linked at the window itself (layout.x).
+/// Stays in the flash; `fresh` copies it to the controller's window, which the layout keeps free (vendor/ergo/e281/map.x).
 #[link_section = ".bt_image"]
 static IMAGE_B: [u8; IMAGE_B_LEN] = *include_bytes!(concat!(env!("OUT_DIR"), "/blob_b.bin"));
 const IMAGE_B_LEN: usize = 0x326c8;
@@ -39,14 +38,12 @@ fn copy(dst: usize, src: &[u8]) {
     }
 }
 
-/// Where the flash holds byte `at` of blob B.
-#[cfg(not(feature = "ram-trial"))]
+/// Where the flash, or what stands for it, holds byte `at` of blob B.
 fn stored(at: usize) -> usize {
     core::ptr::addr_of!(IMAGE_B) as usize + at
 }
 
 /// Put a part of blob B back to what it was before the controller ran. Result: its last word.
-#[cfg(not(feature = "ram-trial"))]
 fn fresh(part: core::ops::Range<usize>) -> Result<u32, u32> {
     let last = WIN_BASE + part.end - 4;
     for at in part.step_by(4) {
@@ -54,54 +51,6 @@ fn fresh(part: core::ops::Range<usize>) -> Result<u32, u32> {
     }
     Ok(rd(last))
 }
-
-/// The same for a firmware loaded into RAM, which has only the copy the controller executes. The controller writes to the
-/// first [`WRITTEN`] pages (measured, docs/BLUETOOTH.md): those with contents are kept from before the first start, the
-/// others are zeros. Any other page that changed is an error.
-#[cfg(feature = "ram-trial")]
-fn fresh(part: core::ops::Range<usize>) -> Result<u32, u32> {
-    crate::cpu::flush_inval_dcache(WIN_BASE as *const u8, WIN_LEN as usize);
-    // SAFETY: single-threaded, only called from the UI loop.
-    let (kept, sums, first) = unsafe { (&mut *core::ptr::addr_of_mut!(KEPT), &mut *core::ptr::addr_of_mut!(SUMS), FIRST_LOAD) };
-    let last = part.end == IMAGE_B_LEN;
-    for at in part.step_by(PAGE) {
-        let page = at / PAGE;
-        let words = || (at..(at + PAGE).min(IMAGE_B_LEN)).step_by(4).map(|i| WIN_BASE + i).enumerate();
-        if page < WRITTEN {
-            let slot = KEPT_PAGES.iter().position(|&k| k == page);
-            for (n, addr) in words() {
-                match slot {
-                    Some(k) if first => kept[k][n] = rd(addr),
-                    Some(k) => wr(addr, kept[k][n]),
-                    None => wr(addr, 0),
-                }
-            }
-            continue;
-        }
-        let sum = words().fold(0u32, |a, (_, addr)| a.rotate_left(5) ^ rd(addr));
-        if first {
-            sums[page] = sum;
-        } else if sums[page] != sum {
-            return Err(page as u32);
-        }
-    }
-    if last {
-        unsafe { FIRST_LOAD = false };
-    }
-    Ok(0)
-}
-#[cfg(feature = "ram-trial")]
-const PAGE: usize = 4096;
-#[cfg(feature = "ram-trial")]
-const WRITTEN: usize = 10;
-#[cfg(feature = "ram-trial")]
-const KEPT_PAGES: [usize; 4] = [0, 1, 8, 9];
-#[cfg(feature = "ram-trial")]
-static mut KEPT: [[u32; PAGE / 4]; KEPT_PAGES.len()] = [[0; PAGE / 4]; KEPT_PAGES.len()];
-#[cfg(feature = "ram-trial")]
-static mut SUMS: [u32; IMAGE_B_LEN.div_ceil(PAGE)] = [0; IMAGE_B_LEN.div_ceil(PAGE)];
-#[cfg(feature = "ram-trial")]
-static mut FIRST_LOAD: bool = true;
 
 static mut STEP: u32 = 0;
 static mut FIRST_START: bool = true;
@@ -414,9 +363,9 @@ fn start_step() -> [u32; 4] {
             }
         }
         3 => {
-            // The layout keeps the firmware out of the window; blob B is in the flash, or in the window in a RAM trial.
+            // The layout keeps the firmware out of the window; blob B is in the flash.
             info = core::ptr::addr_of!(IMAGE_B) as u32;
-            if info >= 0x40_0000 && info as usize != WIN_BASE {
+            if info >= 0x40_0000 {
                 return fail(0xe0, info);
             }
         }
@@ -438,7 +387,6 @@ fn start_step() -> [u32; 4] {
             // Include stage 4 scratch and invalidate before handing the window to the M4.
             crate::cpu::flush_inval_dcache(WIN_BASE as *const u8, WIN_LEN as usize);
             info = rd(WIN_BASE + 0x1000);
-            #[cfg(not(feature = "ram-trial"))]
             if info != rd(stored(0x1000)) {
                 return fail(0xe2, info);
             }

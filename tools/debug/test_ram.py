@@ -1,3 +1,5 @@
+import hashlib
+import json
 import struct
 import tempfile
 import unittest
@@ -38,11 +40,30 @@ class RamTests(unittest.TestCase):
         api = Mock()
         api.location.return_value = (1, (2,))
         c = api.connect.return_value
-        c.request.return_value = b"RAM1\1" + bytes(51)
+        c.request.return_value = b"RAM2\1" + bytes(51)
         with patch.object(ram, "build", return_value=(b"x"*32, self.data, bytes(64))):
             with self.assertRaisesRegex(RuntimeError, "public key"):
                 ram.cycle(api, None, self.tag, [])
         c.reboot.assert_not_called()
+
+    def test_saved_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "firmware.bin").write_bytes(self.data)
+            (folder / "ram.pub").write_bytes(b"p" * 32)
+            (folder / "trial.ram").write_bytes(ram.header(self.tag, self.data) + self.data + b"s" * 64)
+            meta = dict(build=self.tag, firmware=hashlib.sha256(self.data).hexdigest())
+            (folder / "manifest.json").write_text(json.dumps(meta))
+            self.assertEqual(ram.saved(folder, self.tag), (b"p" * 32, self.data, b"s" * 64))
+            (folder / "firmware.bin").write_bytes(self.data[:-4] + b"evil")
+            with self.assertRaisesRegex(RuntimeError, "not the one"):
+                ram.saved(folder, self.tag)
+
+    def test_old_loader(self):
+        console = Mock()
+        console.request.return_value = b"RAM1\1" + bytes(51)
+        with self.assertRaisesRegex(RuntimeError, "older"):
+            ram.capability(console, bytes(32))
 
     def test_key_not_replaced(self):
         with tempfile.TemporaryDirectory() as tmp:

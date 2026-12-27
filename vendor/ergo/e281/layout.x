@@ -1,4 +1,4 @@
-/* How the firmware's megabyte is divided, for memory.x (flash) and trial.x (loaded into RAM by USB).
+/* How the megabyte of the bring-up binary is divided, for memory.x.
    Running, it is the PSRAM at 0x04300000..0x04400000: a copy of the flash, or the load itself.
 
      CODE    code and constants, filled first

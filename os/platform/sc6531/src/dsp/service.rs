@@ -153,6 +153,7 @@ pub fn on(slot: u8, pin: &str) -> bool {
     unsafe {
         NET = Net { state: NetState::Starting, ..Net::default() };
         (STOP, LEAVING, SLOT, DUE, OUT_FULL) = (false, false, slot, None, false);
+        packet::forget();
         (DIAL, ORDERS, INTERNET, STILL) = (None, [None; 8], false, Still::No);
         (CODES.asks, CODES.open, CODES.stop, CODES.len) = (0, false, false, 0);
         PIN.0[..pin.len()].copy_from_slice(pin.as_bytes());
@@ -736,7 +737,8 @@ fn to_attach() -> bool {
     let again = !n.data.attached && n.data.tries < DATA_TRIES;
     // a connection costs money: not over a weak cell
     let wanted = wanted && n.level >= GOOD_LEVEL;
-    let wait = if wanted { DATA_AGAIN / 4 } else { wait };
+    // right after a connection that went well, the next one need not wait
+    let wait = if wanted && line::wanted() && n.data.attached { 0 } else if wanted { DATA_AGAIN / 4 } else { wait };
     n.packet[1] != 0 && (wanted || again) && millis().wrapping_sub(unsafe { DATA_AT }) > wait
 }
 
@@ -889,11 +891,12 @@ fn serve(p: &mut DspProbe, sim: &mut Card, imsi: sc_gsm::bcd::Digits, centre: Op
                 unsafe { INTERNET |= internet && n.data.tries < 2 * DATA_TRIES };
             }
             // sent away before anything was open: the network wants us to come in anew, and that at once
-            let anew = internet && n.data.way.step == 1 && n.data.way.end == 8 && n.data.tries < 2 * DATA_TRIES;
+            let sent_away = n.data.way.step == 1 && n.data.way.end == 8;
+            let anew = internet && sent_away && n.data.tries < 2 * DATA_TRIES;
             // SAFETY: in the job
             unsafe {
                 INTERNET |= anew;
-                DATA_AT = if anew { millis().wrapping_sub(DATA_AGAIN) } else { millis() };
+                DATA_AT = if anew || packet::forgotten() || sent_away && line::wanted() { millis().wrapping_sub(DATA_AGAIN) } else { millis() };
             }
             if !renew(p, &mut cell, &mut number) {
                 return set(NetState::Broken);

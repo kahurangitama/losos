@@ -60,14 +60,19 @@ impl Shell {
         if self.back && matches!(from, Screen::MessageMenu | Screen::DeleteMessage | Screen::Symbols) && self.screen == self.sms.under {
             return;
         }
+        let mut rows = i32::MIN..i32::MAX;
         let (dx, dy, step) = if self.screen != from {
             way(from, self.screen, self.back)
         } else if page != 0 {
+            if self.screen == Screen::Menu {
+                // only the tiles are other ones: the title bar and the number of the page stay
+                rows = 42..280;
+            }
             (240 * page, 0, STEP_MS)
         } else {
             return;
         };
-        root.enter(n, dx, dy, ENTER_MS, step);
+        root.enter(n, rows, dx, dy, ENTER_MS, step);
     }
 
     /// Glide the mark of the focus to the row of the selection.

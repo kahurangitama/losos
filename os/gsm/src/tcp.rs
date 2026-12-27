@@ -48,8 +48,12 @@ impl<const N: usize> Ring<N> {
     }
     /// Copy the first bytes and leave them there.
     pub fn look(&self, to: &mut [u8]) -> usize {
-        let n = to.len().min(self.len);
-        to[..n].iter_mut().enumerate().for_each(|(i, b)| *b = self.bytes[(self.at + i) % N]);
+        self.look_behind(0, to)
+    }
+    /// The same, without the first `skip`.
+    pub fn look_behind(&self, skip: usize, to: &mut [u8]) -> usize {
+        let n = to.len().min(self.len.saturating_sub(skip));
+        to[..n].iter_mut().enumerate().for_each(|(i, b)| *b = self.bytes[(self.at + skip + i) % N]);
         n
     }
     /// Lay `data` down `ahead` bytes behind the end. It counts only after `grow`; false = no room.
@@ -129,6 +133,10 @@ impl Stream {
     /// What to send now, the same again when nothing came: `waiting` is what the far side has not confirmed, at most
     /// `PIECE` of it goes; `room` is how much we can take. The length of the packet, 0 = no room for it.
     pub fn say(&self, waiting: &[u8], room: usize, out: &mut [u8]) -> usize {
+        self.say_behind(0, waiting, room, out)
+    }
+    /// The same with bytes that come behind `sent` others, which are on their way and not confirmed.
+    pub fn say_behind(&self, sent: usize, waiting: &[u8], room: usize, out: &mut [u8]) -> usize {
         if !self.connected {
             let [a, b] = SEGMENT.to_be_bytes();
             return self.segment(SYN, self.first, room, &[2, 4, a, b, 4, 2, 1, 1], &[], out);
@@ -146,7 +154,7 @@ impl Stream {
             (options[2], options[3]) = (5, 2 + 8 * n as u8);
         }
         let options = &options[..if n > 0 { 4 + 8 * n } else { 0 }];
-        self.segment(if data.is_empty() { ACK } else { ACK | PSH }, self.next, room, options, data, out)
+        self.segment(if data.is_empty() { ACK } else { ACK | PSH }, self.next.wrapping_add(sent as u32), room, options, data, out)
     }
     /// End it at once.
     pub fn stop(&self, out: &mut [u8]) -> usize {
@@ -556,5 +564,37 @@ mod tests {
         s.take(&p, 0, 300);
         s.say(&[], 300, &mut b);
         assert_eq!(word(&b, 28), theirs + 408);
+    }
+
+    #[test]
+    fn a_second_piece_goes_before_the_first_is_confirmed() {
+        let ours = u32::MAX - 300;
+        let mut s = Stream::new(US, THEM, (5000, 80), ours);
+        s.take(&from_them(77, ours.wrapping_add(1), SYN | ACK, &[]), 0, 300);
+        let said: Vec<u8> = (0..700).map(|i| (i * 7 >> 2) as u8).collect();
+        let mut out = Ring::<800>::new();
+        // the ring runs over its end
+        out.put(&[0; 500]);
+        out.drop_first(500);
+        out.put(&said);
+        let (mut b, mut piece) = ([0; 600], [0; Stream::PIECE]);
+        let n = out.look(&mut piece);
+        let len = s.say(&piece[..n], 300, &mut b);
+        assert_eq!((n, word(&b, 24), &b[40..len]), (456, ours.wrapping_add(1), &said[..456]));
+        let n = out.look_behind(456, &mut piece);
+        let len = s.say_behind(456, &piece[..n], 300, &mut b);
+        assert_eq!((n, word(&b, 24), &b[40..len]), (244, ours.wrapping_add(457), &said[456..]));
+        assert_eq!(check(&b[20..len], around(US, THEM, TCP, len - 20)), 0);
+        assert_eq!((out.look_behind(700, &mut piece), out.look_behind(701, &mut piece)), (0, 0));
+        // the first alone is confirmed, then all; an empty word in between has the number behind everything sent
+        let p = from_them(78, ours.wrapping_add(457), ACK, &[]);
+        let c = s.take(&p, out.len(), 300).unwrap();
+        out.drop_first(c.done);
+        let n = out.look_behind(244, &mut piece);
+        s.say_behind(244, &piece[..n], 300, &mut b);
+        assert_eq!((c.done, n, word(&b, 24)), (456, 0, ours.wrapping_add(701)));
+        let p = from_them(78, ours.wrapping_add(701), ACK, &[]);
+        let c = s.take(&p, out.len(), 300).unwrap();
+        assert_eq!(c.done, 244);
     }
 }

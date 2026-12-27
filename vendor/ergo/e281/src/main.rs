@@ -125,32 +125,17 @@ fn set_lights(percent: u32) {
 
 #[no_mangle]
 pub extern "C" fn __main() -> ! {
-    // Early receive window, while nothing uses the arena yet and no device runs. Five seconds, so only with a cable.
+    // `sc_enter_mapped` has switched on the MMU and the caches.
     #[cfg(feature = "ram-resident")]
-    if soc::power::cable_within(100) {
+    if soc::cpu::trial() {
+        // The firmware in the flash has armed the hardware timer. Never run unguarded.
+        while !soc::watchdog::set_enabled(true) {}
+    } else if soc::power::cable_within(100) {
+        // Early receive window, while nothing uses the arena yet and no device runs. Five seconds, so only with a cable.
         // SAFETY: called once, see there.
         unsafe { soc::usb::ram_boot(soc::arena()) }
     }
-    #[cfg(feature = "ram-trial")]
-    if !soc::watchdog::set_enabled(true) {
-        // The resident already armed the hardware timer. Never run unguarded.
-        loop { core::hint::spin_loop(); }
-    }
-    // Otherwise `sc_enter_mapped` has switched on the MMU and the caches.
-    #[cfg(feature = "ram-trial")]
-    unsafe {
-        soc::cpu::enable_caches()
-    };
     soc::cpu::mark(1);
-    // SAFETY: linker symbols; in a RAM trial the memory outside .bss (layout.x), used by nothing yet, otherwise empty.
-    unsafe {
-        unsafe extern "C" {
-            static mut _sbehind: u32;
-            static _ebehind: u32;
-        }
-        let start = &raw mut _sbehind;
-        core::ptr::write_bytes(start as *mut u8, 0, &raw const _ebehind as usize - start as usize);
-    }
     // SAFETY: called once, right after the MMU came up; everything is still masked.
     unsafe {
         soc::irq::init(crash_screen)

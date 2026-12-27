@@ -354,9 +354,10 @@ mod tests {
         sh.follow_call(call(CallState::Over));
         press(&mut sh, key::SOFT_R);
         assert!(sh.screen() == Screen::Dial);
-        // the service menu has no other door
+        // the service menu has no other door, and a release has not even this one
         sh.screen = Screen::Home;
-        for c in crate::tests::CODE.bytes() {
+        for c in "#*56767*#".bytes() {
+            #[cfg(feature = "dev")]
             assert!(sh.screen() != Screen::Tests);
             press(&mut sh, match c {
                 b'*' => key::STAR,
@@ -364,6 +365,9 @@ mod tests {
                 d => key::DIGIT0 + (d - b'0') as u16,
             });
         }
-        assert!(sh.screen() == Screen::Tests && sh.dialled().is_empty());
+        #[cfg(feature = "dev")]
+        assert!(crate::tests::CODE == "#*56767*#" && sh.screen() == Screen::Tests && sh.dialled().is_empty());
+        #[cfg(not(feature = "dev"))]
+        assert!(sh.screen() == Screen::Dial && sh.dialled() == "#*56767*#");
     }
 }

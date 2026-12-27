@@ -35,7 +35,7 @@ const OUT: usize = 540;
 /// more than 5 together. Class 12 (4 and 4) works too, but this network gives it no more and an echo takes longer (E-147).
 const CLASS: u8 = 10;
 /// To compare them on the same cell: every other connection of a trial build as a phone of class 12. **Only for tests.**
-const COMPARE: bool = cfg!(feature = "ram-trial") && option_env!("E281_COMPARE").is_some();
+const COMPARE: bool = cfg!(feature = "lab") && option_env!("E281_COMPARE").is_some();
 static mut NOW: u8 = CLASS;
 /// The same with the window of TCP as it was before, 5,472 bytes (`E281_COMPARE=window`), or the class (any other value).
 fn small_window() -> bool {
@@ -55,7 +55,7 @@ fn most() -> Most {
 /// What the test of the internet may use: connections since the phone started, bytes of IP packets in each, milliseconds.
 const OPENS: u8 = 20;
 /// A trial build may load 200 KB, to see how a longer connection does. **Only for tests, costs data.**
-const LARGE: bool = cfg!(feature = "ram-trial") && option_env!("E281_LARGE").is_some();
+const LARGE: bool = cfg!(feature = "lab") && option_env!("E281_LARGE").is_some();
 const MOST_BYTES: u32 = if LARGE { 320_000 } else { 20_000 };
 const MOST_TIME: u32 = if LARGE { 600_000 } else { 120_000 };
 const ACCESS_POINT: &str = "internet";
@@ -168,10 +168,10 @@ pub(super) fn spent() -> bool {
 }
 
 /// What a connection did, for the console of a trial build: how many words, then four for each round or packet.
-#[cfg(feature = "ram-trial")]
+#[cfg(feature = "lab")]
 static mut TRACE: ([[u32; 4]; 1024], usize) = ([[0; 4]; 1024], 0);
 
-#[cfg(feature = "ram-trial")]
+#[cfg(feature = "lab")]
 pub(crate) fn trace_word(i: usize) -> Option<u32> {
     // SAFETY: words, only for looking at
     let (rows, n) = unsafe { &*(&raw const TRACE) };
@@ -194,7 +194,7 @@ pub(super) fn trace_settings(order: u8, power: u8, advance: u8, kind: u8) {
 }
 
 fn trace(_row: [u32; 4]) {
-    #[cfg(feature = "ram-trial")]
+    #[cfg(feature = "lab")]
     // SAFETY: in the job, the only writer
     unsafe {
         // of a long connection only the course: rounds, orders, holes and the file
@@ -314,6 +314,35 @@ struct Session<'a> {
     /// The record for sending, as stock has it without a flow down.
     alone: bool,
     carried: Option<Carried>,
+    /// Attached earlier: the network may have forgotten it.
+    old: bool,
+}
+
+/// What a stay in the packet network leaves for the next connection: attaching again takes many seconds, and nobody asks for it.
+#[derive(Clone, Copy)]
+struct Kept {
+    me: gmm::Packet,
+    next: u16,
+    next_data: u16,
+    alone: bool,
+    area: [u8; 6],
+    at: u32,
+}
+static mut KEPT: Option<Kept> = None;
+/// The network did not know the kept stay any more.
+static mut FORGOTTEN: bool = false;
+/// Whether that has just happened: then attach anew at once.
+pub(super) fn forgotten() -> bool {
+    // SAFETY: in the job
+    unsafe { core::mem::take(&mut *(&raw mut FORGOTTEN)) }
+}
+/// The network drops a phone it has not heard for about an hour (T3312, 54 min unless it says otherwise).
+const KEEP_MS: u32 = 45 * 60_000;
+
+/// Another card, or the network was switched off.
+pub(super) fn forget() {
+    // SAFETY: no job runs, or in the job
+    unsafe { KEPT = None };
 }
 
 /// Try to get into the packet network, once. The phone must be in its network and the cell readable.
@@ -329,18 +358,37 @@ pub(super) fn attach(p: &mut DspProbe, sim: &mut Card, phone: &Phone, cell: &mut
     let mut me = gmm::Packet::new(phone.imsi, class(), millis().wrapping_mul(0x9e37_79b1) ^ *number);
     (me.imei, me.imei_version) = (phone.imei, phone.imei_version);
     d.stage = 1;
-    let mut s = Session { p, cell, number, si, level: service::net().level, me, next: 0, out: [[0; OUT]; 3], len: [0; 3], next_data: 0, d, alone: tried & 1 == 1, carried: None };
+    let mut s = Session { p, cell, number, si, level: service::net().level, me, next: 0, out: [[0; OUT]; 3], len: [0; 3], next_data: 0, d, alone: tried & 1 == 1, carried: None, old: false };
     if internet || line::wanted() {
         shown().begin();
     }
-    let first = s.me.attach();
-    s.say(&first);
-    s.run(sim, access);
-    if s.d.attached && s.settle(access) && (internet || line::wanted()) {
+    if line::wanted() {
+        line::mark(1);
+    }
+    // SAFETY: in the job
+    let kept = unsafe { (*(&raw mut KEPT)).take() };
+    let area = s.here();
+    if let Some(k) = kept.filter(|k| line::wanted() && area == Some(k.area) && millis().wrapping_sub(k.at) < KEEP_MS) {
+        (s.me, s.next, s.next_data, s.alone, s.old) = (k.me, k.next, k.next_data, k.alone, true);
+        (s.d.attached, s.d.stage) = (true, 6);
+        line::old_stay();
+    } else {
+        let first = s.me.attach();
+        s.say(&first);
+        s.run(sim, access);
+    }
+    if s.d.attached && (s.old || s.settle(access)) && (internet || line::wanted()) {
         shown().now.count = shown().now.count.saturating_add(1);
+        line::mark(2);
         s.internet(access);
         s.show_way();
         line::listen_for_orders(false);
+        if s.old && s.d.way.step <= 1 && !service::stopping() {
+            s.d.attached = false;
+            // SAFETY: in the job
+            unsafe { FORGOTTEN = true };
+            line::once_more();
+        }
         let refused = matches!(s.d.way.end, 3 | 4 | 6 | 7);
         line::ended(!refused);
     }
@@ -349,6 +397,10 @@ pub(super) fn attach(p: &mut DspProbe, sim: &mut Card, phone: &Phone, cell: &mut
         let _ = online();
         let now = &mut shown().now;
         (now.running, now.down, now.up, now.quiet) = (false, 0, 0, 0);
+    }
+    if let (true, Some(area)) = (s.d.attached, s.here()) {
+        // SAFETY: in the job
+        unsafe { KEPT = Some(Kept { me: s.me, next: s.next, next_data: s.next_data, alone: s.alone, area, at: millis() }) };
     }
     s.d
 }
@@ -496,8 +548,10 @@ impl Session<'_> {
         // SAFETY: in the job
         unsafe { ASKED = 0 };
         let mut quiet = 0;
+        // whoever waits for a connection does not wait for this: `internet` answers the network just as well
+        line::listen_for_orders(true);
         for _ in 0..8 {
-            if service::stopping() || quiet >= 2 {
+            if service::stopping() || quiet >= 2 || line::wanted() && self.len[0] == 0 {
                 break;
             }
             self.round(access);
@@ -523,6 +577,7 @@ impl Session<'_> {
             }
             quiet = if heard || self.len[0] > 0 { 0 } else { quiet + 1 };
         }
+        line::listen_for_orders(false);
         self.d.attached
     }
 
@@ -552,7 +607,7 @@ impl Session<'_> {
             }
             OPENED += !load as u8;
             ASKED = 0;
-            #[cfg(feature = "ram-trial")]
+            #[cfg(feature = "lab")]
             {
                 TRACE.1 = 0;
             }
@@ -648,6 +703,7 @@ impl Session<'_> {
                     match event {
                         sm::Event::Open { address, names } if what == 0 => {
                             (us, open, news) = (address, true, true);
+                            line::mark(3);
                             self.d.way.names = names[0] != [0; 4];
                             if self.d.way.names {
                                 server = names[0];
@@ -698,6 +754,7 @@ impl Session<'_> {
                         (self.d.way.name, far, news) = ((result, address.is_some()), address, true);
                         self.d.way.ms[1] = at.wrapping_sub(asked);
                         self.d.way.step = 3;
+                        line::mark(4);
                     }
                     Some(ip::Came::Echo { id: i, number, .. }) if i == id && number == what as u16 => {
                         self.d.way.ms[what as usize] = at.wrapping_sub(asked);
@@ -756,9 +813,13 @@ impl Session<'_> {
             } else if what == 6 {
                 if let Some((next, len)) = line::accept() {
                     line::listen_for_orders(false);
+                    (1..=3).for_each(line::mark);
                     let same = next[..len] == host[..host_len] && far.is_some();
                     (host, host_len) = (next, len);
                     far = far.filter(|_| same);
+                    if same {
+                        line::mark(4);
+                    }
                     // as if the step before had just been answered
                     (what, news) = (if same { 3 } else { 0 }, true);
                 } else {
@@ -784,13 +845,13 @@ impl Session<'_> {
             quiet = if news { 0 } else { quiet + 1 };
             // the network has up to 30 s to open (T3380); the rest is asked for again
             // one round to say it, at least one only to listen
-            let patient = if what == 0 { 6 } else { 2 };
+            let patient = if what == 0 && !self.old { 6 } else { 2 };
             if !news && quiet < patient {
                 continue;
             }
             tries = if news { 0 } else { tries + 1 };
             quiet = 0;
-            let given_up = !news && tries >= if what == 4 { 6 } else { 2 };
+            let given_up = !news && tries >= if what == 4 { 6 } else if what == 0 && self.old { 1 } else { 2 };
             if what == 4 && (news || given_up) {
                 let mut packet = [0; 60];
                 let n = match load {

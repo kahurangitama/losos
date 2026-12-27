@@ -1314,6 +1314,19 @@ mod tests {
         4
     }
 
+    extern "C" fn net_get(_: *mut c_void, _: *const u8, _: usize) -> i32 {
+        sc_abi::net::OFF
+    }
+    extern "C" fn net_poll(_: *mut c_void, _: *mut u8, _: usize) -> i32 {
+        sc_abi::net::BROKEN
+    }
+    extern "C" fn net_stop(_: *mut c_void) {}
+    extern "C" fn language(_: *mut c_void) -> u32 {
+        u32::from_le_bytes(*b"en\0\0")
+    }
+    extern "C" fn net_step(_: *mut c_void) -> u32 {
+        0
+    }
     extern "C" fn camera_film(_: *mut c_void, _: *mut u16, _: u16, _: u16, _: u32, _: *mut u8, _: usize) -> i32 {
         -1
     }
@@ -1374,6 +1387,11 @@ mod tests {
             film_frame,
             system_volume,
             camera_film,
+            net_get,
+            net_poll,
+            net_stop,
+            net_step,
+            language,
         }))
     }
 

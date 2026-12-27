@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Turn the OS logo (PNG on a black background) into the boot splash the firmware embeds (os/gfx/assets/splash.bin).
 
-Usage: tools/logo_to_splash.py <logo.png> [out.bin] [preview.ppm]   (standard library only)
+Usage: tools/logo_to_splash.py <logo.png> [out.bin] [preview.ppm] [--edge] [--pad 0.22]   (standard library only)
+
+A logo on a light background is cut out first, from the borders inwards up to its dark outline; light parts inside stay. `--edge` draws a
+thin light line around it, for a logo whose own outline is black like the screen.
 
 The background colour (taken from the top-left corner) is subtracted so it comes out pure black, the margins are cropped; the logo is scaled so that it keeps PAD (22%) of the 240 px screen width as black padding on
 each side (the picture is therefore 240 * (1 - 2 * 0.22) = 134 px wide and the firmware centres it), with an area average,
@@ -14,7 +17,6 @@ import struct, sys, zlib
 
 SCREEN_W = 240
 PAD = 0.22  # of the screen width, on each side
-W_OUT = round(SCREEN_W * (1 - 2 * PAD))
 MARGIN = 0
 CUT_Y = 0  # source rows from here down are left out (the old logo had a tagline there); 0 = keep everything
 BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
@@ -53,10 +55,48 @@ def read_png(path):
     return w, h, bpp, rows
 
 
+EDGE = (236, 230, 218)
+EDGE_W = 1.6  # screen pixels
+
+
+def cut_out(w, h, bpp, rows, edge, w_out):
+    """Make everything outside the outline black; `edge`: a light line around what is left."""
+    px = [bytearray(r) for r in rows]
+    dark = lambda x, y: max(px[y][x * bpp:x * bpp + 3]) < 48
+    out = [bytearray(w) for _ in range(h)]
+    todo = [(x, y) for x in range(w) for y in (0, h - 1)] + [(x, y) for y in range(h) for x in (0, w - 1)]
+    while todo:
+        x, y = todo.pop()
+        if 0 <= x < w and 0 <= y < h and not out[y][x] and not dark(x, y):
+            out[y][x] = 1
+            todo += [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]
+    inside = [x for r in out for x in range(w) if not r[x]]
+    n = round(EDGE_W * (max(inside) - min(inside)) / w_out) if edge else 0
+    disc = [(dx, dy) for dx in range(-n, n + 1) for dy in range(-n, n + 1) if dx * dx + dy * dy <= n * n]
+    line = [bytearray(w) for _ in range(h)]
+    for y in range(1, h - 1):
+        for x in range(1, w - 1):
+            if n and not out[y][x] and (out[y][x - 1] or out[y][x + 1] or out[y - 1][x] or out[y + 1][x]):
+                for dx, dy in disc:
+                    if 0 <= x + dx < w and 0 <= y + dy < h:
+                        line[y + dy][x + dx] = 1
+    for y in range(h):
+        for x in range(w):
+            if out[y][x]:
+                px[y][x * bpp:x * bpp + 3] = bytes(EDGE if line[y][x] else (0, 0, 0))
+    return [bytes(r) for r in px]
+
+
 def main():
-    src = sys.argv[1]
-    out = sys.argv[2] if len(sys.argv) > 2 else "os/gfx/assets/splash.bin"
+    args = sys.argv[1:]
+    edge = "--edge" in args
+    pad = float(args[args.index("--pad") + 1]) if "--pad" in args else PAD
+    args = [a for i, a in enumerate(args) if not a.startswith("--") and (i == 0 or args[i - 1] != "--pad")]
+    src, W_OUT = args[0], round(SCREEN_W * (1 - 2 * pad))
+    out = args[1] if len(args) > 1 else "os/gfx/assets/splash.bin"
     w, h, bpp, rows = read_png(src)
+    if min(rows[2][2 * bpp:2 * bpp + 3]) > 200:
+        rows = cut_out(w, h, bpp, rows, edge, W_OUT)
     if CUT_Y:
         h = min(h, CUT_Y)
         rows = rows[:h]
@@ -108,8 +148,8 @@ def main():
         data += bytes([k - i - 1]) + b"".join(struct.pack("<H", p) for p in pix[i:k]); i = k
     open(out, "wb").write(data)
     print(f"crop {cw}x{ch} -> {ow}x{oh}, {len(data)} bytes (raw {ow*oh*2})")
-    if len(sys.argv) > 3:
-        with open(sys.argv[3], "wb") as f:
+    if len(args) > 2:
+        with open(args[2], "wb") as f:
             f.write(b"P6\n%d %d\n255\n" % (ow, oh))
             for p in pix:
                 r, g, b = (p >> 11) & 31, (p >> 5) & 63, p & 31

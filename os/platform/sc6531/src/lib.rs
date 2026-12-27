@@ -61,6 +61,7 @@ reset:                         @ stays at 0x20: the RAM loader knows an image by
     b 3f
     .ascii "BOOT"              @ 0x24, for `mkapp flash`: where the boot ROM goes, see boot.rs; 0: the vendor's start comes first
     .word _boot
+    .word _stays               @ 0x2c, for `cpu::launch`: the end of what is still used in the flash after the start
 3:  msr cpsr_c, #0xD3          @ SVC mode, IRQ+FIQ masked
     ldr sp, =_stack_top
     ldr r0, =_sbss
@@ -82,7 +83,7 @@ reset:                         @ stays at 0x20: the RAM loader knows an image by
 "#
 );
 
-/// RAM region apps are loaded into (sized by the device's `memory.x`).
+/// RAM region apps are loaded into: what the linker script leaves over, less what stands for the flash in a trial.
 ///
 /// # Safety
 /// Call once; a resident image has used it before that for its receive window.
@@ -92,7 +93,8 @@ pub unsafe fn arena() -> &'static mut [u32] {
         static _arena_end: u32;
     }
     let start = core::ptr::addr_of_mut!(_arena_start);
-    let len = (core::ptr::addr_of!(_arena_end) as usize - start as usize) / 4;
+    let end = cpu::trial_from().unwrap_or(core::ptr::addr_of!(_arena_end) as usize);
+    let len = (end - start as usize) / 4;
     core::slice::from_raw_parts_mut(start, len)
 }
 

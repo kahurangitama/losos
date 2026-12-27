@@ -32,7 +32,7 @@ impl From<HttpProblem> for Problem {
         match p {
             HttpProblem::Date => Problem::Date,
             HttpProblem::Untrusted => Problem::Untrusted,
-            HttpProblem::Network | HttpProblem::Answer(_) | HttpProblem::Address => Problem::Network,
+            HttpProblem::Network | HttpProblem::Answer(_) | HttpProblem::Address | HttpProblem::Moved => Problem::Network,
         }
     }
 }

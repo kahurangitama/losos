@@ -2,7 +2,11 @@
 use crate::{draw_text, fill_rect};
 use sc_hal::Display;
 
-static SPLASH: &[u8] = include_bytes!("../assets/splash.bin");
+const LEN: usize = include_bytes!("../assets/splash.bin").len();
+/// Drawn once at the start: read in place from the flash (vendor/ergo/e281/cold.x), not copied to RAM.
+#[cfg_attr(target_os = "none", link_section = ".rodata.once")]
+static PICTURE: [u8; LEN] = *include_bytes!("../assets/splash.bin");
+static SPLASH: &[u8] = &PICTURE;
 
 /// Size in pixels of the picture.
 pub fn size() -> (u16, u16) {

@@ -2,7 +2,7 @@
 name = "app-browser"
 version.workspace = true
 edition.workspace = true
-description = "Offline HTML browser for the LosOS SD card"
+description = "Text web browser: https pages and HTML files on the card"
 
 [dependencies]
 sc-sdk.workspace = true

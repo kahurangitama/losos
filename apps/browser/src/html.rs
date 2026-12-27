@@ -2,9 +2,15 @@ use core::ops::Range;
 
 pub enum Item {
     Text(char),
+    /// The raw text of `<title>`.
+    Title(Range<usize>),
     Break,
+    /// A paragraph or a heading begins or ends.
+    Gap,
     Link(Range<usize>),
     EndLink,
+    /// What the page is about begins here, behind the menus.
+    Main,
 }
 
 fn entity(input: &str) -> Option<(char, usize)> {
@@ -20,7 +26,24 @@ fn entity(input: &str) -> Option<(char, usize)> {
         "gt" => '>',
         "quot" => '"',
         "apos" => '\'',
-        "nbsp" => ' ',
+        "nbsp" | "ensp" | "emsp" | "thinsp" => ' ',
+        "ndash" => '–',
+        "mdash" => '—',
+        "minus" => '-',
+        "laquo" => '«',
+        "raquo" => '»',
+        "lsquo" => '‘',
+        "rsquo" => '’',
+        "ldquo" => '“',
+        "rdquo" => '”',
+        "bdquo" => '„',
+        "hellip" => '…',
+        "bull" | "middot" => '·',
+        "copy" => '©',
+        "deg" => '°',
+        "euro" => '€',
+        "times" => 'x',
+        "shy" | "zwnj" | "zwj" => '\u{ad}',
         _ => {
             let number = name.strip_prefix('#')?;
             let value = match number.strip_prefix(['x', 'X']) {
@@ -46,7 +69,7 @@ fn tag_end(input: &str) -> Option<usize> {
     None
 }
 
-fn href(mut attrs: &str) -> Option<&str> {
+fn attr<'a>(mut attrs: &'a str, wanted: &str) -> Option<&'a str> {
     while !attrs.is_empty() {
         attrs = attrs.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
         let end = attrs
@@ -62,7 +85,7 @@ fn href(mut attrs: &str) -> Option<&str> {
             Some(&(quote @ (b'"' | b'\''))) => attrs[1..].split_once(char::from(quote))?,
             _ => attrs.split_at(attrs.find(char::is_whitespace).unwrap_or(attrs.len())),
         };
-        if name.eq_ignore_ascii_case("href") {
+        if name.eq_ignore_ascii_case(wanted) {
             return Some(value);
         }
         attrs = rest;
@@ -112,17 +135,35 @@ pub fn read(input: &str, mut emit: impl FnMut(Item)) {
             let is = |candidate: &str| name.eq_ignore_ascii_case(candidate);
             if hidden.is_some() {
                 hidden = None;
-            } else if !closing && (is("script") || is("style") || is("title")) {
-                hidden = Some(name);
+            } else if !closing && ["script", "style", "title", "svg", "template", "select", "textarea"].into_iter().any(is) {
+                if !tag.ends_with('/') {
+                    hidden = Some(name);
+                }
+                let from = input.len() - rest.len() + end + 1;
+                if is("title") {
+                    emit(Item::Title(from..from + input[from..].find('<').unwrap_or(0)));
+                }
             } else if is("a") {
                 if closing {
                     emit(Item::EndLink);
-                } else if let Some(value) = href(&tag[end_name..]) {
+                } else if let Some(value) = attr(&tag[end_name..], "href") {
                     let start = value.as_ptr() as usize - input.as_ptr() as usize;
                     emit(Item::Link(start..start + value.len()));
                 }
+            } else if !closing && (is("main") || is("article")) {
+                emit(Item::Main);
+            } else if is("li") {
+                emit(Item::Break);
+                if !closing {
+                    emit(Item::Text('-'));
+                    emit(Item::Text(' '));
+                }
+            } else if is("td") || is("th") {
+                emit(Item::Text(' '));
+            } else if ["p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "table", "blockquote"].into_iter().any(is) {
+                emit(Item::Gap);
             } else if [
-                "p", "br", "div", "li", "hr", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section",
+                "br", "div", "hr", "tr", "section", "article", "header", "footer", "nav", "dt", "dd", "option", "pre", "form",
             ]
             .into_iter()
             .any(is)
@@ -157,4 +198,21 @@ pub fn decode_href<'a>(mut input: &str, output: &'a mut [u8]) -> Option<&'a str>
         input = &input[used..];
     }
     core::str::from_utf8(&output[..len]).ok()
+}
+
+/// As much of `input` as fits into `output`, without entities, line ends as spaces.
+pub fn beginning<'a>(mut input: &str, output: &'a mut [u8]) -> &'a str {
+    let mut len = 0;
+    while !input.is_empty() {
+        let (ch, used) = match input.starts_with('&').then(|| entity(input)).flatten() {
+            Some(decoded) => decoded,
+            None => input.chars().next().map_or((' ', 1), |ch| (ch, ch.len_utf8())),
+        };
+        let ch = if ch.is_control() { ' ' } else { ch };
+        let Some(to) = output.get_mut(len..len + ch.len_utf8()) else { break };
+        ch.encode_utf8(to);
+        len += to.len();
+        input = &input[used..];
+    }
+    core::str::from_utf8(&output[..len]).unwrap_or("")
 }

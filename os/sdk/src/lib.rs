@@ -4,7 +4,7 @@
 
 pub mod ui;
 
-pub use sc_abi::{bt_send, text_entry, key, AUDIO_RATES, MIC_RATES, Event, RadioStatus, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_MEDIA, EV_NONE, EV_QUIT, EV_TIMER, RADIO_VOLUME_MAX, VOLUME_MAX};
+pub use sc_abi::{bt_send, net, text_entry, key, AUDIO_RATES, MIC_RATES, Event, RadioStatus, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_MEDIA, EV_NONE, EV_QUIT, EV_TIMER, RADIO_VOLUME_MAX, VOLUME_MAX};
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> u16 {
     ((r as u16 & 0xF8) << 8) | ((g as u16 & 0xFC) << 3) | (b as u16 >> 3)
@@ -425,6 +425,47 @@ impl<'a> Sys<'a> {
     pub fn mic_close(&self) {
         if self.has_recording() {
             (self.0.mic_close)(self.0.ctx);
+        }
+    }
+
+    fn has_net(&self) -> bool {
+        self.has(core::mem::offset_of!(SysApi, net_stop) + core::mem::size_of::<usize>())
+    }
+
+    /// Start fetching the page at `url`. `Err`: one of `net::*`. Needs the `internet` permission.
+    pub fn net_get(&self, url: &str) -> Result<(), i32> {
+        if !self.has_net() {
+            return Err(net::UNSUPPORTED);
+        }
+        match (self.0.net_get)(self.0.ctx, url.as_ptr(), url.len()) {
+            0 => Ok(()),
+            e => Err(e),
+        }
+    }
+
+    /// More of the page, 0 bytes = nothing yet. `Err`: it is over, see `net::*`.
+    pub fn net_poll(&self, buf: &mut [u8]) -> Result<usize, i32> {
+        if !self.has_net() {
+            return Err(net::UNSUPPORTED);
+        }
+        let n = (self.0.net_poll)(self.0.ctx, buf.as_mut_ptr(), buf.len());
+        usize::try_from(n).map_err(|_| n)
+    }
+
+    /// What the download waits for, `net::STEP_*`; 0 = this system does not say.
+    pub fn net_step(&self) -> u32 {
+        if self.has(core::mem::offset_of!(SysApi, net_step) + core::mem::size_of::<usize>()) { (self.0.net_step)(self.0.ctx) } else { 0 }
+    }
+
+    /// Code of the language to speak, for example `b"uk\0\0"`; English on a system that does not say. List the languages in
+    /// `metadata.json`: then it is always one of them.
+    pub fn language(&self) -> [u8; 4] {
+        if self.has(core::mem::offset_of!(SysApi, language) + core::mem::size_of::<usize>()) { (self.0.language)(self.0.ctx).to_le_bytes() } else { *b"en\0\0" }
+    }
+
+    pub fn net_stop(&self) {
+        if self.has_net() {
+            (self.0.net_stop)(self.0.ctx)
         }
     }
 

@@ -34,16 +34,17 @@ canon_ref: docs/canon.ai.md
 | 16, 20 | u32 | code_size (not 0), data_size; unpacked, multiples of 4 |
 | 24, 28 | u32 | bss_size, reloc_count |
 
-- **Metadata** (<= 512 bytes): `u16 size, u8 id_len 1..=47, name_len 1..=47, vendor_len 0..=47, scheme_count 0..=8, flags`, strings, `{u8 len 1..=16, bytes}` per scheme, `[u32 permissions]` (flag 0), `[u32 version, u32 min_os]` (flag 1; `major<<24 | minor<<16 | patch`, 0 = not stated). id `[a-z0-9._-]`, scheme `[a-z0-9+.-]`.
+- **Metadata** (<= 512 bytes): `u16 size, u8 id_len 1..=47, name_len 1..=47, vendor_len 0..=47, scheme_count 0..=8, flags`, strings, `{u8 len 1..=16, bytes}` per scheme, `[n * lang[4], u8 n]` (flag 2), `[u32 permissions]` (flag 0), `[u32 version, u32 min_os]` (flag 1; `major<<24 | minor<<16 | patch`, 0 = not stated). id `[a-z0-9._-]`, scheme `[a-z0-9+.-]`.
+- **Languages** `[UPDATED_FROM_CODE]` (OS 0.9.2): 1..=16 codes as in a language pack, 2..=4 of `a-z`, zero padded, none twice, main one first; no field = the package does not tell. `Meta::language_for`: the language of the phone if listed or none are, else the first; the app gets it from `SysApi::language`. An OS before 0.9.2 refuses a package with the field, so `mkapp` demands `min_os` 0.9.2 for `"languages"`.
 - **Packing**: `u32 stored, u32 crc, u32 H (0..=32), H * {u32 at, u32 len}`. The body is code+data without the holes, always LZMA; CRC-32 (zip) covers the unpacked body only. Holes are zero runs: multiples of 4, not empty, ascending, no overlap. Simulator packages have neither section.
 - **Relocations**: u32 offsets, `R_ARM_RELATIVE` only; the loader adds the load base. Linked `-pie` at 0.
 - **Resources**: `{u16 count, u16 entry_size = 12}`, then `{u16 id, u8 type, u8 flags = 0, u32 offset, u32 size}` sorted by id. Types 1 bitmap, 2 audio, 3 font, 4 binary, 5 text. Never packed.
 - **Icons**: ids `0xFFF0` (24 px, 1728 bytes) and `0xFFF1` (48 px, 6912 bytes): RGB565, then alpha. Both or none. The shell neither scales nor masks them.
 - **Signature**: Ed25519 over SHA-256(`"caviar app 1\0"` + all bytes before it). Only the store checks it. `[CANON_MATCH]`
-- **Permissions** `[UPDATED_FROM_CODE]`: 0 `display.direct`, 1 `camera`, 2 `bluetooth`, 3 `microphone`. An unknown bit makes the package invalid. Effective = requested & granted; a call without its permission fails, the app still starts.
+- **Permissions** `[UPDATED_FROM_CODE]`: 0 `display.direct`, 1 `camera`, 2 `bluetooth`, 3 `microphone`, 4 `internet` (OS 0.9.2). An unknown bit makes the package invalid. Effective = requested & granted; a call without its permission fails, the app still starts.
 - **Entry**: `int app_main(const SysApi *api, const char *launch_uri)`; URI is `""` from the menu, cut at 256 bytes. Exit = return.
 - **`SysApi`**: `abi_version, size, ctx, fns...`; append-only, `ctx` is the first argument. Check `size` before a later entry.
-- **Arena** `[UPDATED_FROM_CODE]`: code, data, BSS from its start. The free tail may hold the second frame buffer. No separate heap or stack: the app runs on the caller's stack. `soc:sc6531e`: arena 2 MiB, stack 128 KiB; in a trial image 896 KiB and 64 KiB.
+- **Arena** `[UPDATED_FROM_CODE]`: code, data, BSS from its start. The free tail may hold the second frame buffer. No separate heap or stack: the app runs on the caller's stack. `soc:sc6531e`: arena 2 MiB, about 1.4 MiB in a build tried from RAM; stack 128 KiB.
 - **Index** `/apps/MENU.IDX`: 32-byte head (`MIX1`) + 160 bytes per app, menu order; 36 tiles in memory. Rebuilt when `/apps` or the firmware changes.
 - **Duplicate ids** `[UPDATED_FROM_CODE]`: newest version, then the firmware copy, then the smallest file name.
 

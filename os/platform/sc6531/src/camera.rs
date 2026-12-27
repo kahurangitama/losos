@@ -386,7 +386,9 @@ const INTC1_RAW: usize = 0x8000_1004;
 fn page_probe(c: &mut CaptureProbe) {
     let rd8 = |r: u8| read_reg(0x6e, r).unwrap_or(0xee);
     let first: [u8; 256] = core::array::from_fn(|r| rd8(r as u8));
-    unsafe { *core::ptr::addr_of_mut!(SENSOR_DUMP) = first };
+    if RECORDS {
+        unsafe { *core::ptr::addr_of_mut!(SENSOR_DUMP) = first };
+    }
     delay_ms(300);
     for r in 0..=255u8 {
         let v = rd8(r);
@@ -400,6 +402,8 @@ fn page_probe(c: &mut CaptureProbe) {
 }
 
 /// The Camera frame record (camrec layout) plus the preview statistics, served by debug console opcode 8.
+/// Only the debug console reads the records; without it they are not made.
+const RECORDS: bool = cfg!(feature = "usb-debug");
 pub const SNAP_WORDS: usize = crate::camrec::WORDS + STATS_WORDS + DUMP_WORDS;
 /// DCAM registers 0x000..0x180 at the third good frame and at the first stall, then the 256 sensor registers at the
 /// stall (4 per word, little-endian). Addresses 0xcd00_0000.. in the snapshot.
@@ -413,6 +417,9 @@ fn dump() -> &'static mut [u32; DUMP_WORDS] {
 }
 
 fn dump_dcam(slot: usize) {
+    if !RECORDS {
+        return;
+    }
     for k in 0..DCAM_DUMP {
         dump()[slot * DCAM_DUMP + k] = rd(DCAM + 4 * k);
     }
@@ -428,6 +435,9 @@ fn record() -> &'static mut [u32; crate::camrec::WORDS] {
 }
 
 fn take_snapshot() {
+    if !RECORDS {
+        return;
+    }
     crate::camrec::collect_regs(&mut record()[crate::camrec::HEADER..crate::camrec::HEADER + crate::camrec::REG_WORDS]);
 }
 
@@ -647,7 +657,7 @@ pub fn capture(step: &mut dyn FnMut(u8)) -> CaptureProbe {
     dcam_rmw(0x04, |v| v & !2);
     delay_ms(1);
     cpu_flush(y, len);
-    {
+    if RECORDS {
         use crate::camrec::*;
         let r = record();
         r[..HEADER].copy_from_slice(&[MAGIC, 1, c.status_seen, c.intc_raw, y_sum0, checksum(y as u32), c.live_diff as u32, y as u32]);
@@ -831,9 +841,11 @@ unsafe fn lines_written(base: *mut u8) -> u32 {
 /// Leaves every line end marked, so the restart's own count (slot 20) starts from zero.
 unsafe fn stall_probe(base: *mut u8) {
     dump_dcam(1);
-    let regs = sensor_regs();
-    for (k, w) in regs.chunks_exact(4).enumerate() {
-        dump()[2 * DCAM_DUMP + k] = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+    if RECORDS {
+        let regs = sensor_regs();
+        for (k, w) in regs.chunks_exact(4).enumerate() {
+            dump()[2 * DCAM_DUMP + k] = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+        }
     }
     let st = stats();
     st[14] = rd(DCAM);

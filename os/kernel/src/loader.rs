@@ -95,7 +95,8 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         let msize = meta_size(mb).map_err(LoadError::Header)?;
         let mut meta = [0u8; META_MAX];
         self.read_exact(app, HEADER_SIZE as u32, &mut meta[..msize as usize])?;
-        let requested = sc_abi::Meta::parse(&meta[..msize as usize]).map_err(LoadError::Header)?.permissions;
+        let about = sc_abi::Meta::parse(&meta[..msize as usize]).map_err(LoadError::Header)?;
+        let (requested, language) = (about.permissions, about.language_for(self.language));
         let lay = hdr.layout(msize, |o, b| app.fill(&mut self.storage, o, b)).map_err(LoadError::Header)?;
 
         let mem = hdr.mem_size().ok_or(LoadError::TooBig)? as usize;
@@ -120,6 +121,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         let n = uri.len().min(crate::MAX_URI);
         ub[..n].copy_from_slice(&uri.as_bytes()[..n]);
 
+        self.app_language = language;
         self.app_perms = requested & core::mem::take(&mut self.grants);
         let api = self.make_api();
         // SAFETY: image is loaded, zeroed, relocated and synced. `call_app` takes no `&mut` of
@@ -128,6 +130,9 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         self.own_frame();
         self.app_end = self.arena_bytes() / 4;
         // The app may have left audio running: never let a finished app keep the speaker busy.
+        if self.app_perms & sc_abi::perm::INTERNET != 0 {
+            self.platform.http_stop();
+        }
         self.app_perms = 0;
         self.bt.app_cancel(&mut self.platform);
         (self.mic, self.busy_at) = (false, None);

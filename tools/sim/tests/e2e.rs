@@ -568,3 +568,49 @@ fn star_held_while_end_is_pressed_is_not_typed_afterwards() {
     let after = typed("star-end-1", "wait2000,pressstar,end,releasestar,wait500,snap");
     assert!(home == after, "Home was left");
 }
+
+/// The browser with these pages of `a.test`; `keys` are pressed with the permission question on the screen. Returns the last screens.
+fn browse(tag: &str, pages: &[(&str, String)], keys: &str) -> Vec<Vec<u16>> {
+    let sd = sdcard(tag);
+    let web = sd.with_file_name("web").join("a.test");
+    fs::create_dir_all(&web).unwrap();
+    for (name, text) in pages {
+        fs::write(web.join(name), text).unwrap();
+    }
+    let s = mkapp::AppSpec { permissions: sc_abi::perm::INTERNET, ..spec("com.sc6531e.browser", "Browser", None) };
+    fs::write(sd.join("apps/browser.cvr"), mkapp::sim_app(&s, 9).unwrap()).unwrap();
+    let script = sim::parse_script(&format!("ok,wait60,down,ok,wait60,{keys},end,end")).unwrap();
+    let r = sim::run(sd, script);
+    let shots = r.sh.borrow().snapshots.clone();
+    shots
+}
+
+#[test]
+fn the_browser_follows_a_site_that_moved_and_needs_the_permission() {
+    // "a.test" on the keys
+    let address = "softl,wait20,2,1,8,3,3,7,7,7,7,8,ok,wait400,snap";
+    let page = |text: &str| format!("<title>T</title><p>{text}</p>");
+    let there = browse("web_there", &[("_", page("Hello")), ("_new", page("Hello"))], &format!("ok,wait60,{address}"));
+    let moved = browse("web_moved", &[("_", "MOVED /new".into()), ("_new", page("Hello"))], &format!("ok,wait60,{address}"));
+    let round = browse("web_round", &[("_", "MOVED /".into())], &format!("ok,wait60,{address}"));
+    let denied = browse("web_denied", &[("_", page("Hello"))], &format!("softr,wait60,{address}"));
+    assert!(there[0] == moved[0], "the page is shown wherever it is");
+    assert!(round[0] != there[0] && denied[0] != there[0] && denied[0] != round[0]);
+}
+
+#[test]
+fn an_app_speaks_the_language_of_the_phone_if_it_can() {
+    let sd = sdcard("language");
+    fs::create_dir_all(sd.join("lang")).unwrap();
+    fs::write(sd.join("lang/uk.lng"), mkapp::lang::build("@code uk\n@name Ukrainian\nMenu = Меню\n").unwrap()).unwrap();
+    // what the packages list: English first, English second, nothing
+    for (id, langs) in [("a", &["en", "uk"][..]), ("b", &["pl", "en"]), ("c", &[])] {
+        let s = mkapp::AppSpec { languages: langs.iter().map(|l| l.to_string()).collect(), ..spec(&format!("com.test.{id}"), id, None) };
+        fs::write(sd.join(format!("apps/{id}.cvr")), mkapp::sim_app(&s, 10).unwrap()).unwrap();
+    }
+    let apps = "ok,wait500,5,wait800,6,wait800,7,wait800";
+    // Settings, fourth from the end: Language & input, Language, the second one
+    let r = run(sd, parse_script(&format!("wait500,{apps},4,wait500,up,wait50,up,wait50,up,wait50,up,wait200,ok,wait500,ok,wait300,down,wait50,ok,wait300,end,wait500,{apps}")).unwrap());
+    let log: Vec<String> = r.log.borrow().iter().filter(|l| l.starts_with("speak")).cloned().collect();
+    assert_eq!(log, ["speak en", "speak en", "speak en", "speak uk", "speak pl", "speak uk"]);
+}

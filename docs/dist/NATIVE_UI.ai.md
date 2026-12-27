@@ -29,7 +29,7 @@ canon_ref: docs/guides/CANON.all.md
 - **One frame buffer**: drawing waits for the previous transfer (19 ms for a full frame).
 - **Fonts**: PT Sans Caption outlines (`fonts/ui.svf`) at 8 to 48 px with kerning (`kern.rs`), rendered on first use; only the `sym` icons are bitmaps. A code point without a glyph draws nothing. No kerning.
 - **Animation**: ease-out by default; `Spring`, `Hop`, `Shake`; starts at the first frame after creation. `refresh_now` ends all running ones.
-- **Shell motion**: `Shell::animate = false` turns all of it off; the benchmark does. A screen redrawn after a change does not fly in.
+- **Shell motion**: `Shell::animate = false` turns all of it off; the benchmark does. A screen redrawn after a change does not fly in. When the page of the menu turns, only the tiles do (`Shell::enter`).
 - **Wallpapers**: 7 built in: 5 computed (Aurora, Ocean, Plasma, Orbs, Crystal), 2 gradients (Sunset, Midnight). A moving one gets a frame every 50 ms at most and stands still 60 s after the last key or with a dark screen.
 
 **`frame565` on the phone** (source, 2026-12-23), ms per 240x320 frame: Aurora 14.9, Ocean 28.1, Plasma 17.9, Orbs 42.9, Crystal 29.4; 16-19 frames/s with display transfer. Exact renderer: 395-907 ms.
