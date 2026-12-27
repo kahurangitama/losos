@@ -21,10 +21,10 @@ canon_ref: docs/canon.ai.md
 [0,32) Header | Metadata (M) | Packing (12+8*H) | Executable (stored) | Relocations (4*N) | Resources? | Signature (64)?
 ```
 
-**Two types** (OS 0.9.3): an app is started from the menu; an **extension** adds to the system. Both lie in `/.losos/apps` (`CARD.ai.md`); the kind in the package tells them apart. Kinds: 0 app, 1 `language` (resource 1 = `.lng`), 2 `input` (resource 1 = `.inp`, read in place), 3 `wallpaper` (code). New kinds are appended; an OS refuses one it does not know.
+**Two types** (OS 0.9.3): an app is started from the menu; an **extension** adds to the system. Both lie in `/.losos/apps` (`CARD.ai.md`); the kind in the package tells them apart. Kinds: 0 app, 1 `language` (resource 1 = `.lng`), 2 `input` (resource 1 = `.inp`, read in place), 3 `wallpaper` (code), 4 `synth` (code and resource 1, OS 0.9.6, `SYNTH.ai.md`). New kinds are appended; an OS refuses one it does not know.
 
 - **Data packages** (flag 4): no executable, packing or relocations, all sizes 0, resources required.
-- **Code of an extension**: linked like an app with the entry `ext_main(*mut call) -> i32`; image + BSS <= 32 KiB, in memory of its own (`MEMORY` in `os/kernel/src/ext.rs`), so it stays while apps run. Called with `WallpaperCall` (`NAME`, `PAINT`). One engine: the first found.
+- **Code of a wallpaper extension**: linked like an app with the entry `ext_main(*mut call) -> i32`; image + BSS <= 32 KiB, in memory of its own (`MEMORY` in `os/kernel/src/ext.rs`), so it stays while apps run. Called with `WallpaperCall` (`NAME`, `PAINT`). One engine: the first found.
 - Of two extensions with one id the newer counts. The folders `/lang` and `/input` of older systems are not read any more.
 
 **Header** (32 bytes)

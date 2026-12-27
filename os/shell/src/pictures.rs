@@ -1,4 +1,4 @@
-//! The pictures on the memory card and in the phone memory, for the wallpaper list.
+//! Files of a kind on the memory card and in the phone memory: pictures for the wallpaper list, MIDI files for the tones.
 use sc_hal::Storage;
 
 const MAX: usize = 40;
@@ -10,11 +10,22 @@ pub struct Pictures {
     lens: [u8; MAX],
     sizes: [u32; MAX],
     count: usize,
+    ends: &'static [&'static str],
+    /// The size of the largest that is any use.
+    most: u32,
 }
 
 impl Pictures {
     pub const fn new() -> Self {
-        Pictures { paths: [[0; PATH]; MAX], lens: [0; MAX], sizes: [0; MAX], count: 0 }
+        Self::of(&["jpg", "jpeg", "png", "bmp"], u32::MAX)
+    }
+
+    pub const fn tones() -> Self {
+        Self::of(&["mid", "midi"], sc_kernel::TONE_MAX as u32)
+    }
+
+    const fn of(ends: &'static [&'static str], most: u32) -> Self {
+        Pictures { ends, most, paths: [[0; PATH]; MAX], lens: [0; MAX], sizes: [0; MAX], count: 0 }
     }
 
     pub fn len(&self) -> usize {
@@ -59,9 +70,9 @@ impl Pictures {
                 }
                 return;
             }
-            let picture = name.rsplit_once('.').is_some_and(|(_, e)| ["jpg", "jpeg", "png", "bmp"].iter().any(|x| e.eq_ignore_ascii_case(x)));
+            let wanted = size <= self.most && name.rsplit_once('.').is_some_and(|(_, e)| self.ends.iter().any(|x| e.eq_ignore_ascii_case(x)));
             let n = base.len() + 1 + b.len();
-            if picture && self.count < MAX && n <= PATH {
+            if wanted && self.count < MAX && n <= PATH {
                 let p = &mut self.paths[self.count];
                 p[..base.len()].copy_from_slice(base);
                 p[base.len()] = b'/';

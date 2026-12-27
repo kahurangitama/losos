@@ -26,7 +26,7 @@ pub static GROUPS: [Group; 9] = [
         icon: &icons::VOLUME_13,
         colors: (0xff51be, 0x8e28a6),
         name: "Sound",
-        items: &[(&icons::VOLUME_14, "Volume"), (&icons::SILENT_14, "Profile"), (&icons::EQUALIZER_14, "Speaker")],
+        items: &[(&icons::VOLUME_14, "Volume"), (&icons::SILENT_14, "Profile"), (&icons::EQUALIZER_14, "Speaker"), (&icons::BELL_14, "Ringtone"), (&icons::VOLUME_14, "Message tone")],
     },
     Group {
         icon: &icons::BRIGHTNESS_SOLID_13,
@@ -191,6 +191,8 @@ impl Shell {
                 "Mobile network" => tr(self.net_line),
                 "Language" => self.languages.name(self.languages.index(self.language)),
                 "Profile" => tr(PROFILES[self.profile].0),
+                "Ringtone" => self.tone_name(0),
+                "Message tone" => self.tone_name(1),
                 "Power bank" if !self.power_bank_supported => tr("Not available yet"),
                 _ => "",
             };
@@ -361,6 +363,8 @@ impl Shell {
                     "Font size" => self.show(ui, host, FontSize, (self.font_size - sc_nui::TEXT_SIZES.start()) as usize),
                     "Volume" => self.show(ui, host, Volume, 0),
                     "Profile" => self.show(ui, host, Profiles, self.profile),
+                    "Ringtone" => return Action::Tones(0),
+                    "Message tone" => return Action::Tones(1),
                     "Power bank" if self.power_bank_supported => self.power_bank_request = Some(!self.power_bank),
                     "Power bank" => self.toast(ui, "Not available yet"),
                     "USB storage" => return Action::UsbStorage,

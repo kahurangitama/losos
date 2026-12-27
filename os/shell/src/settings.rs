@@ -13,7 +13,7 @@ const VERSION: u8 = 2;
 const V1_MENU: [&str; 9] = ["Phone", "Contacts", "Messages", "Music", "Camera", "Gallery", "Files", "Settings", "Tools"];
 const PATH: usize = 160;
 /// Enough for [`Shell::encode_settings`].
-pub const ENCODED_MAX: usize = 24 + PATH + 4 + 2 * MAX_TILES + 12 + Templates::SAVED + 1 + BOND + 1 + Grants::MOST * 8;
+pub const ENCODED_MAX: usize = 24 + PATH + 4 + 2 * MAX_TILES + 12 + Templates::SAVED + 1 + BOND + 1 + Grants::MOST * 8 + 2 * (1 + PATH);
 /// `sc_kernel::System::bt_bond`
 const BOND: usize = core::mem::size_of::<sc_kernel::bluetooth::Bond>();
 const _: () = assert!(ENCODED_MAX <= sc_hal::records::capacity(sc_hal::records::SETTINGS));
@@ -157,6 +157,12 @@ impl Shell {
             out[end + 4..end + 8].copy_from_slice(&bits.to_le_bytes());
             end += 8;
         }
+        for t in &self.ring_tones {
+            let path = t.as_str().as_bytes();
+            out[end] = path.len() as u8;
+            out[end + 1..end + 1 + path.len()].copy_from_slice(path);
+            end += 1 + path.len();
+        }
         end
     }
 
@@ -212,7 +218,7 @@ impl Shell {
         };
         set_hue(0);
         (self.saving, self.saving_low, self.charge_limit, self.templates) = (false, false, false, Templates::new());
-        (self.bond, self.grants) = (None, Grants::NONE);
+        (self.bond, self.grants, self.ring_tones) = (None, Grants::NONE, [Source::NONE; 2]);
         if let Some(&[size, saving, ref texts @ ..]) = data.get(path_end + 4 + order_len + 10..).filter(|_| !v1) {
             self.font_size = size.clamp(*sc_nui::TEXT_SIZES.start(), *sc_nui::TEXT_SIZES.end());
             (self.saving, self.saving_low, self.charge_limit) = (saving & 1 != 0, saving & 2 != 0, saving & 4 != 0);
@@ -228,7 +234,12 @@ impl Shell {
                 [] => None,
             };
             if let Some(&[n, ref list @ ..]) = grants {
-                self.grants = Grants::read(&list[..list.len().min(n as usize * 8)]);
+                let (list, mut tones) = list.split_at(list.len().min(n as usize * 8));
+                self.grants = Grants::read(list);
+                for t in &mut self.ring_tones {
+                    let Some((path, rest)) = tones.split_first().and_then(|(&n, rest)| rest.split_at_checked(n as usize)) else { break };
+                    (*t, tones) = (core::str::from_utf8(path).map_or(Source::NONE, Source::new), rest);
+                }
             }
         }
         if v1 {
@@ -358,6 +369,7 @@ mod tests {
         a.input_method = *b"uk\0\x80";
         a.picture = Picture { soft: true, contrast: -4, tones: 3 };
         (a.saving, a.saving_low, a.charge_limit) = (true, true, true);
+        a.ring_tones = [Source::new("/Мелодії/Марш.mid"), Source::NONE];
         a.templates.remove(1);
         assert!(a.templates.put(Some(0), "Буду за годину") && a.templates.put(None, "Ok"));
         set_hue(3);
@@ -376,9 +388,14 @@ mod tests {
         assert_eq!(b.clock_offset, Some((-12345, 999)));
         assert_eq!(b.wallpaper_source.as_str(), "/Photos/beach.jpg");
         assert_eq!((b.language, b.input_method), (*b"uk\0\0", *b"uk\0\x80"));
+        assert_eq!((b.ring_tones[0].as_str(), b.ring_tones[1].as_str()), ("/Мелодії/Марш.mid", ""));
         assert_eq!(b.picture, a.picture);
         assert!(b.saving && b.saving_low && b.charge_limit && hue() == 3);
         assert_eq!((b.templates.count(), b.templates.get(0), b.templates.get(1), b.templates.get(6)), (7, Some("Буду за годину"), Some("I cannot talk, please write an SMS"), Some("Ok")));
+        // a save from before there were tones
+        let n = n - 2 - a.ring_tones[0].as_str().len();
+        b.decode_settings(&buf[..n]);
+        assert_eq!((b.ring_tones[0].as_str(), b.templates.count()), ("", 7));
         let n = n - texts - 2; // no paired device, no permissions
         // a save from before the font had a size in points: large was one step more
         b.decode_settings(&buf[..n - 2]);

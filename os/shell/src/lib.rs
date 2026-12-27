@@ -100,6 +100,13 @@ pub trait Host {
     fn picture_name(&self, _index: usize) -> &str {
         ""
     }
+    /// MIDI files that can be a tone of the phone; `None` without a synthesizer.
+    fn tone_count(&self) -> Option<usize> {
+        None
+    }
+    fn tone_path(&self, _index: usize) -> &str {
+        ""
+    }
     /// Give a key to the text entry of the OS, which reads its dictionaries from the card.
     fn type_key(&self, k: u16, text: &mut [u8], len: &mut usize, now: u32) -> Used {
         input::get().key(&mut input::NoCard, k, text, len, now)
@@ -138,6 +145,8 @@ pub enum Action {
     DisplayTest,
     /// Load wallpaper choice `n` and show it with [`Shell::preview_wallpaper`].
     PreviewWallpaper(usize),
+    /// Look for MIDI files and choose the tone for calls (0) or messages (1).
+    Tones(usize),
     /// Paint the built-in wallpaper a reset goes back to.
     DefaultWallpaper,
     /// Keep the previewed wallpaper, which is choice `n`.
@@ -260,6 +269,7 @@ pub enum Screen {
     Hue,
     FontSize,
     Profiles,
+    Tones,
     DateTime,
     Reset,
     Language,
@@ -373,6 +383,11 @@ pub struct Shell {
     pub bt: bluetooth::BtUi,
     /// Where the wallpaper came from: `#2` or `#1:` and its look for a built-in one, a path for a picture, empty if none was chosen.
     wallpaper_source: settings::Source,
+    /// The MIDI files for a call and for a message; empty = the phone's own tune.
+    pub(crate) ring_tones: [settings::Source; 2],
+    /// Which of them is being chosen, and the row to be heard, since when.
+    tone_of: usize,
+    tone_try: Option<(usize, u32)>,
     /// Wall-clock seconds minus RTC seconds, and the RTC reading when that was established.
     clock_offset: Option<(i64, u32)>,
     /// OK was pressed once on Power off.
@@ -615,6 +630,9 @@ impl Shell {
             version: env!("CARGO_PKG_VERSION"),
             bt: bluetooth::BtUi::default(),
             wallpaper_source: settings::Source::NONE,
+            ring_tones: [settings::Source::NONE; 2],
+            tone_of: 0,
+            tone_try: None,
             clock_offset: None,
             power_off_armed: false,
             torch: false,
@@ -952,6 +970,7 @@ impl Shell {
             Screen::Hue => self.hue_screen(root),
             Screen::FontSize => self.font_screen(root),
             Screen::Profiles => self.profiles_screen(root),
+            Screen::Tones => self.tones_screen(root, host),
             Screen::DateTime => self.date_time(root),
             Screen::Reset => self.reset_screen(root),
             Screen::Language => self.language_screen(root),
@@ -1508,7 +1527,7 @@ impl Shell {
             },
             Picture => self.picture_key(ui, host, k),
             Battery => self.battery_key(ui, host, k),
-            Wallpapers | WallpaperPreview | WallpaperColors | Theme | Hue | FontSize | Profiles | DateTime | Reset | Language => {
+            Wallpapers | WallpaperPreview | WallpaperColors | Theme | Hue | FontSize | Profiles | Tones | DateTime | Reset | Language => {
                 return self.personal_key(ui, host, k);
             }
             #[cfg(feature = "dev")]

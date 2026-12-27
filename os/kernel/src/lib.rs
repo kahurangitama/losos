@@ -10,6 +10,7 @@ mod charger;
 pub mod ext;
 mod powerbank;
 mod synth;
+pub use synth::TONE_MAX;
 pub use charger::Power;
 mod shims;
 
@@ -330,7 +331,8 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
 
     /// Storage, plus the app arena as scratch memory for the OS. No app may be running; launching one overwrites it.
     pub fn storage_and_scratch(&mut self) -> (&mut S, &mut [u32]) {
-        (&mut self.storage, &mut *self.arena)
+        let end = self.scratch_end();
+        (&mut self.storage, &mut self.arena[..end])
     }
 
     /// Bluetooth as it is now.

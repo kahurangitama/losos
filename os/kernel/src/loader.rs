@@ -91,6 +91,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         }
 
         // 2. Code + data to their places, zero BSS, relocate.
+        self.synth = None; // a tone of the phone
         let base = self.arena.as_mut_ptr() as *mut u8;
         self.unpack(app, &lay)?[lay.image_size as usize..mem].fill(0);
         if hdr.reloc_count > 0 {

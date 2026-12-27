@@ -85,6 +85,12 @@ impl<S: Storage> Host for Board<'_, S> {
     fn picture_name(&self, index: usize) -> &str {
         self.pictures.name(index)
     }
+    fn tone_count(&self) -> Option<usize> {
+        sc_kernel::ext::installed().of(sc_abi::Kind::Synth).next().map(|_| tones().len())
+    }
+    fn tone_path(&self, index: usize) -> &str {
+        tones().path(index)
+    }
     fn type_key(&self, k: u16, text: &mut [u8], len: &mut usize, now: u32) -> input::Used {
         match &self.storage {
             Some(st) => input::get().key(&mut **st.borrow_mut(), k, text, len, now),
@@ -271,9 +277,13 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             shell.toast(&ui, t);
         }
         match post.sound.take() {
-            Some(Some((tune, again))) => ringer.start(sys, tune, again),
+            Some(Some((tune, again))) => ringer.start(sys, tune, shell.ring_tones[!again as usize].as_str(), again),
             Some(None) => ringer.stop(sys),
             None => {}
+        }
+        if let Some(row) = shell.tone_to_try(now) {
+            let file = row.checked_sub(1).map_or("", |i| tones().path(i));
+            ringer.start(sys, [ringer::CALL, ringer::MESSAGE][shell.tone_of()], file, false);
         }
         ringer.tick(sys);
         if let Some(event) = sys.bt_step() {
@@ -642,6 +652,12 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 }
                 benchmark(sys, &mut ui, &mut shell, &mut Board::<S>::new(&mgr, fake, pictures, None), hooks);
                 sys.touch();
+            }
+            Action::Tones(of) => {
+                held = None;
+                // SAFETY: single-threaded, and no `Board` is in use.
+                unsafe { (*core::ptr::addr_of_mut!(TONES)).scan(&mut sys.storage) };
+                shell.choose_tone(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), of);
             }
             Action::PreviewWallpaper(n) => {
                 held = None;
@@ -1016,6 +1032,14 @@ fn bt_power_on<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<
 fn favourite_key(k: u16) -> Option<u8> {
     let digit = k.checked_sub(key::DIGIT0).filter(|d| (2..=9).contains(d))? as u8;
     book_ref().favourite(digit).map(|_| digit)
+}
+
+/// The MIDI files on the card, as they were when the user last chose a tone.
+static mut TONES: Pictures = Pictures::tones();
+
+fn tones() -> &'static Pictures {
+    // SAFETY: single-threaded; only `Action::Tones` changes it, between two screens.
+    unsafe { &*core::ptr::addr_of!(TONES) }
 }
 
 fn book_ref() -> &'static Contacts {

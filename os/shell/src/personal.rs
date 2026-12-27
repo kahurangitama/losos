@@ -7,6 +7,15 @@ use core::fmt::Write;
 use sc_abi::key;
 use sc_nui::{sym, Align, Font, Obj, Ui};
 
+/// The selection rests this long before its tone is heard.
+const TRY_MS: u32 = 500;
+
+/// The name of a file without folder and end.
+fn file_title(path: &str) -> &str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.rsplit_once('.').map_or(name, |n| n.0)
+}
+
 impl Shell {
     /// Show `paper` as the wallpaper candidate. The memory of a picture must stay valid and unchanged
     /// for as long as the preview is on screen.
@@ -63,6 +72,7 @@ impl Shell {
         sc_nui::set_text_size(self.font_size);
         self.set_wallpaper(Wallpaper::PLAIN, wallpaper::DEFAULT_NAME);
         self.wallpaper_source = crate::settings::Source::NONE;
+        self.ring_tones = [crate::settings::Source::NONE; 2];
     }
 
     pub(crate) fn personal_key<H: Host>(&mut self, ui: &mut Ui, host: &H, k: u16) -> Action {
@@ -128,6 +138,24 @@ impl Shell {
                     self.font_size = sc_nui::TEXT_SIZES.start() + self.sel as u8;
                     sc_nui::set_text_size(self.font_size);
                     self.show(ui, host, FontSize, self.sel)
+                }
+                _ => {}
+            },
+            Tones => match k {
+                key::UP | key::DOWN => {
+                    self.step(host, if k == key::UP { -1 } else { 1 });
+                    self.tone_try = Some((self.sel, self.now));
+                }
+                _ if back => {
+                    self.tone_try = None;
+                    self.show_group(ui, host)
+                }
+                _ if ok => {
+                    self.ring_tones[self.tone_of] = match self.sel {
+                        0 => crate::settings::Source::NONE,
+                        i => crate::settings::Source::new(host.tone_path(i - 1)),
+                    };
+                    self.show_again(ui, host)
                 }
                 _ => {}
             },
@@ -310,6 +338,56 @@ impl Shell {
             root.label(12, 126, 216, Font::S12, ink2(), Align::Center, tr("under Extensions"));
         }
         self.languages = all;
+    }
+
+    /// Choose the tone for calls (0) or messages (1).
+    pub(crate) fn choose_tone<H: Host>(&mut self, ui: &mut Ui, host: &H, of: usize) {
+        (self.tone_of, self.tone_try) = (of, None);
+        let now = self.ring_tones[of].as_str();
+        let at = (0..host.tone_count().unwrap_or(0).min(crate::MAX_ROWS - 1)).find(|&i| host.tone_path(i) == now);
+        self.show(ui, host, Screen::Tones, at.map_or(0, |i| i + 1));
+    }
+
+    /// The row whose tone is to be heard now: the selection has rested on it.
+    pub(crate) fn tone_to_try(&mut self, now: u32) -> Option<usize> {
+        let (row, since) = self.tone_try.filter(|_| self.screen == Screen::Tones)?;
+        (now.wrapping_sub(since) >= TRY_MS).then(|| {
+            self.tone_try = None;
+            row
+        })
+    }
+
+    pub(crate) fn tone_of(&self) -> usize {
+        self.tone_of
+    }
+
+    /// As the user knows it.
+    pub(crate) fn tone_name(&self, of: usize) -> &str {
+        match self.ring_tones[of].as_str() {
+            "" => tr("Built-in"),
+            path => file_title(path),
+        }
+    }
+
+    pub(crate) fn tones_screen<H: Host>(&mut self, root: Obj, host: &H) {
+        title(root, ["Ringtone", "Message tone"][self.tone_of]);
+        let l = self.make_list(root, 42, 252, row_h());
+        let files = host.tone_count();
+        self.count = (1 + files.unwrap_or(0)).min(crate::MAX_ROWS);
+        let now = self.ring_tones[self.tone_of];
+        for i in 0..self.count {
+            let path = if i == 0 { "" } else { host.tone_path(i - 1) };
+            let r = row(l, i as i32 * row_h(), None, if i == 0 { tr("Built-in") } else { file_title(path) });
+            row_radio(r, path == now.as_str());
+            self.rows[i] = Some(r);
+        }
+        if self.count == 1 {
+            let lines = if files.is_some() { ["Put MIDI files (.mid)", "on the memory card"] } else { ["For MIDI files get the", "synthesizer in Caviar"] };
+            for (i, t) in lines.into_iter().enumerate() {
+                root.label(12, 110 + 16 * i as i32, 216, Font::S12, ink2(), Align::Center, tr(t));
+            }
+        }
+        softkeys(root, "Select", "Back");
     }
 
     pub(crate) fn profiles_screen(&mut self, root: Obj) {

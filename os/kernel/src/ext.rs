@@ -232,6 +232,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
     fn load_extension(&mut self, app: Package) -> Result<Header, LoadError> {
         let (hdr, _, lay) = self.look_into(app)?;
         let mem = hdr.mem_size().filter(|&m| m as usize <= ENGINE && !hdr.is_data()).ok_or(LoadError::TooBig)? as usize;
+        self.synth = None; // a tone of the phone would be overwritten
         // unpacked in the arena, where there is room for both, and put together in its own place
         self.unpack(app, &lay)?;
         // SAFETY: single-threaded, and the engine that was here is not running.
