@@ -798,16 +798,17 @@ impl Tree {
         b
     }
 
-    /// Let the first `n` children of `id` fly in from (`dx`, `dy`) away, one after the other from the top and the left, `step`
+    /// Let those of the first `n` children of `id` that begin in the lines `rows` fly in from (`dx`, `dy`) away, one after the other from the top and the left, `step`
     /// ms apart. Full-screen pictures, the page dots and the soft keys stay; of a list, its visible rows come one by one.
-    pub fn enter(&mut self, id: u16, n: usize, dx: i32, dy: i32, ms: u32, step: i32) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn enter(&mut self, id: u16, n: usize, rows: core::ops::Range<i32>, dx: i32, dy: i32, ms: u32, step: i32) {
         let mut c = self.nodes[id as usize].first;
         for _ in 0..n {
             if c == 0 {
                 break;
             }
             let ch = self.nodes[c as usize];
-            if ch.y < 284 && ch.h < 300 {
+            if ch.y < 284 && ch.h < 300 && rows.contains(&(ch.y as i32)) {
                 if ch.flags & F_SCROLL != 0 {
                     let mut r = ch.first;
                     while r != 0 {

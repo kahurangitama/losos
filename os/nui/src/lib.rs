@@ -138,10 +138,10 @@ impl Obj {
     pub fn child_count(self) -> usize {
         tree().child_count(self.0)
     }
-    /// Let the first `n` children fly in from (`dx`, `dy`) away, `step` ms apart from the top left on. The soft key bar and
-    /// full-screen backgrounds stay.
-    pub fn enter(self, n: usize, dx: i32, dy: i32, ms: u32, step: i32) {
-        tree().enter(self.0, n, dx, dy, ms, step)
+    /// Let those of the first `n` children that begin in the lines `rows` fly in from (`dx`, `dy`) away, `step` ms apart from the top left
+    /// on. The soft key bar and full-screen backgrounds stay.
+    pub fn enter(self, n: usize, rows: core::ops::Range<i32>, dx: i32, dy: i32, ms: u32, step: i32) {
+        tree().enter(self.0, n, rows, dx, dy, ms, step)
     }
     /// Come from (`dx`, `dy`) away after `delay` ms, a little too far and back.
     pub fn spring_from(self, dx: i32, dy: i32, ms: u32, delay: u32) {
@@ -579,6 +579,19 @@ mod tests {
     }
 
     #[test]
+    fn what_begins_outside_the_rows_stays() {
+        let (_g, mut ui, mut fb) = fresh();
+        let r = ui.screen();
+        for y in [21, 42, 281] {
+            r.rect(0, y, 40, 3).fill(0xffffff, 0);
+        }
+        r.enter(3, 42..280, 100, 0, 200, 0);
+        ui.run(&mut fb, 1000);
+        let at = |y| (0..W as usize).find(|&x| px(&fb, x, y) == 0xffff);
+        assert_eq!((at(22), at(43), at(282)), (Some(0), Some(100), Some(0)));
+    }
+
+    #[test]
     fn entering_rows_come_one_after_the_other() {
         let (_g, mut ui, mut fb) = fresh();
         let r = ui.screen();
@@ -586,7 +599,7 @@ mod tests {
         r.rect(0, 42, 40, 20).fill(0xffffff, 0);
         r.rect(0, 222, 40, 20).fill(0xffffff, 0);
         r.rect(0, 294, 40, 20).fill(0xffffff, 0);
-        r.enter(4, 100, 0, 200, 20);
+        r.enter(4, i32::MIN..i32::MAX, 100, 0, 200, 20);
         let at = |fb: &Fb, y| (0..W as usize).find(|&x| px(fb, x, y) == 0xffff);
         ui.run(&mut fb, 1000);
         assert_eq!((at(&fb, 50), at(&fb, 230), at(&fb, 300)), (Some(100), Some(100), Some(0)), "the soft keys stay");
