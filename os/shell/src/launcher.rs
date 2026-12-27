@@ -408,7 +408,7 @@ impl Shell {
     pub(crate) fn menu_options_screen(&mut self, root: Obj) {
         title(root, "Options");
         for (i, t) in ["Move", "Info"].into_iter().enumerate() {
-            self.rows[i] = Some(row(root, 42 + i as i32 * ROW, None, tr(t)));
+            self.rows[i] = Some(row(root, 42 + i as i32 * row_h(), None, tr(t)));
         }
         self.count = 2;
         softkeys(root, "Select", "Back");

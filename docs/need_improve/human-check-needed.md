@@ -121,4 +121,10 @@
 - [ ] **Вхідний дзвінок і SMS після браузера** на цій збірці. На попередній, `20261227-031207-5bf69f18`, усе працювало (27.12.2026).
 - [ ] **Довга сторінка за доброго сигналу:** чи завантажується до кінця, чи працює Stop.
 
-- **Screen picture** (Settings > Display & theme): compare the sets Factory and Softer; contrast and middle tones change at once; "Middle tones" to the right must make greys lighter; no flicker at either end.
+- **Screen picture** (Settings > Display & theme): compare the sets Factory and Softer; contrast and middle tones change at once; the owner chose Factory (27.12.2026); "Middle tones" to the right must make greys lighter; no flicker at either end.
+- **Повідомлення, шрифт, батарея** (гілка `feature/messages-battery`; на картку покласти новий `uk.lng`):
+  - [ ] довга SMS з двох частин видна повністю; бейдж «Сьогодні» не обрізаний;
+  - [ ] ліворуч і праворуч міняють папки; шаблон можна додати, змінити, видалити, і він лишається після перезапуску;
+  - [ ] розміри тексту 11-18; довгий рядок прокручується, коли він вибраний;
+  - [ ] батарея: графік і прогноз часу після 35 хвилин без кабелю; економія пригашує екран;
+  - [ ] вимкнення з контрольної панелі.

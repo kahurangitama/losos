@@ -14,6 +14,7 @@ const ROWS: [(Icon, &str); 4] = [
 
 /// The steps from the middle to `value`, on a scale of `2 * STEPS + 1`, 80 px wide from (x, y) of `p`.
 fn scale(p: Obj, x: i32, y: i32, value: i8) {
+    p.texts_until(x - 4);
     for (i, step) in (-Picture::STEPS..=Picture::STEPS).enumerate() {
         let on = (value.min(0)..=value.max(0)).contains(&step);
         let (dy, h) = if step == 0 { (0, 14) } else { (3, 8) };
@@ -44,13 +45,13 @@ impl Shell {
         for (i, c) in [0xff0000, 0x00ff00, 0x0000ff, 0x00ffff, 0xff00ff, 0xffff00, 0xe0ac86, 0x8d5a3a].into_iter().enumerate() {
             root.rect(i as i32 * 30, 106, 30, 26).fill(c, 0);
         }
-        let l = self.make_list(root, 142, 4 * ROW, ROW);
+        let l = self.make_list(root, 142, 152, row_h());
         for (i, &(ic, name)) in ROWS.iter().enumerate() {
-            let r = row(l, i as i32 * ROW, Some(ic), tr(name));
+            let r = row(l, i as i32 * row_h(), Some(ic), tr(name));
             match i {
                 0 => row_value(r, tr(set_name(self.picture.soft)), true),
-                1 => scale(r, 146, 6, self.picture.contrast),
-                2 => scale(r, 146, 6, self.picture.tones),
+                1 => scale(r, 146, 6 + (row_h() - 28) / 2, self.picture.contrast),
+                2 => scale(r, 146, 6 + (row_h() - 28) / 2, self.picture.tones),
                 _ => {}
             }
             self.rows[i] = Some(r);

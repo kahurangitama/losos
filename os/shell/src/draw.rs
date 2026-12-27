@@ -121,7 +121,7 @@ pub fn themed(rgb: u32) -> u32 {
 
 // UI runs on one thread; the target has no atomics.
 static mut BATTERY: Option<(Option<u8>, bool)> = None;
-static mut SIGNS: Signs = Signs { headset: false, bluetooth: None, alarm: false, silent: false, messages: false, missed: false, locked: false, plain: false, time: true, sims: [None; 2] };
+static mut SIGNS: Signs = Signs { headset: false, bluetooth: None, alarm: false, silent: false, messages: false, missed: false, saving: false, locked: false, plain: false, time: true, sims: [None; 2] };
 /// The battery's fill bar while charging, so that `charge_animation` can grow it without rebuilding the screen.
 static mut FILL: Option<Obj> = None;
 static mut FILL_STEP: u32 = u32::MAX;
@@ -162,6 +162,8 @@ pub struct Signs {
     /// Messages not read yet, calls not seen yet.
     pub messages: bool,
     pub missed: bool,
+    /// Power is being saved: the battery is yellow.
+    pub saving: bool,
     /// The keys are locked.
     pub locked: bool,
     /// Messages and calls in the colour of the texts: where the screen itself is about them.
@@ -224,6 +226,7 @@ pub fn status_bar(root: Obj) {
         let color = match (charging, charge) {
             (true, _) => good(),
             (false, 0..=15) => bad(),
+            _ if signs.saving => warn(),
             _ => ink(),
         };
         // A redraw goes on with the animation where it was.
@@ -349,25 +352,49 @@ pub fn icon(p: Obj, i: Icon, x: i32, y: i32, c: u32) {
     p.icon(x + d, y + d, i, c);
 }
 
-/// Height of a list row of one line (28:60) and of two (28:138).
-pub const ROW: i32 = 28;
+/// Height of a row of two lines (28:138) where it has a fixed place.
 pub const ROW2: i32 = 36;
+
+/// How much higher a line of list text is than in the design.
+fn grown(f: Font, design: i32) -> i32 {
+    (sc_nui::line_height(f) - design).max(0)
+}
+
+/// Height of a list row of one line, 28 px in the design (28:60): it grows with the text.
+pub fn row_h() -> i32 {
+    28 + grown(Font::Row, 17)
+}
+
+/// Height of a list row of two lines, 36 px in the design.
+pub fn row2_h() -> i32 {
+    ROW2 + grown(Font::Row, 17) + grown(Font::RowSub, 14)
+}
+
+/// Where the second line of such a row begins.
+pub fn sub_y() -> i32 {
+    1 + sc_nui::line_height(Font::Row).max(17)
+}
+
+/// The upper edge of something `h` px high in the middle of a row of two lines.
+pub fn mid2(h: i32) -> i32 {
+    (row2_h() - 2 - h) / 2
+}
 
 /// Row `y` pixels down in `p`, which is as wide as the screen: an optional icon and a name. The focus is drawn by the caller.
 pub fn row(p: Obj, y: i32, ic: Option<Icon>, name: &str) -> Obj {
-    let r = p.rect(4, y + 1, 232, ROW - 2);
+    let r = p.rect(4, y + 1, 232, row_h() - 2);
     let mut x = 6;
     if let Some(ic) = ic {
-        icon(r, ic, 1, 1, ink2());
+        icon(r, ic, 1, 1 + (row_h() - 28) / 2, ink2());
         x = 28;
     }
-    r.label(x, 5, 211 - x, Font::Body, ink(), Align::Left, name).ellipsis(17);
+    r.label(x, 5, 211 - x, Font::Row, ink(), Align::Left, name).ellipsis(17);
     r
 }
 
 /// The arrow at the end of a row that opens a page.
 pub fn row_opens(r: Obj, two_lines: bool) {
-    r.icon(217, if two_lines { 13 } else { 8 }, &icons::CHEV_R_9, if two_lines { ink2() } else { ink3() });
+    r.icon(217, if two_lines { mid2(10) + 1 } else { 8 + (row_h() - 28) / 2 }, &icons::CHEV_R_9, if two_lines { ink2() } else { ink3() });
 }
 
 /// The eight blocks of a level, 78 px wide in all, from (x, y) of `p`; `d` is the change since they were last drawn.
@@ -388,8 +415,14 @@ pub fn segment(block: Obj, b: i32, level: i32, d: i32) {
 /// The value at the end of a row, before its arrow if it has one. Takes the space from the name.
 pub fn row_value(r: Obj, text: &str, opens: bool) {
     let end = if opens { 211 } else { 226 };
-    let wide = sc_nui::text_width(Font::Small, text.as_bytes()).min(120) + 1;
-    r.label(end - wide, 5, wide, Font::Small, ink2(), Align::Right, text).ellipsis(16);
+    // a long name leaves it at least this much
+    const LEAST: i32 = 90;
+    let wide = sc_nui::text_width(Font::RowValue, text.as_bytes()) + 1;
+    if wide > 1 {
+        let wide = wide.min((end - 6 - r.texts_end()).max(LEAST));
+        r.texts_until(end - wide - 6);
+        r.label(end - wide, 5, wide, Font::RowValue, ink2(), Align::Right, text).ellipsis(16);
+    }
     if opens {
         row_opens(r, false);
     }
@@ -414,7 +447,8 @@ pub fn begin_switches(same: bool) {
 
 /// The switch at the end of a row (27:34).
 pub fn row_switch(r: Obj, on: bool) {
-    let s = r.rect(202, 6, 24, 14).fill(if on { fill() } else { off() }, 7);
+    r.texts_until(197);
+    let s = r.rect(202, 6 + (row_h() - 28) / 2, 24, 14).fill(if on { fill() } else { off() }, 7);
     let knob = s.rect(if on { 12 } else { 2 }, 2, 10, 10).fill(if on { WHITE } else { ink2() }, 5);
     // SAFETY: UI runs on one thread.
     let seen = unsafe { &mut *core::ptr::addr_of_mut!(SWITCHES) };
@@ -428,7 +462,8 @@ pub fn row_switch(r: Obj, on: bool) {
 
 /// The mark of the chosen row among several (27:58).
 pub fn row_radio(r: Obj, on: bool) {
-    let c = r.rect(212, 6, 14, 14).fill_opa(0, 0, 7).border(if on { accent() } else { ink2() }, 1);
+    r.texts_until(207);
+    let c = r.rect(212, 6 + (row_h() - 28) / 2, 14, 14).fill_opa(0, 0, 7).border(if on { accent() } else { ink2() }, 1);
     if on {
         c.rect(3, 3, 8, 8).fill(accent(), 4);
     }
@@ -436,9 +471,9 @@ pub fn row_radio(r: Obj, on: bool) {
 
 /// A row of two lines: a tile of 24 px at its left is up to the caller, `x` is where the text starts.
 pub fn row2(p: Obj, y: i32, x: i32, name: &str, sub: &str) -> Obj {
-    let r = p.rect(4, y + 1, 232, ROW2 - 2);
-    r.label(x - 4, 1, 217 - x, Font::Body, ink(), Align::Left, name).ellipsis(17);
-    r.label(x - 4, 18, 217 - x, Font::Caption, ink2(), Align::Left, sub).ellipsis(14);
+    let r = p.rect(4, y + 1, 232, row2_h() - 2);
+    r.label(x - 4, 1, 217 - x, Font::Row, ink(), Align::Left, name).ellipsis(17);
+    r.label(x - 4, sub_y(), 217 - x, Font::RowSub, ink2(), Align::Left, sub).ellipsis(14);
     r
 }
 
@@ -579,7 +614,7 @@ pub fn part_in_groups(number: &str, (first, count): (usize, usize)) -> (usize, u
 /// One line with a part of it, (first byte, bytes), on a pink block.
 #[allow(clippy::too_many_arguments)]
 pub fn marked(p: Obj, x: i32, y: i32, w: i32, font: Font, color: u32, text: &str, part: Option<(usize, usize)>) {
-    let h = if font == Font::Body { 17 } else { 14 };
+    let h = sc_nui::line_height(font);
     let Some((at, n)) = part.filter(|p| text.is_char_boundary(p.0) && text.is_char_boundary(p.0 + p.1)) else {
         p.label(x, y, w, font, color, Align::Left, text).ellipsis(h);
         return;
@@ -607,11 +642,14 @@ pub fn tabs(root: Obj, names: &[&str], chosen: usize) {
 /// The tabs alone.
 pub fn chips(root: Obj, names: &[&str], chosen: usize) {
     let mut x = 8;
+    // closer together if they would not fit
+    let all: i32 = names.iter().map(|n| sc_nui::text_width(Font::Caption, n.as_bytes()) + 20).sum();
+    let (pad, gap) = if all > 238 { (4, 3) } else { (7, 6) };
     for (i, name) in names.iter().enumerate() {
-        let w = sc_nui::text_width(Font::Caption, name.as_bytes()) + 14;
+        let w = sc_nui::text_width(Font::Caption, name.as_bytes()) + 2 * pad;
         let (under, on) = if i == chosen { (fill(), WHITE) } else { (raised(), ink2()) };
-        root.rect(x, 46, w, 16).fill(under, 8).label(7, 1, w - 13, Font::Caption, on, Align::Left, name);
-        x += w + 6;
+        root.rect(x, 46, w, 16).fill(under, 8).label(pad, 1, w - 2 * pad + 1, Font::Caption, on, Align::Left, name);
+        x += w + gap;
     }
 }
 
@@ -725,7 +763,7 @@ mod tests {
         crate::clock::set(crate::clock::DateTime { hour: 20, minute: 36, ..crate::clock::DEFAULT }, 0);
         set_battery(Some((Some(75), false)));
         let mut all = Vec::new();
-        let none = Signs { headset: false, bluetooth: None, alarm: false, silent: false, messages: false, missed: false, locked: false, plain: false, time: true, sims: [Some(Mobile { bars: 4, data: Some("E") }), None] };
+        let none = Signs { headset: false, bluetooth: None, alarm: false, silent: false, messages: false, missed: false, saving: false, locked: false, plain: false, time: true, sims: [Some(Mobile { bars: 4, data: Some("E") }), None] };
         let both = Signs { messages: true, missed: true, ..none };
         let states = [
             none,

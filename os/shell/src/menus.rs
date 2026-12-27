@@ -2,7 +2,7 @@
 use crate::clock;
 use crate::draw::*;
 use crate::wallpaper::{COLORS, SPEEDS};
-use crate::{Action, Host, Screen, Shell, BACKLIGHT_TIMES, FONT_SIZES, LOCK_TIMES, MENU_LAYOUTS, PROFILES};
+use crate::{Action, Host, Screen, Shell, BACKLIGHT_TIMES, LOCK_TIMES, MENU_LAYOUTS, PROFILES};
 use core::fmt::Write;
 use sc_abi::key;
 use sc_nui::{icons, Align, Font, Obj, Ui};
@@ -18,8 +18,8 @@ pub struct Group {
 
 pub const SOUND: usize = 0;
 pub const DISPLAY: usize = 1;
-pub const CONNECTIONS: usize = 2;
-pub const TIME: usize = 4;
+pub const CONNECTIONS: usize = 3;
+pub const TIME: usize = 5;
 
 pub static GROUPS: [Group; 9] = [
     Group {
@@ -48,6 +48,7 @@ pub static GROUPS: [Group; 9] = [
             (&icons::CONTRAST_14, "Colour mode"),
         ],
     },
+    Group { icon: &icons::BATTERY_14, colors: (0x38db86, 0x108a51), name: "Battery", items: &[] },
     Group {
         icon: &icons::SIGNAL_13,
         colors: (0x30c39e, 0x107561),
@@ -69,7 +70,6 @@ pub static GROUPS: [Group; 9] = [
         items: &[(&icons::USERS_14, "Import contacts"), (&icons::REFRESH_14, "Reset settings")],
     },
     Group { icon: &icons::INFO_13, colors: (0x7186a6, 0x344561), name: "About phone", items: &[] },
-    Group { icon: &icons::CLOSE_12, colors: (0xff5969, 0xa62049), name: "Power off", items: &[] },
 ];
 
 /// The second colour of an icon: what is drawn over it in the colour of the text.
@@ -103,11 +103,11 @@ impl Shell {
     /// The groups, each with what is set in it (56:1242).
     pub(crate) fn settings(&mut self, root: Obj) {
         title(root, "Settings");
-        let l = self.make_list(root, 42, LIST_H, ROW2);
+        let l = self.make_list(root, 42, LIST_H, row2_h());
         for (i, g) in GROUPS.iter().enumerate() {
-            let r = row2(l, i as i32 * ROW2, 40, tr(g.name), self.group_note(g.name).as_str());
-            tile(r, 4, 5, g.icon, g.colors);
-            r.icon(215, 11, &icons::CHEV_R_12, ink2());
+            let r = row2(l, i as i32 * row2_h(), 40, tr(g.name), self.group_note(g.name).as_str());
+            tile(r, 4, mid2(24), g.icon, g.colors);
+            r.icon(215, mid2(12), &icons::CHEV_R_12, ink2());
             self.rows[i] = Some(r);
         }
         self.count = GROUPS.len();
@@ -146,7 +146,7 @@ impl Shell {
             "About phone" => {
                 let _ = t.write_str(self.version);
             }
-            _ => t.say("Press OK twice", &[]),
+            _ => t = self.battery_note(),
         }
         t
     }
@@ -154,22 +154,24 @@ impl Shell {
     pub(crate) fn group_screen(&mut self, root: Obj) {
         let g = &GROUPS[self.settings_sel];
         title(root, g.name);
-        let l = self.make_list(root, 42, LIST_H, ROW);
+        let l = self.make_list(root, 42, LIST_H, row_h());
         let mut y = 0;
         for (i, &(ic, name)) in g.items.iter().enumerate() {
             if let Some(over) = heading_over(name) {
                 // not half a heading at the end of the first page
-                if y < LIST_H && y + HEADING + ROW > LIST_H {
+                if y < LIST_H && y + HEADING + row_h() > LIST_H {
                     y = LIST_H;
                 }
                 heading(l, y + 4, over);
                 y += HEADING;
             }
             let r = row(l, y, Some(ic), tr(name));
-            y += ROW;
+            y += row_h();
             if let Some(top) = top_layer(name) {
-                icon(r, top, 1, 1, ink());
+                icon(r, top, 1, 1 + (row_h() - 28) / 2, ink());
             }
+            let mut size = Text::new();
+            size.say("{} pt", &[&self.font_size]);
             let value = match name {
                 "Wallpaper" if self.wallpaper_source.is_file() => self.wallpaper_name.as_str(),
                 "Wallpaper" => tr(self.wallpaper_name.as_str()),
@@ -177,7 +179,7 @@ impl Shell {
                 "Motion speed" => tr(SPEEDS[self.wallpaper_speed].0),
                 "Theme" => tr(THEMES[theme_index()]),
                 "Backlight time" => tr(BACKLIGHT_TIMES[self.backlight_time].1),
-                "Font size" => tr(FONT_SIZES[self.font_size]),
+                "Font size" => size.as_str(),
                 "Auto-lock" => tr(LOCK_TIMES[self.lock_time].1),
                 "Colour mode" => self.color_mode.name(),
                 "Screen picture" => tr(self.picture_name()),
@@ -192,7 +194,8 @@ impl Shell {
                 "Brightness" | "Volume" => {
                     let bright = name == "Brightness";
                     let level = if bright { self.brightness as usize } else { self.volumes[self.profile] };
-                    segments(r, 148, 6, level as i32, self.level_change(!bright as usize, level));
+                    r.texts_until(144);
+                    segments(r, 148, 6 + (row_h() - 28) / 2, level as i32, self.level_change(!bright as usize, level));
                 }
                 "Speaker" => row_switch(r, !self.speaker_off),
                 "Moving wallpaper" => row_switch(r, self.wallpaper_moves),
@@ -220,7 +223,7 @@ impl Shell {
     pub(crate) fn group_span(&self) -> Option<(i32, i32)> {
         let name = GROUPS[self.settings_sel].items.get(self.sel)?.1;
         let (_, y, _, _) = self.rows[self.sel]?.geom();
-        Some((y - 1 - if heading_over(name).is_some() { HEADING } else { 0 }, y - 1 + ROW))
+        Some((y - 1 - if heading_over(name).is_some() { HEADING } else { 0 }, y - 1 + row_h()))
     }
 
     pub(crate) fn edit_alarm<H: Host>(&mut self, ui: &mut Ui, host: &H) {
@@ -232,19 +235,14 @@ impl Shell {
     }
 
     /// OK on a group of the settings.
-    pub(crate) fn open_group<H: Host>(&mut self, ui: &mut Ui, host: &H, power_off_armed: bool) -> Action {
+    pub(crate) fn open_group<H: Host>(&mut self, ui: &mut Ui, host: &H) {
         self.settings_sel = self.sel;
         match GROUPS[self.sel].name {
             "Bluetooth" => self.show(ui, host, Screen::BtSettings, 0),
             "About phone" => self.show(ui, host, Screen::About, 0),
-            "Power off" if power_off_armed => return Action::PowerOff,
-            "Power off" => {
-                self.power_off_armed = true;
-                self.toast(ui, "Press OK again")
-            }
+            "Battery" => self.show(ui, host, Screen::Battery, 0),
             _ => self.show(ui, host, Screen::Group, 0),
         }
-        Action::None
     }
 
     /// Back from a page to the group it was opened from.
@@ -353,7 +351,7 @@ impl Shell {
                     "Wallpaper" => self.show(ui, host, Wallpapers, self.wallpaper_sel),
                     "Wallpaper colours" => self.show(ui, host, WallpaperColors, self.wallpaper_colors),
                     "Theme" => self.show(ui, host, Theme, theme_index()),
-                    "Font size" => self.show(ui, host, FontSize, self.font_size),
+                    "Font size" => self.show(ui, host, FontSize, (self.font_size - sc_nui::TEXT_SIZES.start()) as usize),
                     "Volume" => self.show(ui, host, Volume, 0),
                     "Profile" => self.show(ui, host, Profiles, self.profile),
                     "Power bank" if self.power_bank_supported => self.power_bank_request = Some(!self.power_bank),

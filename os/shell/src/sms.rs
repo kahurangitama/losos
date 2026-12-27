@@ -6,7 +6,7 @@ use crate::messages::{same_number, Line, Messages, Record, State, MAX, TEXT as L
 use crate::{clock, Action, Host, Screen, Shell, POOL};
 use core::fmt::Write;
 use sc_abi::key;
-use sc_nui::{icons, text_block, text_width, Align, Font, Obj, Ui};
+use sc_nui::{icons, line_height, text_block, text_width, Align, Font, Obj, Ui};
 
 /// What is longer than this is cut, on the screen only.
 const SHOWN: usize = 3600;
@@ -16,10 +16,18 @@ pub(crate) const PEOPLE: usize = 6;
 const LIST: (i32, i32) = (44, 250);
 /// The same for the bubbles of a conversation.
 const TALK: (i32, i32) = (42, 214);
-/// Widest text in a bubble.
-const BUBBLE: i32 = 151;
+/// Widest text in a bubble: more for a large text, or its lines would be a word each.
+fn bubble_w() -> i32 {
+    151 + ((line_height(Font::Row) - 17) * 8).clamp(0, 48)
+}
 /// Where a line of it ends: a letter may reach a little into the margin.
-const WRAP: i32 = BUBBLE + 4;
+pub(crate) fn wrap() -> i32 {
+    bubble_w() + 4
+}
+/// Height of a bubble with this many lines of text and the time under them.
+fn bubble_h(lines: i32) -> i32 {
+    lines * line_height(Font::Row) + 24
+}
 
 /// What the list shows.
 #[derive(Clone, Copy, PartialEq)]
@@ -39,6 +47,7 @@ pub enum Edit {
     DeleteTalk,
     DeleteMarked,
     ReadMarked,
+    DeleteTemplate,
     /// Keep what was written as a draft, or forget the draft if nothing is left of it.
     Keep,
 }
@@ -60,6 +69,10 @@ pub(crate) enum Do {
     ReadMarked,
     DeleteMarked,
     Template,
+    NewTemplate,
+    EditTemplate,
+    DeleteTemplate,
+    StandardTemplates,
     Symbol,
     Layout,
     Keep,
@@ -82,6 +95,10 @@ impl Do {
             Do::ReadMarked => tr("Mark as read"),
             Do::DeleteMarked => tr("Delete the marked"),
             Do::Template => tr("Insert a template"),
+            Do::NewTemplate => tr("New template"),
+            Do::EditTemplate => tr("Edit"),
+            Do::DeleteTemplate => tr("Delete"),
+            Do::StandardTemplates => tr("Standard templates"),
             Do::Symbol => tr("Insert a symbol"),
             Do::Layout => tr("Next input language"),
             Do::Keep => tr("Save as a draft"),
@@ -221,9 +238,9 @@ pub(crate) fn short_when(t: [u8; 5], now: u32) -> Text {
 }
 
 /// The start of a text on one line.
-fn preview(s: &str) -> Text {
+fn preview(s: &str, most: usize) -> Text {
     let mut line = Text::new();
-    for c in s.chars().take(39) {
+    for c in s.chars().take(most) {
         let _ = line.write_char(if c < ' ' { ' ' } else { c });
     }
     line
@@ -241,8 +258,8 @@ pub(crate) fn check_box(p: Obj, x: i32, y: i32, on: bool) {
 
 /// Lines and width of the text of a bubble.
 pub(crate) fn measure(text: &str) -> (i32, i32) {
-    let (lines, wide) = text_block(Font::Body, text.as_bytes(), WRAP);
-    (lines, if lines > 1 { BUBBLE - 1 } else { wide })
+    let (lines, wide) = text_block(Font::Row, text.as_bytes(), wrap());
+    (lines, if lines > 1 { bubble_w() - 1 } else { wide })
 }
 
 /// Half a pixel more for the border of `b`, whose size is `w` x `h`.
@@ -256,7 +273,7 @@ pub(crate) fn bubble(p: Obj, y: i32, m: &Record, text: &str, (lines, wide): (i32
     let time = hour(m.time);
     let mark = if m.received() { 0 } else { 14 };
     let w = wide.max(text_width(Font::Caption, time.as_str().as_bytes()) + mark) + 16;
-    let h = lines * 17 + 24;
+    let (h, under_text) = (bubble_h(lines), bubble_h(lines) - 24);
     // a border moves what is inside by its width
     let (b, i, color, faint) = if m.received() {
         let b = p.rect(8, y, w, h);
@@ -279,8 +296,8 @@ pub(crate) fn bubble(p: Obj, y: i32, m: &Record, text: &str, (lines, wide): (i32
             _ => (b.fill(fill(), 8), 0, WHITE, WHITE),
         }
     };
-    b.label(8 - i, 5 - i, if lines > 1 { WRAP } else { wide + 1 }, Font::Body, color, Align::Left, text).ellipsis(lines * 17);
-    b.label(8 - i, lines * 17 + 6 - i, w - 16 - mark, Font::Caption, faint, Align::Right, time.as_str());
+    b.label(8 - i, 5 - i, if lines > 1 { wrap() } else { wide + 1 }, Font::Row, color, Align::Left, text).ellipsis(under_text);
+    b.label(8 - i, under_text + 6 - i, w - 16 - mark, Font::Caption, faint, Align::Right, time.as_str());
     let (sign, color) = match m.state {
         State::New | State::Read | State::Draft => return b,
         State::Sent => (&icons::CHECK_10, WHITE),
@@ -288,7 +305,7 @@ pub(crate) fn bubble(p: Obj, y: i32, m: &Record, text: &str, (lines, wide): (i32
         State::Unsure => (&icons::ALERT_10, warn()),
         State::Failed => (&icons::ALERT_10, bad()),
     };
-    b.icon(w - 18 - i, lines * 17 + 8 - i, sign, color);
+    b.icon(w - 18 - i, under_text + 8 - i, sign, color);
     b
 }
 
@@ -309,6 +326,23 @@ impl Shell {
         self.show(ui, host, Screen::Messages, 0);
     }
 
+    /// LEFT and RIGHT in the list: the folder before or after this one, around the ends.
+    fn turn_folder<H: Host>(&mut self, ui: &mut Ui, host: &H, by: i32) {
+        // the drafts have a page of their own
+        const ORDER: [Option<Folder>; 5] = [Some(Folder::Talks), Some(Folder::Received), Some(Folder::Sent), None, Some(Folder::Unsent)];
+        let now = Some(self.sms.folder).filter(|_| self.screen != Screen::Drafts);
+        let at = ORDER.iter().position(|f| *f == now).unwrap_or(0) as i32;
+        (self.sms.at, self.sms.from_folders) = ((0, 0), false);
+        (self.back, self.page_turn) = (by < 0, by);
+        match ORDER[(at + by).rem_euclid(ORDER.len() as i32) as usize] {
+            Some(folder) => {
+                self.sms.folder = folder;
+                self.show(ui, host, Screen::Messages, 0)
+            }
+            None => self.show(ui, host, Screen::Drafts, 0),
+        }
+    }
+
     fn list_again<H: Host>(&mut self, ui: &mut Ui, host: &H) {
         self.show(ui, host, Screen::Messages, self.sms.at.0)
     }
@@ -323,13 +357,13 @@ impl Shell {
         let new = all.count_new();
         match self.sms.folder {
             Folder::Talks => {
-                title(root, "Messages");
+                folder_title(root, tr("Messages"));
                 if new > 0 {
                     note.say(plural(new, "{} new|one", "{} new|few", "{} new"), &[&new]);
                 }
             }
             other => {
-                title_text(root, folder_name(other));
+                folder_title(root, folder_name(other));
                 note.say("{}", &[&self.count]);
             }
         }
@@ -369,16 +403,16 @@ impl Shell {
             return;
         }
         self.sel = self.sel.min(self.count - 1);
-        let l = self.make_list(root, LIST.0, LIST.1, ROW2);
+        let l = self.make_list(root, LIST.0, LIST.1, row2_h());
         l.resize(238, LIST.1);
         self.pool = POOL.min(self.count);
-        let end = self.count as i32 * ROW2;
+        let end = self.count as i32 * row2_h();
         l.rect(0, end - 1, 1, 1);
         let first = self.sel.saturating_sub(self.pool / 2).min(self.count - self.pool);
         for i in first..first + self.pool {
             let slot = i % self.pool;
             self.shown[slot] = i;
-            self.rows[slot] = Some(l.rect(4, i as i32 * ROW2 + 1, 224, ROW2 - 2));
+            self.rows[slot] = Some(l.rect(4, i as i32 * row2_h() + 1, 224, row2_h() - 2));
             self.fill_talk(host, i);
         }
         self.scroll = self.sms.at.1.min(end - LIST.1).max(0);
@@ -400,14 +434,14 @@ impl Shell {
         let name = who_is(host.contacts(), m.who);
         let (x, w) = if marking { (28, 154) } else { (36, 146) };
         if marking {
-            check_box(r, 6, 10, self.sms.is_marked(id));
+            check_box(r, 6, mid2(14), self.sms.is_marked(id));
         } else {
-            avatar(r, 4, 5, 24, name_of(host.contacts(), m.who).or(Some(m.who).filter(|w| !is_number(w))));
+            avatar(r, 4, mid2(24), 24, name_of(host.contacts(), m.who).or(Some(m.who).filter(|w| !is_number(w))));
         }
-        r.label(x, 1, w, Font::Body, ink(), Align::Left, name.as_str()).ellipsis(17);
+        r.label(x, 1, w, Font::Row, ink(), Align::Left, name.as_str()).ellipsis(17);
         let new = if self.sms.folder == Folder::Talks { all.new_from(m.who) } else { all.is_new(id) as usize };
         r.label(158, 2, 60, Font::Caption, if i == self.sel || new > 0 { ink() } else { ink2() }, Align::Right, short_when(m.time, self.now).as_str());
-        badge(r, if new > 9 { 201 } else { 206 }, 19, new);
+        badge(r, if new > 9 { 201 } else { 206 }, sub_y() + 1, new);
         let (sign, start) = match m.state {
             State::Sent => (Some((&icons::CHECK_10, info())), None),
             State::Leaving => (Some((&icons::CLOCK_10, ink2())), None),
@@ -418,15 +452,16 @@ impl Shell {
         };
         let mut at = x;
         if let Some((sign, color)) = sign {
-            r.icon(x, 20, sign, color);
+            r.icon(x, sub_y() + 2, sign, color);
             at += 13;
         }
         if let Some((start, color)) = start {
-            let wide = text_width(Font::Caption, start.as_bytes());
-            r.label(at, 18, wide + 1, Font::Caption, color, Align::Left, start);
+            let wide = text_width(Font::RowSub, start.as_bytes());
+            r.label(at, sub_y(), wide + 1, Font::RowSub, color, Align::Left, start);
             at += wide;
         }
-        r.label(at, 18, x + w - at, Font::Caption, ink2(), Align::Left, preview(m.text).as_str()).ellipsis(14);
+        // the selected one moves, so it has more to show
+        r.label(at, sub_y(), x + w - at, Font::RowSub, ink2(), Align::Left, preview(m.text, if i == self.sel { 100 } else { 39 }).as_str()).ellipsis(14);
     }
 
     /// Compute where the bubbles of the open conversation are, if it changed.
@@ -450,7 +485,7 @@ impl Shell {
                 y += if last[1] != 0 { 28 } else { 0 };
                 last = date;
             }
-            let h = measure(whole(all, *id).as_str()).0 * 17 + 24;
+            let h = bubble_h(measure(whole(all, *id).as_str()).0);
             s.spans[i] = (y as i16, h as i16);
             y += h + if matches!(m.state, State::Failed | State::Unsure | State::Leaving) { 28 } else { 6 };
         }
@@ -615,7 +650,7 @@ impl Shell {
             (folder_name(Folder::Sent), &icons::SEND_14, (0x30c39e, 0x107561), sent),
             (tr("Drafts"), &icons::EDIT_SOLID_14, (0xffcb49, 0xbe7110), drafts),
             (folder_name(Folder::Unsent), &icons::ALERT_14, (0xff3c30, 0x9e1c1c), waiting + failed),
-            (tr("Templates"), &icons::STAR_14, (0x5179ff, 0x283cae), crate::write::TEMPLATES.len()),
+            (tr("Templates"), &icons::STAR_14, (0x5179ff, 0x283cae), self.templates.count()),
         ];
         let Some(l) = self.list else { return };
         for (i, (name, glyph, colors, n)) in rows.into_iter().enumerate() {
@@ -651,7 +686,7 @@ impl Shell {
 
     /// The drafts (51:863).
     pub(crate) fn drafts_screen<H: Host>(&mut self, root: Obj, host: &H) {
-        title(root, "Drafts");
+        folder_title(root, tr("Drafts"));
         let Some(all) = host.messages() else { return };
         self.count = all.drafts(&mut self.sms.ids).min(crate::MAX_ROWS);
         let mut note = Text::new();
@@ -664,26 +699,28 @@ impl Shell {
             return;
         }
         self.sel = self.sel.min(self.count - 1);
-        let l = self.make_list(root, LIST.0, LIST.1, 54);
+        // a name and two lines of the text
+        let high = 54 + row2_h() - 36 + (line_height(Font::RowSub) - 14).max(0);
+        let l = self.make_list(root, LIST.0, LIST.1, high);
         l.resize(240, LIST.1);
-        l.rect(0, self.count as i32 * 54 - 1, 1, 1);
+        l.rect(0, self.count as i32 * high - 1, 1, 1);
         // only what can be near the screen
         let first = self.sel.saturating_sub(5);
         for i in first..self.count.min(first + 11) {
             let Some(m) = all.first(self.sms.ids[i]) else { continue };
-            let r = l.rect(4, i as i32 * 54 + 1, 232, 50);
+            let r = l.rect(4, i as i32 * high + 1, 232, high - 4);
             let who = who_is(host.contacts(), m.who);
             avatar(r, 4, 5, 24, name_of(host.contacts(), m.who));
-            r.label(36, 2, 130, Font::Body, ink(), Align::Left, if m.who.is_empty() { tr("No recipient") } else { who.as_str() }).ellipsis(17);
+            r.label(36, 2, 130, Font::Row, ink(), Align::Left, if m.who.is_empty() { tr("No recipient") } else { who.as_str() }).ellipsis(17);
             r.label(166, 3, 60, Font::Caption, ink2(), Align::Right, short_when(m.time, self.now).as_str());
             let mut text = Line::<160>::new();
             m.text.chars().for_each(|c| text.push(if c < ' ' { ' ' } else { c }));
-            r.label(36, 19, 170, Font::Caption, ink2(), Align::Left, text.as_str()).ellipsis(28);
-            r.icon(214, 31, &icons::EDIT_10, ink2());
+            r.label(36, sub_y() + 1, 170, Font::RowSub, ink2(), Align::Left, text.as_str()).ellipsis(2 * line_height(Font::RowSub));
+            r.icon(214, high - 23, &icons::EDIT_10, ink2());
             self.rows[i] = Some(r);
         }
         if self.count <= 3 {
-            let y = LIST.0 + self.count as i32 * 54 + 12;
+            let y = LIST.0 + self.count as i32 * high + 12;
             root.label(8, y, 224, Font::Caption, ink2(), Align::Center, tr("If you leave a message without sending it, its text is kept here.")).ellipsis(42);
         }
         keys(root, "Options", "Edit", "Back");
@@ -695,7 +732,7 @@ impl Shell {
         let Some((all, m)) = host.messages().and_then(|a| Some((a, a.first(self.sms.open)?))) else { return };
         let text = whole(all, self.sms.open);
         let c = root.rect(8, 46, 224, 44).fill(card(), 8).border(line(), 1);
-        c.label(7, 3, 208, Font::Body, ink(), Align::Left, preview(text.as_str()).as_str()).ellipsis(17);
+        c.label(7, 3, 208, Font::Body, ink(), Align::Left, preview(text.as_str(), 39).as_str()).ellipsis(17);
         let plan = sc_gsm::tpdu::plan(text.as_str());
         let wide = plan.is_none_or(|p| p.alphabet == sc_gsm::tpdu::Alphabet::Ucs2);
         let mut sub = Text::new();
@@ -743,6 +780,9 @@ impl Shell {
             Screen::Messages if self.sms.folder == Folder::Talks => &[New, Folders],
             Screen::Messages | Screen::Drafts => &[New, Delete],
             Screen::Marks => &[DeleteMarked, ReadMarked, MarkAll],
+            Screen::Templates if self.templates.count() > 0 => &[NewTemplate, EditTemplate, DeleteTemplate, StandardTemplates],
+            Screen::Templates => &[NewTemplate, StandardTemplates],
+            Screen::WriteMessage if self.sms.draft.template.is_some() => &[Symbol, Layout],
             Screen::WriteMessage => &[Template, Symbol, Layout, Keep],
             _ if !is_number(self.sms.with.as_str()) => &[Forward, Info, Delete, DeleteTalk],
             _ if m.is_some_and(|m| matches!(m.state, State::Failed | State::Unsure)) => &[Again, Call, Forward, Info, Delete, DeleteTalk],
@@ -757,6 +797,7 @@ impl Shell {
             Screen::Messages => self.messages_screen(root, host),
             Screen::Marks => self.marks_screen(root, host),
             Screen::Drafts => self.drafts_screen(root, host),
+            Screen::Templates => self.templates_screen(root),
             Screen::MessageInfo => self.message_info_screen(root, host),
             Screen::WriteMessage => self.write_screen(root, host),
             _ => {
@@ -780,6 +821,7 @@ impl Shell {
         let heading = match self.sms.under {
             Screen::Message | Screen::MessageInfo => tr("Message"),
             Screen::Marks => tr("Marked"),
+            Screen::Templates => tr("Templates"),
             _ => "",
         };
         self.options(root, (210, 196), heading, &items[..offered.len()]);
@@ -802,8 +844,9 @@ impl Shell {
                 t.say(plural(self.sms.marks, "{} conversation will be gone.", "{} conversations will be gone.|few", "{} conversations will be gone."), &[&self.sms.marks]);
                 self.question(root, "Delete the marked?", t.as_str());
             }
+            Edit::DeleteTemplate => self.question(root, "Delete the template?", preview(self.templates.get(self.sms.at.0).unwrap_or(""), 60).as_str()),
             _ => {
-                let text = all.first(self.sms.open).map_or(Text::new(), |m| preview(m.text));
+                let text = all.first(self.sms.open).map_or(Text::new(), |m| preview(m.text, 39));
                 self.question(root, "Delete the message?", text.as_str());
             }
         }
@@ -875,7 +918,15 @@ impl Shell {
             Do::ReadMarked => return Action::ChangeMessages(Edit::ReadMarked),
             Do::DeleteMarked if self.sms.marks == 0 => self.under_again(ui, host),
             Do::DeleteMarked => self.ask(ui, host, Edit::DeleteMarked),
-            Do::Template => self.show(ui, host, Templates, 0),
+            Do::Template => self.open_templates(ui, host, WriteMessage),
+            Do::NewTemplate => self.edit_template(ui, host, None),
+            Do::EditTemplate => self.edit_template(ui, host, Some(self.sms.at.0)),
+            Do::DeleteTemplate => self.ask(ui, host, Edit::DeleteTemplate),
+            Do::StandardTemplates => {
+                self.templates = crate::write::Templates::new();
+                self.sms.at = (0, 0);
+                self.under_again(ui, host)
+            }
             Do::Symbol => self.symbols(ui, host),
             Do::Layout => {
                 let t = &mut self.sms.draft.text;
@@ -921,6 +972,7 @@ impl Shell {
                 }
                 s.marks = 0;
             }
+            Edit::DeleteTemplate => self.templates.remove(s.at.0),
             Edit::Keep => s.draft.keep(all, clock::get(self.now)),
         }
     }
@@ -930,6 +982,7 @@ impl Shell {
         self.back = true;
         match what {
             Edit::Read => {}
+            Edit::DeleteTemplate => self.show(ui, host, Screen::Templates, self.sms.at.0.min(self.templates.count().saturating_sub(1))),
             Edit::Delete if matches!(self.sms.under, Screen::Message | Screen::MessageInfo) => {
                 let who = self.sms.with.buf;
                 self.open_talk(ui, host, core::str::from_utf8(&who[..self.sms.with.len]).unwrap_or(""))
@@ -948,7 +1001,7 @@ impl Shell {
         use Screen::*;
         let ok = matches!(k, key::OK | key::CALL);
         let back = k == key::SOFT_R;
-        if matches!(self.screen, Messages | Marks | Drafts) {
+        if matches!(self.screen, Messages | Marks | Drafts | Templates) {
             self.sms.at = (self.sel, self.scroll);
         }
         let id = self.sms.ids[self.sel.min(MAX - 1)];
@@ -957,6 +1010,7 @@ impl Shell {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
                 key::STAR => self.write_message(ui, host, "", "", false),
+                key::LEFT | key::RIGHT => self.turn_folder(ui, host, if k == key::LEFT { -1 } else { 1 }),
                 _ if back && self.sms.from_folders => self.show(ui, host, Folders, self.sms.folder as usize),
                 _ if back => self.show(ui, host, Menu, self.menu_sel),
                 key::SOFT_L if self.count > 0 || self.sms.folder == Folder::Talks => self.message_options(ui, host),
@@ -1001,7 +1055,7 @@ impl Shell {
                         }
                         4 => Folder::Unsent,
                         _ => {
-                            self.show(ui, host, Templates, 0);
+                            self.open_templates(ui, host, Folders);
                             return Action::None;
                         }
                     };
@@ -1014,7 +1068,9 @@ impl Shell {
             Drafts => match k {
                 key::UP => self.step_redrawn(ui, host, -1),
                 key::DOWN => self.step_redrawn(ui, host, 1),
-                _ if back => self.show(ui, host, Folders, 3),
+                key::LEFT | key::RIGHT => self.turn_folder(ui, host, if k == key::LEFT { -1 } else { 1 }),
+                _ if back && self.sms.from_folders => self.show(ui, host, Folders, 3),
+                _ if back => self.show(ui, host, Menu, self.menu_sel),
                 key::SOFT_L if self.count > 0 => self.message_options(ui, host),
                 key::OK if self.count > 0 => self.write_draft(ui, host, id),
                 _ => {}
@@ -1062,6 +1118,14 @@ impl Shell {
 }
 
 const FOLDERS: usize = 6;
+
+/// The title of a list that LEFT and RIGHT change, between their arrows.
+fn folder_title(root: Obj, name: &str) {
+    let w = text_width(Font::Title, name.as_bytes()).min(116);
+    root.icon(6, 27, &icons::TRI_L_7, accent());
+    root.label(18, 21, w + 1, Font::Title, ink(), Align::Left, name).ellipsis(18);
+    root.icon(24 + w, 27, &icons::TRI_R_7, accent());
+}
 
 fn folder_name(f: Folder) -> &'static str {
     match f {

@@ -609,8 +609,8 @@ fn an_app_speaks_the_language_of_the_phone_if_it_can() {
         fs::write(sd.join(format!("apps/{id}.cvr")), mkapp::sim_app(&s, 10).unwrap()).unwrap();
     }
     let apps = "ok,wait500,5,wait800,6,wait800,7,wait800";
-    // Settings, fourth from the end: Language & input, Language, the second one
-    let r = run(sd, parse_script(&format!("wait500,{apps},4,wait500,up,wait50,up,wait50,up,wait50,up,wait200,ok,wait500,ok,wait300,down,wait50,ok,wait300,end,wait500,{apps}")).unwrap());
+    // Settings, third from the end: Language & input, Language, the second one
+    let r = run(sd, parse_script(&format!("wait500,{apps},4,wait500,up,wait50,up,wait50,up,wait200,ok,wait500,ok,wait300,down,wait50,ok,wait300,end,wait500,{apps}")).unwrap());
     let log: Vec<String> = r.log.borrow().iter().filter(|l| l.starts_with("speak")).cloned().collect();
     assert_eq!(log, ["speak en", "speak en", "speak en", "speak uk", "speak pl", "speak uk"]);
 }

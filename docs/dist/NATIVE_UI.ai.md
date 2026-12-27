@@ -27,7 +27,7 @@ canon_ref: docs/guides/CANON.all.md
 - **Drawing**: painter's algorithm per dirty rectangle, straight into the display frame buffer (`Display::direct`, `direct_end`). Displays without it get a 16-row band buffer. An opaque child that covers the visible part hides what is under it.
 - **Borders**: `border(rgb, 1)` and `inset(1)` move the children by 1 px; `dashed()` draws a 1-px border in 3-px dashes.
 - **One frame buffer**: drawing waits for the previous transfer (19 ms for a full frame).
-- **Fonts**: PT Sans Caption outlines (`fonts/ui.svf`) at 8 to 48 px with kerning (`kern.rs`), rendered on first use; only the `sym` icons are bitmaps. A code point without a glyph draws nothing. No kerning.
+- **Fonts**: PT Sans Caption outlines (`fonts/ui.svf`) at 8 to 48 px with kerning (`kern.rs`), rendered on first use; `text_width`, `text_block` and `wrap_lines` measure at the chosen text size, like labels; only the `sym` icons are bitmaps. A code point without a glyph draws nothing. No kerning.
 - **Animation**: ease-out by default; `Spring`, `Hop`, `Shake`; starts at the first frame after creation. `refresh_now` ends all running ones.
 - **Shell motion**: `Shell::animate = false` turns all of it off; the benchmark does. A screen redrawn after a change does not fly in. When the page of the menu turns, only the tiles do (`Shell::enter`).
 - **Wallpapers**: 7 built in: 5 computed (Aurora, Ocean, Plasma, Orbs, Crystal), 2 gradients (Sunset, Midnight). A moving one gets a frame every 50 ms at most and stands still 60 s after the last key or with a dark screen.

@@ -27,6 +27,8 @@ const F_GRAD: u8 = 4;
 const F_DOTS: u8 = 8;
 /// The border takes its room but is not drawn.
 const F_INSET: u8 = 16;
+/// The text of a label is wider than the label and moves (`Tree::slides`); `scroll` is how far.
+const F_SLIDE: u8 = 32;
 
 pub const SCREEN: u16 = 1;
 pub const APP: u16 = 2;
@@ -108,6 +110,19 @@ struct Anim {
     ease: Ease,
 }
 
+/// A text that is too wide for its label and moves to show its end.
+#[derive(Clone, Copy)]
+struct Slide {
+    node: u16,
+    /// Pixels that do not fit.
+    over: i16,
+    start: u32, // u32::MAX: starts at the next step
+}
+/// Pixels a second, the rest at both ends, and how often it goes: a phone left alone comes to rest.
+const SLIDE_SPEED: u32 = 36;
+const SLIDE_REST_MS: u32 = 1100;
+const SLIDE_ROUNDS: u32 = 6;
+
 pub struct Tree {
     nodes: [Node; NODES],
     free: u16,
@@ -117,9 +132,12 @@ pub struct Tree {
     arena_end: usize,
     anims: [Anim; ANIMS],
     nanims: usize,
+    slides: [Slide; 3],
+    nslides: usize,
     dirty: [Rect; DIRTY],
     ndirty: usize,
-    pub large: bool,
+    /// Pixels per em the text of the lists has more than its design (`BODY`), -2..=5.
+    pub larger: i8,
     /// Colours of the scroll bars: the track and the thumb.
     pub bar: (u16, u16),
     pub now: u32,
@@ -139,9 +157,11 @@ static mut TREE: Tree = Tree {
     arena_end: 0,
     anims: [Anim { node: 0, prop: Prop::Tx, from: 0, to: 0, start: 0, dur: 0, delay: 0, ease: Ease::Out }; ANIMS],
     nanims: 0,
+    slides: [Slide { node: 0, over: 0, start: 0 }; 3],
+    nslides: 0,
     dirty: [Rect::EMPTY; DIRTY],
     ndirty: 0,
-    large: false,
+    larger: 0,
     bar: (0, 0),
     now: 0,
     last_run: 0,
@@ -159,11 +179,32 @@ pub fn tree() -> &'static mut Tree {
     unsafe { &mut *addr_of_mut!(TREE) }
 }
 
-pub static FONTS: [&Font; 21] = [&crate::fontdata::F12, &crate::fontdata::F14, &crate::fontdata::F16, &crate::fontdata::F18, &crate::fontdata::F28, &crate::fontdata::F48,
+pub static FONTS: [&Font; 31] = [&crate::fontdata::F12, &crate::fontdata::F14, &crate::fontdata::F16, &crate::fontdata::F18, &crate::fontdata::F28, &crate::fontdata::F48,
     &font::F8, &font::F9, &font::F10, &font::F11_TIME, &font::F11, &font::F12_PILL, &font::F12_BODY, &font::F13_KEY, &font::F13, &font::F14_BODY, &font::F15,
-    &font::F16_HEAD, &font::F22, &font::F30, &font::F40];
+    &font::F16_HEAD, &font::F22, &font::F30, &font::F40,
+    &font::R9, &font::R10, &font::R11, &font::R12, &font::R13, &font::R14, &font::R15, &font::R16, &font::R17, &font::R18];
+/// The first of the fonts for lists and long texts, and its size: from here on they are one pixel apart.
+const READ: (usize, i32) = (21, 9);
+/// The sizes `Font::Row`, `Font::RowSub` and `Font::RowValue` have by design.
+const ROWS: [i32; 3] = [13, 11, 12];
 /// What the large text setting puts in place of each size.
 const LARGER: [u8; 21] = [0, 2, 3, 3, 4, 5, 6, 7, 8, 9, 12, 11, 15, 13, 15, 17, 17, 17, 18, 19, 20];
+
+/// The entry of `FONTS` that stands for `font` (of `crate::Font`) at the chosen text size. Texts in lists take any size, since
+/// their rows grow with them; all others have a fixed place and grow by one step at most.
+pub fn sized(font: u8) -> usize {
+    let larger = tree().larger as i32;
+    match (font as usize).checked_sub(READ.0) {
+        Some(row) => read(ROWS[row.min(2)] + larger),
+        None if larger > 0 => LARGER[font as usize] as usize,
+        None => font as usize,
+    }
+}
+
+/// The entry of `FONTS` for a list text of `ppem` pixels.
+fn read(ppem: i32) -> usize {
+    READ.0 + (ppem - READ.1).clamp(0, (FONTS.len() - READ.0) as i32 - 1) as usize
+}
 
 // ------------------------------------------------------------------------------------------------ text layout
 
@@ -441,6 +482,97 @@ impl Tree {
             }
         }
         self.nanims = k;
+        let mut k = 0;
+        for i in 0..self.nslides {
+            if self.nodes[self.slides[i].node as usize].kind != 0 {
+                self.slides[k] = self.slides[i];
+                k += 1;
+            }
+        }
+        self.nslides = k;
+    }
+
+    /// Let the texts of the labels in `id` that do not fit on their one line move, or cut them with dots again.
+    pub fn slide(&mut self, id: u16, on: bool) {
+        let mut c = self.nodes[id as usize].first;
+        while c != 0 {
+            let n = self.nodes[c as usize];
+            let f = FONTS[n.font as usize];
+            if on && n.kind == LABEL && n.flags & F_DOTS != 0 && !self.slides[..self.nslides].iter().any(|s| s.node == c) && (n.h as i32) < 2 * f.line as i32 && self.nslides < self.slides.len() {
+                let text = &self.arena[n.off as usize..n.off as usize + n.len as usize];
+                let over = text_width(f, text) - n.w as i32;
+                if over > 0 && !text.contains(&b'\n') {
+                    self.slides[self.nslides] = Slide { node: c, over: over.min(i16::MAX as i32) as i16, start: u32::MAX };
+                    self.nslides += 1;
+                }
+            } else if !on {
+                self.rest(c);
+            }
+            c = n.next;
+        }
+    }
+
+    /// The text of label `id` does not move any more.
+    fn rest(&mut self, id: u16) {
+        let Some(i) = self.slides[..self.nslides].iter().position(|s| s.node == id) else { return };
+        self.nslides -= 1;
+        self.slides[i] = self.slides[self.nslides];
+        self.change(id, |n| {
+            n.scroll = 0;
+            n.flags &= !F_SLIDE;
+        });
+    }
+
+    fn step_slides(&mut self, now: u32) {
+        // from the last: one that comes to rest gives its place to the last
+        for i in (0..self.nslides).rev() {
+            if self.slides[i].start == u32::MAX {
+                self.slides[i].start = now;
+            }
+            let s = self.slides[i];
+            let way = s.over as u32 * 1000 / SLIDE_SPEED;
+            let (el, round) = (now.wrapping_sub(s.start), way + 2 * SLIDE_REST_MS);
+            if el / round >= SLIDE_ROUNDS {
+                self.rest(s.node);
+                continue;
+            }
+            // the first rest shows the text as it was, with its dots
+            let at = el % round;
+            let x = (at.saturating_sub(SLIDE_REST_MS) * SLIDE_SPEED / 1000).min(s.over as u32) as i16;
+            let n = self.nodes[s.node as usize];
+            if n.scroll != x || (x > 0) != (n.flags & F_SLIDE != 0) {
+                self.change(s.node, |n| {
+                    n.scroll = x;
+                    n.flags = if x > 0 { n.flags | F_SLIDE } else { n.flags & !F_SLIDE };
+                });
+            }
+        }
+    }
+
+    /// Where the longest text of the labels in `id` would end if nothing cut it.
+    pub fn labels_end(&self, id: u16) -> i32 {
+        let (mut c, mut end) = (self.nodes[id as usize].first, 0);
+        while c != 0 {
+            let n = &self.nodes[c as usize];
+            if n.kind == LABEL {
+                let text = &self.arena[n.off as usize..n.off as usize + n.len as usize];
+                end = end.max(n.x as i32 + text_width(FONTS[n.font as usize], text));
+            }
+            c = n.next;
+        }
+        end
+    }
+
+    /// End the labels in `id` left of `x`.
+    pub fn labels_until(&mut self, id: u16, x: i32) {
+        let mut c = self.nodes[id as usize].first;
+        while c != 0 {
+            let n = self.nodes[c as usize];
+            if n.kind == LABEL && (n.x as i32) < x && n.x as i32 + n.w as i32 > x {
+                self.change(c, |n| n.w = x as i16 - n.x);
+            }
+            c = n.next;
+        }
     }
 
     pub fn child_count(&self, id: u16) -> usize {
@@ -595,19 +727,29 @@ impl Tree {
     }
 
     pub fn label(&mut self, parent: u16, x: i32, y: i32, w: i32, font: u8, rgb: u32, align: u8, text: &str) -> u16 {
+        self.label_in(parent, x, y, w, sized(font), rgb, align, text)
+    }
+
+    /// A text of a list, `ppem` pixels high whatever the chosen size is.
+    #[allow(clippy::too_many_arguments)]
+    pub fn label_of(&mut self, parent: u16, x: i32, y: i32, w: i32, ppem: i32, rgb: u32, text: &str) -> u16 {
+        self.label_in(parent, x, y, w, read(ppem), rgb, 0, text)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn label_in(&mut self, parent: u16, x: i32, y: i32, w: i32, font: usize, rgb: u32, align: u8, text: &str) -> u16 {
         let id = self.alloc(parent, LABEL);
         if id == 0 {
             return 0;
         }
-        let font = if self.large { LARGER[font as usize] } else { font };
         let n = &mut self.nodes[id as usize];
         n.x = x as i16;
         n.y = y as i16;
         n.w = w as i16;
-        n.font = font;
+        n.font = font as u8;
         n.color = rgb565(rgb);
         n.align = align;
-        n.h = FONTS[font as usize].line as i16;
+        n.h = FONTS[font].line as i16;
         self.set_text(id, text);
         self.invalidate(id);
         id
@@ -974,6 +1116,9 @@ impl Tree {
     unsafe fn draw_label(&self, cv: &Canvas, n: &Node, r: &Rect, vis: &Rect) {
         let f = FONTS[n.font as usize];
         let text = &self.arena[n.off as usize..n.off as usize + n.len as usize];
+        if n.flags & F_SLIDE != 0 {
+            return gfx::text_line(cv, vis, f, r.x0 - n.scroll as i32, r.y0, n.color, text);
+        }
         let max = if n.flags & F_DOTS != 0 { (n.h as usize / f.line as usize).max(1) } else { 0 };
         let w = n.w as i32;
         each_line(f, text, w, max, |i, line| {
@@ -1063,6 +1208,7 @@ impl Tree {
             }
             self.last_run = now;
             self.step(now);
+            self.step_slides(now);
         } else {
             // work that lets nothing move follows
             self.settle();
@@ -1113,5 +1259,47 @@ mod tests {
         let w = |s: &str| text_width(f, s.as_bytes());
         assert!(w("ТеТеТе") + 4 <= 3 * (w("Т") + w("е")));
         assert_eq!(f.kern(f.gid('М' as u32), f.gid('о' as u32)), 0);
+    }
+
+    #[test]
+    fn long_text_moves_to_its_end_and_comes_to_rest() {
+        let mut t = Tree { slides: [Slide { node: 0, over: 0, start: 0 }; 3], ..unsafe { core::ptr::read(tree()) } };
+        t.init();
+        let row = t.alloc(SCREEN, BOX);
+        t.node(row).set_geom(0, 0, 200, 28);
+        let long = t.label_in(row, 0, 0, 60, 14, 0xffffff, 0, "Notices on the lock screen");
+        let short = t.label_in(row, 80, 0, 60, 14, 0xffffff, 0, "Off");
+        t.ellipsis(long, 17);
+        t.ellipsis(short, 17);
+        t.slide(row, true);
+        t.slide(row, true);
+        assert_eq!(t.nslides, 1);
+        let over = t.slides[0].over;
+        t.step_slides(1000);
+        t.step_slides(1000 + SLIDE_REST_MS);
+        assert_eq!((t.nodes[long as usize].scroll, t.nodes[long as usize].flags & F_SLIDE), (0, 0), "first its beginning");
+        t.step_slides(1000 + SLIDE_REST_MS + 500);
+        assert_eq!(t.nodes[long as usize].scroll, 18);
+        let way = over as u32 * 1000 / SLIDE_SPEED;
+        t.step_slides(1000 + SLIDE_REST_MS + way + 500);
+        assert_eq!(t.nodes[long as usize].scroll, over);
+        t.step_slides(1000 + SLIDE_ROUNDS * (way + 2 * SLIDE_REST_MS));
+        assert_eq!((t.nslides, t.nodes[long as usize].scroll, t.nodes[long as usize].flags & F_SLIDE), (0, 0, 0));
+        // a screen that goes takes its moving texts with it
+        t.slide(row, true);
+        t.clear(SCREEN);
+        assert_eq!(t.nslides, 0);
+    }
+
+    #[test]
+    fn list_texts_have_their_design_size_and_grow_one_by_one() {
+        for (font, ppem) in [(21, 13), (22, 11), (23, 12)] {
+            assert_eq!(FONTS[read(ROWS[font - 21])].ppem, ppem);
+        }
+        for p in 9..=18 {
+            let (f, next) = (FONTS[read(p)], FONTS[read(p + 1)]);
+            assert_eq!(f.ppem as i32, p);
+            assert!(next.line >= f.line && f.line > f.ppem);
+        }
     }
 }

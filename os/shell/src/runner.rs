@@ -157,7 +157,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         Err(e) => saving = saving_after(Err(e)),
     }
     rescan(sys, &mut mgr, &shell);
-    sc_nui::set_large_text(shell.font_is_large());
+    sc_nui::set_text_size(shell.font_size);
     shell.version = hooks.version;
     input::get().want(shell.input_method);
     load_language(sys, &mut shell);
@@ -343,7 +343,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         if now.wrapping_sub(measured_at) >= if hardware_page { 1000 } else { BATTERY_MS } {
             measured_at = now;
             let changed = measure(sys, &mut shell);
-            if hardware_page || (changed && matches!(shell.screen(), Screen::Home | Screen::Lock | Screen::Menu)) {
+            if changed && shell.screen() == Screen::Battery {
+                let sel = shell.sel;
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Battery, sel);
+            } else if hardware_page || (changed && matches!(shell.screen(), Screen::Home | Screen::Lock | Screen::Menu)) {
                 shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), shell.screen(), shell.redraw_sel());
             }
         }
@@ -1140,6 +1143,7 @@ fn measure<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     if shell.hardware.dma_full.is_none() {
         shell.hardware.dma_full = sys.platform.dma_full_channels();
     }
+    shell.battery_read(sys.platform.millis());
     draw::set_battery(shell.hardware.battery.map(|b| (shell.hardware.charge.percent(), b.charging)))
 }
 

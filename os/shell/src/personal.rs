@@ -2,7 +2,7 @@
 use crate::clock::{self, DateTime};
 use crate::draw::*;
 use crate::wallpaper::{swatch, Wallpaper, BUILT_IN, COLORS};
-use crate::{dial_char, Action, Host, Screen, Shell, FONT_SIZES, PROFILES};
+use crate::{dial_char, Action, Host, Screen, Shell, PROFILES};
 use core::fmt::Write;
 use sc_abi::key;
 use sc_nui::{sym, Align, Font, Obj, Ui};
@@ -25,7 +25,7 @@ impl Shell {
     /// The style to keep repainting on the page that is shown.
     pub(crate) fn moving_wallpaper(&self) -> Option<usize> {
         let name = match self.screen() {
-            _ if !self.wallpaper_moves || self.call_alive() => return None,
+            _ if !self.wallpaper_moves || self.saves_power() || self.call_alive() => return None,
             Screen::Home | Screen::Lock => self.wallpaper_name.as_str(),
             Screen::WallpaperPreview => BUILT_IN.get(self.wallpaper_sel)?,
             _ => return None,
@@ -48,7 +48,8 @@ impl Shell {
         self.profile = fresh.profile;
         self.backlight_time = fresh.backlight_time;
         self.lock_time = fresh.lock_time;
-        self.font_size = 0;
+        self.font_size = fresh.font_size;
+        (self.saving, self.saving_low) = (false, false);
         self.menu_layout = 0;
         self.speaker_off = false;
         self.picture = fresh.picture;
@@ -58,7 +59,7 @@ impl Shell {
         self.saved_len = 0;
         self.alarm_on = false;
         set_theme(0);
-        sc_nui::set_large_text(false);
+        sc_nui::set_text_size(self.font_size);
         self.set_wallpaper(Wallpaper::PLAIN, BUILT_IN[crate::wallpaper::DEFAULT]);
         self.wallpaper_source = crate::settings::Source::NONE;
     }
@@ -113,8 +114,8 @@ impl Shell {
                 key::DOWN => self.step(host, 1),
                 _ if back => self.show_group(ui, host),
                 _ if ok => {
-                    self.font_size = self.sel;
-                    sc_nui::set_large_text(self.sel == 1);
+                    self.font_size = sc_nui::TEXT_SIZES.start() + self.sel as u8;
+                    sc_nui::set_text_size(self.font_size);
                     self.show(ui, host, FontSize, self.sel)
                 }
                 _ => {}
@@ -200,11 +201,11 @@ impl Shell {
     pub(crate) fn wallpapers<H: Host>(&mut self, root: Obj, host: &H) {
         title(root, "Wallpaper");
         softkeys(root, "Preview", "Back");
-        let l = self.make_list(root, 42, 252, ROW);
+        let l = self.make_list(root, 42, 252, row_h());
         self.count = (BUILT_IN.len() + host.picture_count()).min(crate::MAX_ROWS);
         for i in 0..self.count {
             let name = wallpaper_name(host, i);
-            let r = row(l, i as i32 * ROW, None, name);
+            let r = row(l, i as i32 * row_h(), None, name);
             row_radio(r, name == tr(self.wallpaper_name.as_str()));
             self.rows[i] = Some(r);
         }
@@ -240,8 +241,9 @@ impl Shell {
 
     fn choices(&mut self, root: Obj, name: &str, items: &[&str], current: usize) {
         title(root, name);
+        let l = self.make_list(root, 42, 252, row_h());
         for (i, t) in items.iter().enumerate() {
-            let r = row(root, 42 + i as i32 * ROW, None, tr(t));
+            let r = row(l, i as i32 * row_h(), None, tr(t));
             row_radio(r, i == current);
             self.rows[i] = Some(r);
         }
@@ -251,9 +253,10 @@ impl Shell {
 
     pub(crate) fn wallpaper_colors_screen(&mut self, root: Obj) {
         self.choices(root, "Wallpaper colours", &COLORS, self.wallpaper_colors);
+        let Some(l) = self.list else { return };
         for i in 0..COLORS.len() {
             for (k, c) in swatch(i).into_iter().flatten().enumerate() {
-                root.rect(136 + k as i32 * 16, 42 + i as i32 * ROW + (ROW - 12) / 2, 12, 12).fill(c, 3);
+                l.rect(136 + k as i32 * 16, i as i32 * row_h() + (row_h() - 12) / 2, 12, 12).fill(c, 3);
             }
         }
     }
@@ -263,7 +266,19 @@ impl Shell {
     }
 
     pub(crate) fn font_screen(&mut self, root: Obj) {
-        self.choices(root, "Font size", &FONT_SIZES, self.font_size);
+        title(root, "Font size");
+        let l = self.make_list(root, 42, 252, row_h());
+        for (i, px) in sc_nui::TEXT_SIZES.enumerate() {
+            let r = l.rect(4, i as i32 * row_h() + 1, 232, row_h() - 2);
+            let mut t = Text::new();
+            t.say("{} pt", &[&px]);
+            // each in its own size
+            r.label_of(6, (row_h() - 2 - px as i32 - 5) / 2, 190, px, ink(), t.as_str());
+            row_radio(r, px == self.font_size);
+            self.rows[i] = Some(r);
+        }
+        self.count = sc_nui::TEXT_SIZES.count();
+        softkeys(root, "Select", "Back");
     }
 
     pub(crate) fn language_screen(&mut self, root: Obj) {

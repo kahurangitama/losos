@@ -193,16 +193,16 @@ fn network(number: &str) -> Option<(&'static str, &str)> {
 
 /// A name with the number of its calls after it.
 #[allow(clippy::too_many_arguments)]
-fn name_and_count(p: Obj, x: i32, y: i32, w: i32, color: u32, name: &str, n: u32, quiet: u32) {
+fn name_and_count(p: Obj, x: i32, y: i32, w: i32, font: Font, color: u32, name: &str, n: u32, quiet: u32) {
     let mut t = Text::new();
     if n > 1 {
         let _ = write!(t, " ({n})");
     }
-    let room = w - text_width(Font::Body, t.as_str().as_bytes());
-    let wide = text_width(Font::Body, name.as_bytes()).min(room);
-    p.label(x, y, wide + 1, Font::Body, color, Align::Left, name).ellipsis(17);
+    let room = w - text_width(font, t.as_str().as_bytes());
+    let wide = text_width(font, name.as_bytes()).min(room);
+    p.label(x, y, wide + 1, font, color, Align::Left, name).ellipsis(17);
     if n > 1 {
-        p.label(x + wide, y, w - wide, Font::Body, quiet, Align::Left, t.as_str());
+        p.label(x + wide, y, w - wide, font, quiet, Align::Left, t.as_str());
     }
 }
 
@@ -285,11 +285,11 @@ impl Shell {
     fn call_top(&self, i: usize) -> i32 {
         let offers = self.offers();
         if i < offers {
-            return i as i32 * ROW;
+            return i as i32 * row_h();
         }
         let i = i - offers;
         let heads = (self.journal.heads & ((1 << i) - 1)).count_ones() as i32;
-        offers as i32 * ROW + i as i32 * ROW2 + heads * DATE
+        offers as i32 * row_h() + i as i32 * row2_h() + heads * DATE
     }
 
     fn has_date(&self, i: usize) -> bool {
@@ -298,7 +298,7 @@ impl Shell {
 
     /// From where to where the list has to show the selected call.
     pub(crate) fn call_span(&self) -> Option<(i32, i32)> {
-        let row = if self.sel < self.offers() { ROW } else { ROW2 };
+        let row = if self.sel < self.offers() { row_h() } else { row2_h() };
         let top = self.call_top(self.sel);
         matches!(self.log_base(), Screen::Calls | Screen::CallMarks).then_some((top, top + row + if self.has_date(self.sel) { DATE } else { 0 }))
     }
@@ -308,16 +308,16 @@ impl Shell {
             return;
         }
         self.sel = self.sel.min(self.count - 1);
-        let l = self.make_list(root, y, h, ROW2);
+        let l = self.make_list(root, y, h, row2_h());
         l.resize(238, h);
         self.pool = POOL.min(self.count);
         let last = self.count - 1;
-        let end = self.call_top(last) + if last < self.offers() { ROW } else { ROW2 } + if self.has_date(last) { DATE } else { 0 };
+        let end = self.call_top(last) + if last < self.offers() { row_h() } else { row2_h() } + if self.has_date(last) { DATE } else { 0 };
         l.rect(0, end - 1, 1, 1);
         let first = self.sel.saturating_sub(self.pool / 2).min(self.count - self.pool);
         for i in first..first + self.pool {
             let slot = i % self.pool;
-            self.rows[slot] = Some(l.rect(4, 0, 228, ROW2 - 2));
+            self.rows[slot] = Some(l.rect(4, 0, 228, row2_h() - 2));
             self.row_text[slot] = Some(l.rect(0, 0, 220, DATE));
             self.place_call_row(host, i, slot);
         }
@@ -346,7 +346,7 @@ impl Shell {
         let wide = if offers > 0 || marks { 232 } else { 228 };
         if i < offers {
             r.set_y(top + 1);
-            r.resize(wide, ROW - 2);
+            r.resize(wide, row_h() - 2);
             let (icon, color) = if i == 0 { (&icons::PHONE_14, good()) } else { (&icons::PLUS_14, accent()) };
             r.icon(6, 6, icon, color);
             let mut t = Text::new();
@@ -355,7 +355,7 @@ impl Shell {
             } else {
                 let _ = t.write_str(tr("Save as a new number"));
             }
-            r.label(28, 5, 196, Font::Body, ink(), Align::Left, t.as_str()).ellipsis(17);
+            r.label(28, 5, 196, Font::Row, ink(), Align::Left, t.as_str()).ellipsis(17);
             return;
         }
         let group = self.group(i);
@@ -370,7 +370,7 @@ impl Shell {
             top += DATE;
         }
         r.set_y(top + 1);
-        r.resize(wide, ROW2 - 2);
+        r.resize(wide, row2_h() - 2);
         let quiet = if i == self.sel { sel_sub() } else { ink2() };
         let contacts = host.contacts();
         let contact = contact_of(contacts, e.number);
@@ -382,31 +382,31 @@ impl Shell {
         let name = name.as_ref().map_or(tr("Unknown number"), |t| t.as_str());
         let (icon, tint) = sign(e.kind, true);
         if marks {
-            crate::sms::check_box(r, 6, 10, group & !self.journal.marks == 0);
-            name_and_count(r, 28, 1, 162, color, name, group.count_ones(), quiet);
-            r.icon(28, 20, icon, tint);
-            r.label(41, 18, 150, Font::Caption, quiet, Align::Left, how(contact.is_some(), &e).as_str()).ellipsis(14);
+            crate::sms::check_box(r, 6, mid2(14), group & !self.journal.marks == 0);
+            name_and_count(r, 28, 1, 162, Font::Row, color, name, group.count_ones(), quiet);
+            r.icon(28, sub_y() + 2, icon, tint);
+            r.label(41, sub_y(), 150, Font::RowSub, quiet, Align::Left, how(contact.is_some(), &e).as_str()).ellipsis(14);
             time(if missed { bad() } else { quiet });
             return;
         }
-        avatar(r, 4, 5, 24, contact.map(|c| contacts.name(c)));
+        avatar(r, 4, mid2(24), 24, contact.map(|c| contacts.name(c)));
         time(if missed { bad() } else { quiet });
         if offers > 0 {
             let name = if contact.is_some() { name } else { tr("Unknown") };
             let part = find(contacts, e.number, self.journal.typed());
             let in_name = part.and_then(|m| if let Match::Name(a, n) = m { Some((a, n)) } else { None });
             let in_number = part.and_then(|m| if let Match::Number(a, n) = m { Some(part_in_groups(e.number, (a, n))) } else { None });
-            marked(r, 36, 1, 154, Font::Body, color, name, in_name);
-            marked(r, 36, 18, 130, Font::Caption, quiet, phone_number(e.number).as_str(), in_number);
+            marked(r, 36, 1, 154, Font::Row, color, name, in_name);
+            marked(r, 36, sub_y(), 130, Font::RowSub, quiet, phone_number(e.number).as_str(), in_number);
             if e.time[1] != 0 {
-                r.label(right - 60, 18, 60, Font::Caption, quiet, Align::Right, small(day(e.time, self.now)).as_str());
+                r.label(right - 60, sub_y(), 60, Font::Caption, quiet, Align::Right, small(day(e.time, self.now)).as_str());
             }
             return;
         }
-        name_and_count(r, 36, 1, 150, color, name, group.count_ones(), quiet);
-        r.icon(36, 20, icon, tint);
-        r.label(49, 18, 136, Font::Caption, quiet, Align::Left, how(contact.is_some(), &e).as_str()).ellipsis(14);
-        r.label(right - 60, 18, 60, Font::Caption, quiet, Align::Right, "SIM 1");
+        name_and_count(r, 36, 1, 150, Font::Row, color, name, group.count_ones(), quiet);
+        r.icon(36, sub_y() + 2, icon, tint);
+        r.label(49, sub_y(), 136, Font::RowSub, quiet, Align::Left, how(contact.is_some(), &e).as_str()).ellipsis(14);
+        r.label(right - 60, sub_y(), 60, Font::Caption, quiet, Align::Right, "SIM 1");
     }
 
     /// The log (52:927), one of its tabs (52:1033) or what was found in it (52:3022).
@@ -839,7 +839,7 @@ impl Shell {
             r.label(150 - d, 2 - d, 60, Font::Caption, bad(), Align::Right, hour(e.time).as_str());
             r.label(150 - d, 18 - d, 60, Font::Caption, quiet, Align::Right, "SIM 1");
             let name = who_is(host.contacts(), e.number);
-            name_and_count(r, 36 - d, 1 - d, 138, bad(), if e.number.is_empty() { tr("Unknown number") } else { name.as_str() }, many, quiet);
+            name_and_count(r, 36 - d, 1 - d, 138, Font::Body, bad(), if e.number.is_empty() { tr("Unknown number") } else { name.as_str() }, many, quiet);
             r.icon(36 - d, 20 - d, &icons::MISSED_10, bad());
             r.label(49 - d, 18 - d, 120, Font::Caption, quiet, Align::Left, if contact.is_some() { tr("mobile") } else { tr("unknown number") }).ellipsis(14);
             row += 1;

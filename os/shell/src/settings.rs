@@ -3,7 +3,8 @@ use crate::draw::{set_theme, theme_index, THEMES};
 use crate::lang::ENGLISH;
 use crate::launcher::tile_hash;
 use crate::wallpaper::{COLORS, SPEEDS};
-use crate::{clock, Shell, BACKLIGHT_TIMES, FONT_SIZES, LOCK_TIMES, MAX_TILES, PROFILES};
+use crate::{clock, Shell, BACKLIGHT_TIMES, LOCK_TIMES, MAX_TILES, PROFILES};
+use crate::write::Templates;
 use sc_hal::Picture;
 
 /// Version 2 saves the launcher order as name hashes; version 1 saved a permutation of the nine old entries.
@@ -12,7 +13,7 @@ const VERSION: u8 = 2;
 const V1_MENU: [&str; 9] = ["Phone", "Contacts", "Messages", "Music", "Camera", "Gallery", "Files", "Settings", "Tools"];
 const PATH: usize = 160;
 /// Enough for [`Shell::encode_settings`].
-pub const ENCODED_MAX: usize = 24 + PATH + 4 + 2 * MAX_TILES + 10;
+pub const ENCODED_MAX: usize = 24 + PATH + 4 + 2 * MAX_TILES + 12 + Templates::SAVED;
 
 /// Where the wallpaper came from: `#2` or `#1:` and its look for a built-in one, a path for a picture, empty if none was chosen.
 #[derive(Clone, Copy)]
@@ -55,8 +56,8 @@ impl Shell {
         out[5] = self.profile as u8;
         out[6] = self.backlight_time as u8;
         out[7] = self.lock_time as u8;
-        // bits 0-1 the font size, 2-3 the speed and 4-7 the colours of the wallpaper
-        out[8] = self.font_size as u8 | (self.wallpaper_speed as u8) << 2 | (self.wallpaper_colors as u8) << 4;
+        // bits 0-1 the font size as older versions know it (1 = large), 2-3 the speed and 4-7 the colours of the wallpaper
+        out[8] = (self.font_size > sc_nui::TEXT_SIZE) as u8 | (self.wallpaper_speed as u8) << 2 | (self.wallpaper_colors as u8) << 4;
         // bit 7: no notices on the lock screen
         out[9] = theme_index() as u8 | (!self.lock_notices as u8) << 7;
         if let Some((offset, rtc)) = self.clock_offset {
@@ -84,7 +85,9 @@ impl Shell {
         let step = |v: i8| (v + Picture::STEPS) as u8;
         out[end + 8] = self.picture.soft as u8;
         out[end + 9] = step(self.picture.contrast) | step(self.picture.tones) << 4;
-        end + 10
+        out[end + 10] = self.font_size;
+        out[end + 11] = self.saving as u8 | (self.saving_low as u8) << 1;
+        end + 12 + self.templates.encode(&mut out[end + 12..])
     }
 
     /// Apply saved settings. Values this version does not know are clamped; anything unreadable is ignored.
@@ -95,9 +98,13 @@ impl Shell {
         }
         let rest = data.len() - path_end;
         let v1 = data[0] == 1;
-        // the language and the text entry layout (4 bytes each) and the picture (2) follow the order; older saves end before them
+        // the language and the text entry layout (4 bytes each) the picture (2), the font size and the saving mode (1 each) and the templates follow the order; older saves end before them
         let order_len = data.get(path_end + 3).map_or(0, |&n| 2 * n as usize);
-        let ok = rest == 0 || if v1 { matches!(rest, 9 | 12) } else { rest >= 4 && data[path_end + 3] as usize <= MAX_TILES && [0, 4, 8, 10].iter().any(|n| rest - 4 == order_len + n) };
+        let ok = rest == 0 || if v1 { matches!(rest, 9 | 12) } else { rest >= 4 && data[path_end + 3] as usize <= MAX_TILES && match rest.checked_sub(4 + order_len) {
+            Some(0 | 4 | 8 | 10) => true,
+            Some(12..) => Templates::decode(&data[path_end + 4 + order_len + 12..]).is_some(),
+            _ => false,
+        } };
         if !ok {
             return;
         }
@@ -112,7 +119,7 @@ impl Shell {
         self.profile = index(data[5], PROFILES.len());
         self.backlight_time = index(data[6], BACKLIGHT_TIMES.len());
         self.lock_time = index(data[7], LOCK_TIMES.len());
-        self.font_size = index(data[8] & 3, FONT_SIZES.len());
+        self.font_size = sc_nui::TEXT_SIZE + (data[8] & 3 == 1) as u8;
         self.wallpaper_speed = index(data[8] >> 2 & 3, SPEEDS.len());
         self.wallpaper_colors = index(data[8] >> 4, COLORS.len());
         set_theme(index(data[9] & 0x7f, THEMES.len()));
@@ -127,12 +134,18 @@ impl Shell {
         self.language = code(0).unwrap_or(ENGLISH);
         self.input_method = code(1).unwrap_or([0; 4]);
         self.picture = match data.get(path_end + 4 + order_len + 8..) {
-            Some(&[set, steps]) if !v1 => {
+            Some(&[set, steps, ..]) if !v1 => {
                 let step = |v: u8| index(v, 2 * Picture::STEPS as usize + 1) as i8 - Picture::STEPS;
                 Picture { soft: set & 1 != 0, contrast: step(steps & 0xf), tones: step(steps >> 4) }
             }
             _ => Picture::default(),
         };
+        (self.saving, self.saving_low, self.templates) = (false, false, Templates::new());
+        if let Some(&[size, saving, ref texts @ ..]) = data.get(path_end + 4 + order_len + 10..).filter(|_| !v1) {
+            self.font_size = size.clamp(*sc_nui::TEXT_SIZES.start(), *sc_nui::TEXT_SIZES.end());
+            (self.saving, self.saving_low) = (saving & 1 != 0, saving & 2 != 0);
+            self.templates = Templates::decode(texts).unwrap_or(Templates::new());
+        }
         if v1 {
             if rest >= 9 {
                 // only a permutation of the nine old entries is an order; "Tools" no longer exists
@@ -183,9 +196,6 @@ impl Shell {
         u32::try_from(rtc + if ahead == 0 { DAY } else { ahead }).ok()
     }
 
-    pub(crate) fn font_is_large(&self) -> bool {
-        self.font_size == 1
-    }
 }
 
 #[cfg(test)]
@@ -214,7 +224,7 @@ mod tests {
         let mut a = Shell::new();
         a.brightness = 3;
         a.volumes = [5, 2, 1];
-        (a.profile, a.backlight_time, a.lock_time, a.font_size) = (2, 4, 0, 1);
+        (a.profile, a.backlight_time, a.lock_time, a.font_size) = (2, 4, 0, 17);
         a.menu_layout = 1;
         a.speaker_off = true;
         a.wallpaper_moves = true;
@@ -227,11 +237,15 @@ mod tests {
         a.language = *b"uk\0\0";
         a.input_method = *b"uk\0\x80";
         a.picture = Picture { soft: true, contrast: -4, tones: 3 };
+        (a.saving, a.saving_low) = (true, true);
+        a.templates.remove(1);
+        assert!(a.templates.put(Some(0), "Буду за годину") && a.templates.put(None, "Ok"));
+        let texts = a.templates.encode(&mut [0; Templates::SAVED]);
         let mut buf = [0; ENCODED_MAX];
         let n = a.encode_settings(&mut buf);
         let mut b = Shell::new();
         b.decode_settings(&buf[..n]);
-        assert_eq!((b.brightness, b.volumes, b.profile, b.backlight_time, b.lock_time, b.font_size), (3, [5, 2, 1], 2, 4, 0, 1));
+        assert_eq!((b.brightness, b.volumes, b.profile, b.backlight_time, b.lock_time, b.font_size), (3, [5, 2, 1], 2, 4, 0, 17));
         assert_eq!(b.menu_layout, 1);
         assert!(b.speaker_off && b.wallpaper_moves);
         assert_eq!((b.wallpaper_speed, b.wallpaper_colors), (a.wallpaper_speed, a.wallpaper_colors));
@@ -242,14 +256,20 @@ mod tests {
         assert_eq!(b.wallpaper_source.as_str(), "/Photos/beach.jpg");
         assert_eq!((b.language, b.input_method), (*b"uk\0\0", *b"uk\0\x80"));
         assert_eq!(b.picture, a.picture);
-        // a save from before the picture could be set
+        assert!(b.saving && b.saving_low);
+        assert_eq!((b.templates.count(), b.templates.get(0), b.templates.get(1), b.templates.get(6)), (7, Some("Буду за годину"), Some("I cannot talk, please write an SMS"), Some("Ok")));
+        let n = n - texts;
+        // a save from before the font had a size in points: large was one step more
         b.decode_settings(&buf[..n - 2]);
+        assert_eq!((b.font_size, b.saving, b.templates.count(), b.picture), (14, false, 7, a.picture));
+        // a save from before the picture could be set
+        b.decode_settings(&buf[..n - 4]);
         assert_eq!((b.picture, b.input_method), (Picture::default(), *b"uk\0\x80"));
         // a save from before the layout was kept
-        b.decode_settings(&buf[..n - 6]);
+        b.decode_settings(&buf[..n - 8]);
         assert_eq!((b.language, b.input_method, b.saved_len), (*b"uk\0\0", [0; 4], 3));
         // a save from before there were languages
-        b.decode_settings(&buf[..n - 10]);
+        b.decode_settings(&buf[..n - 12]);
         assert_eq!((b.language, b.saved_len), (ENGLISH, 3));
         // a cut-off order is not an order
         let mut c = Shell::new();

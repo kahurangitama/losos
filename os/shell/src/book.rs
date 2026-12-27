@@ -96,20 +96,20 @@ impl Shell {
             }
         } else {
             let (y, w) = if searching { (80, 240) } else { (66, 224) };
-            let l = self.make_list(root, y, 294 - y, ROW2);
+            let l = self.make_list(root, y, 294 - y, row2_h());
             l.resize(w, 294 - y);
             if !searching {
                 self.letter_index(root, host);
             }
             self.pool = POOL.min(self.count);
             // gives the list its full height
-            let end = self.contact_top(host, self.count - 1) + ROW2;
+            let end = self.contact_top(host, self.count - 1) + row2_h();
             l.rect(0, end - 1, 1, 1);
             let first = self.sel.saturating_sub(self.pool / 2).min(self.count - self.pool);
             for i in first..first + self.pool {
                 let slot = i % self.pool;
                 self.shown[slot] = i;
-                self.rows[slot] = Some(l.rect(4, 0, if searching { 232 } else { 209 }, ROW2 - 2));
+                self.rows[slot] = Some(l.rect(4, 0, if searching { 232 } else { 209 }, row2_h() - 2));
                 self.row_text[slot] = Some(l.rect(0, 0, 220, LETTER));
                 self.place_contact(host, i, slot);
             }
@@ -185,7 +185,7 @@ impl Shell {
 
     /// Where the row of item `i` begins in the list, below its letter.
     fn contact_top<H: Host>(&self, host: &H, i: usize) -> i32 {
-        i as i32 * ROW2 + LETTER * (0..=i).filter(|&i| self.headed(host, i)).count() as i32
+        i as i32 * row2_h() + LETTER * (0..=i).filter(|&i| self.headed(host, i)).count() as i32
     }
 
     /// Point a row of the list, and the letter above it, at item `i`.
@@ -210,7 +210,7 @@ impl Shell {
     pub(crate) fn contact_span(&self) -> Option<(i32, i32)> {
         let (_, y, _, _) = self.row_obj(self.sel)?.geom();
         let headed = self.book.headed.get(self.sel % self.pool) == Some(&true);
-        Some((y - 1 - if headed { LETTER } else { 0 }, y - 1 + ROW2))
+        Some((y - 1 - if headed { LETTER } else { 0 }, y - 1 + row2_h()))
     }
 
     /// Draw the row of item `i`: the selected one has other signs.
@@ -226,18 +226,18 @@ impl Shell {
             Some(Match::Number(a, n)) => (None, Some(part_in_groups(number, (a, n)))),
             None => (None, None),
         };
-        avatar(r, 4, 5, 24, Some(name));
+        avatar(r, 4, mid2(24), 24, Some(name));
         let mut w = if searching { 190 } else { 167 };
         if !searching && i == self.sel {
             w = 148;
-            r.icon(190, 11, &icons::PHONE_13, good());
+            r.icon(190, mid2(14) + 1, &icons::PHONE_13, good());
         } else if !searching && all.key(who) != 0 {
             w = 151;
-            r.icon(193, 12, &icons::STAR_10, warn());
+            r.icon(193, mid2(10), &icons::STAR_10, warn());
         }
-        marked(r, 36, 1, w, Font::Body, ink(), name, in_name);
+        marked(r, 36, 1, w, Font::Row, ink(), name, in_name);
         let grouped = phone_number(number);
-        marked(r, 36, 18, w, Font::Caption, ink2(), if number.is_empty() { tr("No number") } else { grouped.as_str() }, in_number);
+        marked(r, 36, sub_y(), w, Font::RowSub, ink2(), if number.is_empty() { tr("No number") } else { grouped.as_str() }, in_number);
     }
 
     /// The favourites on the keys that call them (42:1229).

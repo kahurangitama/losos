@@ -13,7 +13,7 @@ const EM: i32 = {
 const SIDE: usize = 64;
 const CELLS: usize = 64 * 52;
 /// Sizes the cache tells apart (`Font::slot`).
-const SLOTS: usize = 15;
+const SLOTS: usize = 16;
 const MAX_GLYPHS: usize = 336;
 const POOL: usize = 16 * 1024;
 const ENTRIES: usize = 250;

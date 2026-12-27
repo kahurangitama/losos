@@ -74,6 +74,7 @@ const TILES: [(Icon, &str); 6] = [
 ];
 const BRIGHTNESS: usize = 6;
 const VOLUME: usize = 7;
+const POWER: usize = 8;
 /// Index of the profile without sound.
 const SILENT: usize = 2;
 
@@ -435,7 +436,7 @@ impl Shell {
         }
     }
 
-    /// The panel above Home (56:1610). `sel`: the six tiles, then brightness and volume.
+    /// The panel above Home (56:1610). `sel`: the six tiles, then brightness, volume and power off.
     pub(crate) fn control_screen(&mut self, root: Obj) {
         for (i, (ic, name)) in TILES.into_iter().enumerate() {
             let (x, y) = (8 + i as i32 % 3 * 76, 28 + i as i32 / 3 * 76);
@@ -454,6 +455,11 @@ impl Shell {
             let color = if focus { sel_sub() } else if on { info() } else { ink2() };
             t.label(7, 52, 60, Font::Caption, color, Align::Left, state).ellipsis(14);
         }
+        let focus = self.sel == POWER;
+        let r = root.rect(8, 256, 224, 34).fill(if focus { sel() } else { card() }, 8).border(if focus { sel_line() } else { line() }, 1);
+        r.icon(7, 10, &icons::CLOSE_12, bad());
+        let armed = self.power_off_armed;
+        r.label(25, 7, 190, Font::Body, if armed { bad() } else { ink() }, Align::Left, tr(if armed { "Press OK again" } else { "Power off" })).ellipsis(17);
         for (i, y, ic, name) in [(BRIGHTNESS, 180, &icons::BRIGHTNESS_12, "Brightness"), (VOLUME, 218, &icons::VOLUME_12, "Volume")] {
             let focus = self.sel == i;
             let r = root.rect(8, y, 224, 34).fill(if focus { sel() } else { card() }, 8).border(if focus { sel_line() } else { line() }, 1);
@@ -473,21 +479,27 @@ impl Shell {
             }
         }
         let ok = match self.sel {
+            POWER => "Power off",
             i if i >= BRIGHTNESS => "",
             i if self.control_state(i).0 => "Turn off",
             _ => "Turn on",
         };
-        keys(root, "Setup", ok, "Close");
+        keys(root, if self.sel == POWER { "" } else { "Setup" }, ok, "Close");
     }
 
-    pub(crate) fn control_key<H: Host>(&mut self, ui: &mut Ui, host: &H, k: u16) -> Action {
+    pub(crate) fn control_key<H: Host>(&mut self, ui: &mut Ui, host: &H, k: u16, power_off_armed: bool) -> Action {
         let sel = self.sel;
         let to = match k {
+            key::OK if sel == POWER && power_off_armed => return Action::PowerOff,
+            key::OK if sel == POWER => {
+                self.power_off_armed = true;
+                sel
+            }
             key::SOFT_R => {
                 self.show(ui, host, Screen::Home, 0);
                 return Action::None;
             }
-            key::SOFT_L => return self.control_setup(ui, host),
+            key::SOFT_L if sel != POWER => return self.control_setup(ui, host),
             k if (key::DIGIT0 + 1..=key::DIGIT0 + 6).contains(&k) => {
                 let tile = (k - key::DIGIT0 - 1) as usize;
                 return self.control_switch(ui, host, tile);
@@ -497,12 +509,14 @@ impl Shell {
                 0..=2 => sel,
                 BRIGHTNESS => 3,
                 VOLUME => BRIGHTNESS,
+                POWER => VOLUME,
                 _ => sel - 3,
             },
             key::DOWN => match sel {
                 0..=2 => sel + 3,
                 3..=5 => BRIGHTNESS,
-                _ => VOLUME,
+                BRIGHTNESS => VOLUME,
+                _ => POWER,
             },
             key::LEFT | key::RIGHT => {
                 let d = if k == key::LEFT { -1 } else { 1 };
@@ -601,7 +615,7 @@ impl Shell {
         }
         let mut n = 0;
         for (i, tile) in found.iter().flatten() {
-            self.rows[n] = Some(row(root, 42 + n as i32 * ROW, None, tr(tile.name())));
+            self.rows[n] = Some(row(root, 42 + n as i32 * row_h(), None, tr(tile.name())));
             self.recent_tiles[n] = *i;
             n += 1;
         }

@@ -4,6 +4,7 @@
 #[cfg(feature = "store")]
 mod caviar;
 mod appui;
+mod battery;
 mod book;
 mod call;
 mod bluetooth;
@@ -119,7 +120,6 @@ const BACKLIGHT_TIMES: [(u32, &str); 5] = [(15, "15 s"), (30, "30 s"), (60, "1 m
 const LOCK_TIMES: [(u32, &str); 4] = [(0, "Never"), (30, "after 30 s"), (60, "after 1 min"), (300, "after 5 min")];
 /// Name and initial number of volume bars.
 const PROFILES: [(&str, usize); 3] = [("General", 4), ("Quiet", 3), ("Silent", 0)];
-const FONT_SIZES: [&str; 2] = ["Normal", "Large"];
 const MENU_LAYOUTS: [&str; 2] = ["Grid 3x4", "List"];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -239,6 +239,7 @@ pub enum Screen {
     /// A page of rows: entry `settings_sel` of `menus::GROUPS`.
     Group,
     SimPin,
+    Battery,
     Brightness,
     Picture,
     Volume,
@@ -405,7 +406,17 @@ pub struct Shell {
     /// The chosen text entry layout (`sc_kernel::input`), for the saved settings.
     pub(crate) input_method: input::Code,
     lock_time: usize,
-    font_size: usize,
+    /// Size of the texts of lists and messages, one of `sc_nui::TEXT_SIZES`.
+    font_size: u8,
+    /// Save power now; do it by itself when the battery is low.
+    saving: bool,
+    saving_low: bool,
+    /// Whether power was saved when the shell last looked.
+    saved_power: bool,
+    history: battery::History,
+    templates: write::Templates,
+    /// The screen the templates were opened from.
+    templates_for: Screen,
     /// Index into `MENU_LAYOUTS`: 0 = grid 3x4, 1 = list
     menu_layout: usize,
     /// The saved launcher order as name hashes (`tile_hash`); tiles that are not in it follow in the default order.
@@ -615,7 +626,13 @@ impl Shell {
             language: lang::ENGLISH,
             input_method: [0; 4],
             lock_time: 2,
-            font_size: 0,
+            font_size: sc_nui::TEXT_SIZE,
+            saving: false,
+            saving_low: false,
+            saved_power: false,
+            history: battery::History::new(),
+            templates: write::Templates::new(),
+            templates_for: Screen::Folders,
             menu_layout: 0,
             saved_order: [0; MAX_TILES],
             saved_len: 0,
@@ -752,12 +769,12 @@ impl Shell {
     }
 
     pub fn backlight_percent(&self) -> u32 {
-        self.brightness * 100 / 8
+        self.light().0 * 100 / 8
     }
 
     /// 0 = never.
     pub fn backlight_timeout_ms(&self) -> u32 {
-        BACKLIGHT_TIMES[self.backlight_time].0 * 1000
+        self.light().1
     }
 
     /// 0 = never.
@@ -810,6 +827,7 @@ impl Shell {
             silent: self.volume() == 0,
             messages: host.messages().is_some_and(|m| m.count_new() > 0),
             missed: host.calls().is_some_and(|c| c.missed() > 0),
+            saving: self.saves_power(),
             locked: matches!(self.screen, Screen::Lock | Screen::SimPin),
             plain: !card && matches!(self.screen, Screen::Lock | Screen::Messages | Screen::Message | Screen::MessageMenu | Screen::DeleteMessage | Screen::WriteMessage | Screen::Folders | Screen::Drafts | Screen::Marks | Screen::MessageInfo | Screen::Symbols | Screen::Templates | Screen::Whom),
             time: card || !matches!(self.screen, Screen::Home | Screen::Lock) || self.screen == Screen::Home && (self.faves.is_some() || self.notice_target() == Some(home::NoticeKind::Calls)),
@@ -917,6 +935,7 @@ impl Shell {
             Screen::Settings => self.settings(root),
             Screen::Group => self.group_screen(root),
             Screen::SimPin => self.sim_pin_screen(root),
+            Screen::Battery => self.battery_screen(root),
             Screen::Brightness => self.brightness_screen(root),
             Screen::Picture => self.picture_screen(root),
             Screen::About => self.about(root, host),
@@ -974,6 +993,7 @@ impl Shell {
             r.recolor_icon(ink(), to);
         }
         r.recolor(from, to);
+        r.slide_texts(on);
     }
 
     /// Scroll the list so that the selected row is fully visible.
@@ -1100,6 +1120,10 @@ impl Shell {
     /// Call regularly: expires the toast and keeps the clock current.
     pub fn tick<H: Host>(&mut self, ui: &mut Ui, host: &H, now_ms: u32) {
         self.now = now_ms;
+        if self.saves_power() != self.saved_power {
+            self.saved_power = !self.saved_power;
+            self.animate = !self.saved_power;
+        }
         draw::charge_animation(now_ms);
         self.update_notices(ui, host);
         self.check_alarm(ui, host);
@@ -1252,7 +1276,7 @@ impl Shell {
                 _ => {}
             },
             Widgets => return self.widgets_key(ui, host, k),
-            Control => return self.control_key(ui, host, k),
+            Control => return self.control_key(ui, host, k, power_off_armed),
             Recents => match k {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
@@ -1416,7 +1440,7 @@ impl Shell {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
                 _ if back => self.show(ui, host, Menu, self.menu_sel),
-                _ if ok => return self.open_group(ui, host, power_off_armed),
+                _ if ok => self.open_group(ui, host),
                 _ => {}
             },
             Group => return self.group_key(ui, host, k),
@@ -1441,6 +1465,7 @@ impl Shell {
                 _ => {}
             },
             Picture => self.picture_key(ui, host, k),
+            Battery => self.battery_key(ui, host, k),
             Wallpapers | WallpaperPreview | WallpaperColors | Theme | FontSize | Profiles | DateTime | Reset | Language => {
                 return self.personal_key(ui, host, k);
             }

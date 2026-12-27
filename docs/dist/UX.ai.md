@@ -30,6 +30,8 @@ canon_ref: docs/_guides/CANON.ai.md
 | digit, `*`, `#`, Call | Home | dialler |
 | `1..9 * 0 #` | Menu, grid | opens the tile in that position |
 | Soft Left, then `*` | Lock | unlock |
+| Left / Right | Messages list, Drafts | previous / next folder: Conversations, Inbox, Sent, Drafts, Outbox |
+| Soft Left | Templates, opened from the folders | new, edit, delete, standard ones |
 | `EXT_A` | shell, not Lock | radio app |
 
 - **Timing**: long press 600 ms; repeat after 400 ms, then every 110 ms. Up/Down repeat on all shell screens, Left/Right only in Menu.
@@ -37,8 +39,11 @@ canon_ref: docs/_guides/CANON.ai.md
 - **Kernel events**: End press = `EV_QUIT`; its release = `EV_KEY_UP`. An incoming call also sends `EV_QUIT` to an app. The key that wakes a dark screen is swallowed.
 - **Apps** get raw key events; no shell shortcut works in them.
 - **Notices**: 6 kept, 3 visible, one per kind: `LowBattery` (<= 15 %, cleared above 20 % or on charge), `ClockUnset`, `Alarm` (it has gone off), `NextAlarm` (it is set; below the others), `Messages`, `Calls`.
-- **Control panel**: six tiles (Data, Bluetooth, Torch, Silence, Alarm, Flight), then Brightness and Volume. Profile is in Settings > Sound, Power bank in Connections, Power off last in Settings (OK twice).
+- **Control panel**: six tiles (Data, Bluetooth, Torch, Silence, Alarm, Flight), then Brightness, Volume and Power off (OK twice). Profile is in Settings > Sound, Power bank in Connections.
 - **Launcher order**: `/apps/MENU.IDX` on the card. Without it, the first 48 tiles are ordered by 16-bit hashes of the display name kept in settings.
+- **Text size**: Display > Font size, 11 to 18 (pixels per em, shown as points). Lists, messages and the editor take any size and their rows grow (`row_h`, `row2_h`, `Font::Row*`); everything with a fixed place, apps too, is one step larger above 13.
+- **Long texts in rows** end in dots; in the selected row they move to their end, six rounds at most (`Obj::slide_texts`).
+- **Battery** (Settings): charge, chart of 8 hours since power on, time left from the drain measured since the cable changed. Saving mode, by hand or at 20 %: light 3 of 8 at most, screen off after 15 s, no animations or moving wallpaper. Radio and Bluetooth are not touched.
 - **Settings**: Appearance > Menu layout (Grid 3x4, List); Display > Auto-lock (Off, 30 s, 1 min default, 5 min; not during a call).
 - **Keypad** `soc:sc6531e`: base `0x87000000`, 4 slots, status byte = col + (row << 4), key index = `col * 5 + row`. End is not in the matrix: it is the power key, read through the analog die.
 

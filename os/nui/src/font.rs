@@ -50,6 +50,18 @@ pub static F22: Font = plain(22, 12, 26, 5, 8);
 pub static F30: Font = plain(30, 14, 34, 7, 8);
 pub static F40: Font = plain(40, 13, 44, 7, 8);
 
+/// Texts of lists and long texts, one pixel apart (`tree::sized`). Those of 11, 12 and 13 px are the ones of the design.
+pub static R9: Font = plain(9, 7, 12, 3, 0);
+pub static R10: Font = plain(10, 8, 13, 3, 0);
+pub static R11: Font = plain(11, 9, 14, 3, 0);
+pub static R12: Font = plain(12, 0, 16, 4, 0);
+pub static R13: Font = plain(13, 10, 17, 4, 0);
+pub static R14: Font = plain(14, 1, 18, 4, 0);
+pub static R15: Font = plain(15, 11, 19, 4, 0);
+pub static R16: Font = plain(16, 2, 21, 5, 0);
+pub static R17: Font = plain(17, 15, 22, 5, 0);
+pub static R18: Font = plain(18, 3, 23, 5, 0);
+
 impl Font {
     /// Glyph id of a code point, 0 if the font has none.
     #[inline]

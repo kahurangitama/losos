@@ -187,16 +187,16 @@ impl Shell {
             return;
         };
         self.count = self.caviar.row_count;
-        let l = self.make_list(root, 42, 252, ROW);
+        let l = self.make_list(root, 42, 252, row_h());
         for slot in 0..self.count {
-            let y = slot as i32 * ROW;
+            let y = slot as i32 * row_h();
             let Some(e) = list.get(self.caviar.rows[slot] as usize) else {
                 heading(l, y + 9, if self.caviar.rows[slot] == UPDATES { "Available updates" } else { "Other apps" });
                 continue;
             };
-            let r = l.rect(4, y + 1, 232, ROW - 2);
+            let r = l.rect(4, y + 1, 232, row_h() - 2);
             app_tile(r, 6, 1, e.name, self.caviar.icon(self.caviar.rows[slot] as usize));
-            r.label(38, 5, 104, Font::Body, ink(), Align::Left, tr(e.name)).ellipsis(17);
+            r.label(38, 5, 170, Font::Row, ink(), Align::Left, tr(e.name)).ellipsis(17);
             let mut t = Text::new();
             match self.caviar.have.get(self.caviar.rows[slot] as usize).copied().flatten() {
                 Some(v) if v >= e.version => row_value(r, tr("Installed"), false),
