@@ -24,6 +24,7 @@ pub use img::png_to_icon;
 ///   "version": "1.0.0",                 // optional, needed for the store; raise it with every change
 ///   "min_os": "0.4.0",                  // optional: the oldest OS it runs on
 ///   "about": { "en": "...", "uk": "..." }, // optional: what it is, for the store
+///   "languages": ["en", "uk"],           // optional: what the app speaks, main one first; needs min_os 0.9.2
 ///   "schemes": ["calc"],                 // optional: intent schemes the app handles
 ///   "permissions": ["display.direct"],   // optional: serious abilities the user is asked to allow
 ///   "icons": "icons",                    // optional directory with 24.png and 48.png, RGBA, transparent outside the shape
@@ -40,6 +41,8 @@ pub struct AppSpec {
     pub min_os: Version,
     /// Language to text. Not part of the package.
     pub about: HashMap<String, String>,
+    /// Codes of the languages the app speaks, its main one first.
+    pub languages: Vec<String>,
     pub schemes: Vec<String>,
     /// `perm::*` bits the app asks for (manifest: `"permissions": ["display.direct"]`).
     pub permissions: u32,
@@ -66,7 +69,7 @@ impl AppSpec {
         use serde_json::Value;
         let v: Value = serde_json::from_str(text).map_err(|e| format!("metadata.json: {e}"))?;
         let obj = v.as_object().ok_or("metadata.json: top level must be an object")?;
-        const KNOWN: [&str; 10] = ["id", "name", "vendor", "version", "min_os", "about", "schemes", "permissions", "icons", "resources"];
+        const KNOWN: [&str; 11] = ["id", "name", "vendor", "version", "min_os", "about", "languages", "schemes", "permissions", "icons", "resources"];
         if let Some(k) = obj.keys().find(|k| !KNOWN.contains(&k.as_str())) {
             return Err(format!("metadata.json: unknown key '{k}'"));
         }
@@ -89,6 +92,15 @@ impl AppSpec {
             for (lang, text) in a.as_object().ok_or("metadata.json: 'about' must be an object")? {
                 let text = text.as_str().filter(|t| !t.chars().any(|c| c.is_control())).ok_or("metadata.json: 'about' must be one line of text per language")?;
                 spec.about.insert(lang.clone(), text.to_string());
+            }
+        }
+        if let Some(ls) = obj.get("languages") {
+            for l in ls.as_array().filter(|l| !l.is_empty()).ok_or("metadata.json: 'languages' must be a list of codes")? {
+                spec.languages.push(l.as_str().ok_or("metadata.json: languages must be strings")?.to_string());
+            }
+            // an older system refuses the whole package, so the store has to know
+            if spec.min_os < Version::parse("0.9.2").unwrap() {
+                return Err("metadata.json: 'languages' needs \"min_os\": \"0.9.2\" or later".into());
             }
         }
         if let Some(sc) = obj.get("schemes") {
@@ -127,13 +139,17 @@ impl AppSpec {
             }
         }
         // Validate identity now so errors point at the JSON, not at the packer.
-        Meta::build_with(&spec.id, &spec.name, &spec.vendor, &spec.scheme_refs(), spec.permissions, (spec.version, spec.min_os)).map_err(|e| format!("metadata.json: {e:?} (check lengths and character sets)"))?;
+        Meta::build_with(&spec.id, &spec.name, &spec.vendor, &spec.scheme_refs(), spec.permissions, (spec.version, spec.min_os), &spec.language_refs()).map_err(|e| format!("metadata.json: {e:?} (check lengths and character sets)"))?;
         Ok(spec)
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         Self::from_json(&text, path.parent().unwrap_or(Path::new(".")))
+    }
+
+    fn language_refs(&self) -> Vec<&str> {
+        self.languages.iter().map(|s| s.as_str()).collect()
     }
 
     fn scheme_refs(&self) -> Vec<&str> {
@@ -169,7 +185,7 @@ struct Exec {
 /// Shorter runs of zeros stay in the file.
 const HOLE_MIN: usize = 256;
 /// RAM for an app on the phone, which vendor/ergo/e281/map.x asserts. Image and BSS must fit in it, and while the app is loaded the packed
-/// and the unpacked executable together. A RAM trial has only 896 KiB.
+/// and the unpacked executable together. Tried from RAM, a build leaves about 1.4 MiB.
 const ARENA: usize = 2 << 20;
 
 /// The longest runs of zeros, in order.
@@ -216,7 +232,7 @@ fn squeeze(image: &[u8]) -> Result<(Vec<u8>, Vec<Hole>, u8), String> {
 
 fn pack(spec: &AppSpec, x: Exec) -> Result<(Vec<u8>, Report), String> {
     let merr = |e| format!("metadata: {e:?}");
-    let meta_bytes = Meta::build_with(&spec.id, &spec.name, &spec.vendor, &spec.scheme_refs(), spec.permissions, (spec.version, spec.min_os)).map_err(merr)?;
+    let meta_bytes = Meta::build_with(&spec.id, &spec.name, &spec.vendor, &spec.scheme_refs(), spec.permissions, (spec.version, spec.min_os), &spec.language_refs()).map_err(merr)?;
     let mut items: Vec<(u16, u8, &[u8])> = vec![];
     if let Some(icons) = &spec.icons {
         if icons.len() != ICON_SIDES.len() {

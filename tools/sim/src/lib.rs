@@ -9,7 +9,14 @@ pub const H: u16 = 320;
 const MIN_KHZ: u32 = 87_500;
 
 /// Table of host-native apps; `.cvr` entry_offset indexes into it.
-pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_keys::app_main, tone_app, app_radio::app_main, app_files::app_main, mic_app, app_recorder::app_main, app_video::app_main, app_camera::app_main, media_app, app_browser::app_main];
+pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_keys::app_main, tone_app, app_radio::app_main, app_files::app_main, mic_app, app_recorder::app_main, app_video::app_main, app_camera::app_main, media_app, app_browser::app_main, language_app];
+
+/// Test app: logs the language it was told to speak.
+extern "C" fn language_app(api: *const SysApi) -> i32 {
+    let Some(sys) = (unsafe { sc_sdk::Sys::from_raw(api) }) else { return -1 };
+    sys.log(&format!("speak {}", String::from_utf8_lossy(&sys.language()).trim_end_matches('\0')));
+    0
+}
 
 /// Test app: logs the buttons of the headphones until End.
 extern "C" fn media_app(api: *const SysApi) -> i32 {

@@ -39,6 +39,9 @@ pub const MAX_HOLES: usize = 32;
 pub const META_FLAG_PERMS: u8 = 1;
 /// Metadata flag: the last 8 bytes are the app's version and the oldest OS version it runs on.
 pub const META_FLAG_VERSION: u8 = 2;
+/// `Meta::flags`: the languages the app speaks are listed (OS 0.9.2; an older one refuses the package).
+pub const META_FLAG_LANGS: u8 = 4;
+pub const MAX_LANGS: usize = 16;
 
 /// `major.minor.patch`, 8 + 8 + 16 bits, so that numbers compare like versions. 0 = not stated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -370,10 +373,11 @@ impl Header {
 ///
 /// ```text
 /// u16 metadata_size (incl. these 7 bytes, <= 512) | u8 id_len | u8 name_len | u8 vendor_len
-/// | u8 scheme_count | u8 flags | id | name | vendor | scheme_count * { u8 len; bytes } | [u32 permissions]
-/// | [u32 version | u32 min_os]
+/// | u8 scheme_count | u8 flags | id | name | vendor | scheme_count * { u8 len; bytes } | [n * lang | u8 n]
+/// | [u32 permissions] | [u32 version | u32 min_os]
 /// ```
-/// `flags` bit 0 says the permission mask is present, bit 1 the versions; all other bits must be 0.
+/// `flags` bit 0 says the permission mask is present, bit 1 the versions, bit 2 the languages; all other bits must be 0.
+/// `lang` is a code like in a language pack: 2 to 4 of `a-z`, zero padded to 4 bytes. `n` is 1..=16, no code comes twice.
 #[derive(Clone, Copy, Debug)]
 pub struct Meta<'a> {
     pub size: u16,
@@ -386,10 +390,15 @@ pub struct Meta<'a> {
     pub version: Version,
     pub min_os: Version,
     schemes: &'a [u8],
+    langs: &'a [u8],
 }
 
 fn id_char_ok(c: u8) -> bool {
     c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')
+}
+fn lang_ok(c: &[u8]) -> bool {
+    let n = c.iter().position(|&b| b == 0).unwrap_or(c.len());
+    n >= 2 && c[..n].iter().all(u8::is_ascii_lowercase) && c[n..].iter().all(|&b| b == 0)
 }
 fn scheme_char_ok(c: u8) -> bool {
     c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'+' | b'.' | b'-')
@@ -408,7 +417,7 @@ impl<'a> Meta<'a> {
     /// `b` must be exactly the metadata section.
     pub fn parse(b: &'a [u8]) -> Result<Self, HeaderError> {
         let bad = HeaderError::BadMeta;
-        if b.len() < META_FIXED || meta_size([b[0], b[1]])? as usize != b.len() || b[6] & !(META_FLAG_PERMS | META_FLAG_VERSION) != 0 {
+        if b.len() < META_FIXED || meta_size([b[0], b[1]])? as usize != b.len() || b[6] & !(META_FLAG_PERMS | META_FLAG_VERSION | META_FLAG_LANGS) != 0 {
             return Err(bad);
         }
         let (il, nl, vl, sc) = (b[2] as usize, b[3] as usize, b[4] as usize, b[5]);
@@ -442,12 +451,24 @@ impl<'a> Meta<'a> {
         let min_os = Version(number(META_FLAG_VERSION)?);
         let version = Version(number(META_FLAG_VERSION)?);
         let permissions = number(META_FLAG_PERMS)?;
-        let schemes = tail;
+        let (schemes, langs) = if b[6] & META_FLAG_LANGS != 0 {
+            let (&n, rest) = tail.split_last().ok_or(bad)?;
+            let n = n as usize;
+            if n == 0 || n > MAX_LANGS || n * 4 > rest.len() {
+                return Err(bad);
+            }
+            rest.split_at(rest.len() - n * 4)
+        } else {
+            (tail, &tail[..0])
+        };
+        if langs.chunks_exact(4).enumerate().any(|(i, c)| !lang_ok(c) || langs.chunks_exact(4).take(i).any(|o| o == c)) {
+            return Err(bad);
+        }
         // a package that wants something this OS does not have is refused rather than run without it
         if permissions & !perm::KNOWN != 0 {
             return Err(bad);
         }
-        let meta = Meta { size: b.len() as u16, id: s(id_b)?, name, vendor, scheme_count: sc, permissions, version, min_os, schemes };
+        let meta = Meta { size: b.len() as u16, id: s(id_b)?, name, vendor, scheme_count: sc, permissions, version, min_os, schemes, langs };
         // Walk the scheme list: it must fill the rest of the section exactly.
         let mut n = 0usize;
         let mut rest = meta.schemes;
@@ -465,6 +486,16 @@ impl<'a> Meta<'a> {
         Ok(meta)
     }
 
+    /// The languages the app speaks, its main one first; empty if the package does not tell.
+    pub fn languages(&self) -> impl ExactSizeIterator<Item = [u8; 4]> + 'a {
+        self.langs.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]])
+    }
+
+    /// The language the app should use on a phone set to `phone`: that one if the app speaks it or does not tell, else its main one.
+    pub fn language_for(&self, phone: [u8; 4]) -> [u8; 4] {
+        if self.languages().any(|l| l == phone) { phone } else { self.languages().next().unwrap_or(phone) }
+    }
+
     /// Handled intent schemes (lowercase ASCII).
     pub fn schemes(&self) -> Schemes<'a> {
         Schemes(self.schemes)
@@ -473,15 +504,15 @@ impl<'a> Meta<'a> {
     /// Serialize into `out` (cleared first). Fails if anything exceeds the format limits.
     #[cfg(any(feature = "std", test))]
     pub fn build(id: &str, name: &str, vendor: &str, schemes: &[&str]) -> Result<std::vec::Vec<u8>, HeaderError> {
-        Self::build_with(id, name, vendor, schemes, 0, Default::default())
+        Self::build_with(id, name, vendor, schemes, 0, Default::default(), &[])
     }
 
     /// Like [`Meta::build`], asking for the `perm::*` bits in `permissions` (no permission field when 0);
-    /// `versions` are the app's own and the oldest OS (no field when both are 0).
+    /// `versions` are the app's own and the oldest OS (no field when both are 0), `langs` the languages, main one first.
     #[cfg(any(feature = "std", test))]
-    pub fn build_with(id: &str, name: &str, vendor: &str, schemes: &[&str], permissions: u32, versions: (Version, Version)) -> Result<std::vec::Vec<u8>, HeaderError> {
+    pub fn build_with(id: &str, name: &str, vendor: &str, schemes: &[&str], permissions: u32, versions: (Version, Version), langs: &[&str]) -> Result<std::vec::Vec<u8>, HeaderError> {
         let mut v = std::vec![0u8; 2];
-        let flags = if permissions != 0 { META_FLAG_PERMS } else { 0 } | if versions != Default::default() { META_FLAG_VERSION } else { 0 };
+        let flags = if permissions != 0 { META_FLAG_PERMS } else { 0 } | if versions != Default::default() { META_FLAG_VERSION } else { 0 } | if langs.is_empty() { 0 } else { META_FLAG_LANGS };
         v.extend_from_slice(&[id.len() as u8, name.len() as u8, vendor.len() as u8, schemes.len() as u8, flags]);
         v.extend_from_slice(id.as_bytes());
         v.extend_from_slice(name.as_bytes());
@@ -489,6 +520,14 @@ impl<'a> Meta<'a> {
         for s in schemes {
             v.push(s.len() as u8);
             v.extend_from_slice(s.as_bytes());
+        }
+        for l in langs {
+            let mut code = [0; 4];
+            code.get_mut(..l.len()).ok_or(HeaderError::BadMeta)?.copy_from_slice(l.as_bytes());
+            v.extend_from_slice(&code);
+        }
+        if !langs.is_empty() {
+            v.push(langs.len() as u8);
         }
         if permissions != 0 {
             v.extend_from_slice(&permissions.to_le_bytes());
@@ -693,7 +732,7 @@ mod tests {
 
     #[test]
     fn permissions_round_trip_and_unknown_ones_are_refused() {
-        let m = Meta::build_with("com.x.app", "App", "X", &["sms"], perm::DISPLAY_DIRECT, Default::default()).unwrap();
+        let m = Meta::build_with("com.x.app", "App", "X", &["sms"], perm::DISPLAY_DIRECT, Default::default(), &[]).unwrap();
         let p = Meta::parse(&m).unwrap();
         assert_eq!((p.permissions, p.schemes().collect::<std::vec::Vec<_>>()), (perm::DISPLAY_DIRECT, std::vec!["sms"]));
         // none asked: no field, mask 0, and the old layout still parses
@@ -729,9 +768,36 @@ mod tests {
         }
         let both = (v("1.2.3").unwrap(), v("0.4.0").unwrap());
         for perms in [0, perm::DISPLAY_DIRECT] {
-            let b = Meta::build_with("a.b", "A", "", &["sms"], perms, both).unwrap();
+            let b = Meta::build_with("a.b", "A", "", &["sms"], perms, both, &[]).unwrap();
             let m = Meta::parse(&b).unwrap();
             assert_eq!((m.version, m.min_os, m.permissions, m.schemes().count()), (both.0, both.1, perms, 1));
+        }
+    }
+
+    #[test]
+    fn languages_round_trip_and_decide_what_the_app_speaks() {
+        let v = (Version::parse("1.0.0").unwrap(), Version::parse("0.9.2").unwrap());
+        for (perms, versions) in [(0, Default::default()), (perm::CAMERA, v)] {
+            let b = Meta::build_with("a.b", "A", "", &["sms"], perms, versions, &["en", "uk"]).unwrap();
+            let m = Meta::parse(&b).unwrap();
+            assert_eq!(m.languages().collect::<std::vec::Vec<_>>(), [*b"en\0\0", *b"uk\0\0"]);
+            assert_eq!((m.permissions, m.version, m.min_os, m.schemes().collect::<std::vec::Vec<_>>()), (perms, versions.0, versions.1, std::vec!["sms"]));
+            assert_eq!((m.language_for(*b"uk\0\0"), m.language_for(*b"pl\0\0")), (*b"uk\0\0", *b"en\0\0"));
+        }
+        // a package that does not tell gets the language of the phone
+        let old = Meta::build("a.b", "A", "", &["sms"]).unwrap();
+        let m = Meta::parse(&old).unwrap();
+        assert_eq!((m.languages().len(), m.language_for(*b"uk\0\0")), (0, *b"uk\0\0"));
+        for bad in [&["en", "en"][..], &["EN"], &["e"], &["ukrai"], &["e1"], &["en"; 17]] {
+            assert!(Meta::build_with("a.b", "A", "", &[], 0, Default::default(), bad).is_err(), "{bad:?}");
+        }
+        // the flag without the list, and a count beyond the section
+        for tail in [&[][..], &[0], &[2, b'e', b'n', 0, 0, 2]] {
+            let mut b = Meta::build("a.b", "A", "", &[]).unwrap();
+            b[6] = META_FLAG_LANGS;
+            b.extend_from_slice(tail);
+            b[0] = b.len() as u8;
+            assert!(Meta::parse(&b).is_err(), "{tail:?}");
         }
     }
 

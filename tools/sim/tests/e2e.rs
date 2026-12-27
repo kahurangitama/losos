@@ -597,3 +597,20 @@ fn the_browser_follows_a_site_that_moved_and_needs_the_permission() {
     assert!(there[0] == moved[0], "the page is shown wherever it is");
     assert!(round[0] != there[0] && denied[0] != there[0] && denied[0] != round[0]);
 }
+
+#[test]
+fn an_app_speaks_the_language_of_the_phone_if_it_can() {
+    let sd = sdcard("language");
+    fs::create_dir_all(sd.join("lang")).unwrap();
+    fs::write(sd.join("lang/uk.lng"), mkapp::lang::build("@code uk\n@name Ukrainian\nMenu = Меню\n").unwrap()).unwrap();
+    // what the packages list: English first, English second, nothing
+    for (id, langs) in [("a", &["en", "uk"][..]), ("b", &["pl", "en"]), ("c", &[])] {
+        let s = mkapp::AppSpec { languages: langs.iter().map(|l| l.to_string()).collect(), ..spec(&format!("com.test.{id}"), id, None) };
+        fs::write(sd.join(format!("apps/{id}.cvr")), mkapp::sim_app(&s, 10).unwrap()).unwrap();
+    }
+    let apps = "ok,wait500,5,wait800,6,wait800,7,wait800";
+    // Settings, fourth from the end: Language & input, Language, the second one
+    let r = run(sd, parse_script(&format!("wait500,{apps},4,wait500,up,wait50,up,wait50,up,wait50,up,wait200,ok,wait500,ok,wait300,down,wait50,ok,wait300,end,wait500,{apps}")).unwrap());
+    let log: Vec<String> = r.log.borrow().iter().filter(|l| l.starts_with("speak")).cloned().collect();
+    assert_eq!(log, ["speak en", "speak en", "speak en", "speak uk", "speak pl", "speak uk"]);
+}

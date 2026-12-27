@@ -153,6 +153,10 @@ pub struct System<D, K, S, P> {
     grants: u32,
     /// What the running app may use: what it asked for in its metadata and was granted.
     pub(crate) app_perms: u32,
+    /// Code of the language the user chose, for the apps.
+    pub language: [u8; 4],
+    /// What the running app was told to speak.
+    pub(crate) app_language: [u8; 4],
     pub(crate) bt: bluetooth::Session,
     pub display: D,
     pub keypad: K,
@@ -177,7 +181,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
     pub fn new(display: D, keypad: K, storage: S, platform: P, arena: &'static mut [u32]) -> Self {
         let backlight = Backlight { set: None, percent: 100, timeout_ms: 0, last_key_ms: 0, level: 100, off: false, held: [0; 4], swallowed: 0 };
         let app_end = arena.len();
-        Self { app_end, call_at: 0, second: false, mic: false, busy_at: None, power_bank: Default::default(), ui: None, backlight, volume: VOLUME_MAX, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, bt: bluetooth::Session::new(), display, keypad, storage, platform, arena }
+        Self { app_end, call_at: 0, second: false, mic: false, busy_at: None, power_bank: Default::default(), ui: None, backlight, volume: VOLUME_MAX, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, language: *b"en\0\0", app_language: *b"en\0\0", bt: bluetooth::Session::new(), display, keypad, storage, platform, arena }
     }
 
     /// Allow the next app launched to use these `perm::*` bits, if it asks for them. Only for one launch.

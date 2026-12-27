@@ -232,6 +232,11 @@ pub struct SysApi {
     // ---- appended; check `size` first. Needs the `internet` permission ----
     /// What the download waits for, to tell the user: 0 = not known, else `net::STEP_*`.
     pub net_step: extern "C" fn(ctx: *mut c_void) -> u32,
+
+    // ---- appended; check `size` first ----
+    /// The language the app should speak: four bytes of its code, zero padded, the first one lowest (`"uk"` = 0x6b75). It is the one the
+    /// user chose for the phone if the metadata lists it or lists none, else the first of that list. Does not change while the app runs.
+    pub language: extern "C" fn(ctx: *mut c_void) -> u32,
 }
 
 /// Results of `SysApi::net_get` and `net_poll`.

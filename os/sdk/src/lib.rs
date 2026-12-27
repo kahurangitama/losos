@@ -457,6 +457,12 @@ impl<'a> Sys<'a> {
         if self.has(core::mem::offset_of!(SysApi, net_step) + core::mem::size_of::<usize>()) { (self.0.net_step)(self.0.ctx) } else { 0 }
     }
 
+    /// Code of the language to speak, for example `b"uk\0\0"`; English on a system that does not say. List the languages in
+    /// `metadata.json`: then it is always one of them.
+    pub fn language(&self) -> [u8; 4] {
+        if self.has(core::mem::offset_of!(SysApi, language) + core::mem::size_of::<usize>()) { (self.0.language)(self.0.ctx).to_le_bytes() } else { *b"en\0\0" }
+    }
+
     pub fn net_stop(&self) {
         if self.has_net() {
             (self.0.net_stop)(self.0.ctx)

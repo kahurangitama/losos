@@ -1321,6 +1321,9 @@ mod tests {
         sc_abi::net::BROKEN
     }
     extern "C" fn net_stop(_: *mut c_void) {}
+    extern "C" fn language(_: *mut c_void) -> u32 {
+        u32::from_le_bytes(*b"en\0\0")
+    }
     extern "C" fn net_step(_: *mut c_void) -> u32 {
         0
     }
@@ -1388,6 +1391,7 @@ mod tests {
             net_poll,
             net_stop,
             net_step,
+            language,
         }))
     }
 

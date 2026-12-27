@@ -74,6 +74,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             net_poll: net_poll::<D, K, S, P>,
             net_stop: net_stop::<D, K, S, P>,
             net_step: net_step::<D, K, S, P>,
+            language: language::<D, K, S, P>,
         }
     }
 }
@@ -697,4 +698,9 @@ extern "C" fn net_stop<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut
 extern "C" fn net_step<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) -> u32 {
     let s = unsafe { sys::<D, K, S, P>(ctx) };
     if s.app_perms & sc_abi::perm::INTERNET != 0 { s.platform.http_step() } else { 0 }
+}
+
+extern "C" fn language<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) -> u32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    u32::from_le_bytes(s.app_language)
 }

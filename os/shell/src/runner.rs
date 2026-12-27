@@ -582,6 +582,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 }
                 shell.zoom_in(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), i);
                 play(sys, &mut ui);
+                sys.language = shell.language;
                 if mgr.launch(sys, &tile).is_err() {
                     sys.log("launch failed");
                 }
