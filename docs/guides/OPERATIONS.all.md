@@ -110,7 +110,7 @@
 ## Native UI
 | Команда | Посилання | Опис | Нотатки |
 |---|---|---|---|
-| `cargo test -p sc-nui -p losos-wallpaper` | `os/nui/src/lib.rs`, `os/wallpaper/tests/frames.rs` | Перевіряє рендерер і рівність кадрів двох реалізацій шпалер | Після змін у малюванні |
+| `cargo test -p sc-nui -p losos-wallpaper` | `os/nui/src/lib.rs`, `ext/wallpapers/engine/tests/frames.rs` | Перевіряє рендерер і рівність кадрів двох реалізацій шпалер | Після змін у малюванні |
 | `make ui-preview` | `os/shell/examples/preview.rs` | Зберігає екрани в `build/ui-preview` | Порівняти до і після |
 | `tools/os_bench.sh <TAG> [hot]` | `tools/os_bench.sh` | Запускає UI benchmark в емуляторі, результат `build/osbench/<TAG>.png` | Лише для порівняння двох збірок |
 | `python3 tools/os_profile.py build/osbench/<TAG>.hot build/osbench/<TAG>.elf` | `tools/os_profile.py` | Частка процесора за функціями | Після `os_bench.sh <TAG> hot` |

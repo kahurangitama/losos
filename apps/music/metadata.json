@@ -11,5 +11,6 @@
   "category": "media",
   "languages": ["en"],
   "screens": ["240x320"],
+  "shots": "shots",
   "icons": "icons"
 }

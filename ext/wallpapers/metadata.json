@@ -10,5 +10,6 @@
   },
   "kind": "wallpaper",
   "screens": ["240x320"],
+  "shots": "shots",
   "icons": "icons"
 }

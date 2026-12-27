@@ -12,5 +12,6 @@
   "languages": ["en"],
   "screens": ["240x320"],
   "permissions": ["internet"],
+  "shots": "shots",
   "icons": "icons"
 }

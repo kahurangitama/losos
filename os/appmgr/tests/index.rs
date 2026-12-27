@@ -252,3 +252,14 @@ fn the_newest_of_a_bundled_app_and_its_copy_is_shown() {
     let mut m = manager(&[&package("Files", 8)]);
     assert_eq!(look(&mut c, &mut m), (0, Kind::Bundled, 8));
 }
+
+#[test]
+fn an_extension_among_the_apps_is_no_tile() {
+    let mut card = Card::default();
+    card.app("a.cvr", "Alpha", 1);
+    let spec = mkapp::AppSpec { id: "com.test.paper".into(), name: "Paper".into(), kind: sc_abi::Kind::Wallpaper, tells: true, min_os: sc_abi::Version::parse("0.9.3").unwrap(), ..Default::default() };
+    card.put("p.cvr", mkapp::sim_app(&spec, 0).unwrap());
+    let mut m = AppManager::new(SYSTEM, &[]);
+    let r = m.scan(&mut card, &mut vec![0; 256 * 1024], &|_| 0);
+    assert_eq!((r.registered, r.rejected, m.count()), (1, 1, SYSTEM.len() + 1));
+}

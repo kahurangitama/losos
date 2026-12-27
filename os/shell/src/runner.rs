@@ -105,10 +105,6 @@ static mut CALLS: Calls = Calls::new();
 static mut PICTURES: Pictures = Pictures::new();
 /// The wallpaper in use, unless it is the one in flash.
 static mut WALLPAPER: Frame = [0; W * H];
-/// Scratch for reading the vCard files when contacts are imported, and stand-ins for the contact-list timings, so that they do
-/// not depend on what is on the card.
-static mut IMPORTED: Contacts = Contacts::new();
-
 /// The app the FM side key opens.
 const RADIO_ID: &str = "com.sc6531e.radio";
 const REPEAT_DELAY_MS: u32 = 400;
@@ -524,8 +520,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         if pressed.is_none() && !autobench_done && now > 3000 {
             // emulator measurements: run the UI benchmark once, a few seconds after boot, without driving the menus by key
             autobench_done = true;
-            // SAFETY: single-threaded, only used here and in `Action::Benchmark`.
-            let fake = unsafe { &mut *core::ptr::addr_of_mut!(IMPORTED) };
+            let fake = spare_book(sys);
             for _ in 0..40 {
                 fake.add("Benchmark contact", "5550100");
             }
@@ -621,9 +616,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             #[cfg(feature = "dev")]
             Action::Benchmark => {
                 held = None;
-                // SAFETY: single-threaded, only used here.
-                let fake = unsafe { &mut *core::ptr::addr_of_mut!(IMPORTED) };
-                fake.clear();
+                let fake = spare_book(sys);
                 for _ in 0..40 {
                     fake.add("Benchmark contact", "5550100");
                 }
@@ -838,12 +831,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             }
             Action::ImportContacts => {
                 held = None;
-                // SAFETY: as above; IMPORTED is only used here.
-                let added = unsafe {
-                    let found = &mut *core::ptr::addr_of_mut!(IMPORTED);
-                    found.load(&mut sys.storage);
-                    (*core::ptr::addr_of_mut!(CONTACTS)).merge(found)
-                };
+                let found = spare_book(sys);
+                found.load(&mut sys.storage);
+                // SAFETY: single-threaded; nothing holds the book here.
+                let added = unsafe { (*core::ptr::addr_of_mut!(CONTACTS)).merge(found) };
                 let message = if added == 0 { "No new contacts found" } else { save_book(sys, &mut shell).unwrap_or("Contacts imported") };
                 shell.toast(&ui, message);
                 sys.touch();
@@ -1222,6 +1213,23 @@ fn scratch<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     // SAFETY: the arena is large enough and word aligned, both types are plain arrays valid for any contents, and no
     // app is running. The references are only used until the next launch: the preview screen cannot launch apps.
     unsafe { (&mut *(base as *mut Frame), &mut *(base.add(core::mem::size_of::<Frame>()) as *mut Scratch)) }
+}
+
+/// An empty book at the end of the idle arena, for the moment: contacts that are imported, and stand-ins for the contact-list timings, so
+/// that they do not depend on what is on the card. Good until something else is done at the end of the arena.
+fn spare_book<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>) -> &'static mut Contacts {
+    let (_, arena) = sys.storage_and_scratch();
+    // a word more than it takes, for its alignment
+    let words = core::mem::size_of::<Contacts>().div_ceil(4) + core::mem::align_of::<Contacts>().div_ceil(4);
+    let from = arena.len() - words;
+    let start = arena[from..].as_mut_ptr() as *mut u8;
+    let book = start.wrapping_add(start.align_offset(core::mem::align_of::<Contacts>())) as *mut Contacts;
+    // SAFETY: inside the arena, aligned, and written before it is used; no app is running, and what the shell does meanwhile (reading vCards,
+    // drawing) does not touch the end of the arena.
+    unsafe {
+        book.write(Contacts::new());
+        &mut *book
+    }
 }
 
 struct File<'a, S> {

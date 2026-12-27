@@ -186,7 +186,7 @@ pub extern "C" fn __main() -> ! {
     soc::cpu::mark(4);
     sc_shell::run(&mut sys, sc_shell::Hooks { backlight: set_lights, ram_exec: |_| true, cpu_info, version: env!("OS_VERSION"), bundled: BUNDLED,
         #[cfg(feature = "store")]
-        store: sc_store::Source { url: "https://kahurangitama.github.io/caviar/", keys: &sc_store::KEYS },
+        store: sc_store::Source { url: "https://kahurangitama.github.io/caviar/2/", keys: &sc_store::KEYS },
     })
 }
 

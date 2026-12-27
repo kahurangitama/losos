@@ -13,15 +13,15 @@ canon_ref: docs/canon.ai.md
 
 ## Contracts
 
-Little-endian. English is built in for both; everything else is on the card.
+Little-endian. English is built in for both; everything else is on the card, as an extension in `/ext` (from Caviar, `CAVIAR.ai.md`) or as a loose file in the paths below.
 
 | | Language pack | Text entry module |
 |---|---|---|
 | Card path | `/lang/*.lng` | `/input/*.inp` |
 | Magic, version | `SLNG`, 1 | `SINP`, 1 |
 | Header | 44 bytes | 512 bytes |
-| In memory | the whole chosen pack, <= 28 KiB `[UPDATED_FROM_CODE]` | the chosen header + a 1 KiB read buffer |
-| Files considered | first 5 | first 5 |
+| In memory | the whole chosen pack, <= 32 KiB `[UPDATED_FROM_CODE]` | the chosen header + a 1 KiB read buffer |
+| Considered | first 8, extensions first | first 8, extensions first |
 | Built from | `lang/<code>.txt` | `lang/input/<code>.txt` + `lang/words/<code>.txt` `[UPDATED_FROM_CODE]` |
 
 - **Pack key**: FNV-1a 32 of the exact English text. Entries are sorted by hash; `LangPack::parse` checks all of them.

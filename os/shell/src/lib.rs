@@ -1639,7 +1639,7 @@ impl Shell {
         // The logo stands in for a title.
         match launcher::logo() {
             Some((w, h, px)) => {
-                root.icon_image(w, h, px).set_pos(120 - w as i32 / 2, 25);
+                root.icon_image(w, h, px).set_pos(120 - w as i32 / 2, 36);
             }
             None => {
                 title(root, "About phone");

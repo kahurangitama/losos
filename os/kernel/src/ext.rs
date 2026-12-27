@@ -12,7 +12,7 @@ pub const MAX: usize = 16;
 const FILE: usize = 32;
 const PATH: usize = DIR.len() + 1 + FILE;
 /// Memory for an engine: code, data and BSS.
-pub const ENGINE: usize = 40 * 1024;
+pub const ENGINE: usize = 32 * 1024;
 /// Wallpapers an engine can have.
 pub const STYLES: usize = 8;
 

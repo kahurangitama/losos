@@ -906,3 +906,6 @@ No extension = Немає розширення
 Get the wallpapers in Caviar = Установіть шпалери в Кав'ярі
 More languages are in Caviar = Інші мови є в Кав'ярі
 under Extensions = у розділі «Розширення»
+Live wallpapers = Живі шпалери
+Browser = Браузер
+English T9 = Англійська T9

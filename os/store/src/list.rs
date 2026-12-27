@@ -15,7 +15,7 @@ use sc_abi::{perm, Category, Kind, Version, STR_MAX};
 
 pub const MAX_APPS: usize = 46;
 /// Longest list a phone takes, in bytes.
-pub const LIST_MAX: usize = 16 * 1024;
+pub const LIST_MAX: usize = 12 * 1024;
 /// Pictures of one app.
 pub const MAX_SHOTS: usize = 4;
 const FIRST: &str = "CAVIAR 2 ";

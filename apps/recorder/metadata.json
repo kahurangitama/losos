@@ -11,6 +11,7 @@
   "category": "media",
   "languages": ["uk"],
   "screens": ["240x320"],
+  "shots": "shots",
   "icons": "icons",
   "permissions": ["microphone", "bluetooth"]
 }
