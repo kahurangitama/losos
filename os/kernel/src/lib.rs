@@ -6,6 +6,7 @@ mod incoming;
 pub mod input;
 mod loader;
 mod charger;
+pub mod ext;
 mod powerbank;
 pub use charger::Power;
 mod shims;
@@ -179,6 +180,7 @@ pub struct System<D, K, S, P> {
     charger: charger::Charger,
     /// When the battery was last read for it.
     charger_at: u32,
+    engine: ext::Engine,
 }
 
 impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
@@ -186,7 +188,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
     pub fn new(display: D, keypad: K, storage: S, platform: P, arena: &'static mut [u32]) -> Self {
         let backlight = Backlight { set: None, percent: 100, timeout_ms: 0, last_key_ms: 0, level: 100, off: false, held: [0; 4], swallowed: 0 };
         let app_end = arena.len();
-        Self { app_end, call_at: 0, second: false, mic: false, busy_at: None, power_bank: Default::default(), charger: charger::Charger::new(), charger_at: 0, ui: None, backlight, volume: VOLUME_MAX, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, language: *b"en\0\0", app_language: *b"en\0\0", bt: bluetooth::Session::new(), display, keypad, storage, platform, arena }
+        Self { app_end, call_at: 0, second: false, mic: false, busy_at: None, power_bank: Default::default(), charger: charger::Charger::new(), charger_at: 0, engine: ext::Engine::NONE, ui: None, backlight, volume: VOLUME_MAX, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, language: *b"en\0\0", app_language: *b"en\0\0", bt: bluetooth::Session::new(), display, keypad, storage, platform, arena }
     }
 
     /// Allow the next app launched to use these `perm::*` bits, if it asks for them. Only for one launch.

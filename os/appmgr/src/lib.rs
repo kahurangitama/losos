@@ -155,6 +155,9 @@ fn read_info<S: Storage>(st: &mut S, app: Package, size: u32, failed: &mut bool)
         return None;
     }
     let m = Meta::parse(meta).ok()?;
+    if m.kind.is_extension() || hdr.is_data() {
+        return None; // they belong into /ext and have nothing to start
+    }
     let lay = hdr.layout(msize, &mut fill).ok()?;
     let mut t = Tile::EMPTY;
     t.set_text(NAME, STR_MAX, m.name);

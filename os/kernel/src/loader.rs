@@ -1,5 +1,5 @@
 use crate::System;
-use sc_abi::{crc32, meta_size, Header, HeaderError, Layout, SysApi, HEADER_SIZE, META_MAX};
+use sc_abi::{crc32, meta_size, Header, HeaderError, Layout, SysApi};
 use sc_hal::{Display, Error, Keypad, Platform, Storage};
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -78,26 +78,12 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
     /// `uri` is the launch intent ("" for a plain menu launch); it is passed NUL-terminated.
     pub fn run_app(&mut self, app: Package, uri: &str) -> Result<i32, LoadError> {
         // 1. Validate everything that can be validated from the file before touching RAM.
-        let mut hb = [0u8; HEADER_SIZE];
-        self.read_exact(app, 0, &mut hb)?;
-        let total = u32::from_le_bytes([hb[8], hb[9], hb[10], hb[11]]);
-        // `total_size` must equal the real file length: the byte before the end exists, the one after does not.
-        let mut probe = [0u8; 1];
-        if total == 0
-            || app.read(&mut self.storage, total - 1, &mut probe) != Ok(1)
-            || app.read(&mut self.storage, total, &mut probe) != Ok(0)
-        {
-            return Err(LoadError::Header(HeaderError::BadLayout));
+        let (hdr, meta, lay) = self.look_into(app)?;
+        let about = sc_abi::Meta::parse(&meta[..meta_size([meta[0], meta[1]]).map_err(LoadError::Header)? as usize]).map_err(LoadError::Header)?;
+        if about.kind.is_extension() || hdr.is_data() {
+            return Err(LoadError::Header(HeaderError::BadFlags)); // nothing to start
         }
-        let hdr = Header::parse(&hb, total).map_err(LoadError::Header)?;
-        let mut mb = [0u8; 2];
-        self.read_exact(app, HEADER_SIZE as u32, &mut mb)?;
-        let msize = meta_size(mb).map_err(LoadError::Header)?;
-        let mut meta = [0u8; META_MAX];
-        self.read_exact(app, HEADER_SIZE as u32, &mut meta[..msize as usize])?;
-        let about = sc_abi::Meta::parse(&meta[..msize as usize]).map_err(LoadError::Header)?;
         let (requested, language) = (about.permissions, about.language_for(self.language));
-        let lay = hdr.layout(msize, |o, b| app.fill(&mut self.storage, o, b)).map_err(LoadError::Header)?;
 
         let mem = hdr.mem_size().ok_or(LoadError::TooBig)? as usize;
         if mem > self.arena_bytes() {
@@ -106,10 +92,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
 
         // 2. Code + data to their places, zero BSS, relocate.
         let base = self.arena.as_mut_ptr() as *mut u8;
-        // SAFETY: arena is exclusively owned by `self`; these are all of its bytes.
-        let all = unsafe { core::slice::from_raw_parts_mut(base, self.arena.len() * 4) };
-        load(&mut self.storage, &mut self.platform, app, &lay, all)?;
-        all[lay.image_size as usize..mem].fill(0);
+        self.unpack(app, &lay)?[lay.image_size as usize..mem].fill(0);
         if hdr.reloc_count > 0 {
             self.relocate(app, &hdr, &lay, base)?;
         }
@@ -147,11 +130,20 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         Ok(code)
     }
 
-    fn read_exact(&mut self, app: Package, off: u32, buf: &mut [u8]) -> Result<(), LoadError> {
+    /// Code and data to the start of the arena, all of which is returned.
+    pub(crate) fn unpack(&mut self, app: Package, lay: &Layout) -> Result<&mut [u8], LoadError> {
+        // SAFETY: arena is exclusively owned by `self`; these are all of its bytes.
+        let all = unsafe { core::slice::from_raw_parts_mut(self.arena.as_mut_ptr() as *mut u8, self.arena.len() * 4) };
+        load(&mut self.storage, &mut self.platform, app, lay, all)?;
+        Ok(all)
+    }
+
+    pub(crate) fn read_exact(&mut self, app: Package, off: u32, buf: &mut [u8]) -> Result<(), LoadError> {
         read_exact(&mut self.storage, app, off, buf)
     }
 
-    fn relocate(&mut self, app: Package, hdr: &Header, lay: &Layout, base: *mut u8) -> Result<(), LoadError> {
+    /// `base` is where the image is: the arena, or the memory of an extension, both word aligned and larger than the image.
+    pub(crate) fn relocate(&mut self, app: Package, hdr: &Header, lay: &Layout, base: *mut u8) -> Result<(), LoadError> {
         let base32 = u32::try_from(base as usize).map_err(|_| LoadError::Unsupported)?;
         let mut done = 0u32;
         let mut chunk = [0u8; 64 * 4];
@@ -163,7 +155,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
                 if off % 4 != 0 || off + 4 > lay.image_size as usize {
                     return Err(LoadError::BadReloc);
                 }
-                // SAFETY: bounds checked against image_size <= arena size; 4-aligned; arena is word-aligned.
+                // SAFETY: bounds checked against image_size <= arena size; 4-aligned; `base` is word-aligned.
                 unsafe {
                     let p = base.add(off) as *mut u32;
                     p.write(p.read().wrapping_add(base32));

@@ -9,7 +9,7 @@ pub const LANG_VERSION: u16 = 1;
 pub const LANG_HEADER: usize = 44;
 pub const LANG_ENTRY: usize = 8;
 /// Largest pack the OS loads.
-pub const LANG_MAX: usize = 28 * 1024;
+pub const LANG_MAX: usize = 36 * 1024;
 pub const LANG_NAME: usize = 32;
 
 /// The key of an English text.

@@ -157,6 +157,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         Err(e) => saving = saving_after(Err(e)),
     }
     rescan(sys, &mut mgr, &shell);
+    find_extensions(sys);
     sc_nui::set_text_size(shell.font_size);
     shell.version = hooks.version;
     input::get().want(shell.input_method);
@@ -374,7 +375,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         if let Some((n, phase)) = moving.and_then(|n| Some((n, motion.next(now, sys.idle_ms(), shell.wallpaper_speed)?))) {
             if shell.screen() == Screen::WallpaperPreview {
                 let (frame, work) = scratch(sys);
-                wallpaper::paint(n, colors, next_look, phase, frame, work.bytes());
+                wallpaper::paint(sys, n, colors, next_look, phase, frame, work.bytes());
             } else {
                 paint_wallpaper(sys, n, colors, look, phase);
             }
@@ -387,6 +388,11 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 Outcome::Nothing => {}
                 Outcome::Progress => shell.caviar_progress(),
                 Outcome::Show(toast) => shell.caviar_again(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), toast),
+                Outcome::Extensions(toast) => {
+                    extensions_changed(sys, &mut shell);
+                    shell.info.card = sys.storage.space("/");
+                    shell.caviar_again(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), toast);
+                }
                 Outcome::Rescan(toast) => {
                     rescan(sys, &mut mgr, &shell);
                     shell.info.card = sys.storage.space("/");
@@ -398,6 +404,8 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         let loading = shell.caviar_busy();
         #[cfg(not(feature = "store"))]
         let loading = false;
+        #[cfg(feature = "store")]
+        shell.caviar_motion(now);
         ui.run(&mut sys.display, now);
         // `next_event` presents what was just drawn.
         let ev = after_star.take().or_else(|| sys.next_event(if loading || ui.animating() || held.is_some() || shell.bt.state.sending.is_some() { 4 } else if moving.is_some() { 10 } else { 30 }));
@@ -626,13 +634,12 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 held = None;
                 let host = Board::<S>::new(&mgr, book_ref(), pictures, None);
                 let paper = Wallpaper::gradient(n).or_else(|| {
-                    let frame = match n.checked_sub(wallpaper::BUILT_IN.len()) {
+                    let frame = match n.checked_sub(wallpaper::count()) {
                         None => {
                             next_look = wallpaper::new_look(next_look, sys.platform.millis() ^ sys.platform.rtc_seconds().unwrap_or(0) << 12);
                             motion.start(next_look);
                             let (frame, work) = scratch(sys);
-                            wallpaper::paint(n, colors, next_look, next_look as u16, frame, work.bytes());
-                            Some(frame)
+                            wallpaper::paint(sys, n, colors, next_look, next_look as u16, frame, work.bytes()).then_some(frame)
                         }
                         Some(i) => {
                             // decoding takes a moment on the phone
@@ -656,18 +663,18 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             Action::DefaultWallpaper => {
                 look = wallpaper::parse("").1;
                 motion.start(look);
-                built_in_wallpaper(sys, &mut shell, wallpaper::DEFAULT, look);
+                built_in_wallpaper(sys, &mut shell, wallpaper::default(), look);
                 // the settings were reset: the tiles go back to their first places
                 mgr.forget(&mut sys.storage);
                 rescan(sys, &mut mgr, &shell);
             }
             Action::SetWallpaper(n) => {
                 held = None;
-                match n.checked_sub(wallpaper::BUILT_IN.len()) {
+                match n.checked_sub(wallpaper::count()) {
                     None => {
                         // the preview has painted it
                         let paper = Wallpaper::gradient(n).unwrap_or_else(|| Wallpaper::Picture(copy_to_wallpaper(scratch(sys).0)));
-                        shell.set_wallpaper(paper, wallpaper::BUILT_IN[n]);
+                        shell.set_wallpaper(paper, wallpaper::name(n).unwrap_or(""));
                         shell.wallpaper_source = settings::Source::new(wallpaper::source(n, next_look).as_str());
                         look = next_look;
                     }
@@ -1120,8 +1127,25 @@ fn card_appeared<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Syste
     rescan(sys, mgr, shell);
     // SAFETY: single-threaded; nothing holds the list while the shell loop calls this.
     unsafe { (*core::ptr::addr_of_mut!(PICTURES)).scan(&mut sys.storage) };
-    load_language(sys, shell);
+    extensions_changed(sys, shell);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
+}
+
+/// Look for extensions on the card and load the wallpaper engine. Overwrites the arena.
+fn find_extensions<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>) {
+    sc_kernel::ext::installed().scan(&mut sys.storage);
+    sys.load_engine();
+    wallpaper::set_styles(sys.engine().names());
+}
+
+/// The extensions on the card may be other ones: use what is there now.
+fn extensions_changed<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell) {
+    find_extensions(sys);
+    load_language(sys, shell);
+    if shell.wallpaper_source.as_str().starts_with('#') {
+        // SAFETY: single-threaded, and `PICTURES` changes only between two screens.
+        restore_wallpaper(sys, shell, unsafe { &*core::ptr::addr_of!(PICTURES) });
+    }
 }
 
 /// Find the language packs and text entry modules on the card and load the chosen ones.
@@ -1154,8 +1178,9 @@ fn restore_wallpaper<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut S
     let source = shell.wallpaper_source;
     let path = source.as_str();
     if path.starts_with('#') {
+        // while its extension is away the choice is kept, and the first wallpaper shown
         let (n, look) = wallpaper::parse(path);
-        built_in_wallpaper(sys, shell, n, look);
+        built_in_wallpaper(sys, shell, n.unwrap_or(wallpaper::default()), look);
         return;
     }
     if !path.is_empty() {
@@ -1171,19 +1196,20 @@ fn restore_wallpaper<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut S
             return;
         }
     }
-    built_in_wallpaper(sys, shell, wallpaper::DEFAULT, wallpaper::parse("").1);
+    built_in_wallpaper(sys, shell, wallpaper::default(), wallpaper::parse("").1);
 }
 
 fn built_in_wallpaper<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell, n: usize, look: u32) {
     let paper = Wallpaper::gradient(n).unwrap_or_else(|| Wallpaper::Picture(paint_wallpaper(sys, n, shell.wallpaper_colors, look, look as u16)));
-    shell.set_wallpaper(paper, wallpaper::BUILT_IN[n]);
+    shell.set_wallpaper(paper, wallpaper::name(n).unwrap_or(""));
 }
 
 /// Paint one of the styles into the frame of the wallpaper in use. No app may be running.
 fn paint_wallpaper<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, n: usize, colors: usize, look: u32, phase: u16) -> &'static [u8] {
     // SAFETY: single-threaded, and no UI image is drawn meanwhile.
     let frame = unsafe { &mut *core::ptr::addr_of_mut!(WALLPAPER) };
-    wallpaper::paint(n, colors, look, phase, frame, scratch(sys).1.bytes());
+    let work = scratch(sys).1.bytes();
+    wallpaper::paint(sys, n, colors, look, phase, frame, work);
     bytes(frame)
 }
 
@@ -1529,7 +1555,7 @@ fn usb_session<D: Display, K: Keypad, S: Storage, P: Platform>(
     // the host may have changed anything: start over with the card
     sys.storage.remount();
     rescan(sys, mgr, shell);
-    load_language(sys, shell);
+    extensions_changed(sys, shell);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
     shell.show_group(ui, &Board::<S>::new(mgr, book_ref(), pictures, None));
 }

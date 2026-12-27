@@ -10,6 +10,7 @@
 //! [S, end)                Resources (iff FLAG_RESOURCES)
 //! [total_size-64, ..)     Ed25519 signature of everything before it (iff FLAG_SIGNED), see `sc-store`
 //! ```
+//! A package with `FLAG_DATA` has no executable, packing section or relocations: its resources are all there is.
 //! BSS is not stored; the loader zero-fills `bss_size` bytes after the data.
 
 pub const HEADER_SIZE: usize = 32;
@@ -29,7 +30,9 @@ pub const SIGN_SIZE: usize = 64;
 /// Simulator-only flag (never valid on a device build of the loader's callers that run ARM images):
 /// no executable, `entry_offset` indexes a host-native app table.
 pub const FLAG_SIM_NATIVE: u8 = 0x80;
-const KNOWN_FLAGS: u8 = FLAG_RESOURCES | FLAG_HOLES | FLAG_LZMA | FLAG_SIGNED | FLAG_SIM_NATIVE;
+/// Header flag: no code, only resources (OS 0.9.3): a language, a dictionary.
+pub const FLAG_DATA: u8 = 0x10;
+const KNOWN_FLAGS: u8 = FLAG_RESOURCES | FLAG_HOLES | FLAG_LZMA | FLAG_SIGNED | FLAG_DATA | FLAG_SIM_NATIVE;
 
 /// Fixed part of the packing section: stored size, CRC-32 of the executable without its holes, number of holes.
 pub const PACK_FIXED: usize = 12;
@@ -42,6 +45,70 @@ pub const META_FLAG_VERSION: u8 = 2;
 /// `Meta::flags`: the languages the app speaks are listed (OS 0.9.2; an older one refuses the package).
 pub const META_FLAG_LANGS: u8 = 4;
 pub const MAX_LANGS: usize = 16;
+/// `Meta::flags`: kind, category and displays are given (OS 0.9.3; an older one refuses the package).
+pub const META_FLAG_ABOUT: u8 = 8;
+pub const MAX_SCREENS: usize = 8;
+
+/// What a package is: an app, started from the menu, or an extension, which adds to what the system itself can do. The numbers
+/// are part of the format: new ones are appended, and an OS refuses a kind it does not know.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Kind {
+    #[default]
+    App = 0,
+    /// A language of the interface: resource 1 is a language pack (`lang.rs`).
+    Language = 1,
+    /// Text entry with a dictionary: resource 1 is a module (`input.rs`).
+    Input = 2,
+    /// Computed wallpapers: code, called with a `WallpaperCall` (`ext.rs`).
+    Wallpaper = 3,
+}
+
+impl Kind {
+    const ALL: [(Kind, &'static str); 4] = [(Kind::App, "app"), (Kind::Language, "language"), (Kind::Input, "input"), (Kind::Wallpaper, "wallpaper")];
+    pub fn from_u8(n: u8) -> Option<Self> {
+        Self::ALL.get(n as usize).map(|k| k.0)
+    }
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|k| k.1 == s).map(|k| k.0)
+    }
+    pub fn name(self) -> &'static str {
+        Self::ALL[self as usize].1
+    }
+    pub fn is_extension(self) -> bool {
+        self != Kind::App
+    }
+}
+
+/// Where the store shows an app. An OS shows those it does not know under `Other`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Category {
+    #[default]
+    Other = 0,
+    Games = 1,
+    Media = 2,
+    Office = 3,
+    Tools = 4,
+    Internet = 5,
+}
+
+impl Category {
+    pub const ALL: [(Category, &'static str); 6] =
+        [(Category::Other, "other"), (Category::Games, "games"), (Category::Media, "media"), (Category::Office, "office"), (Category::Tools, "tools"), (Category::Internet, "internet")];
+    pub fn from_u8(n: u8) -> Self {
+        Self::ALL.get(n as usize).map_or(Category::Other, |c| c.0)
+    }
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|c| c.1 == s).map(|c| c.0)
+    }
+    pub fn name(self) -> &'static str {
+        Self::ALL[self as usize].1
+    }
+}
+
+/// Resource of a language or text entry package that holds its data.
+pub const DATA_RES: u16 = 1;
 
 /// `major.minor.patch`, 8 + 8 + 16 bits, so that numbers compare like versions. 0 = not stated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -256,7 +323,7 @@ impl Header {
             return Err(HeaderError::BadFlags);
         }
         let packing = flags & (FLAG_HOLES | FLAG_LZMA);
-        if if flags & FLAG_SIM_NATIVE != 0 { packing != 0 } else { packing & FLAG_LZMA == 0 } {
+        if if flags & (FLAG_SIM_NATIVE | FLAG_DATA) != 0 { packing != 0 || flags & (FLAG_SIM_NATIVE | FLAG_DATA) == FLAG_SIM_NATIVE | FLAG_DATA } else { packing & FLAG_LZMA == 0 } {
             return Err(HeaderError::BadFlags);
         }
         if u16le(b, 6) as usize != HEADER_SIZE {
@@ -278,7 +345,11 @@ impl Header {
         if h.code_size % 4 != 0 || h.data_size % 4 != 0 {
             return Err(HeaderError::BadLayout);
         }
-        if !h.is_sim() && (h.code_size == 0 || (h.entry_offset & !1) >= h.code_size) {
+        let sizes = [h.entry_offset, h.code_size, h.data_size, h.bss_size, h.reloc_count];
+        if h.is_data() && (sizes != [0; 5] || !h.has_resources()) {
+            return Err(HeaderError::BadLayout);
+        }
+        if h.has_code() && (h.code_size == 0 || (h.entry_offset & !1) >= h.code_size) {
             return Err(HeaderError::BadLayout);
         }
         Ok(h)
@@ -286,6 +357,16 @@ impl Header {
 
     pub fn is_sim(&self) -> bool {
         self.flags & FLAG_SIM_NATIVE != 0
+    }
+
+    /// Only resources.
+    pub fn is_data(&self) -> bool {
+        self.flags & FLAG_DATA != 0
+    }
+
+    /// An executable for the phone is inside.
+    pub fn has_code(&self) -> bool {
+        !self.is_sim() && !self.is_data()
     }
 
     pub fn has_resources(&self) -> bool {
@@ -299,14 +380,14 @@ impl Header {
     }
 
     /// Resolve section offsets once the metadata size is known; everything checked for overflow.
-    /// `read(offset, buf)` fills `buf` from the file, false = it cannot; it is not called for a simulator package.
+    /// `read(offset, buf)` fills `buf` from the file, false = it cannot; it is not called for a package without code for the phone.
     pub fn layout(&self, metadata_size: u32, mut read: impl FnMut(u32, &mut [u8]) -> bool) -> Result<Layout, HeaderError> {
         let bad = HeaderError::BadLayout;
         let mut exec_off = (HEADER_SIZE as u32).checked_add(metadata_size).ok_or(bad)?;
         let image_size = self.code_size.checked_add(self.data_size).ok_or(bad)?;
         let (mut stored, mut body, mut crc) = (image_size, image_size, 0);
         let (mut holes, mut hole_count) = ([Hole::default(); MAX_HOLES], 0);
-        if !self.is_sim() {
+        if self.has_code() {
             let mut fixed = [0; PACK_FIXED];
             if !read(exec_off, &mut fixed) {
                 return Err(bad);
@@ -373,10 +454,12 @@ impl Header {
 ///
 /// ```text
 /// u16 metadata_size (incl. these 7 bytes, <= 512) | u8 id_len | u8 name_len | u8 vendor_len
-/// | u8 scheme_count | u8 flags | id | name | vendor | scheme_count * { u8 len; bytes } | [n * lang | u8 n]
+/// | u8 scheme_count | u8 flags | id | name | vendor | scheme_count * { u8 len; bytes }
+/// | [n * { u16 width | u16 height } | u8 kind | u8 category | u8 n] | [n * lang | u8 n]
 /// | [u32 permissions] | [u32 version | u32 min_os]
 /// ```
-/// `flags` bit 0 says the permission mask is present, bit 1 the versions, bit 2 the languages; all other bits must be 0.
+/// `flags` bit 0 says the permission mask is present, bit 1 the versions, bit 2 the languages, bit 3 kind, category and the
+/// displays it is made for (none = it does not tell, at most 8); all other bits must be 0.
 /// `lang` is a code like in a language pack: 2 to 4 of `a-z`, zero padded to 4 bytes. `n` is 1..=16, no code comes twice.
 #[derive(Clone, Copy, Debug)]
 pub struct Meta<'a> {
@@ -389,8 +472,11 @@ pub struct Meta<'a> {
     pub permissions: u32,
     pub version: Version,
     pub min_os: Version,
+    pub kind: Kind,
+    pub category: Category,
     schemes: &'a [u8],
     langs: &'a [u8],
+    screens: &'a [u8],
 }
 
 fn id_char_ok(c: u8) -> bool {
@@ -417,7 +503,7 @@ impl<'a> Meta<'a> {
     /// `b` must be exactly the metadata section.
     pub fn parse(b: &'a [u8]) -> Result<Self, HeaderError> {
         let bad = HeaderError::BadMeta;
-        if b.len() < META_FIXED || meta_size([b[0], b[1]])? as usize != b.len() || b[6] & !(META_FLAG_PERMS | META_FLAG_VERSION | META_FLAG_LANGS) != 0 {
+        if b.len() < META_FIXED || meta_size([b[0], b[1]])? as usize != b.len() || b[6] & !(META_FLAG_PERMS | META_FLAG_VERSION | META_FLAG_LANGS | META_FLAG_ABOUT) != 0 {
             return Err(bad);
         }
         let (il, nl, vl, sc) = (b[2] as usize, b[3] as usize, b[4] as usize, b[5]);
@@ -451,7 +537,7 @@ impl<'a> Meta<'a> {
         let min_os = Version(number(META_FLAG_VERSION)?);
         let version = Version(number(META_FLAG_VERSION)?);
         let permissions = number(META_FLAG_PERMS)?;
-        let (schemes, langs) = if b[6] & META_FLAG_LANGS != 0 {
+        let (rest, langs) = if b[6] & META_FLAG_LANGS != 0 {
             let (&n, rest) = tail.split_last().ok_or(bad)?;
             let n = n as usize;
             if n == 0 || n > MAX_LANGS || n * 4 > rest.len() {
@@ -464,11 +550,25 @@ impl<'a> Meta<'a> {
         if langs.chunks_exact(4).enumerate().any(|(i, c)| !lang_ok(c) || langs.chunks_exact(4).take(i).any(|o| o == c)) {
             return Err(bad);
         }
+        let (mut kind, mut category, mut schemes, mut screens) = (Kind::App, Category::Other, rest, &rest[..0]);
+        if b[6] & META_FLAG_ABOUT != 0 {
+            let (rest, &[k, c, n]) = rest.split_last_chunk::<3>().ok_or(bad)?;
+            let n = n as usize;
+            if n > MAX_SCREENS || n * 4 > rest.len() {
+                return Err(bad);
+            }
+            (schemes, screens) = rest.split_at(rest.len() - n * 4);
+            // a kind this OS does not know would only lie around
+            (kind, category) = (Kind::from_u8(k).ok_or(bad)?, Category::from_u8(c));
+            if screens.chunks_exact(2).any(|v| v == [0, 0]) {
+                return Err(bad);
+            }
+        }
         // a package that wants something this OS does not have is refused rather than run without it
         if permissions & !perm::KNOWN != 0 {
             return Err(bad);
         }
-        let meta = Meta { size: b.len() as u16, id: s(id_b)?, name, vendor, scheme_count: sc, permissions, version, min_os, schemes, langs };
+        let meta = Meta { size: b.len() as u16, id: s(id_b)?, name, vendor, scheme_count: sc, permissions, version, min_os, kind, category, schemes, langs, screens };
         // Walk the scheme list: it must fill the rest of the section exactly.
         let mut n = 0usize;
         let mut rest = meta.schemes;
@@ -491,6 +591,11 @@ impl<'a> Meta<'a> {
         self.langs.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]])
     }
 
+    /// Width and height of the displays it is made for; empty if the package does not tell.
+    pub fn screens(&self) -> impl ExactSizeIterator<Item = (u16, u16)> + 'a {
+        self.screens.chunks_exact(4).map(|c| (u16le(c, 0), u16le(c, 2)))
+    }
+
     /// The language the app should use on a phone set to `phone`: that one if the app speaks it or does not tell, else its main one.
     pub fn language_for(&self, phone: [u8; 4]) -> [u8; 4] {
         if self.languages().any(|l| l == phone) { phone } else { self.languages().next().unwrap_or(phone) }
@@ -507,12 +612,19 @@ impl<'a> Meta<'a> {
         Self::build_with(id, name, vendor, schemes, 0, Default::default(), &[])
     }
 
-    /// Like [`Meta::build`], asking for the `perm::*` bits in `permissions` (no permission field when 0);
-    /// `versions` are the app's own and the oldest OS (no field when both are 0), `langs` the languages, main one first.
     #[cfg(any(feature = "std", test))]
     pub fn build_with(id: &str, name: &str, vendor: &str, schemes: &[&str], permissions: u32, versions: (Version, Version), langs: &[&str]) -> Result<std::vec::Vec<u8>, HeaderError> {
+        Self::build_about(id, name, vendor, schemes, permissions, versions, langs, None)
+    }
+
+    /// Like [`Meta::build`], asking for the `perm::*` bits in `permissions` (no permission field when 0);
+    /// `versions` are the app's own and the oldest OS (no field when both are 0), `langs` the languages, main one first;
+    /// `about` kind, category and displays (no field when `None`).
+    #[cfg(any(feature = "std", test))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_about(id: &str, name: &str, vendor: &str, schemes: &[&str], permissions: u32, versions: (Version, Version), langs: &[&str], about: Option<(Kind, Category, &[(u16, u16)])>) -> Result<std::vec::Vec<u8>, HeaderError> {
         let mut v = std::vec![0u8; 2];
-        let flags = if permissions != 0 { META_FLAG_PERMS } else { 0 } | if versions != Default::default() { META_FLAG_VERSION } else { 0 } | if langs.is_empty() { 0 } else { META_FLAG_LANGS };
+        let flags = if permissions != 0 { META_FLAG_PERMS } else { 0 } | if versions != Default::default() { META_FLAG_VERSION } else { 0 } | if langs.is_empty() { 0 } else { META_FLAG_LANGS } | if about.is_some() { META_FLAG_ABOUT } else { 0 };
         v.extend_from_slice(&[id.len() as u8, name.len() as u8, vendor.len() as u8, schemes.len() as u8, flags]);
         v.extend_from_slice(id.as_bytes());
         v.extend_from_slice(name.as_bytes());
@@ -520,6 +632,10 @@ impl<'a> Meta<'a> {
         for s in schemes {
             v.push(s.len() as u8);
             v.extend_from_slice(s.as_bytes());
+        }
+        if let Some((kind, category, screens)) = about {
+            screens.iter().for_each(|(w, h)| v.extend([w.to_le_bytes(), h.to_le_bytes()].concat()));
+            v.extend([kind as u8, category as u8, screens.len() as u8]);
         }
         for l in langs {
             let mut code = [0; 4];
@@ -798,6 +914,52 @@ mod tests {
             b.extend_from_slice(tail);
             b[0] = b.len() as u8;
             assert!(Meta::parse(&b).is_err(), "{tail:?}");
+        }
+    }
+
+    #[test]
+    fn kind_category_and_displays_round_trip() {
+        let both = (Version::parse("1.0.0").unwrap(), Version::parse("0.9.3").unwrap());
+        for screens in [&[][..], &[(240, 320)], &[(240, 320), (128, 160)]] {
+            for langs in [&[][..], &["uk"]] {
+                let b = Meta::build_about("a.b", "A", "me", &["sms"], perm::CAMERA, both, langs, Some((Kind::Input, Category::Tools, screens))).unwrap();
+                let m = Meta::parse(&b).unwrap();
+                assert_eq!((m.kind, m.category, m.permissions, m.version, m.min_os), (Kind::Input, Category::Tools, perm::CAMERA, both.0, both.1));
+                assert_eq!(m.screens().collect::<std::vec::Vec<_>>(), screens);
+                assert_eq!((m.languages().count(), m.schemes().collect::<std::vec::Vec<_>>()), (langs.len(), std::vec!["sms"]));
+            }
+        }
+        let old = Meta::build("a.b", "A", "", &[]).unwrap();
+        let m = Meta::parse(&old).unwrap();
+        assert_eq!((m.kind, m.category, m.screens().count()), (Kind::App, Category::Other, 0));
+        let mut b = Meta::build_about("a.b", "A", "", &[], 0, Default::default(), &[], Some((Kind::App, Category::Games, &[(240, 320)]))).unwrap();
+        let n = b.len();
+        b[n - 2] = 77;
+        assert_eq!(Meta::parse(&b).unwrap().category, Category::Other, "a category of the future");
+        for (at, v) in [(n - 3, 77), (n - 1, 2), (n - 1, 9), (n - 5, 0)] {
+            let mut c = b.clone();
+            c[at] = v;
+            if at == n - 5 {
+                c[at + 1] = 0; // a display without height
+            }
+            assert!(Meta::parse(&c).is_err(), "{at}");
+        }
+    }
+
+    #[test]
+    fn a_package_may_be_only_data() {
+        let meta = Meta::build("a.b", "A", "", &[]).unwrap();
+        let res = build_resources(&[(DATA_RES, RES_BINARY, b"words")]).unwrap();
+        let total = (HEADER_SIZE + meta.len() + res.len()) as u32;
+        let hdr = Header { flags: FLAG_DATA | FLAG_RESOURCES, total_size: total, entry_offset: 0, code_size: 0, data_size: 0, bss_size: 0, reloc_count: 0 };
+        let mut hb = [0; HEADER_SIZE];
+        hdr.write(&mut hb);
+        let h = Header::parse(&hb, total).unwrap();
+        let lay = h.layout(meta.len() as u32, |_, _| panic!("nothing to read")).unwrap();
+        assert_eq!((lay.res_off, lay.image_size), (total - res.len() as u32, 0));
+        for bad in [Header { code_size: 4, ..hdr }, Header { flags: FLAG_DATA, ..hdr }, Header { flags: hdr.flags | FLAG_LZMA, ..hdr }, Header { flags: hdr.flags | FLAG_SIM_NATIVE, ..hdr }, Header { entry_offset: 1, ..hdr }] {
+            bad.write(&mut hb);
+            assert!(Header::parse(&hb, total).is_err(), "{bad:?}");
         }
     }
 

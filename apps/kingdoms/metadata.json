@@ -1,14 +1,16 @@
 {
   "id": "com.sc6531e.kingdoms",
   "name": "Tiny Kingdoms",
-  "vendor": "sc6531e",
-  "version": "1.2.0",
-  "min_os": "0.9.2",
+  "vendor": "LOSOS",
+  "version": "1.2.1",
+  "min_os": "0.9.3",
   "about": {
     "en": "A turn-based strategy game: cities, research, trade and war.",
     "uk": "Покрокова стратегія: міста, наука, торгівля і війна."
   },
+  "category": "games",
   "languages": ["en", "uk"],
+  "screens": ["240x320"],
   "icons": "icons",
   "permissions": []
 }

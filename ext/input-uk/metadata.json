@@ -1,0 +1,14 @@
+{
+  "id": "com.sc6531e.input-uk",
+  "name": "Українська T9",
+  "vendor": "LOSOS",
+  "version": "1.0.0",
+  "min_os": "0.9.3",
+  "about": {
+    "en": "Ukrainian text entry with a dictionary. Words: FrequencyWords (CC BY-SA 4.0), LibreOffice (MPL 1.1).",
+    "uk": "Українська клавіатура зі словником. Слова: FrequencyWords (CC BY-SA 4.0), LibreOffice (MPL 1.1)."
+  },
+  "kind": "input",
+  "languages": ["uk"],
+  "icons": "icons"
+}

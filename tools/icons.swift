@@ -32,6 +32,11 @@ let tiles = [
     app("racer", "flag", 0xff9e28, 0xb64510),
     app("keys", "keypad", 0x7186a6, 0x344561),
     app("demo3d", "cube", 0x38b6ff, 0x1c5dae),
+    // extensions
+    Tile(out: "ext/lang-uk/icons/", glyph: "language", top: 0x00b6e7, bottom: 0x105d9e),
+    Tile(out: "ext/input-uk/icons/", glyph: "keypad", top: 0x5179ff, bottom: 0x283cae),
+    Tile(out: "ext/input-en/icons/", glyph: "keypad", top: 0x30c39e, bottom: 0x107561),
+    Tile(out: "ext/wallpapers/icons/", glyph: "image", top: 0xff51be, bottom: 0x8e28a6),
 ]
 
 func context(_ side: Int) -> CGContext {

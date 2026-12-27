@@ -1,7 +1,7 @@
 //! Screens for making the phone yours: wallpaper, theme, font size, profiles, date and time, reset.
 use crate::clock::{self, DateTime};
 use crate::draw::*;
-use crate::wallpaper::{swatch, Wallpaper, BUILT_IN, COLORS};
+use crate::wallpaper::{self, swatch, Wallpaper, COLORS};
 use crate::{dial_char, Action, Host, Screen, Shell, PROFILES};
 use core::fmt::Write;
 use sc_abi::key;
@@ -27,7 +27,7 @@ impl Shell {
         let name = match self.screen() {
             _ if !self.wallpaper_moves || self.saves_power() || self.call_alive() => return None,
             Screen::Home | Screen::Lock => self.wallpaper_name.as_str(),
-            Screen::WallpaperPreview => BUILT_IN.get(self.wallpaper_sel)?,
+            Screen::WallpaperPreview => wallpaper::name(self.wallpaper_sel)?,
             _ => return None,
         };
         crate::wallpaper::style(name)
@@ -61,7 +61,7 @@ impl Shell {
         set_theme(0);
         set_hue(0);
         sc_nui::set_text_size(self.font_size);
-        self.set_wallpaper(Wallpaper::PLAIN, BUILT_IN[crate::wallpaper::DEFAULT]);
+        self.set_wallpaper(Wallpaper::PLAIN, wallpaper::DEFAULT_NAME);
         self.wallpaper_source = crate::settings::Source::NONE;
     }
 
@@ -82,7 +82,7 @@ impl Shell {
             },
             WallpaperPreview => match k {
                 key::LEFT | key::RIGHT => {
-                    let n = BUILT_IN.len() + host.picture_count();
+                    let n = wallpaper::count() + host.picture_count();
                     self.wallpaper_sel = (self.wallpaper_sel + if k == key::RIGHT { 1 } else { n - 1 }) % n;
                     return Action::PreviewWallpaper(self.wallpaper_sel);
                 }
@@ -213,7 +213,7 @@ impl Shell {
         title(root, "Wallpaper");
         softkeys(root, "Preview", "Back");
         let l = self.make_list(root, 42, 252, row_h());
-        self.count = (BUILT_IN.len() + host.picture_count()).min(crate::MAX_ROWS);
+        self.count = (wallpaper::count() + host.picture_count()).min(crate::MAX_ROWS);
         for i in 0..self.count {
             let name = wallpaper_name(host, i);
             let r = row(l, i as i32 * row_h(), None, name);
@@ -227,7 +227,7 @@ impl Shell {
         let card = root.rect(14, 236, 212, 46).fill_opa(0x0c1626, 185, 10);
         card.label(8, 7, 196, Font::S14, ink(), Align::Center, wallpaper_name(host, self.wallpaper_sel)).ellipsis(17);
         let mut t = Text::new();
-        t.say("{}  {} of {}  {}", &[&sym::LEFT, &(self.wallpaper_sel + 1), &(BUILT_IN.len() + host.picture_count()), &sym::RIGHT]);
+        t.say("{}  {} of {}  {}", &[&sym::LEFT, &(self.wallpaper_sel + 1), &(wallpaper::count() + host.picture_count()), &sym::RIGHT]);
         card.label(0, 27, 212, Font::S12, ink2(), Align::Center, t.as_str());
         self.clock_face(root, -1, 34);
         softkeys(root, "Set", "Back");
@@ -306,8 +306,8 @@ impl Shell {
         let names: [&str; crate::lang::MAX + 1] = core::array::from_fn(|i| all.name(i));
         self.choices(root, "Language", &names[..all.count()], all.index(self.language));
         if all.count() == 1 {
-            root.label(12, 110, 216, Font::S12, ink2(), Align::Center, tr("Put language files (.lng) in the"));
-            root.label(12, 126, 216, Font::S12, ink2(), Align::Center, tr("lang folder on the memory card"));
+            root.label(12, 110, 216, Font::S12, ink2(), Align::Center, tr("More languages are in Caviar"));
+            root.label(12, 126, 216, Font::S12, ink2(), Align::Center, tr("under Extensions"));
         }
         self.languages = all;
     }
@@ -361,9 +361,9 @@ impl Shell {
 }
 
 fn wallpaper_name<H: Host>(host: &H, i: usize) -> &str {
-    match BUILT_IN.get(i) {
+    match wallpaper::name(i) {
         Some(n) => tr(n),
-        None => host.picture_name(i - BUILT_IN.len()),
+        None => host.picture_name(i - wallpaper::count()),
     }
 }
 

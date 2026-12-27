@@ -9,14 +9,30 @@ pub fn rgb565(r: u8, g: u8, b: u8) -> u16 {
 /// Convert a PNG that is exactly `side` x `side` pixels. The colour of a fully transparent pixel is stored as 0 so that
 /// equal icons give equal bytes whatever the tool left under the alpha.
 pub fn png_to_icon(bytes: &[u8], side: usize) -> Result<Vec<u8>, String> {
+    let (w, h, rgb, alpha) = decode(bytes)?;
+    if (w, h) != (side, side) {
+        return Err(format!("icon must be {side}x{side}, is {w}x{h}"));
+    }
+    if alpha.iter().all(|&a| a == 0) {
+        return Err("icon is fully transparent".into());
+    }
+    Ok([rgb, alpha].concat())
+}
+
+/// A picture of a whole display: width, height, RGB565 little-endian.
+pub fn png_to_frame(bytes: &[u8]) -> Result<(u16, u16, Vec<u8>), String> {
+    let (w, h, rgb, _) = decode(bytes)?;
+    let size = |v: usize| u16::try_from(v).ok().filter(|v| (1..=320).contains(v)).ok_or("a picture is at most 320 px wide and high".to_string());
+    Ok((size(w)?, size(h)?, rgb))
+}
+
+/// Width, height, RGB565, alpha.
+fn decode(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>, Vec<u8>), String> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut rd = dec.read_info().map_err(|e| format!("PNG: {e}"))?;
     let mut buf = vec![0u8; rd.output_buffer_size()];
     let info = rd.next_frame(&mut buf).map_err(|e| format!("PNG: {e}"))?;
-    if (info.width as usize, info.height as usize) != (side, side) {
-        return Err(format!("icon must be {side}x{side}, is {}x{}", info.width, info.height));
-    }
     let (n, has_alpha, gray) = match info.color_type {
         png::ColorType::Rgba => (4, true, false),
         png::ColorType::Rgb => (3, false, false),
@@ -24,8 +40,7 @@ pub fn png_to_icon(bytes: &[u8], side: usize) -> Result<Vec<u8>, String> {
         png::ColorType::Grayscale => (1, false, true),
         png::ColorType::Indexed => return Err("indexed PNG was not expanded".into()),
     };
-    let mut out = Vec::with_capacity(side * side * 3);
-    let mut alpha = Vec::with_capacity(side * side);
+    let (mut out, mut alpha) = (vec![], vec![]);
     for px in buf[..info.buffer_size()].chunks_exact(n) {
         let a = if has_alpha { px[n - 1] } else { 255 };
         let (r, g, b) = if gray { (px[0], px[0], px[0]) } else { (px[0], px[1], px[2]) };
@@ -33,9 +48,5 @@ pub fn png_to_icon(bytes: &[u8], side: usize) -> Result<Vec<u8>, String> {
         out.extend_from_slice(&c.to_le_bytes());
         alpha.push(a);
     }
-    if alpha.iter().all(|&a| a == 0) {
-        return Err("icon is fully transparent".into());
-    }
-    out.extend_from_slice(&alpha);
-    Ok(out)
+    Ok((info.width as usize, info.height as usize, out, alpha))
 }

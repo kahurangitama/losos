@@ -171,11 +171,13 @@ impl Shell {
             if let Some(top) = top_layer(name) {
                 row_icon(r, top, ink());
             }
+            let no_engine = crate::wallpaper::styles() == 0;
             let mut size = Text::new();
             size.say("{} pt", &[&self.font_size]);
             let value = match name {
                 "Wallpaper" if self.wallpaper_source.is_file() => self.wallpaper_name.as_str(),
                 "Wallpaper" => tr(self.wallpaper_name.as_str()),
+                "Wallpaper colours" | "Motion speed" if no_engine => tr("No extension"),
                 "Wallpaper colours" => tr(COLORS[self.wallpaper_colors]),
                 "Motion speed" => tr(SPEEDS[self.wallpaper_speed].0),
                 "Theme" => tr(THEMES[theme_index()]),
@@ -200,6 +202,7 @@ impl Shell {
                     segments(r, 148, 6 + (row_h() - 28) / 2, level as i32, self.level_change(!bright as usize, level));
                 }
                 "Speaker" => row_switch(r, !self.speaker_off),
+                "Moving wallpaper" if no_engine => row_value(r, tr("No extension"), true),
                 "Moving wallpaper" => row_switch(r, self.wallpaper_moves),
                 "Notices on the lock screen" => row_switch(r, self.lock_notices),
                 "Power bank" if self.power_bank_supported => row_switch(r, self.power_bank),
@@ -351,6 +354,7 @@ impl Shell {
                     "Brightness" => self.show(ui, host, Brightness, 0),
                     "Screen picture" => self.show(ui, host, Picture, 0),
                     "Wallpaper" => self.show(ui, host, Wallpapers, self.wallpaper_sel),
+                    "Wallpaper colours" | "Moving wallpaper" | "Motion speed" if crate::wallpaper::styles() == 0 => self.toast(ui, "Get the wallpapers in Caviar"),
                     "Wallpaper colours" => self.show(ui, host, WallpaperColors, self.wallpaper_colors),
                     "Theme" => self.show(ui, host, Theme, theme_index()),
                     "Colour theme" => self.show(ui, host, Hue, hue()),

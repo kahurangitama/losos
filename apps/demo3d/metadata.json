@@ -1,13 +1,16 @@
 {
   "id": "com.sc6531e.demo3d",
   "name": "3D Demo",
-  "vendor": "sc6531e",
-  "version": "1.0.0",
-  "min_os": "0.4.0",
+  "vendor": "LOSOS",
+  "version": "1.0.1",
+  "min_os": "0.9.3",
   "about": {
     "en": "Shows what the 3D engine can do.",
     "uk": "Показує можливості 3D-рушія."
   },
+  "category": "other",
+  "languages": ["en"],
+  "screens": ["240x320"],
   "icons": "icons",
   "permissions": ["display.direct"]
 }

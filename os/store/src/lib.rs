@@ -4,9 +4,11 @@
 
 mod job;
 mod list;
+mod media;
 
 pub use job::{clean, verify, Job, Problem, Step};
-pub use list::{Entry, List, LIST_MAX, MAX_APPS};
+pub use list::{Entry, List, LIST_MAX, MAX_APPS, MAX_SHOTS};
+pub use media::{Media, THUMB};
 
 use sha2::{Digest, Sha256};
 

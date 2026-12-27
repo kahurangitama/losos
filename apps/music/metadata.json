@@ -1,12 +1,15 @@
 {
   "id": "com.sc6531e.music",
   "name": "Music",
-  "vendor": "sc6531e",
-  "version": "1.0.0",
-  "min_os": "0.4.0",
+  "vendor": "LOSOS",
+  "version": "1.0.1",
+  "min_os": "0.9.3",
   "about": {
     "en": "Plays music from the card.",
     "uk": "Грає музику з картки."
   },
+  "category": "media",
+  "languages": ["en"],
+  "screens": ["240x320"],
   "icons": "icons"
 }

@@ -1,0 +1,14 @@
+{
+  "id": "com.sc6531e.input-en",
+  "name": "English T9",
+  "vendor": "LOSOS",
+  "version": "1.0.0",
+  "min_os": "0.9.3",
+  "about": {
+    "en": "A dictionary for English text entry. Words: FrequencyWords (CC BY-SA 4.0), LibreOffice.",
+    "uk": "Словник для набору англійською. Слова: FrequencyWords (CC BY-SA 4.0), LibreOffice."
+  },
+  "kind": "input",
+  "languages": ["en"],
+  "icons": "icons"
+}

@@ -4,11 +4,13 @@
 #[cfg(any(feature = "std", test))]
 extern crate std;
 
+pub mod ext;
 pub mod header;
 pub mod input;
 pub mod lang;
 pub mod sysapi;
 
+pub use ext::*;
 pub use header::*;
 pub use input::*;
 pub use lang::*;

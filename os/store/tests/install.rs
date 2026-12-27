@@ -247,7 +247,7 @@ fn refuses_what_the_list_did_not_promise() {
     // other permissions than shown to the user
     let text = String::from_utf8(shop("1.0.0", 1).1).unwrap();
     let (mut net, _) = shop("1.0.0", 1);
-    let more = text.replace("\t0\tCalculator", "\t2\tCalculator");
+    let more = text.replacen("\t0\t0\t0\t", "\t2\t0\t0\t", 1);
     assert_ne!(more, text);
     refused(&mut net, more.as_bytes());
     // no signature at all

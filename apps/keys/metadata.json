@@ -1,12 +1,15 @@
 {
   "id": "com.sc6531e.keys",
   "name": "Keys",
-  "vendor": "sc6531e",
-  "version": "1.0.0",
-  "min_os": "0.4.0",
+  "vendor": "LOSOS",
+  "version": "1.0.1",
+  "min_os": "0.9.3",
   "about": {
     "en": "Shows which key is pressed.",
     "uk": "Показує, яку клавішу натиснуто."
   },
+  "category": "tools",
+  "languages": ["en"],
+  "screens": ["240x320"],
   "icons": "icons"
 }

@@ -12,7 +12,6 @@ use std::path::Path;
 
 /// Languages of the list; phones with another language take the first one.
 pub const LANGS: [&str; 2] = ["en", "uk"];
-const ICON: usize = ICON_SIDES[0];
 
 /// Private key from the PEM file `openssl genpkey -algorithm ed25519` writes.
 pub fn read_key(pem: &str) -> Result<SigningKey, String> {
@@ -52,15 +51,15 @@ fn meta(cvr: &[u8]) -> Result<Meta<'_>, String> {
     Meta::parse(cvr.get(HEADER_SIZE..HEADER_SIZE + n).ok_or("cut off")?).map_err(e)
 }
 
-/// The small icon, all transparent if the app has none.
-fn icon(cvr: &[u8]) -> Result<Vec<u8>, String> {
+/// The icon of the size `ICON_SIDES[which]`, all transparent if the app has none.
+fn icon(cvr: &[u8], which: usize) -> Result<Vec<u8>, String> {
     let e = |e| format!("{e:?}");
     let hdr = Header::parse(cvr, cvr.len() as u32).map_err(e)?;
     let read = |at: u32, b: &mut [u8]| cvr.get(at as usize..at as usize + b.len()).map(|s| b.copy_from_slice(s)).is_some();
     let res = hdr.layout(meta(cvr)?.size as u32, read).map_err(e)?.res_off;
-    let mut out = vec![0; icon_bytes(ICON)];
+    let mut out = vec![0; icon_bytes(ICON_SIDES[which])];
     if hdr.has_resources() {
-        if let Some((at, size)) = find_resource(hdr.content_end() - res, ICON_RES_BASE, |o, b| read(res + o, b)).map_err(e)? {
+        if let Some((at, size)) = find_resource(hdr.content_end() - res, ICON_RES_BASE + which as u16, |o, b| read(res + o, b)).map_err(e)? {
             if size as usize != out.len() || !read(res + at, &mut out) {
                 return Err("bad icon".into());
             }
@@ -69,11 +68,39 @@ fn icon(cvr: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Files of the store, path and contents: signed `apps`, one list per language, the icons.
+/// As the phone unpacks it.
+fn squeeze(data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut packed = vec![0; data.len() + data.len() / 8 + 64];
+    let n = sc_lzma::pack(data, &mut packed, &mut vec![0; 1 << 16], &mut vec![0; sc_lzma::WINDOW], 1000).ok_or("does not pack")?;
+    packed.truncate(n);
+    Ok(packed)
+}
+
+/// Half as wide and high: each pixel the mean of four.
+fn thumb((w, h, px): &(u16, u16, Vec<u8>)) -> Result<Vec<u8>, String> {
+    let (w, h) = (*w as usize, *h as usize);
+    if (w / 2, h / 2) != sc_store::THUMB {
+        return Err(format!("the pictures must be {}x{}", sc_store::THUMB.0 * 2, sc_store::THUMB.1 * 2));
+    }
+    let at = |x: usize, y: usize| u16::from_le_bytes([px[(y * w + x) * 2], px[(y * w + x) * 2 + 1]]) as u32;
+    let mut out = vec![];
+    for y in (0..h).step_by(2) {
+        for x in (0..w).step_by(2) {
+            let mean = |shift: u32, mask: u32| ([(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|(i, j)| at(x + i, y + j) >> shift & mask).sum::<u32>() + 2) / 4;
+            out.extend(((mean(11, 31) << 11 | mean(5, 63) << 5 | mean(0, 31)) as u16).to_le_bytes());
+        }
+    }
+    Ok(out)
+}
+
+/// Files of the store, path and contents: signed `apps`, one list per language, the icons, and for the page of each app its `media`.
 pub fn build(apps: &[Vec<u8>], specs: &[AppSpec], key: &SigningKey) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut files = vec![];
     let mut rows = LANGS.map(|_| String::new());
     let mut icons = vec![];
+    if apps.len() > sc_store::MAX_APPS {
+        return Err(format!("more than {} apps", sc_store::MAX_APPS));
+    }
     let mut apps: Vec<(Meta, &Vec<u8>)> = apps.iter().map(|a| Ok((meta(a)?, a))).collect::<Result<_, String>>()?;
     apps.sort_by_key(|(m, _)| m.name);
     for (m, cvr) in &apps {
@@ -85,17 +112,23 @@ pub fn build(apps: &[Vec<u8>], specs: &[AppSpec], key: &SigningKey) -> Result<Ve
         let signed = sign(cvr, key).map_err(|t| e(&t))?;
         for (rows, lang) in rows.iter_mut().zip(LANGS) {
             let about = spec.about.get(lang).ok_or_else(|| e(&format!("no \"about\" in '{lang}'")))?;
-            writeln!(rows, "{}\t{}\t{}\t{}\t{:x}\t{}\t{about}", m.id, m.version, m.min_os, signed.len(), m.permissions, m.name).unwrap();
+            let langs: Vec<String> = m.languages().map(|l| String::from_utf8_lossy(&l).trim_end_matches('\0').to_string()).collect();
+            let screens: Vec<String> = m.screens().map(|(w, h)| format!("{w}x{h}")).collect();
+            write!(rows, "{}\t{}\t{}\t{}\t{:x}\t", m.id, m.version, m.min_os, signed.len(), m.permissions).unwrap();
+            writeln!(rows, "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{about}", m.kind as u8, m.category as u8, langs.join(","), screens.join(","), spec.shots.len(), m.vendor, m.name).unwrap();
         }
-        icons.extend(icon(cvr).map_err(|t| e(&t))?);
+        icons.extend(icon(cvr, 0).map_err(|t| e(&t))?);
+        let mut media = icon(cvr, 1).map_err(|t| e(&t))?;
+        for (n, shot) in spec.shots.iter().enumerate() {
+            media.extend(thumb(shot).map_err(|t| e(&t))?);
+            files.push((format!("media/{}-{}-{}.bin", m.id, m.version, n + 1), squeeze(&shot.2).map_err(|t| e(&t))?));
+        }
+        files.push((format!("media/{}-{}.bin", m.id, m.version), squeeze(&media).map_err(|t| e(&t))?));
         files.push((format!("apps/{}-{}.cvr", m.id, m.version), signed));
     }
-    // smaller than the icons for sure: large parts of them are transparent
-    let mut packed = vec![0; icons.len() + 64];
-    let n = sc_lzma::pack(&icons, &mut packed, &mut vec![0; 1 << 16], &mut vec![0; sc_lzma::WINDOW], 1000).ok_or("the icons do not pack")?;
-    packed.truncate(n);
+    let packed = squeeze(&icons)?;
     for (rows, lang) in rows.iter().zip(LANGS) {
-        let list = format!("CAVIAR 1 {:08x}\n{rows}end\n", crc32(0, &packed)).into_bytes();
+        let list = format!("CAVIAR 2 {:08x}\n{rows}end\n", crc32(0, &packed)).into_bytes();
         // read it with the code of the phone
         if sc_store::List::parse(&list).is_none_or(|l| l.len() != apps.len()) || list.len() > sc_store::LIST_MAX {
             return Err(format!("the list in '{lang}' is not valid (too many apps, an id twice, or longer than {} bytes)", sc_store::LIST_MAX));
@@ -110,12 +143,16 @@ pub fn build(apps: &[Vec<u8>], specs: &[AppSpec], key: &SigningKey) -> Result<Ve
 /// them will not notice.
 pub fn write(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<Vec<String>, String> {
     let e = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-    let apps = dir.join("apps");
-    std::fs::create_dir_all(&apps).map_err(|x| e(&apps, x))?;
     let mut old = HashMap::new();
-    for f in std::fs::read_dir(&apps).map_err(|x| e(&apps, x))?.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|x| x == "cvr")) {
-        old.insert(format!("apps/{}", f.file_name().unwrap().to_string_lossy()), std::fs::read(&f).map_err(|x| e(&f, x))?);
-        std::fs::remove_file(&f).map_err(|x| e(&f, x))?;
+    for (sub, ends) in [("apps", "cvr"), ("media", "bin")] {
+        let folder = dir.join(sub);
+        std::fs::create_dir_all(&folder).map_err(|x| e(&folder, x))?;
+        for f in std::fs::read_dir(&folder).map_err(|x| e(&folder, x))?.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|x| x == ends)) {
+            if sub == "apps" {
+                old.insert(format!("apps/{}", f.file_name().unwrap().to_string_lossy()), std::fs::read(&f).map_err(|x| e(&f, x))?);
+            }
+            std::fs::remove_file(&f).map_err(|x| e(&f, x))?;
+        }
     }
     for (name, data) in files {
         let p = dir.join(name);

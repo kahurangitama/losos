@@ -8,7 +8,7 @@ pub mod pinmap;
 pub mod plan;
 pub mod store;
 
-use sc_abi::{build_resources, crc32, Header, Hole, Meta, FLAG_HOLES, FLAG_LZMA, FLAG_RESOURCES, FLAG_SIM_NATIVE, HEADER_SIZE, MAX_HOLES, ICON_RES_BASE, ICON_SIDES, icon_bytes, RES_AUDIO, RES_BINARY, RES_BITMAP, RES_FONT, RES_TEXT, Version};
+use sc_abi::{build_resources, crc32, Category, Kind, DATA_RES, FLAG_DATA, MAX_SCREENS, Header, Hole, Meta, FLAG_HOLES, FLAG_LZMA, FLAG_RESOURCES, FLAG_SIM_NATIVE, HEADER_SIZE, MAX_HOLES, ICON_RES_BASE, ICON_SIDES, icon_bytes, RES_AUDIO, RES_BINARY, RES_BITMAP, RES_FONT, RES_TEXT, Version};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -25,6 +25,10 @@ pub use img::png_to_icon;
 ///   "min_os": "0.4.0",                  // optional: the oldest OS it runs on
 ///   "about": { "en": "...", "uk": "..." }, // optional: what it is, for the store
 ///   "languages": ["en", "uk"],           // optional: what the app speaks, main one first; needs min_os 0.9.2
+///   "kind": "app",                       // optional: "app", or an extension: "language", "input", "wallpaper"
+///   "category": "office",                // optional: "games", "media", "office", "tools", "internet", "other"
+///   "screens": ["240x320"],              // optional: the displays it is made for
+///   "shots": "shots",                    // optional, not in the package: directory with 1.png, 2.png... of the first display
 ///   "schemes": ["calc"],                 // optional: intent schemes the app handles
 ///   "permissions": ["display.direct"],   // optional: serious abilities the user is asked to allow
 ///   "icons": "icons",                    // optional directory with 24.png and 48.png, RGBA, transparent outside the shape
@@ -43,6 +47,14 @@ pub struct AppSpec {
     pub about: HashMap<String, String>,
     /// Codes of the languages the app speaks, its main one first.
     pub languages: Vec<String>,
+    pub kind: Kind,
+    pub category: Category,
+    /// Width and height of the displays it is made for.
+    pub screens: Vec<(u16, u16)>,
+    /// Kind, category and displays go into the package, which an OS before 0.9.3 refuses.
+    pub tells: bool,
+    /// Pictures of it at work: width, height, RGB565. Not part of the package.
+    pub shots: Vec<(u16, u16, Vec<u8>)>,
     pub schemes: Vec<String>,
     /// `perm::*` bits the app asks for (manifest: `"permissions": ["display.direct"]`).
     pub permissions: u32,
@@ -69,7 +81,7 @@ impl AppSpec {
         use serde_json::Value;
         let v: Value = serde_json::from_str(text).map_err(|e| format!("metadata.json: {e}"))?;
         let obj = v.as_object().ok_or("metadata.json: top level must be an object")?;
-        const KNOWN: [&str; 11] = ["id", "name", "vendor", "version", "min_os", "about", "languages", "schemes", "permissions", "icons", "resources"];
+        const KNOWN: [&str; 15] = ["id", "name", "vendor", "version", "min_os", "about", "languages", "kind", "category", "screens", "shots", "schemes", "permissions", "icons", "resources"];
         if let Some(k) = obj.keys().find(|k| !KNOWN.contains(&k.as_str())) {
             return Err(format!("metadata.json: unknown key '{k}'"));
         }
@@ -101,6 +113,39 @@ impl AppSpec {
             // an older system refuses the whole package, so the store has to know
             if spec.min_os < Version::parse("0.9.2").unwrap() {
                 return Err("metadata.json: 'languages' needs \"min_os\": \"0.9.2\" or later".into());
+            }
+        }
+        let kind = string("kind", false)?;
+        if !kind.is_empty() {
+            spec.kind = Kind::from_name(&kind).ok_or_else(|| format!("metadata.json: unknown kind '{kind}'"))?;
+        }
+        let category = string("category", false)?;
+        if !category.is_empty() {
+            let all: Vec<&str> = Category::ALL.iter().map(|c| c.1).collect();
+            spec.category = Category::from_name(&category).ok_or_else(|| format!("metadata.json: unknown category '{category}' (known: {})", all.join(", ")))?;
+        }
+        if let Some(ls) = obj.get("screens") {
+            for l in ls.as_array().filter(|l| !l.is_empty() && l.len() <= MAX_SCREENS).ok_or("metadata.json: 'screens' must be a list of 1 to 8 sizes")? {
+                let size = l.as_str().and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+                spec.screens.push(size.filter(|&(w, h)| w > 0 && h > 0).ok_or("metadata.json: a screen must be like \"240x320\"")?);
+            }
+        }
+        spec.tells = ["kind", "category", "screens"].iter().any(|k| obj.contains_key(*k));
+        if spec.tells && spec.min_os < Version::parse("0.9.3").unwrap() {
+            return Err("metadata.json: 'kind', 'category' and 'screens' need \"min_os\": \"0.9.3\" or later".into());
+        }
+        if let Some(d) = obj.get("shots") {
+            let dir = base.join(d.as_str().ok_or("metadata.json: 'shots' must be a directory path")?);
+            for n in 1..=sc_store::MAX_SHOTS {
+                let file = dir.join(format!("{n}.png"));
+                if !file.exists() {
+                    break;
+                }
+                let png = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+                spec.shots.push(img::png_to_frame(&png).map_err(|e| format!("{}: {e}", file.display()))?);
+            }
+            if spec.shots.is_empty() {
+                return Err(format!("{}: no 1.png", dir.display()));
             }
         }
         if let Some(sc) = obj.get("schemes") {
@@ -139,7 +184,7 @@ impl AppSpec {
             }
         }
         // Validate identity now so errors point at the JSON, not at the packer.
-        Meta::build_with(&spec.id, &spec.name, &spec.vendor, &spec.scheme_refs(), spec.permissions, (spec.version, spec.min_os), &spec.language_refs()).map_err(|e| format!("metadata.json: {e:?} (check lengths and character sets)"))?;
+        spec.meta().map_err(|e| format!("metadata.json: {e:?} (check lengths and character sets)"))?;
         Ok(spec)
     }
 
@@ -148,12 +193,13 @@ impl AppSpec {
         Self::from_json(&text, path.parent().unwrap_or(Path::new(".")))
     }
 
-    fn language_refs(&self) -> Vec<&str> {
-        self.languages.iter().map(|s| s.as_str()).collect()
-    }
-
-    fn scheme_refs(&self) -> Vec<&str> {
-        self.schemes.iter().map(|s| s.as_str()).collect()
+    /// The metadata section.
+    fn meta(&self) -> Result<Vec<u8>, sc_abi::HeaderError> {
+        let refs = |v: &'_ [String]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (schemes, langs) = (refs(&self.schemes), refs(&self.languages));
+        let (schemes, langs): (Vec<&str>, Vec<&str>) = (schemes.iter().map(|s| s.as_str()).collect(), langs.iter().map(|s| s.as_str()).collect());
+        let about = self.tells.then_some((self.kind, self.category, &self.screens[..]));
+        Meta::build_about(&self.id, &self.name, &self.vendor, &schemes, self.permissions, (self.version, self.min_os), &langs, about)
     }
 }
 
@@ -208,7 +254,7 @@ fn holes(image: &[u8]) -> Vec<Hole> {
 /// The executable as it goes into the file, with the packing section before it; the holes; the flags.
 fn squeeze(image: &[u8]) -> Result<(Vec<u8>, Vec<Hole>, u8), String> {
     if image.is_empty() {
-        return Ok((vec![], vec![], 0)); // for the simulator
+        return Ok((vec![], vec![], 0)); // for the simulator, or only data
     }
     let holes = holes(image);
     let (mut body, mut at) = (vec![], 0);
@@ -232,7 +278,7 @@ fn squeeze(image: &[u8]) -> Result<(Vec<u8>, Vec<Hole>, u8), String> {
 
 fn pack(spec: &AppSpec, x: Exec) -> Result<(Vec<u8>, Report), String> {
     let merr = |e| format!("metadata: {e:?}");
-    let meta_bytes = Meta::build_with(&spec.id, &spec.name, &spec.vendor, &spec.scheme_refs(), spec.permissions, (spec.version, spec.min_os), &spec.language_refs()).map_err(merr)?;
+    let meta_bytes = spec.meta().map_err(merr)?;
     let mut items: Vec<(u16, u8, &[u8])> = vec![];
     if let Some(icons) = &spec.icons {
         if icons.len() != ICON_SIDES.len() {
@@ -296,6 +342,22 @@ fn pack(spec: &AppSpec, x: Exec) -> Result<(Vec<u8>, Report), String> {
 pub fn sim_app(spec: &AppSpec, index: u32) -> Result<Vec<u8>, String> {
     let x = Exec { image: vec![], code: 0, bss: 0, entry: index, relocs: vec![], flags: FLAG_SIM_NATIVE };
     pack(spec, x).map(|p| p.0)
+}
+
+/// Package without code: `data` is a language pack or a text entry module, as the kind of `spec` says.
+pub fn data_app(spec: &AppSpec, data: &[u8]) -> Result<Vec<u8>, String> {
+    let ok = match spec.kind {
+        Kind::Language => sc_abi::LangPack::parse(data).is_some() && data.len() <= sc_abi::LANG_MAX,
+        Kind::Input => data.first_chunk().is_some_and(|h| sc_abi::InputHeader::parse(*h).is_some()),
+        _ => return Err("only a language or text entry is a package of data".into()),
+    };
+    if !ok || spec.resources.iter().any(|r| r.0 == DATA_RES) {
+        return Err(format!("not what a package of the kind '{}' needs", spec.kind.name()));
+    }
+    let mut spec = spec.clone();
+    spec.resources.push((DATA_RES, RES_BINARY, data.to_vec()));
+    let x = Exec { image: vec![], code: 0, bss: 0, entry: 0, relocs: vec![], flags: FLAG_DATA };
+    pack(&spec, x).map(|p| p.0)
 }
 
 /// Package a linked ARM ELF (see `elf::parse`).

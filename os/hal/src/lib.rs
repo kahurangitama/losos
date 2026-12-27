@@ -825,6 +825,17 @@ pub trait Platform {
         let f: sc_abi::AppEntry = core::mem::transmute(base as usize + hdr.entry_offset as usize);
         f(api, uri)
     }
+
+    /// Ask an extension; see `sc_abi::ExtEntry`.
+    /// # Safety
+    /// As for `call_app`; `arg` is what the kind of extension expects.
+    unsafe fn call_ext(base: *mut u8, hdr: &Header, arg: *mut core::ffi::c_void) -> i32
+    where
+        Self: Sized,
+    {
+        let f: sc_abi::ExtEntry = core::mem::transmute(base as usize + hdr.entry_offset as usize);
+        f(arg)
+    }
 }
 
 pub mod camera;

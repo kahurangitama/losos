@@ -371,6 +371,7 @@ pub struct ScriptDone;
 impl Platform for SimPlatform {
     fn http_get(&mut self, url: &str, from: u32) -> bool {
         self.http = SimHttp::get(url, from);
+        if let Some(h) = &self.http { let _ = h.stream.get_ref().set_read_timeout(Some(std::time::Duration::from_millis(20))); }
         self.http.is_some()
     }
     /// At most 1 KB at a time, so that a download takes a while in simulated time.
@@ -382,6 +383,8 @@ impl Platform for SimPlatform {
         let n = buf.len().min(1024).min(h.left);
         match h.stream.read(&mut buf[..n]) {
             Ok(n) if n > 0 => { h.left -= n; sc_hal::Http::Data(n) }
+            // the server takes its time
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => sc_hal::Http::Waiting,
             _ => { self.http = None; sc_hal::Http::Failed(sc_hal::HttpProblem::Network) }
         }
     }
@@ -616,6 +619,11 @@ impl Platform for SimPlatform {
     unsafe fn call_app(_base: *mut u8, hdr: &Header, api: *const SysApi, _uri: *const u8) -> i32 {
         assert!(hdr.is_sim(), "simulator cannot execute ARM images");
         NATIVE_APPS[hdr.entry_offset as usize](api)
+    }
+    unsafe fn call_ext(_base: *mut u8, hdr: &Header, arg: *mut std::ffi::c_void) -> i32 {
+        assert!(hdr.is_sim(), "simulator cannot execute ARM images");
+        // the only extension with code
+        ext_wallpapers::ext_main(arg)
     }
 }
 

@@ -291,6 +291,9 @@ pub enum Screen {
     CaviarApp,
     #[cfg(feature = "store")]
     CaviarRemove,
+    /// A picture of the app, on the whole display.
+    #[cfg(feature = "store")]
+    CaviarShot,
 }
 
 /// Outcome of the last attempt to load or save settings and contacts.
@@ -662,7 +665,7 @@ impl Shell {
             wallpaper: Wallpaper::PLAIN,
             wallpaper_name: {
                 let mut t = Text::new();
-                let _ = t.write_str(wallpaper::BUILT_IN[wallpaper::DEFAULT]);
+                let _ = t.write_str(wallpaper::DEFAULT_NAME);
                 t
             },
             wallpaper_moves: false,
@@ -966,11 +969,17 @@ impl Shell {
             Screen::CaviarApp => self.caviar_app_screen(root, host),
             #[cfg(feature = "store")]
             Screen::CaviarRemove => self.caviar_remove_screen(root),
+            #[cfg(feature = "store")]
+            Screen::CaviarShot => self.caviar_shot_screen(root),
         }
         self.mark = self.row_obj(self.sel).filter(|_| self.count > 0).map(|r| r.under().fill(draw::sel(), 6).border(draw::sel_line(), 1));
         let content = root.child_count();
         // a dialog stands above a screen that has its own
-        if self.dialog.is_none() {
+        #[cfg(feature = "store")]
+        let bare = screen == Screen::CaviarShot;
+        #[cfg(not(feature = "store"))]
+        let bare = false;
+        if self.dialog.is_none() && !bare {
             status_bar(root);
         }
         for i in 0..self.count.min(MAX_ROWS) {
@@ -1079,6 +1088,10 @@ impl Shell {
             if self.lists_talks() {
                 self.fill_talk(host, i);
                 continue;
+            }
+            #[cfg(feature = "store")]
+            if self.screen == Screen::Caviar {
+                self.fill_app(i);
             }
             if self.screen == Screen::Menu {
                 r.clear();
@@ -1337,6 +1350,8 @@ impl Shell {
             CaviarApp => return self.caviar_app_key(ui, host, k),
             #[cfg(feature = "store")]
             CaviarRemove => return self.caviar_remove_key(ui, host, k),
+            #[cfg(feature = "store")]
+            CaviarShot => return self.caviar_shot_key(ui, host, k),
             Dial => match dial_char(k) {
                 Some(b'*') if self.number_len == 1 && self.number[0] == b'*' && self.now.wrapping_sub(self.star_at) < 1500 => {
                     self.number[0] = b'+';

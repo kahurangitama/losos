@@ -1,0 +1,14 @@
+{
+  "id": "com.sc6531e.wallpapers",
+  "name": "Live wallpapers",
+  "vendor": "LOSOS",
+  "version": "1.0.0",
+  "min_os": "0.9.3",
+  "about": {
+    "en": "Five computed wallpapers: Aurora, Ocean, Plasma, Orbs and Crystal. Still or moving, in nine colour schemes.",
+    "uk": "П'ять обчислюваних шпалер: сяйво, океан, плазма, сфери й кристал. Нерухомі або рухомі, у дев'яти кольорах."
+  },
+  "kind": "wallpaper",
+  "screens": ["240x320"],
+  "icons": "icons"
+}

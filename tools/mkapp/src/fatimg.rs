@@ -11,7 +11,7 @@ const NFATS: u32 = 2;
 pub fn to_83(name: &str) -> Result<[u8; 11], String> {
     let (base, ext) = name.rsplit_once('.').unwrap_or((name, ""));
     let base = if ext.eq_ignore_ascii_case("cvr") { base.get(..8).unwrap_or(base) } else { base };
-    let ok = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    let ok = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
     if base.is_empty() || base.len() > 8 || ext.len() > 3 || !ok(base) || !ok(ext) {
         return Err(format!("'{name}' is not a valid 8.3 name"));
     }
