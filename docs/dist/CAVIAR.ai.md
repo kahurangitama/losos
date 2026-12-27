@@ -40,7 +40,7 @@ canon_ref: docs/canon.ai.md
 - **Resources**: `{u16 count, u16 entry_size = 12}`, then `{u16 id, u8 type, u8 flags = 0, u32 offset, u32 size}` sorted by id. Types 1 bitmap, 2 audio, 3 font, 4 binary, 5 text. Never packed.
 - **Icons**: ids `0xFFF0` (24 px, 1728 bytes) and `0xFFF1` (48 px, 6912 bytes): RGB565, then alpha. Both or none. The shell neither scales nor masks them.
 - **Signature**: Ed25519 over SHA-256(`"caviar app 1\0"` + all bytes before it). Only the store checks it. `[CANON_MATCH]`
-- **Permissions** `[UPDATED_FROM_CODE]`: 0 `display.direct`, 1 `camera`, 2 `bluetooth`, 3 `microphone`. An unknown bit makes the package invalid. Effective = requested & granted; a call without its permission fails, the app still starts.
+- **Permissions** `[UPDATED_FROM_CODE]`: 0 `display.direct`, 1 `camera`, 2 `bluetooth`, 3 `microphone`, 4 `internet` (OS 0.9.2). An unknown bit makes the package invalid. Effective = requested & granted; a call without its permission fails, the app still starts.
 - **Entry**: `int app_main(const SysApi *api, const char *launch_uri)`; URI is `""` from the menu, cut at 256 bytes. Exit = return.
 - **`SysApi`**: `abi_version, size, ctx, fns...`; append-only, `ctx` is the first argument. Check `size` before a later entry.
 - **Arena** `[UPDATED_FROM_CODE]`: code, data, BSS from its start. The free tail may hold the second frame buffer. No separate heap or stack: the app runs on the caller's stack. `soc:sc6531e`: arena 2 MiB, stack 128 KiB; in a trial image 896 KiB and 64 KiB.

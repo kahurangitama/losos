@@ -218,6 +218,37 @@ pub struct SysApi {
     /// last 8 KiB are used for work), made in hardware at `quality` 1 to 100. `dst` null with `w`, `h` 0: no picture for the screen. The
     /// backlight stays on. Returns the size, 0 = no picture this time, <0 = no camera, or the OS cannot do it.
     pub camera_film: extern "C" fn(ctx: *mut c_void, dst: *mut u16, w: u16, h: u16, quality: u32, out: *mut u8, out_len: usize) -> i32,
+
+    // ---- appended; check `size` first. Need the `internet` permission ----
+    /// Start fetching the text page at `url` (`https://` only), instead of the one before. Never waits. Returns 0 or one of `net::*`:
+    /// `OFF` if the mobile network is off; the OS does not switch it on.
+    pub net_get: extern "C" fn(ctx: *mut c_void, url: *const u8, url_len: usize) -> i32,
+    /// More of the page: how many bytes were put at `buf`, 0 = nothing yet, or one of `net::*`, after which the download is over. It
+    /// moves on in these calls; wait in `poll_event` between them.
+    pub net_poll: extern "C" fn(ctx: *mut c_void, buf: *mut u8, cap: usize) -> i32,
+    /// Drop the download (the OS also does it when the app returns).
+    pub net_stop: extern "C" fn(ctx: *mut c_void),
+}
+
+/// Results of `SysApi::net_get` and `net_poll`.
+pub mod net {
+    /// The whole page has been handed over.
+    pub const END: i32 = -1;
+    /// The bytes handed over are not a page but the address where it is now; it may be relative.
+    pub const MOVED: i32 = -2;
+    /// The connection broke, or the server speaks no TLS 1.3 that we know.
+    pub const BROKEN: i32 = -3;
+    /// The date of the phone is not set, or the certificate is not valid on it.
+    pub const DATE: i32 = -4;
+    /// The server did not prove who it is.
+    pub const UNTRUSTED: i32 = -5;
+    pub const BAD_ADDRESS: i32 = -6;
+    pub const OFF: i32 = -7;
+    pub const DENIED: i32 = -8;
+    /// This phone cannot do it.
+    pub const UNSUPPORTED: i32 = -9;
+    /// Minus the answer of the server: `ANSWER - 404`; 0 = one that makes no sense, 415 = not a text.
+    pub const ANSWER: i32 = -1000;
 }
 
 /// Text entry: `SysApi::input_*`.

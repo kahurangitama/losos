@@ -21,6 +21,7 @@ use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 use embedded_tls::{Aes128GcmSha256, TlsConfig, TlsConnection, TlsContext};
 use pki_types::TrustAnchor;
+use head::Body;
 use sc_hal::{Http, HttpProblem as Problem};
 
 /// An open connection to the server. Neither call waits: `None` = nothing now, `Some(0)` = closed.
@@ -146,8 +147,26 @@ impl<'a> Download<'a> {
         Self::start(memory, link, url, from, now, seed)
     }
 
+    /// `over` for a web page (`Platform::http_page`).
+    #[inline(never)]
+    pub fn page(memory: &'a mut Memory, link: Calls, url: &'a str, now: u64, seed: [u8; 32]) -> Result<Self, Problem> {
+        Self::page_over(memory, link, url, now, seed)
+    }
+
+    /// `page` over any link.
+    pub fn page_over(memory: &'a mut Memory, link: impl Link + 'a, url: &'a str, now: u64, seed: [u8; 32]) -> Result<Self, Problem> {
+        Self::start_as(&roots::ROOTS, memory, link, url, None, now, seed)
+    }
+
     fn start_with(
         roots: &'a [TrustAnchor<'static>], memory: &'a mut Memory, link: impl Link + 'a, url: &'a str, from: u32, now: u64, seed: [u8; 32],
+    ) -> Result<Self, Problem> {
+        Self::start_as(roots, memory, link, url, Some(from), now, seed)
+    }
+
+    /// `from`: a file from there on; `None`: a web page.
+    fn start_as(
+        roots: &'a [TrustAnchor<'static>], memory: &'a mut Memory, link: impl Link + 'a, url: &'a str, from: Option<u32>, now: u64, seed: [u8; 32],
     ) -> Result<Self, Problem> {
         let (host, path) = parts(url).ok_or(Problem::Address)?;
         let Memory { record, out, leaf, pipe, place } = memory;
@@ -200,7 +219,7 @@ fn put<'a, F: Future<Output = Result<(), Problem>> + 'a>(
 }
 
 async fn get<L: Link>(
-    link: Wire<L>, record: &mut [u8], out: &mut [u8], mut trust: trust::Trust<'_>, path: &str, from: u32, pipe: &RefCell<Pipe>,
+    link: Wire<L>, record: &mut [u8], out: &mut [u8], mut trust: trust::Trust<'_>, path: &str, from: Option<u32>, pipe: &RefCell<Pipe>,
 ) -> Result<(), Problem> {
     let host = trust.host;
     let config = TlsConfig::new().with_server_name(host).enable_rsa_signatures();
@@ -215,7 +234,12 @@ async fn get<L: Link>(
     }
 
     let mut digits = [0; 10];
-    for part in ["GET ", path, " HTTP/1.1\r\nHost: ", host, "\r\nRange: bytes=", head::decimal(from, &mut digits), "-\r\nConnection: close\r\n\r\n"] {
+    let (more, range) = match from {
+        Some(from) => ("\r\nRange: bytes=", head::decimal(from, &mut digits)),
+        None => ("\r\nUser-Agent: Mozilla/5.0 (Mobile; text) LosOS\r\nAccept: text/html, text/*;q=0.8\r\nAccept-Language: uk, en;q=0.8\r\nAccept-Encoding: identity", ""),
+    };
+    let dash = if from.is_some() { "-" } else { "" };
+    for part in ["GET ", path, " HTTP/1.1\r\nHost: ", host, more, range, dash, "\r\nConnection: close\r\n\r\n"] {
         let mut part = part.as_bytes();
         while !part.is_empty() {
             let n = tls.write(part).await.map_err(|_| Problem::Network)?;
@@ -224,9 +248,10 @@ async fn get<L: Link>(
     }
     tls.flush().await.map_err(|_| Problem::Network)?;
 
+    let mut buf = [0; 512];
+    let Some(from) = from else { return page(&mut tls, &mut buf, pipe).await };
     let mut head = head::Head::new(from);
     let mut left = None;
-    let mut buf = [0; 512];
     while left != Some(0) {
         let n = tls.read(&mut buf).await.map_err(|_| Problem::Network)?;
         let mut data = &buf[..n];
@@ -238,12 +263,71 @@ async fn get<L: Link>(
         let Some(l) = &mut left else { continue };
         let n = data.len().min(*l as usize);
         *l -= n as u32;
-        if n > 0 {
-            poll_fn(|_| if pipe.borrow().len == 0 { Poll::Ready(()) } else { Poll::Pending }).await;
-            let mut p = pipe.borrow_mut();
-            p.data[..n].copy_from_slice(&data[..n]);
-            (p.at, p.len) = (0, n);
-        }
+        hand_over(&data[..n], pipe).await;
     }
     Ok(())
+}
+
+/// Give at most a pipe full to the caller, once it has taken what was there.
+async fn hand_over(data: &[u8], pipe: &RefCell<Pipe>) {
+    if data.is_empty() {
+        return;
+    }
+    poll_fn(|_| if pipe.borrow().len == 0 { Poll::Ready(()) } else { Poll::Pending }).await;
+    let mut p = pipe.borrow_mut();
+    p.data[..data.len()].copy_from_slice(data);
+    (p.at, p.len) = (0, data.len());
+}
+
+type Tls<'a, L> = TlsConnection<'a, Wire<L>, Aes128GcmSha256>;
+
+/// The answer to a request for a web page.
+async fn page<L: Link>(tls: &mut Tls<'_, L>, buf: &mut [u8; 512], pipe: &RefCell<Pipe>) -> Result<(), Problem> {
+    let mut head = head::PageHead::new();
+    let mut body = None;
+    loop {
+        let n = match tls.read(buf).await {
+            Ok(n) => n,
+            // without a length the end of the connection is the end of the page
+            Err(_) if body == Some(Body::Open) => return Ok(()),
+            Err(_) => return Err(Problem::Network),
+        };
+        let mut data = &buf[..n];
+        while body.is_none() {
+            let Some((&b, rest)) = data.split_first() else { break };
+            data = rest;
+            body = match head.push(b) {
+                Err(Problem::Moved) => {
+                    hand_over(&head.place.0[..head.place.1], pipe).await;
+                    return Err(Problem::Moved);
+                }
+                other => other?,
+            };
+        }
+        match &mut body {
+            None => {}
+            Some(Body::Open) if n == 0 => return Ok(()),
+            Some(Body::Open) => hand_over(data, pipe).await,
+            Some(Body::Length(left)) => {
+                let n = data.len().min(*left as usize);
+                *left -= n as u32;
+                let end = *left == 0;
+                hand_over(&data[..n], pipe).await;
+                if end {
+                    return Ok(());
+                }
+            }
+            Some(Body::Chunks(chunks)) => {
+                while !data.is_empty() {
+                    let Some((part, rest)) = chunks.next(data)? else { return Ok(()) };
+                    hand_over(part, pipe).await;
+                    data = rest;
+                }
+                // the end may be the last byte that came
+                if chunks.next(&[])?.is_none() {
+                    return Ok(());
+                }
+            }
+        }
+    }
 }

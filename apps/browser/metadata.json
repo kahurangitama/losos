@@ -2,11 +2,12 @@
   "id": "com.sc6531e.browser",
   "name": "Browser",
   "vendor": "sc6531e",
-  "version": "1.0.0",
-  "min_os": "0.7.0",
+  "version": "2.0.0",
+  "min_os": "0.9.2",
   "about": {
-    "en": "Browse local HTML pages in /www on the SD card.",
-    "uk": "Переглядайте локальні HTML-сторінки з папки /www на SD-картці."
+    "en": "Read web pages over the mobile internet, and HTML files in /www on the SD card.",
+    "uk": "Читайте сторінки через мобільний інтернет та HTML-файли з папки /www на SD-картці."
   },
+  "permissions": ["internet"],
   "icons": "icons"
 }

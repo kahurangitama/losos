@@ -70,6 +70,9 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             film_frame: film_frame::<D, K, S, P>,
             system_volume: system_volume::<D, K, S, P>,
             camera_film: camera_film::<D, K, S, P>,
+            net_get: net_get::<D, K, S, P>,
+            net_poll: net_poll::<D, K, S, P>,
+            net_stop: net_stop::<D, K, S, P>,
         }
     }
 }
@@ -645,4 +648,47 @@ extern "C" fn card_space<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *m
         *out.add(1) = free.unwrap_or(u32::MAX);
     }
     0
+}
+
+extern "C" fn net_get<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, url: *const u8, len: usize) -> i32 {
+    use sc_abi::net;
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if s.app_perms & sc_abi::perm::INTERNET == 0 {
+        return net::DENIED;
+    }
+    let Ok(url) = core::str::from_utf8(bytes(url, len)) else { return net::BAD_ADDRESS };
+    // the platform says no more than that there is no network
+    if s.platform.http_page(url) { 0 } else { net::OFF }
+}
+
+extern "C" fn net_poll<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, buf: *mut u8, cap: usize) -> i32 {
+    use sc_abi::net;
+    use sc_hal::{Http, HttpProblem as Problem};
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if s.app_perms & sc_abi::perm::INTERNET == 0 {
+        return net::DENIED;
+    }
+    if buf.is_null() || cap == 0 {
+        return 0;
+    }
+    match s.platform.http_poll(unsafe { core::slice::from_raw_parts_mut(buf, cap.min(1 << 20)) }) {
+        Http::Waiting => 0,
+        Http::Data(n) => n as i32,
+        Http::End => net::END,
+        Http::Failed(p) => match p {
+            Problem::Moved => net::MOVED,
+            Problem::Network => net::BROKEN,
+            Problem::Date => net::DATE,
+            Problem::Untrusted => net::UNTRUSTED,
+            Problem::Address => net::BAD_ADDRESS,
+            Problem::Answer(n) => net::ANSWER - n as i32,
+        },
+    }
+}
+
+extern "C" fn net_stop<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if s.app_perms & sc_abi::perm::INTERNET != 0 {
+        s.platform.http_stop();
+    }
 }

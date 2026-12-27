@@ -76,13 +76,16 @@ pub mod perm {
     pub const BLUETOOTH: u32 = 1 << 2;
     /// Record sound (`SysApi::mic_open`).
     pub const MICROPHONE: u32 = 1 << 3;
+    /// Fetch pages from the internet (`SysApi::net_get`).
+    pub const INTERNET: u32 = 1 << 4;
 
     /// `(manifest name, what the user is told)`, indexed by bit number.
-    pub const TABLE: [(&str, &str); 4] = [
+    pub const TABLE: [(&str, &str); 5] = [
         ("display.direct", "Draw straight to the screen"),
         ("camera", "Use the camera"),
         ("bluetooth", "Send files by Bluetooth"),
         ("microphone", "Use the microphone"),
+        ("internet", "Use the internet"),
     ];
     /// Every bit this OS knows.
     pub const KNOWN: u32 = (1 << TABLE.len()) - 1;

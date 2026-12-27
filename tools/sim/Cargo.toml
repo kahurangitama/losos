@@ -15,6 +15,7 @@ sc-kernel.workspace = true
 sc-shell = { path = "../../os/shell", features = ["store"] }
 sc-store = { path = "../../os/store" }
 sc-appmgr.workspace = true
+sc-https = { path = "../../os/https" }
 app-keys = { path = "../../apps/keys" }
 app-radio = { path = "../../apps/radio" }
 app-recorder = { path = "../../apps/recorder" }

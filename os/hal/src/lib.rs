@@ -267,6 +267,8 @@ pub enum HttpProblem {
     Answer(u16),
     /// Not an address that we can use.
     Address,
+    /// Only of `Platform::http_page`: the data was the address where the page is now.
+    Moved,
 }
 
 /// Command/data bus an LCD controller is attached to (SPI, 8080 parallel, SoC LCM block...).
@@ -537,6 +539,10 @@ pub trait Platform {
     fn gsm_call(&mut self, _order: dsp::Order) {}
     /// Start fetching `url` from byte `from` on; an earlier download is dropped. False = there is no network.
     fn http_get(&mut self, _url: &str, _from: u32) -> bool {
+        false
+    }
+    /// `http_get` for a web page: of any length, also one the server does not know beforehand, and text only.
+    fn http_page(&mut self, _url: &str) -> bool {
         false
     }
     /// Never waits. After `End` and `Failed` the download is over.

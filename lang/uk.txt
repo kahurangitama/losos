@@ -351,6 +351,7 @@ Draw straight to the screen = Малювати прямо на екран
 Use the camera = Користуватися камерою
 Send files by Bluetooth = Слати файли по Bluetooth
 Use the microphone = Записувати з мікрофона
+Use the internet = Користуватися інтернетом
 
 # Tests
 SD card speed = Швидкість SD

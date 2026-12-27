@@ -77,7 +77,7 @@ English is built in, other languages are packs on the card, Ukrainian included (
 | App | What it does |
 |---|---|
 | `books` | reads `.txt` files from `/books` (ASCII) |
-| `browser` | browses local UTF-8 HTML files and links in `/www` on the SD card |
+| `browser` | reads web pages as text over the mobile internet (`https`), finds words with DuckDuckGo; HTML files in `/www` on the card |
 | `calculator`, `calendar`, `clock` | calculator; month view; stopwatch and countdown timer |
 | `camera`, `gallery` | photos to `/DCIM`; picture viewer |
 | `files` | file browser with hex viewer, read-only |
