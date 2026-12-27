@@ -1,7 +1,7 @@
 //! Sound of the FM receiver. The receiver feeds the VBC's ADC input, and the VBC adds that to its (silent) DAC data: no DMA and no
 //! CPU work. The path is stock's (`ps.bin` 0x895dc, 0x8d090, 0x8ce42, 0x8cf5c).
 //!
-//! The loudspeaker hears it too on this phone, even with its amplifier and mixer bits off ([`HEADPHONES`]).
+//! It is heard without the loudspeaker's amplifier and mixer: what it comes out of is the earpiece's output ([`EARPIECE`]).
 //!
 //! The volume is the side tone gain: the receiver's signal joins behind the DAC gain, which does not touch it. The datasheet
 //! contradicts itself about which way these gains turn, so [`check`] measures that, and then the receiver's own signal at the
@@ -31,7 +31,7 @@ const WIDE: u32 = 1 << 8;
 const FRAME: usize = 160;
 
 const ANALOG_OUT: u32 = 0x1ba7;
-const HEADPHONES: u32 = 1 << 7 | 1 << 2;
+const EARPIECE: u32 = 1 << 7 | 1 << 2;
 /// DAC enables and output drivers of `B+0x1c`; DAC power of `B+0x10`.
 const DRIVERS: u32 = 0x3823;
 const DAC_POWER: u32 = 0x0180;
@@ -419,7 +419,7 @@ pub fn play(level: u8) {
     let to = if level == 0 { QUIETEST } else { cut_for(level) };
     if !s.audible {
         set_cut(s, QUIETEST);
-        fld(true, B + 0x20, HEADPHONES);
+        fld(true, B + 0x20, EARPIECE);
         hw::set(DAC_PATH, ADD_FM);
         s.audible = true;
     }
@@ -430,7 +430,7 @@ pub fn play(level: u8) {
     if level == 0 {
         hw::clr(DAC_PATH, 0xff);
         // or the speaker lets the phone's own noise through
-        fld(false, B + 0x20, HEADPHONES);
+        fld(false, B + 0x20, EARPIECE);
         s.audible = false;
     }
 }

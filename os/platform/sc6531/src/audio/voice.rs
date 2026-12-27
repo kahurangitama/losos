@@ -9,9 +9,17 @@ use core::ptr::{read_volatile, write_volatile};
 /// Codes of 8000 Hz: the DAC's (stock 0x46d58), the ADC's in units of 4000 Hz.
 const DAC_8K: u32 = 10;
 const ADC_8K: u32 = 2;
-/// The earpiece's mixer in `B+0x20` (stock 0x48bd0) and the DAC's own switch there (stock 0x48876). It is an output of its own, without
-/// the loudspeaker's amplifier: stock's "Handset" mode turns on nothing else.
-const EAR: u32 = 1 << 8 | 1 << 9 | 1 << 12;
+/// The DAC's own switch in `B+0x20` (stock 0x48876).
+const DAC: u32 = 1 << 12;
+/// The earpiece's mixer there: stock's mode "Handset" is output 2, mask 0x40 of the table at 0xa4c20, 0x78b3c, 0x488f0. Its drivers in
+/// `B+0x1c` (bits 1, 2, 5) are on since `codec_on`. No amplifier of its own; the gain is `B+0x24` 11:8, 15 = mute.
+const EAR: u32 = 1 << 2 | 1 << 7 | DAC;
+/// The headphones' mixer, left and right: "Headset", output 4, mask 0x10, 0x7829c, 0x48bd0. Calls used it for the earpiece until 0.9.2.
+const HEADSET: u32 = 1 << 8 | 1 << 9 | DAC;
+// three outputs, nothing in common but the DAC's switch
+const _: () = assert!(EAR & HEADSET == DAC && EAR & SPEAKER_MIX == DAC && HEADSET & SPEAKER_MIX == DAC);
+/// How often a call looks whether a headset is plugged in.
+const JACK_MS: u32 = 500;
 /// The VBC's channels DA0, DA1, AD0, AD1 in `AUDIO_CTL`.
 const CHANNELS: u32 = 0x78;
 const ACCESS: u32 = 1 << 8;
@@ -34,6 +42,8 @@ static mut SPEAKS: bool = false;
 static mut LOUD: bool = false;
 /// What it is heard from.
 static mut OUT: Out = Out::Off;
+/// A headset is plugged in, and when that was looked at.
+static mut PLUGGED: (bool, u32) = (false, 0);
 /// The user wants the loudspeaker, and since when that is so.
 static mut WANTED: (bool, u32) = (false, 0);
 /// For the DSP to take the loudness of the loudspeaker before that is switched on.
@@ -43,7 +53,13 @@ const QUIET_MS: u32 = 300;
 enum Out {
     Off,
     Ear,
+    Headset,
     Speaker,
+}
+
+/// The analog die's input 21 is the headset detector, in either of the two readings.
+fn plugged(jack: [u8; 4]) -> bool {
+    (jack[1] | jack[3]) & 1 << 5 != 0
 }
 
 fn output(to: Out) {
@@ -55,6 +71,7 @@ fn output(to: Out) {
     match core::mem::replace(out, to) {
         Out::Off => {}
         Out::Ear => fld(false, B + 0x20, EAR),
+        Out::Headset => fld(false, B + 0x20, HEADSET),
         Out::Speaker => {
             speaker(false);
             speaker_cut();
@@ -63,6 +80,7 @@ fn output(to: Out) {
     match to {
         Out::Off => {}
         Out::Ear => fld(true, B + 0x20, EAR),
+        Out::Headset => fld(true, B + 0x20, HEADSET),
         Out::Speaker => {
             fld(true, B + 0x20, SPEAKER_MIX);
             speaker(true);
@@ -138,8 +156,14 @@ pub fn follow(call: bool, aloud: bool) {
     if wanted.0 != aloud {
         *wanted = (aloud, hw::millis());
     }
+    // SAFETY: as above
+    let headset = unsafe { &mut *(&raw mut PLUGGED) };
+    if speaks && (unsafe { OUT == Out::Off } || hw::millis().wrapping_sub(headset.1) >= JACK_MS) {
+        *headset = (plugged(crate::power::jack_raw()), hw::millis());
+    }
     output(match speaks {
         false => Out::Off,
+        true if !aloud && headset.0 => Out::Headset,
         true if !aloud => Out::Ear,
         true if hw::millis().wrapping_sub(wanted.1) < QUIET_MS => Out::Off,
         true => Out::Speaker,

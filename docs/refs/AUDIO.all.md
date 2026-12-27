@@ -103,8 +103,8 @@ The datasheet puts the VBC controls at `0x8b00_0044`; stock and the phone use `0
 | `B+0x1c` | `0x3823` | DAC enables, output drivers |
 | `B+0x20` | 0 / 1 | Amplifier B (E281) / amplifier A |
 | | 11, 5 | Loudspeaker mixer |
-| | 9, 8 | Earpiece mixer, used in calls |
-| | 7, 2 | Headphone mixer |
+| | 9, 8 | Headphone mixer, left and right; calls with a headset plugged in |
+| | 7, 2 | Earpiece mixer; calls and the radio |
 | `B+0x28` | 11, 10, 6 | Amplifier mode: 1, 0, 0 for B; 0, 0, 1 for A |
 | `B+0x54` | 12, 10 / 4, 3 | Ready: calibration / DAC power-up |
 
@@ -181,7 +181,7 @@ Addresses are the values printed in the [PS](../../vendor/ergo/e281/re/ps.S) and
 | PS `0x000487d0`, `0x00048962`, `0x00048af4` | Open, routing (`B+0x3c`/`+0x40`), playback start | `stock_open`, `route_config`, `stock_play` |
 | PS `0x000484fe`, `0x0004889a` | `0x820012b8 \|= 0x1f`; `0x820012b0` bits 4 and 2 | Aud_dig writes in `codec_on` |
 | PS `0x00077f1a` → `0x000488ca`, `0x00048864` | `B+0x10` bits 8 and 7, before the DAC enable | `0x180` in `codec_on` |
-| PS `0x00048ca2`, `0x00048bd0`, `0x000488f0` | `B+0x20`: loudspeaker 11, 5; earpiece 9, 8; headphones 2 | `SPEAKER_MIX`, `voice.rs`, headphone bits |
+| PS `0x00048ca2`, `0x00048bd0`, `0x000488f0` | `B+0x20`: loudspeaker 11, 5; headphones 9, 8; earpiece 7, 2. Table PS `0x000a4c20`: mask 0x20 (Handsfree) → `0x784e8`, 0x10 (Headset) → `0x7829c`, 0x40 (Handset) → `0x78b3c` | `SPEAKER_MIX`, `voice.rs` (`HEADSET`, `EAR`), `audio/fm.rs` |
 | PS `0x00048bf2`, `0x000484d8`, `0x000484b2`, `0x00048eb8` | Setters of `B+0x24` 7:0, 11:8, 13:12 and `B+0x18` 8:6 | `T_GAIN`, `apply_tune_analog` |
 | PS `0x00048d6c`, `0x00048e96` | Amplifier enable, after a pulse of `B+0x14` bit 10 | `speaker` |
 | PS `0x00048ce4` | Microphone: ADC clocks at Aud_dig `+0x30`, `B+0x14` bits 15 and 14 | `mic.rs` |
