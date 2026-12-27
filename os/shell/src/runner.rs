@@ -164,6 +164,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     restore_wallpaper(sys, &mut shell, pictures);
     shell.restore_clock(sys.platform.rtc_seconds(), sys.platform.millis());
     shell.hardware.saving = saving;
+    sys.release_charger();
     measure(sys, &mut shell);
     shell.set_power_bank_supported(sys.platform.power_bank_supported());
     let mut measured_at = sys.platform.millis();
@@ -862,6 +863,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                     let _ = sys.set_power_bank(false);
                     shell.set_power_bank(sys.power_bank_on());
                 }
+                sys.release_charger();
                 sys.platform.power_off();
                 // still here: this board cannot
                 (hooks.backlight)(shell.backlight_percent());
@@ -1131,8 +1133,9 @@ fn load_language<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Syste
 
 /// Read the battery and the RTC. Returns whether the status bar has something new to show.
 fn measure<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell) -> bool {
-    shell.hardware.battery = sys.platform.battery();
-    shell.hardware.charge.update(shell.hardware.battery);
+    sys.set_charge_limit(shell.charge_limit);
+    let reading = sys.battery();
+    let other = shell.battery_read(sys.platform.millis(), reading, sys.power());
     shell.hardware.battery_registers = if shell.hardware.battery.is_none() { sys.platform.battery_registers() } else { None };
     shell.hardware.rtc = sys.platform.rtc_seconds();
     #[cfg(feature = "dev")]
@@ -1143,8 +1146,7 @@ fn measure<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     if shell.hardware.dma_full.is_none() {
         shell.hardware.dma_full = sys.platform.dma_full_channels();
     }
-    shell.battery_read(sys.platform.millis());
-    draw::set_battery(shell.hardware.battery.map(|b| (shell.hardware.charge.percent(), b.charging)))
+    draw::set_battery(shell.hardware.battery.map(|_| (shell.hardware.charge.percent(), shell.power == sc_kernel::Power::Charging))) || other
 }
 
 /// The wallpaper to start with: the saved choice, or else a `/wallpaper.*` picture on the card.

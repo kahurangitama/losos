@@ -414,6 +414,9 @@ impl Platform for Sc6531ePlatform {
         crate::board::gpio_out(crate::board::POWER_BANK_GPIO, on);
         true
     }
+    fn charger_stop(&mut self, stop: bool) -> bool {
+        crate::power::charger_stop(stop)
+    }
     fn battery(&mut self) -> Option<Battery> {
         crate::power::battery()
     }

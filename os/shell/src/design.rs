@@ -247,6 +247,7 @@ fn battery(ui: &mut Ui, sh: &mut Shell, phone: &Phone, snap: &mut dyn FnMut(&mut
             };
             sh.history.update(min(m), Some(p as u8), cable);
         }
+        sh.power = if charging { sc_kernel::Power::Charging } else { sc_kernel::Power::Battery };
         sh.hardware.battery = Some(sc_hal::Battery { percent, millivolts: 3874, raw: 0, calibration: (0, 0), charging, charger: 0, detect: 0, present: true });
         sh.hardware.charge = Default::default();
         sh.hardware.charge.update(sh.hardware.battery);
@@ -255,7 +256,14 @@ fn battery(ui: &mut Ui, sh: &mut Shell, phone: &Phone, snap: &mut dyn FnMut(&mut
         snap(ui, name);
         sh.history = crate::battery::History::new();
     }
-    (sh.hardware.battery, sh.now) = (None, 0);
+    for (power, name) in [(sc_kernel::Power::Charged, "battery_full"), (sc_kernel::Power::Held, "battery_held")] {
+        sh.power = power;
+        sh.charge_limit = power == sc_kernel::Power::Held;
+        sh.show(ui, phone, Screen::Battery, 2);
+        snap(ui, name);
+    }
+    (sh.power, sh.charge_limit) = (sc_kernel::Power::Battery, false);
+    (sh.hardware.battery, sh.now, sh.history) = (None, 0, crate::battery::History::new());
 }
 
 /// The message pictures.

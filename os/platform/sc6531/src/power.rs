@@ -153,9 +153,23 @@ const CHARGER_PRESENT: u32 = 0b1_1100;
 
 /// CHGR_STATUS bit 4: the charger has reached its constant output voltage, 4.06 V as we leave it set. It says that a battery is nearly full,
 /// or that there is none, and nothing we can read tells which: both gave status 0x1c, 4062 mV and 167 on the detection pin, which only
-/// follows the voltage (148 at 3.80 V). The chip's own flag (MIXED_CTRL1 0x82001564 bit 9, BATDET_OK) is 1 in both cases too. So a
-/// battery is always taken to be there: a full one shown as missing is the worse mistake.
+/// follows the voltage (148 at 3.80 V). The chip's own flag (MIXED_CTRL1 0x82001564 bit 9, BATDET_OK) is 1 in both cases too. `present`
+/// is therefore always true here; `os/kernel/src/charger.rs` tells the cases apart by what happens over time.
 const CHARGER_CV: u32 = 1 << 4;
+/// CHGR_CTRL0 (datasheet 13.1.1.85) bit 0, CHGR_PD: the charger is powered down. The vendor firmware stops charging with it (0x454ee) and
+/// starts it again (0x45506). The phone then runs from the battery, with the cable in.
+const CHARGER_CTRL: u32 = 0x8200_1550;
+const CHARGER_DOWN: u32 = 1;
+
+/// Returns whether the charger does as it was told.
+pub fn charger_stop(stop: bool) -> bool {
+    match stop {
+        true => adi_write_or(CHARGER_CTRL, CHARGER_DOWN),
+        false => adi_write_clr(CHARGER_CTRL, CHARGER_DOWN),
+    }
+    (adi_read(CHARGER_CTRL) & CHARGER_DOWN != 0) == stop
+}
+
 /// Converter channel of the battery detection pin, for the Hardware page.
 const BATDET_CHANNEL: u32 = 0;
 /// One conversion: the register sequence of the vendor firmware's routine at 0x1139c, called with (2, 0).
@@ -406,8 +420,8 @@ pub fn battery() -> Option<Battery> {
     let status = adi_read(CHARGER_STATUS);
     let charging = status & CHARGER_PRESENT != 0;
     let detect = convert_channel(BATDET_CHANNEL, false).unwrap_or(0);
-    // At the constant voltage hardly any current flows, so the cell has the voltage that is read, as when discharging.
-    let raised = charging && status & CHARGER_CV == 0;
+    // Without a current the cell has the voltage that is read, as when discharging. At the constant voltage hardly any flows.
+    let raised = charging && status & CHARGER_CV == 0 && adi_read(CHARGER_CTRL) & CHARGER_DOWN == 0;
     let percent = percent(millivolts, if raised { &CHARGING } else { &DISCHARGING });
     Some(Battery { percent, millivolts, raw, calibration: (calibration.at_4200, calibration.at_3600), charging, charger: status as u16, detect, present: true })
 }

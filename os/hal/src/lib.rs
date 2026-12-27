@@ -675,6 +675,11 @@ pub trait Platform {
     fn rtc_seconds(&self) -> Option<u32> {
         None
     }
+    /// Stop charging, or let the charger work. False if the board cannot. **Without a battery stopping it switches the phone off**:
+    /// the caller knows that there is one.
+    fn charger_stop(&mut self, _stop: bool) -> bool {
+        false
+    }
     /// Measure the battery. `None` if the board cannot.
     fn battery(&mut self) -> Option<Battery> {
         None

@@ -49,7 +49,7 @@ impl Shell {
         self.backlight_time = fresh.backlight_time;
         self.lock_time = fresh.lock_time;
         self.font_size = fresh.font_size;
-        (self.saving, self.saving_low) = (false, false);
+        (self.saving, self.saving_low, self.charge_limit) = (false, false, false);
         self.menu_layout = 0;
         self.speaker_off = false;
         self.picture = fresh.picture;

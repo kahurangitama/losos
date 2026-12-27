@@ -414,6 +414,9 @@ pub struct Shell {
     /// Whether power was saved when the shell last looked.
     saved_power: bool,
     history: battery::History,
+    pub(crate) power: sc_kernel::Power,
+    /// Charge to 80 % only.
+    charge_limit: bool,
     templates: write::Templates,
     /// The screen the templates were opened from.
     templates_for: Screen,
@@ -631,6 +634,8 @@ impl Shell {
             saving_low: false,
             saved_power: false,
             history: battery::History::new(),
+            power: sc_kernel::Power::Battery,
+            charge_limit: false,
             templates: write::Templates::new(),
             templates_for: Screen::Folders,
             menu_layout: 0,
