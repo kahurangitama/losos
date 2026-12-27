@@ -369,6 +369,7 @@ impl Ui {
     /// Remove every widget from the screen.
     pub fn clear(&mut self) -> Obj {
         tree().clear(tree::SCREEN);
+        tree().set_plain(tree::SCREEN);
         self.screen()
     }
     /// Redraw everything on the next run (e.g. after an app drew over the screen).

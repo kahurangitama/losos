@@ -42,8 +42,27 @@ static DAY: Palette = Palette {
 
 pub const THEMES: [&str; 3] = ["Night", "Day", "Automatic"];
 
+/// The colour of either theme: the first is that of the design, the others are in `palettes.rs`.
+pub const HUES: [&str; 5] = ["Violet", "Teal", "Blue", "Amber", "Graphite"];
+
 // UI runs on one thread; the target has no atomics.
 static mut THEME: u8 = 0;
+static mut HUE: u8 = 0;
+
+pub fn set_hue(index: usize) {
+    unsafe { HUE = index.min(HUES.len() - 1) as u8 }
+}
+/// What `role` is in another colour theme.
+pub fn with_hue(index: usize, role: fn() -> u32) -> u32 {
+    let now = hue();
+    set_hue(index);
+    let color = role();
+    set_hue(now);
+    color
+}
+pub fn hue() -> usize {
+    unsafe { HUE as usize }
+}
 
 pub fn set_theme(index: usize) {
     unsafe { THEME = index.min(THEMES.len() - 1) as u8 }
@@ -60,7 +79,11 @@ pub fn is_day() -> bool {
     }
 }
 fn palette() -> &'static Palette {
-    if is_day() { &DAY } else { &NIGHT }
+    match (hue().checked_sub(1), is_day()) {
+        (Some(i), day) => &crate::palettes::PALETTES[i][day as usize],
+        (None, true) => &DAY,
+        (None, false) => &NIGHT,
+    }
 }
 
 macro_rules! roles {
@@ -407,7 +430,7 @@ pub fn segments(p: Obj, x: i32, y: i32, level: i32, d: i32) {
 /// Block `b` of a level: violet on the left, pink on the right.
 pub fn segment(block: Obj, b: i32, level: i32, d: i32) {
     const LIT: [u32; 8] = [0x9e5dff, 0xa65df7, 0xb259ef, 0xbe59eb, 0xc759e3, 0xd355db, 0xdf55d3, 0xeb55cb];
-    let lit = if is_day() { accent() } else { LIT[b as usize & 7] };
+    let lit = if is_day() || hue() != 0 { accent() } else { LIT[b as usize & 7] };
     block.fill(if b < level { lit } else { raised() }, 1);
     hop_changed(block, b, level, d);
 }

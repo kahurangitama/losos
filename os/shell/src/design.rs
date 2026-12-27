@@ -154,6 +154,20 @@ fn design() {
     sh.show(&mut ui, &phone, Screen::Control, 8);
     snap(&mut ui, "control_power");
     battery(&mut ui, &mut sh, &phone, &mut snap);
+    sh.show(&mut ui, &phone, Screen::Hue, 0);
+    snap(&mut ui, "hues");
+    for i in 1..draw::HUES.len() {
+        draw::set_hue(i);
+        for (theme, name) in ["night", "day"].into_iter().enumerate() {
+            draw::set_theme(theme);
+            sh.show(&mut ui, &phone, Screen::Control, 6);
+            snap(&mut ui, &format!("hue{i}_{name}"));
+        }
+        draw::set_theme(0);
+        sh.show(&mut ui, &phone, Screen::Settings, 2);
+        snap(&mut ui, &format!("hue{i}_settings"));
+    }
+    draw::set_hue(0);
     (sh.net_line, sh.pin_tries, sh.sim_pin) = ("PIN needed", 3, (*b"12\0\0\0\0\0\0", 2));
     sh.show(&mut ui, &phone, Screen::SimPin, 0);
     snap(&mut ui, "pin");

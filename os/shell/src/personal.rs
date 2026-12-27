@@ -59,6 +59,7 @@ impl Shell {
         self.saved_len = 0;
         self.alarm_on = false;
         set_theme(0);
+        set_hue(0);
         sc_nui::set_text_size(self.font_size);
         self.set_wallpaper(Wallpaper::PLAIN, BUILT_IN[crate::wallpaper::DEFAULT]);
         self.wallpaper_source = crate::settings::Source::NONE;
@@ -106,6 +107,16 @@ impl Shell {
                 _ if ok => {
                     set_theme(self.sel);
                     self.show(ui, host, Theme, self.sel)
+                }
+                _ => {}
+            },
+            Hue => match k {
+                key::UP => self.step(host, -1),
+                key::DOWN => self.step(host, 1),
+                _ if back => self.show_group(ui, host),
+                _ if ok => {
+                    set_hue(self.sel);
+                    self.show(ui, host, Hue, self.sel)
                 }
                 _ => {}
             },
@@ -263,6 +274,15 @@ impl Shell {
 
     pub(crate) fn theme_screen(&mut self, root: Obj) {
         self.choices(root, "Theme", &THEMES, theme_index());
+    }
+
+    pub(crate) fn hue_screen(&mut self, root: Obj) {
+        self.choices(root, "Colour theme", &HUES, hue());
+        let Some(l) = self.list else { return };
+        for i in 0..HUES.len() {
+            let accent = with_hue(i, accent);
+            l.rect(184, 1 + i as i32 * row_h() + (row_h() - 2 - 14) / 2, 14, 14).fill(accent, 7);
+        }
     }
 
     pub(crate) fn font_screen(&mut self, root: Obj) {

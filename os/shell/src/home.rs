@@ -579,7 +579,7 @@ impl Shell {
             }
             4 => self.edit_alarm(ui, host),
             BRIGHTNESS => {
-                self.enter_group(DISPLAY, 1);
+                self.enter_group(DISPLAY, 2);
                 self.show(ui, host, Screen::Brightness, 0)
             }
             _ => {

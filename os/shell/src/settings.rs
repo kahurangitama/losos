@@ -1,5 +1,5 @@
 //! The part of the shell's state that is saved in flash.
-use crate::draw::{set_theme, theme_index, THEMES};
+use crate::draw::{hue, set_hue, set_theme, theme_index, HUES, THEMES};
 use crate::lang::ENGLISH;
 use crate::launcher::tile_hash;
 use crate::wallpaper::{COLORS, SPEEDS};
@@ -86,7 +86,7 @@ impl Shell {
         out[end + 8] = self.picture.soft as u8;
         out[end + 9] = step(self.picture.contrast) | step(self.picture.tones) << 4;
         out[end + 10] = self.font_size;
-        out[end + 11] = self.saving as u8 | (self.saving_low as u8) << 1 | (self.charge_limit as u8) << 2;
+        out[end + 11] = self.saving as u8 | (self.saving_low as u8) << 1 | (self.charge_limit as u8) << 2 | (hue() as u8) << 3;
         end + 12 + self.templates.encode(&mut out[end + 12..])
     }
 
@@ -140,10 +140,12 @@ impl Shell {
             }
             _ => Picture::default(),
         };
+        set_hue(0);
         (self.saving, self.saving_low, self.charge_limit, self.templates) = (false, false, false, Templates::new());
         if let Some(&[size, saving, ref texts @ ..]) = data.get(path_end + 4 + order_len + 10..).filter(|_| !v1) {
             self.font_size = size.clamp(*sc_nui::TEXT_SIZES.start(), *sc_nui::TEXT_SIZES.end());
             (self.saving, self.saving_low, self.charge_limit) = (saving & 1 != 0, saving & 2 != 0, saving & 4 != 0);
+            set_hue(index(saving >> 3 & 7, HUES.len()));
             self.templates = Templates::decode(texts).unwrap_or(Templates::new());
         }
         if v1 {
@@ -240,6 +242,7 @@ mod tests {
         (a.saving, a.saving_low, a.charge_limit) = (true, true, true);
         a.templates.remove(1);
         assert!(a.templates.put(Some(0), "Буду за годину") && a.templates.put(None, "Ok"));
+        set_hue(3);
         let texts = a.templates.encode(&mut [0; Templates::SAVED]);
         let mut buf = [0; ENCODED_MAX];
         let n = a.encode_settings(&mut buf);
@@ -256,7 +259,7 @@ mod tests {
         assert_eq!(b.wallpaper_source.as_str(), "/Photos/beach.jpg");
         assert_eq!((b.language, b.input_method), (*b"uk\0\0", *b"uk\0\x80"));
         assert_eq!(b.picture, a.picture);
-        assert!(b.saving && b.saving_low && b.charge_limit);
+        assert!(b.saving && b.saving_low && b.charge_limit && hue() == 3);
         assert_eq!((b.templates.count(), b.templates.get(0), b.templates.get(1), b.templates.get(6)), (7, Some("Буду за годину"), Some("I cannot talk, please write an SMS"), Some("Ok")));
         let n = n - texts;
         // a save from before the font had a size in points: large was one step more

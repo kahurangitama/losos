@@ -123,7 +123,7 @@ fn keys_change_the_picture_within_its_range() {
     let phone = &mut Phone { contacts: Contacts::new(), calls: Box::new(Calls::new()), messages: Box::new(Messages::new()) };
     let sh = &mut Shell::new();
     sh.show(ui, phone, Screen::Settings, crate::menus::DISPLAY);
-    press(sh, ui, phone, &[key::OK, key::DOWN, key::DOWN, key::OK]);
+    press(sh, ui, phone, &[key::OK, key::DOWN, key::DOWN, key::DOWN, key::OK]);
     assert!(sh.screen() == Screen::Picture);
     press(sh, ui, phone, &[key::DOWN]);
     press(sh, ui, phone, &[key::RIGHT; 9]);
@@ -134,7 +134,7 @@ fn keys_change_the_picture_within_its_range() {
     press(sh, ui, phone, &[key::DOWN, key::DOWN, key::DOWN, key::OK]);
     assert_eq!((sh.picture, sh.picture_name()), (Picture::default(), "Factory"));
     press(sh, ui, phone, &[key::SOFT_R]);
-    assert!(sh.screen() == Screen::Group && sh.sel == 2);
+    assert!(sh.screen() == Screen::Group && sh.sel == 3);
 }
 
 fn phone() -> Phone {

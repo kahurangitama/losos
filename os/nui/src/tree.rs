@@ -804,6 +804,11 @@ impl Tree {
         });
     }
 
+    /// Without the gradient it may have.
+    pub fn set_plain(&mut self, id: u16) {
+        self.change(id, |n| n.flags &= !F_GRAD);
+    }
+
     pub fn set_color(&mut self, id: u16, rgb: u32) {
         self.change(id, |n| n.color = rgb565(rgb));
     }

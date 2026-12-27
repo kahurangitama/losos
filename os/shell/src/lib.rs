@@ -24,6 +24,7 @@ mod motion;
 mod online;
 mod options;
 mod launcher;
+mod palettes;
 mod personal;
 mod charge;
 mod picture;
@@ -253,6 +254,7 @@ pub enum Screen {
     WallpaperPreview,
     WallpaperColors,
     Theme,
+    Hue,
     FontSize,
     Profiles,
     DateTime,
@@ -932,6 +934,7 @@ impl Shell {
             Screen::WallpaperPreview => self.wallpaper_preview(root, host),
             Screen::WallpaperColors => self.wallpaper_colors_screen(root),
             Screen::Theme => self.theme_screen(root),
+            Screen::Hue => self.hue_screen(root),
             Screen::FontSize => self.font_screen(root),
             Screen::Profiles => self.profiles_screen(root),
             Screen::DateTime => self.date_time(root),
@@ -1471,7 +1474,7 @@ impl Shell {
             },
             Picture => self.picture_key(ui, host, k),
             Battery => self.battery_key(ui, host, k),
-            Wallpapers | WallpaperPreview | WallpaperColors | Theme | FontSize | Profiles | DateTime | Reset | Language => {
+            Wallpapers | WallpaperPreview | WallpaperColors | Theme | Hue | FontSize | Profiles | DateTime | Reset | Language => {
                 return self.personal_key(ui, host, k);
             }
             #[cfg(feature = "dev")]

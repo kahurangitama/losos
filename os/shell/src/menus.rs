@@ -34,6 +34,7 @@ pub static GROUPS: [Group; 9] = [
         name: "Display & theme",
         items: &[
             (&icons::MOON_14, "Theme"),
+            (&icons::PALETTE_14, "Colour theme"),
             (&icons::BRIGHTNESS_14, "Brightness"),
             (&icons::EQUALIZER_14, "Screen picture"),
             (&icons::LANGUAGE_SOLID_14, "Font size"),
@@ -178,6 +179,7 @@ impl Shell {
                 "Wallpaper colours" => tr(COLORS[self.wallpaper_colors]),
                 "Motion speed" => tr(SPEEDS[self.wallpaper_speed].0),
                 "Theme" => tr(THEMES[theme_index()]),
+                "Colour theme" => tr(HUES[hue()]),
                 "Backlight time" => tr(BACKLIGHT_TIMES[self.backlight_time].1),
                 "Font size" => size.as_str(),
                 "Auto-lock" => tr(LOCK_TIMES[self.lock_time].1),
@@ -351,6 +353,7 @@ impl Shell {
                     "Wallpaper" => self.show(ui, host, Wallpapers, self.wallpaper_sel),
                     "Wallpaper colours" => self.show(ui, host, WallpaperColors, self.wallpaper_colors),
                     "Theme" => self.show(ui, host, Theme, theme_index()),
+                    "Colour theme" => self.show(ui, host, Hue, hue()),
                     "Font size" => self.show(ui, host, FontSize, (self.font_size - sc_nui::TEXT_SIZES.start()) as usize),
                     "Volume" => self.show(ui, host, Volume, 0),
                     "Profile" => self.show(ui, host, Profiles, self.profile),
@@ -402,7 +405,7 @@ mod tests {
     fn named_groups_are_where_the_constants_say() {
         assert_eq!((GROUPS[CONNECTIONS].name, GROUPS[TIME].name), ("Connections", "Date & time"));
         assert_eq!((GROUPS[SOUND].name, GROUPS[DISPLAY].name), ("Sound", "Display & theme"));
-        assert_eq!((GROUPS[SOUND].items[0].1, GROUPS[SOUND].items[1].1, GROUPS[DISPLAY].items[1].1), ("Volume", "Profile", "Brightness"));
+        assert_eq!((GROUPS[SOUND].items[0].1, GROUPS[SOUND].items[1].1, GROUPS[DISPLAY].items[2].1), ("Volume", "Profile", "Brightness"));
         assert_eq!(GROUPS[CONNECTIONS].items[0].1, "Mobile network");
         assert_eq!(GROUPS[TIME].items[1].1, "Alarm");
     }
