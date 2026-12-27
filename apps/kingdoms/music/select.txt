@@ -1,0 +1,4 @@
+# A unit or an entry is taken.
+tempo 200
+pluck 45 90
+  v64 a4:2 e5:4

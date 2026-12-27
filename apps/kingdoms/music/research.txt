@@ -1,0 +1,6 @@
+# A discovery.
+tempo 150
+harp 46 104
+  v76 d4:1 f#4 a4 d5 f#5 a5 d6:6
+glass 9 70
+  r:6 v64 [a5 d6]:8

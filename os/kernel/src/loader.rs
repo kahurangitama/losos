@@ -111,6 +111,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         // `self`; the app re-enters through `api.ctx` only.
         let code = unsafe { P::call_app(base, &hdr, &api as *const SysApi, ub.as_ptr()) };
         self.own_frame();
+        self.synth = None;
         self.app_end = self.arena_bytes() / 4;
         // The app may have left audio running: never let a finished app keep the speaker busy.
         if self.app_perms & sc_abi::perm::INTERNET != 0 {
@@ -132,8 +133,14 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
 
     /// Code and data to the start of the arena, all of which is returned.
     pub(crate) fn unpack(&mut self, app: Package, lay: &Layout) -> Result<&mut [u8], LoadError> {
+        self.unpack_at(app, lay, 0)
+    }
+
+    /// The same behind the first `words` of the arena, which stay as they are; 32-byte aligned.
+    pub(crate) fn unpack_at(&mut self, app: Package, lay: &Layout, words: usize) -> Result<&mut [u8], LoadError> {
         // SAFETY: arena is exclusively owned by `self`; these are all of its bytes.
         let all = unsafe { core::slice::from_raw_parts_mut(self.arena.as_mut_ptr() as *mut u8, self.arena.len() * 4) };
+        let all = all.get_mut(words * 4..).ok_or(LoadError::TooBig)?;
         load(&mut self.storage, &mut self.platform, app, lay, all)?;
         Ok(all)
     }

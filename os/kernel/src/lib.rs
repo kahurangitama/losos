@@ -9,6 +9,7 @@ mod loader;
 mod charger;
 pub mod ext;
 mod powerbank;
+mod synth;
 pub use charger::Power;
 mod shims;
 
@@ -167,7 +168,7 @@ pub struct System<D, K, S, P> {
     pub storage: S,
     pub platform: P,
     arena: &'static mut [u32],
-    /// Where the running app's memory ends in `arena`, in words; the whole length when none runs.
+    /// Where the memory of the running app and its synthesizer ends in `arena`, in words; the whole length when none runs.
     pub(crate) app_end: usize,
     /// When an app was last told to make way for a phone call, or that was looked at.
     call_at: u32,
@@ -182,6 +183,8 @@ pub struct System<D, K, S, P> {
     /// When the battery was last read for it.
     charger_at: u32,
     engine: ext::Engine,
+    /// The synthesizer the running app opened.
+    pub(crate) synth: Option<synth::Synth>,
     /// `take_installed`
     pub(crate) packages_changed: bool,
 }
@@ -191,7 +194,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
     pub fn new(display: D, keypad: K, storage: S, platform: P, arena: &'static mut [u32]) -> Self {
         let backlight = Backlight { set: None, percent: 100, timeout_ms: 0, last_key_ms: 0, level: 100, off: false, held: [0; 4], swallowed: 0 };
         let app_end = arena.len();
-        Self { app_end, call_at: 0, second: false, mic: false, busy_at: None, power_bank: Default::default(), charger: charger::Charger::new(), charger_at: 0, engine: ext::Engine::NONE, packages_changed: false, ui: None, backlight, volume: VOLUME_MAX, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, language: *b"en\0\0", app_language: *b"en\0\0", bt: bluetooth::Session::new(), display, keypad, storage, platform, arena }
+        Self { app_end, call_at: 0, second: false, mic: false, busy_at: None, power_bank: Default::default(), charger: charger::Charger::new(), charger_at: 0, engine: ext::Engine::NONE, synth: None, packages_changed: false, ui: None, backlight, volume: VOLUME_MAX, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, language: *b"en\0\0", app_language: *b"en\0\0", bt: bluetooth::Session::new(), display, keypad, storage, platform, arena }
     }
 
     /// Allow the next app launched to use these `perm::*` bits, if it asks for them. Only for one launch.

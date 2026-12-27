@@ -1,0 +1,6 @@
+# The turn is over.
+tempo 120
+bell 14 84
+  v58 d4:10
+pluck 45 84
+  v58 d3:2 a3:4

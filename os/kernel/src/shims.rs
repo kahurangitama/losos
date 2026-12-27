@@ -1,6 +1,6 @@
 //! `extern "C"` System API entry points. Generic over the hardware so only the drivers
 //! the board actually uses are monomorphised into the firmware.
-use crate::{input, System};
+use crate::{input, synth, System};
 use core::ffi::c_void;
 use sc_abi::{Event, ScreenInfo, SysApi, ABI_VERSION, EV_NONE};
 use sc_hal::{card::{app_path, APP_PATH}, Display, Keypad, Platform, Storage};
@@ -9,7 +9,7 @@ type Sys<D, K, S, P> = System<D, K, S, P>;
 
 /// SAFETY (all shims): `ctx` is the `*mut System` set by `make_api`, valid for the whole app
 /// run; the core is single-threaded and no other `&mut System` is live while the app runs.
-unsafe fn sys<'a, D, K, S, P>(ctx: *mut c_void) -> &'a mut Sys<D, K, S, P> {
+pub(crate) unsafe fn sys<'a, D, K, S, P>(ctx: *mut c_void) -> &'a mut Sys<D, K, S, P> {
     &mut *(ctx as *mut Sys<D, K, S, P>)
 }
 
@@ -78,6 +78,14 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             file_move: file_move::<D, K, S, P>,
             package_install: package_install::<D, K, S, P>,
             net_picture: net_picture::<D, K, S, P>,
+            synth_open: synth::synth_open::<D, K, S, P>,
+            synth_close: synth::synth_close::<D, K, S, P>,
+            synth_play: synth::synth_play::<D, K, S, P>,
+            synth_send: synth::synth_send::<D, K, S, P>,
+            synth_volume: synth::synth_volume::<D, K, S, P>,
+            synth_seek: synth::synth_seek::<D, K, S, P>,
+            synth_position: synth::synth_position::<D, K, S, P>,
+            synth_render: synth::synth_render::<D, K, S, P>,
         }
     }
 }

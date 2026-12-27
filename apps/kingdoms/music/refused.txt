@@ -1,0 +1,4 @@
+# That cannot be done.
+tempo 180
+pluck 45 92
+  v70 d3:2 c#3:4

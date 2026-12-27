@@ -9,7 +9,34 @@ pub const H: u16 = 320;
 const MIN_KHZ: u32 = 87_500;
 
 /// Table of host-native apps; `.cvr` entry_offset indexes into it.
-pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_keys::app_main, tone_app, app_radio::app_main, app_files::app_main, mic_app, app_recorder::app_main, app_video::app_main, app_camera::app_main, media_app, app_browser::app_main, language_app];
+pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_keys::app_main, tone_app, app_radio::app_main, app_files::app_main, mic_app, app_recorder::app_main, app_video::app_main, app_camera::app_main, media_app, app_browser::app_main, language_app, synth_app];
+
+/// Test app: a tune over and over with a short one over it, a second long; then the tune alone.
+extern "C" fn synth_app(api: *const SysApi) -> i32 {
+    use sc_sdk::synth::{Synth, MUSIC};
+    let Some(sys) = (unsafe { sc_sdk::Sys::from_raw(api) }) else { return -1 };
+    let mut synth = match Synth::open(sys, 16_000) {
+        Ok(s) => s,
+        Err(e) => {
+            sys.log(&format!("synth {e}"));
+            return 0;
+        }
+    };
+    let tune = include_bytes!("../../../ext/synth/engine/tests/demo.mid");
+    sys.log(&format!("tune {:?} {:?}", synth.music(tune, true), synth.effect(&tune[..50])));
+    let end = sys.millis() + 6000;
+    while sys.millis() < end {
+        sys.poll_event(20);
+        synth.pump();
+    }
+    sys.log(&format!("at {:?}", synth.position(MUSIC)));
+    synth.stop(MUSIC);
+    while synth.pump() {
+        sys.poll_event(20);
+    }
+    sys.log("silence");
+    0
+}
 
 /// Test app: logs the language it was told to speak.
 extern "C" fn language_app(api: *const SysApi) -> i32 {
@@ -627,8 +654,10 @@ impl Platform for SimPlatform {
     }
     unsafe fn call_ext(_base: *mut u8, hdr: &Header, arg: *mut std::ffi::c_void) -> i32 {
         assert!(hdr.is_sim(), "simulator cannot execute ARM images");
-        // the only extension with code
-        ext_wallpapers::ext_main(arg)
+        match hdr.entry_offset {
+            0 => ext_wallpapers::ext_main(arg),
+            _ => ext_synth::ext_main(arg),
+        }
     }
 }
 

@@ -62,10 +62,12 @@ pub enum Kind {
     Input = 2,
     /// Computed wallpapers: code, called with a `WallpaperCall` (`ext.rs`).
     Wallpaper = 3,
+    /// Music from notes: code, called with a `SynthCall` (`ext.rs`); resource 1 holds its samples. OS 0.9.6.
+    Synth = 4,
 }
 
 impl Kind {
-    const ALL: [(Kind, &'static str); 4] = [(Kind::App, "app"), (Kind::Language, "language"), (Kind::Input, "input"), (Kind::Wallpaper, "wallpaper")];
+    const ALL: [(Kind, &'static str); 5] = [(Kind::App, "app"), (Kind::Language, "language"), (Kind::Input, "input"), (Kind::Wallpaper, "wallpaper"), (Kind::Synth, "synth")];
     pub fn from_u8(n: u8) -> Option<Self> {
         Self::ALL.get(n as usize).map(|k| k.0)
     }
@@ -77,6 +79,10 @@ impl Kind {
     }
     pub fn is_extension(self) -> bool {
         self != Kind::App
+    }
+    /// An extension with code; the others are only read.
+    pub fn is_code(self) -> bool {
+        matches!(self, Kind::App | Kind::Wallpaper | Kind::Synth)
     }
 }
 

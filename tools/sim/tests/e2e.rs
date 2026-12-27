@@ -160,7 +160,7 @@ fn empty_apps_dir_is_harmless() {
     let sd = sdcard("empty");
     let (m, r) = scan(&sd);
     assert_eq!((m.count(), r.registered, r.rejected), (0, 0, 0));
-    run(sd, parse_script("ok,snap").unwrap());
+    run(sd, parse_script("wait500,ok,wait500,5,wait800").unwrap());
 }
 
 #[test]
@@ -827,4 +827,32 @@ fn an_app_speaks_the_language_of_the_phone_if_it_can() {
     let r = run(sd, parse_script(&format!("wait500,{apps},4,wait500,up,wait50,up,wait50,up,wait200,ok,wait500,ok,wait300,down,wait50,ok,wait300,end,wait500,{apps}")).unwrap());
     let log: Vec<String> = r.log.borrow().iter().filter(|l| l.starts_with("speak")).cloned().collect();
     assert_eq!(log, ["speak en", "speak en", "speak en", "speak uk", "speak pl", "speak uk"]);
+}
+
+/// The synthesizer is found among the packages, loaded behind an app and reads its sounds from its package.
+#[test]
+fn an_app_plays_notes_with_the_synthesizer() {
+    let sd = sdcard("synth");
+    let s = mkapp::AppSpec { kind: sc_abi::Kind::App, ..spec("com.test.tune", "Tune", None) };
+    fs::write(sd.join(".losos/apps/tune.cvr"), mkapp::sim_app(&s, 11).unwrap()).unwrap();
+    // before it is installed
+    let sim = run(sd.clone(), parse_script("wait500,ok,wait500,5,wait800").unwrap());
+    assert!(sim.log.borrow().iter().any(|l| l == "synth -1"), "{:?}", sim.log.borrow());
+
+    let samples = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../ext/synth/samples.pcm")).unwrap();
+    let ext = |samples: Vec<u8>| {
+        let v = sc_abi::Version::parse;
+        let s = mkapp::AppSpec { kind: sc_abi::Kind::Synth, tells: true, version: v("1.0.0").unwrap(), min_os: v("0.9.6").unwrap(), resources: vec![(1, sc_abi::RES_BINARY, samples)], ..spec("com.test.synth", "Synth", None) };
+        mkapp::sim_app(&s, 1).unwrap()
+    };
+    fs::write(sd.join(".losos/apps/synth.cvr"), ext(samples)).unwrap();
+    let sim = run(sd.clone(), parse_script("wait500,ok,wait500,5,wait4000").unwrap());
+    let log = sim.log.borrow();
+    assert!(log.iter().any(|l| l == "tune Ok(4550) Err(-5)"), "{log:?}");
+    assert!(log.iter().any(|l| l == "silence"), "{log:?}");
+    let a = sim.audio.borrow();
+    assert!(!a.open && a.rate == 16_000 && a.closes >= 1);
+    // six seconds of a piece of under five: it goes on after its end
+    let loud = a.played.chunks(8000).filter(|c| c.iter().any(|x| x.abs() > 500)).count();
+    assert!(loud >= 11, "{loud} halves of a second in {} samples", a.played.len());
 }

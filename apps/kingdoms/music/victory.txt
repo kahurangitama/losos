@@ -1,0 +1,6 @@
+# An enemy is beaten.
+tempo 160
+horn 60 104
+  v90 a4:2 a4:1 a4:1 d5:8
+low 61 80
+  v80 r:4 [d3 f#3 a3]:8

@@ -880,6 +880,7 @@ Tools = Інструменти
 Other = Інше
 Interface language = Мова інтерфейсу
 Text entry, T9 = Набір тексту, T9
+Music synthesizer = Синтезатор музики
 {}.{} MB = {}.{} МБ
 Fetching the list of apps = Отримую список програм
 Everything else = Усе інше

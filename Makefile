@@ -66,6 +66,8 @@ apps:
 
 # Extensions (docs/dist/CAVIAR.ai.md): code like apps, or a package around a file of `make lang` and `make input`.
 CODE_EXTS    = wallpapers
+# the same, built for speed
+FAST_EXTS    = synth
 DATA_EXTS    = $(LANGS:%=lang-%) $(INPUTS:%=input-%)
 exts: lang input
 	mkdir -p build/exts
@@ -73,6 +75,12 @@ exts: lang input
 	  RUSTFLAGS="-C target-cpu=arm926ej-s -C relocation-model=pic" $(CARGO) build -p ext-$$a --features device --bin $$a \
 	    --release --target $(TARGET) $(BUILD_STD) --target-dir build/target/app || exit 1; \
 	  cp build/target/app/$(TARGET)/release/$$a build/exts/$$a.elf; \
+	  $(CARGO) run -q -p mkapp -- elf --meta ext/$$a/metadata.json build/exts/$$a.elf -o build/exts/$$a.cvr || exit 1; \
+	done
+	for a in $(FAST_EXTS); do \
+	  RUSTFLAGS="-C target-cpu=arm926ej-s -C relocation-model=pic -C target-feature=-thumb-mode" $(CARGO) build -p ext-$$a --features device --bin $$a \
+	    --profile fast --target $(TARGET) $(BUILD_STD) --target-dir build/target/appfast || exit 1; \
+	  cp build/target/appfast/$(TARGET)/fast/$$a build/exts/$$a.elf; \
 	  $(CARGO) run -q -p mkapp -- elf --meta ext/$$a/metadata.json build/exts/$$a.elf -o build/exts/$$a.cvr || exit 1; \
 	done
 	for l in $(LANGS); do $(CARGO) run -q -p mkapp -- data --meta ext/lang-$$l/metadata.json build/lang/$$l.lng -o build/exts/lang-$$l.cvr || exit 1; done
@@ -87,7 +95,7 @@ bundled:
 CAVIAR_KEY  ?= $(HOME)/.config/caviar/main.pem
 STORE       ?= build/store-sim
 store:
-	$(CARGO) run -q -p mkapp -- store --key $(CAVIAR_KEY) --meta apps --meta ext $(foreach a,$(APPS) $(FAST_APPS),build/apps/$(a).cvr) $(foreach e,$(CODE_EXTS) $(DATA_EXTS),build/exts/$(e).cvr) -o build/store/2
+	$(CARGO) run -q -p mkapp -- store --key $(CAVIAR_KEY) --meta apps --meta ext $(foreach a,$(APPS) $(FAST_APPS),build/apps/$(a).cvr) $(foreach e,$(CODE_EXTS) $(FAST_EXTS) $(DATA_EXTS),build/exts/$(e).cvr) -o build/store/2
 # app=its place in NATIVE_APPS of the simulator
 SIM_APPS     = keys=0 radio=2 files=3 recorder=5 video=6 camera=7 browser=9
 store-sim:
@@ -111,7 +119,7 @@ input:
 	  $(CARGO) run -q -p mkapp -- input lang/input/$$l.txt -w $$w -o build/input/$$l.inp || exit 1; done
 
 sdimg: apps exts
-	$(CARGO) run -q -p mkapp -- image -o build/sd.img $(foreach e,$(CODE_EXTS) $(DATA_EXTS),--pic build/exts/$(e).cvr=EXT/$(e).cvr) $(foreach a,$(APPS) $(FAST_APPS),build/apps/$(a).cvr) $(foreach r,$(ROMS),--rom $(r))
+	$(CARGO) run -q -p mkapp -- image -o build/sd.img $(foreach e,$(CODE_EXTS) $(FAST_EXTS) $(DATA_EXTS),--pic build/exts/$(e).cvr=EXT/$(e).cvr) $(foreach a,$(APPS) $(FAST_APPS),build/apps/$(a).cvr) $(foreach r,$(ROMS),--rom $(r))
 
 pinmap: vendor/ergo/e281/src/pinmap.rs
 vendor/ergo/e281/src/pinmap.rs:

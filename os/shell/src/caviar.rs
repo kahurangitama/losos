@@ -118,6 +118,7 @@ fn sort_name(e: &Entry) -> &'static str {
         Kind::Language => "Interface language",
         Kind::Input => "Text entry, T9",
         Kind::Wallpaper => "Wallpaper",
+        Kind::Synth => "Music synthesizer",
     }
 }
 
@@ -637,7 +638,11 @@ impl Shell {
             return;
         }
         let main = match have {
-            Some(h) if h.version >= e.version => if e.kind.is_extension() { "Use" } else { "Open" },
+            Some(h) if h.version >= e.version => match e.kind {
+                Kind::App => "Open",
+                Kind::Synth => "", // it is there for the apps
+                _ => "Use",
+            },
             _ if !e.fits(os) || !e.shows_on(W, H) => "",
             Some(_) => "Update",
             None => "Install",
@@ -731,6 +736,7 @@ impl Shell {
             }
             key::OK | key::CALL => match have {
                 Some(h) if h.version >= e.version && e.kind == Kind::Wallpaper => self.show(ui, host, Screen::Wallpapers, 0),
+                Some(h) if h.version >= e.version && e.kind == Kind::Synth => {}
                 Some(h) if h.version >= e.version && ext => self.caviar.wish = Some(Wish::Use),
                 Some(Have { version, tile: Some(i), .. }) if version >= e.version => return Action::Launch(i),
                 _ if !e.fits(self.os_version()) || !e.shows_on(W, H) || self.caviar.step.is_some() => {}

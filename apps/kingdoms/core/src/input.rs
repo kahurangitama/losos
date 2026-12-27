@@ -55,7 +55,7 @@ impl Menu {
             Self::Goods(_) => "1 Buy timber | 2 Buy ore | 3 Sell timber | 4 Sell ore | 5/6 Buy 10 | 7/8 Sell 10 | 9 Contracts",
             Self::Chronicle => "Chronicle | S Close",
             Self::Overview => "Kingdoms | S Close",
-            Self::System => "1 Save | 2 Load | 3 New campaign | 4 Goals | 5 Governance | S Close",
+            Self::System => "1 Save | 2 Load | 3 New campaign | 4 Goals | 5 Governance | 7 Sound | S Close",
             Self::Governance => "1 Decree | 2 Festival | 3 Relief | 4 History | S Close",
             Self::History => "World history | S Close",
             Self::Inspect => "1 Construction | S Close",
@@ -69,6 +69,8 @@ pub struct Controller {
     pub selected: Option<usize>,
     pub tile: u8,
     pub menu: Menu,
+    /// What the shell plays, for the menu: 0 music and effects, 1 only effects, 2 nothing, 3 it cannot.
+    pub sound: u8,
 }
 impl Controller {
     pub fn new(g: &Game) -> Self {
@@ -77,6 +79,7 @@ impl Controller {
             selected: None,
             tile: 32,
             menu: Menu::Map,
+            sound: 0,
         }
     }
     pub fn key(&mut self, g: &mut Game, key: char) -> Result<()> {

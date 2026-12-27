@@ -18,6 +18,7 @@ sc-appmgr.workspace = true
 sc-https = { path = "../../os/https" }
 app-keys = { path = "../../apps/keys" }
 ext-wallpapers = { path = "../../ext/wallpapers" }
+ext-synth = { path = "../../ext/synth" }
 app-radio = { path = "../../apps/radio" }
 app-recorder = { path = "../../apps/recorder" }
 app-camera = { path = "../../apps/camera" }

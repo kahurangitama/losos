@@ -1,7 +1,8 @@
 //! UI and playback loop.
 use crate::cover::{self, SIZE};
-use crate::decode::{Decoder, Kind, FRAME_MAX};
+use crate::decode::{Decoder, Info, Kind, FRAME_MAX};
 use crate::library::{Library, MAX_TRACKS};
+use crate::notes::Notes;
 use crate::src::{SdFile, Src};
 use crate::tags::{self, Cover, CoverKind, Tags};
 use core::ptr::addr_of_mut;
@@ -121,6 +122,8 @@ struct App<'a> {
     sys: Sys<'a>,
     lib: &'static mut Library,
     dec: &'static mut Decoder,
+    /// Instead of `dec` for a MIDI file.
+    notes: Option<Notes<'a>>,
     art: &'static mut cover::Image,
     st: &'static mut State,
     /// The widget toolkit, if this firmware has it (the pixel screens are the fallback).
@@ -133,6 +136,14 @@ fn clipped(s: &str, chars: usize) -> &str {
 }
 
 impl App<'_> {
+    pub(crate) fn info(&self) -> Info {
+        self.notes.as_ref().map_or(self.dec.info, |n| n.info)
+    }
+
+    pub(crate) fn position_ms(&self) -> u32 {
+        self.notes.as_ref().map_or_else(|| self.dec.position_ms(), Notes::position_ms)
+    }
+
     /// Of the phone, not our own.
     pub(crate) fn volume(&self) -> u8 {
         self.sys.system_volume(0).unwrap_or(sc_sdk::VOLUME_MAX)
@@ -200,7 +211,9 @@ impl App<'_> {
             modern::prepare_cover(self.art);
         }
         let mut f = SdFile { sys: self.sys, path, size: self.st.size };
+        self.notes = None; // gives its memory back
         let opened = match Kind::from_name(path) {
+            Some(Kind::Midi) => Notes::open(self.sys, &mut f).map(|n| self.notes.insert(n).info),
             Some(k) => self.dec.open(&mut f, k),
             None => Err("Unsupported file"),
         };
@@ -288,7 +301,10 @@ impl App<'_> {
         if self.st.pcm_at == self.st.pcm_len {
             let path = core::str::from_utf8(&self.st.path[..self.st.path_len]).unwrap_or("");
             let t0 = self.sys.millis();
-            let got = self.dec.read(&mut SdFile { sys: self.sys, path, size: self.st.size }, &mut self.st.pcm);
+            let got = match &mut self.notes {
+                Some(n) => n.read(&mut self.st.pcm),
+                None => self.dec.read(&mut SdFile { sys: self.sys, path, size: self.st.size }, &mut self.st.pcm),
+            };
             let dt = self.sys.millis().wrapping_sub(t0);
             self.st.dec_max = self.st.dec_max.max(dt);
             self.st.dec_sum = self.st.dec_sum.wrapping_add(dt);
@@ -314,7 +330,7 @@ impl App<'_> {
         if n > 0 {
             // when will what we have queued run out? (not before it has all been played)
             let now = self.sys.millis();
-            let ms = (n as u64 * 1000 / self.dec.info.rate.max(1) as u64) as u32;
+            let ms = (n as u64 * 1000 / self.info().rate.max(1) as u64) as u32;
             let behind = now.wrapping_sub(self.st.end_ms);
             if self.st.armed && behind != 0 && behind < u32::MAX / 2 {
                 self.st.dry += 1;
@@ -337,9 +353,9 @@ impl App<'_> {
         if held < HOLD_MS || !self.st.loaded {
             return;
         }
-        let (at, last) = self.st.wind.unwrap_or((self.dec.position_ms(), now));
+        let (at, last) = self.st.wind.unwrap_or((self.position_ms(), now));
         let by = now.wrapping_sub(last) * if held < HOLD_MS + 2000 { 10 } else { 30 };
-        let to = if k == key::RIGHT { (at + by).min(self.dec.info.duration_ms) } else { at.saturating_sub(by) };
+        let to = if k == key::RIGHT { (at + by).min(self.info().duration_ms) } else { at.saturating_sub(by) };
         self.st.wind = Some((to, now));
     }
 
@@ -357,7 +373,7 @@ impl App<'_> {
     }
 
     fn seek(&mut self, delta_ms: i32) {
-        self.seek_to((self.dec.position_ms() as i32 + delta_ms).max(0) as u32);
+        self.seek_to((self.position_ms() as i32 + delta_ms).max(0) as u32);
     }
 
     fn seek_to(&mut self, to: u32) {
@@ -365,10 +381,13 @@ impl App<'_> {
             return;
         }
         let path = core::str::from_utf8(&self.st.path[..self.st.path_len]).unwrap_or("");
-        self.dec.seek(&mut SdFile { sys: self.sys, path, size: self.st.size }, to);
+        match &mut self.notes {
+            Some(n) => n.seek(to),
+            None => self.dec.seek(&mut SdFile { sys: self.sys, path, size: self.st.size }, to),
+        }
         (self.st.pcm_at, self.st.pcm_len, self.st.ended, self.st.shown_second) = (0, 0, None, u32::MAX);
         // re-opening drops what is queued from the old position
-        self.sys.audio_open(self.dec.info.rate);
+        self.sys.audio_open(self.info().rate);
     }
 
     // ---------------------------------------------------------------- drawing
@@ -427,7 +446,7 @@ impl App<'_> {
         self.sys.fill_rect(0, 22, 240, 282, BG);
         if len == 0 {
             let (a, b) = match self.st.screen {
-                Screen::Songs => ("No music on the SD card", "Add .mp3 .m4a .aac .wav"),
+                Screen::Songs => ("No music on the SD card", "Add .mp3 .m4a .aac .wav .mid"),
                 Screen::Playlists => ("No playlists", "Add .m3u files to the card"),
                 Screen::Playlist => ("Nothing to play here", "No listed file was found"),
                 _ => ("The queue is empty", "* on a song adds it"),
@@ -529,8 +548,8 @@ impl App<'_> {
     }
 
     fn draw_progress(&mut self) {
-        let dur = self.dec.info.duration_ms;
-        let pos = if self.st.loaded { self.st.wind.map_or(self.dec.position_ms(), |w| w.0).min(dur) } else { 0 };
+        let dur = self.info().duration_ms;
+        let pos = if self.st.loaded { self.st.wind.map_or(self.position_ms(), |w| w.0).min(dur) } else { 0 };
         let second = pos / 1000 + if self.st.paused { 1 << 30 } else { 0 };
         if second == self.st.shown_second {
             return;
@@ -646,7 +665,7 @@ impl App<'_> {
 
     /// To the start of the track, or to the one before it near the start.
     fn back(&mut self) {
-        if self.st.loaded && self.dec.position_ms() > 3000 {
+        if self.st.loaded && self.position_ms() > 3000 {
             self.load();
         } else {
             self.step(false, true);
@@ -830,7 +849,7 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
     let Some(sys) = (unsafe { Sys::from_raw(api) }) else { return -1 };
     // SAFETY: the app is single-threaded and entered once per load; these are only reached through `app`.
     let mut app = unsafe {
-        App { sys, lib: &mut *addr_of_mut!(LIB), dec: &mut *addr_of_mut!(DEC), art: &mut *addr_of_mut!(ART), st: &mut *addr_of_mut!(ST), ui: sys.ui(), w: modern::NO_WIDGETS }
+        App { sys, lib: &mut *addr_of_mut!(LIB), dec: &mut *addr_of_mut!(DEC), notes: None, art: &mut *addr_of_mut!(ART), st: &mut *addr_of_mut!(ST), ui: sys.ui(), w: modern::NO_WIDGETS }
     };
     if !sys.has_audio() || !sys.has_extended_api() {
         app.centered(150, "Update the OS to use Music", FG);

@@ -250,6 +250,26 @@ pub struct SysApi {
     /// Like `net_get`, for a picture: `net_poll` hands over the file as it is, JPEG, PNG, BMP or an icon. Since OS 0.9.5 both take
     /// `http://` addresses too. **Nothing is encrypted or proved there**: an app must tell the user before it shows such a page.
     pub net_picture: extern "C" fn(ctx: *mut c_void, url: *const u8, url_len: usize) -> i32,
+
+    // ---- appended (OS 0.9.6); check `size` first. Music from notes, made by the synthesizer extension ----
+    /// Load the synthesizer into the memory behind the app, for sound at `rate_hz` (`AUDIO_RATES`; its samples have 16000). 0, or one of
+    /// `synth::*`: an app goes on without music then. It takes up to about 360 KB and gives them back in `synth_close` or when the app
+    /// returns. It opens no output: that is `audio_open`, at the same rate.
+    pub synth_open: extern "C" fn(ctx: *mut c_void, rate_hz: u32) -> i32,
+    pub synth_close: extern "C" fn(ctx: *mut c_void),
+    /// Play a MIDI file as `voice` (`synth::MUSIC`, `synth::EFFECT`) from its start. `data` must stay as it is while it plays. The sounds it
+    /// needs are read from the card now. `len` 0: stop. Returns its length in ms or one of `synth::*`.
+    pub synth_play: extern "C" fn(ctx: *mut c_void, voice: u32, data: *const u8, len: usize, flags: u32) -> i32,
+    /// One MIDI channel message, now: `status | first << 8 | second << 16`. It has 16 channels of its own, apart from what is played.
+    pub synth_send: extern "C" fn(ctx: *mut c_void, message: u32) -> i32,
+    /// 0..=100 percent, reached within 60 ms. 100 at the start.
+    pub synth_volume: extern "C" fn(ctx: *mut c_void, voice: u32, percent: u32) -> i32,
+    pub synth_seek: extern "C" fn(ctx: *mut c_void, voice: u32, ms: u32) -> i32,
+    /// How far it is in ms, or `synth::ENDED`.
+    pub synth_position: extern "C" fn(ctx: *mut c_void, voice: u32) -> i32,
+    /// Make the next `count` samples of everything together, for `audio_write`; an app can add sounds of its own. 1, or 0: all of it is
+    /// silence and stays so until something is played.
+    pub synth_render: extern "C" fn(ctx: *mut c_void, pcm: *mut i16, count: usize) -> i32,
 }
 
 /// Results of `SysApi::package_install`.

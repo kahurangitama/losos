@@ -1,4 +1,5 @@
 //! Keys, menus, saves and frame pacing between the game and the OS.
+use crate::sound::{Before, Effect, Mode, Tune};
 use sc_sdk::{key, Event, EV_KEY_DOWN, EV_KEY_UP, EV_QUIT};
 use tiny_kingdoms::{
     input::{Controller, Menu},
@@ -20,6 +21,7 @@ const FOLDER: &str = "/saves";
 /// Each save is written twice: a write cut short by a flat battery leaves the other copy.
 const MANUAL: [&str; 2] = ["/saves/KINGDOMS.BAK", "/saves/KINGDOMS.SAV"];
 const AUTO: [&str; 2] = ["/saves/KINGDOMS.AU2", "/saves/KINGDOMS.AUT"];
+const SOUND: &str = "/saves/KINGDOMS.SND";
 const AUTOSAVE_TURNS: u32 = 5;
 
 const TWEEN_MS: u32 = 500;
@@ -27,6 +29,10 @@ const TWEEN_MS: u32 = 500;
 const IDLE_FRAME_MS: u32 = 200;
 /// Without a key for this long the picture stands still, to spare the battery.
 const REST_AFTER_MS: u32 = 60_000;
+/// The output has to be filled this often.
+const SOUND_MS: u32 = 40;
+/// The music fades before another takes its place.
+const FADE_MS: u32 = 300;
 const REPEAT_DELAY_MS: u32 = 400;
 const REPEAT_MS: u32 = 110;
 
@@ -41,6 +47,16 @@ pub trait Os {
     fn make_dir(&mut self, path: &str);
     /// Code of the language to speak.
     fn language(&self) -> [u8; 4];
+    /// False: there is no synthesizer, and nothing below does anything.
+    fn has_sound(&self) -> bool;
+    /// From its start, over and over; `None` stops it.
+    fn music(&mut self, tune: Option<Tune>);
+    fn fade_music(&mut self);
+    fn effect(&mut self, effect: Effect);
+    /// Keep the sound going; to be called often. True while there is something to hear.
+    fn pump(&mut self) -> bool;
+    /// Silence, until the next `pump`.
+    fn quiet(&mut self);
 }
 
 fn explain(e: Error, g: &Game) -> &'static str {
@@ -87,6 +103,12 @@ pub struct App<'a, O: Os> {
     held: Option<(u16, u32)>,
     last_key: u32,
     saved_turn: u32,
+    /// When the picture was last drawn.
+    painted: u32,
+    sound: Mode,
+    tune: Option<Tune>,
+    /// The music fades since then.
+    fading: Option<u32>,
 }
 
 impl<'a, O: Os> App<'a, O> {
@@ -103,7 +125,9 @@ impl<'a, O: Os> App<'a, O> {
         let lang = Lang::from_code(os.language());
         let screen = Screen::speaking(lang, &game, &ctl, W, H, "");
         let saved_turn = game.turn as u32;
-        Self { os, scene, pixels, game, ctl, screen, lang, status: "", focus: 0, motion: None, held: None, last_key: now, saved_turn }
+        let mut b = [0];
+        let sound = os.read(SOUND, &mut b).map_or(Mode::All, |_| Mode::from_byte(b[0]));
+        Self { os, scene, pixels, game, ctl, screen, lang, status: "", focus: 0, motion: None, held: None, last_key: now, saved_turn, painted: now, sound, tune: None, fading: None }
     }
 
     pub fn run(&mut self) {
@@ -112,6 +136,7 @@ impl<'a, O: Os> App<'a, O> {
         loop {
             let now = self.os.millis();
             let animated = self.ctl.menu == Menu::Map && now.wrapping_sub(self.last_key) < REST_AFTER_MS;
+            let sounds = self.play(now);
             let mut wait = if self.motion.is_some() {
                 0
             } else if animated {
@@ -119,6 +144,9 @@ impl<'a, O: Os> App<'a, O> {
             } else {
                 1000
             };
+            if sounds {
+                wait = wait.min(SOUND_MS);
+            }
             if let Some((_, at)) = self.held {
                 wait = wait.min((at.wrapping_sub(now) as i32).max(0) as u32);
             }
@@ -152,10 +180,59 @@ impl<'a, O: Os> App<'a, O> {
             if acted {
                 self.refresh();
                 self.paint(true);
-            } else if self.motion.is_some() || animated {
+            } else if self.motion.is_some() || animated && self.os.millis().wrapping_sub(self.painted) >= IDLE_FRAME_MS {
                 self.paint(false);
             }
         }
+    }
+
+    /// Music and effects go on. False if there is nothing to wait for.
+    fn play(&mut self, now: u32) -> bool {
+        if !self.os.has_sound() || self.sound == Mode::Off {
+            return false;
+        }
+        // like the picture, the music rests when nobody plays
+        if now.wrapping_sub(self.last_key) >= REST_AFTER_MS {
+            self.os.quiet();
+            return false;
+        }
+        let want = (self.sound == Mode::All).then(|| Tune::of(&self.game));
+        if want == self.tune {
+            // back before it had faded: it starts anew
+            if self.fading.take().is_some() {
+                self.os.music(want);
+            }
+        } else if self.tune.is_none() || self.fading.is_some_and(|t| now.wrapping_sub(t) >= FADE_MS) {
+            self.os.music(want);
+            (self.tune, self.fading) = (want, None);
+        } else if self.fading.is_none() {
+            self.os.fade_music();
+            self.fading = Some(now);
+        }
+        self.os.pump()
+    }
+
+    fn effect(&mut self, e: Effect) {
+        if self.sound != Mode::Off && self.os.has_sound() {
+            self.os.effect(e);
+            self.os.pump();
+        }
+    }
+
+    fn change_sound(&mut self) {
+        if !self.os.has_sound() {
+            self.status = "Get the synthesizer in Caviar";
+            return;
+        }
+        self.sound = self.sound.next();
+        if self.sound == Mode::Off {
+            self.os.music(None);
+            self.os.quiet();
+            (self.tune, self.fading) = (None, None);
+        }
+        self.effect(Effect::Select);
+        self.os.make_dir(FOLDER);
+        self.os.write(SOUND, &[self.sound as u8]);
     }
 
     fn leave(&mut self) {
@@ -232,14 +309,34 @@ impl<'a, O: Os> App<'a, O> {
                 }
                 return;
             }
+            Some(PlatformCommand::Sound) => return self.change_sound(),
             None => {}
         }
         let on_map = self.ctl.menu == Menu::Map;
         let choosing = matches!(self.ctl.menu, Menu::Scenario(_));
         let (before, turn) = (Motion::capture(&self.game), self.game.turn as u32);
-        let result = self.ctl.key(&mut self.game, c);
+        let (heard, selected) = (Before::new(&self.game), self.ctl.selected);
+        let result = if on_map && c == '0' {
+            // the others think longer than the sound lasts
+            let Self { game, os, .. } = self;
+            game.end_turn_with(&mut || {
+                os.pump();
+            });
+            self.ctl.selected = None;
+            Ok(())
+        } else {
+            self.ctl.key(&mut self.game, c)
+        };
         if choosing && self.ctl.menu == Menu::Map {
+            self.effect(Effect::City);
             return self.restart();
+        }
+        let new = self.ctl.selected.is_some() && self.ctl.selected != selected;
+        match heard.heard(&self.game) {
+            Some(e) => self.effect(e),
+            None if result.is_err() => {}
+            None if new => self.effect(Effect::Select),
+            None => {}
         }
         if before.differs(&self.game) {
             self.motion = Some((before, self.os.millis()));
@@ -249,7 +346,10 @@ impl<'a, O: Os> App<'a, O> {
             // OK on an own city without a unit leads to what can be done there.
             Err(Error::NoTarget) if on_map && c == '5' && self.own_city() => self.ctl.menu = Menu::Inspect,
             Err(Error::NoTarget) if on_map && c == '#' => self.status = "All units have moved: 0 ends the turn",
-            Err(e) => self.status = explain(e, &self.game),
+            Err(e) => {
+                self.status = explain(e, &self.game);
+                self.effect(Effect::Refused);
+            }
         }
         if self.game.turn as u32 != turn && self.game.turn as u32 >= self.saved_turn + AUTOSAVE_TURNS {
             self.saved_turn = self.game.turn as u32;
@@ -279,6 +379,7 @@ impl<'a, O: Os> App<'a, O> {
     }
 
     fn refresh(&mut self) {
+        self.ctl.sound = if self.os.has_sound() { self.sound as u8 } else { 3 };
         self.screen = Screen::speaking(self.lang, &self.game, &self.ctl, W, H, self.status);
         if self.ctl.menu != Menu::Map {
             self.focus = self.focus.min(self.screen.entries().saturating_sub(1));
@@ -292,6 +393,8 @@ impl<'a, O: Os> App<'a, O> {
     /// `all`: also the header, the command bar and menus, which only keys change.
     fn paint(&mut self, all: bool) {
         let now = self.os.millis();
+        self.painted = now;
+        let sounds = self.sound != Mode::Off && self.os.has_sound() && now.wrapping_sub(self.last_key) < REST_AFTER_MS;
         if let Some((before, since)) = &self.motion {
             let t = now.wrapping_sub(*since);
             if t < TWEEN_MS {
@@ -334,6 +437,9 @@ impl<'a, O: Os> App<'a, O> {
                 }
             }
             self.os.blit(y as u16, out);
+            if sounds {
+                self.os.pump();
+            }
             y += rows;
         }
     }

@@ -155,7 +155,7 @@ fn look(name: &str, is_dir: bool) -> (&'static str, u32, u32) {
     }
     let ext = name.rsplit_once('.').map_or("", |x| x.1);
     let is = |list: &[&str]| list.iter().any(|e| ext.eq_ignore_ascii_case(e));
-    if is(&["mp3", "wav", "aac", "m4a"]) {
+    if is(&["mp3", "wav", "aac", "m4a", "mid", "midi"]) {
         (SYM_AUDIO, 0xe0447e, 0xa81f55)
     } else if is(&["jpg", "jpeg", "png", "bmp", "gif"]) {
         (SYM_IMAGE, 0x2f8cf0, 0x1558b8)

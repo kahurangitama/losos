@@ -1310,6 +1310,28 @@ mod tests {
         -1
     }
 
+    extern "C" fn synth_open(_: *mut c_void, _: u32) -> i32 {
+        -1
+    }
+    extern "C" fn synth_close(_: *mut c_void) {}
+    extern "C" fn synth_play(_: *mut c_void, _: u32, _: *const u8, _: usize, _: u32) -> i32 {
+        -1
+    }
+    extern "C" fn synth_send(_: *mut c_void, _: u32) -> i32 {
+        -1
+    }
+    extern "C" fn synth_volume(_: *mut c_void, _: u32, _: u32) -> i32 {
+        -1
+    }
+    extern "C" fn synth_seek(_: *mut c_void, _: u32, _: u32) -> i32 {
+        -1
+    }
+    extern "C" fn synth_position(_: *mut c_void, _: u32) -> i32 {
+        -1
+    }
+    extern "C" fn synth_render(_: *mut c_void, _: *mut i16, _: usize) -> i32 {
+        -1
+    }
     extern "C" fn system_volume(_: *mut c_void, _: i32) -> i32 {
         4
     }
@@ -1404,6 +1426,14 @@ mod tests {
             file_move,
             package_install,
             net_picture,
+            synth_open,
+            synth_close,
+            synth_play,
+            synth_send,
+            synth_volume,
+            synth_seek,
+            synth_position,
+            synth_render,
         }))
     }
 

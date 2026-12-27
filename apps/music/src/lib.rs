@@ -6,6 +6,7 @@ mod app;
 pub mod cover;
 pub mod decode;
 mod library;
+mod notes;
 pub mod mp4;
 pub mod playlist;
 pub mod src;

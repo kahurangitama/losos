@@ -2,11 +2,11 @@
   "id": "com.sc6531e.music",
   "name": "Music",
   "vendor": "LOSOS",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "min_os": "0.9.3",
   "about": {
-    "en": "Plays music from the card.",
-    "uk": "Грає музику з картки."
+    "en": "Plays music from the card: MP3, AAC, WAV, and MIDI with the synthesizer.",
+    "uk": "Грає музику з картки: MP3, AAC, WAV, а із синтезатором і MIDI."
   },
   "category": "media",
   "languages": ["en"],

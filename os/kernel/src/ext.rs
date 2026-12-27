@@ -70,7 +70,7 @@ pub struct Ext {
     pub kind: Kind,
     /// Of a language or a dictionary: its code.
     pub code: [u8; 4],
-    /// The data; the whole package of an engine.
+    /// The data; the whole package of one with code.
     pub place: Place,
 }
 
@@ -104,7 +104,7 @@ fn look<S: Storage>(st: &mut S, file: Place) -> Option<Ext> {
     let mb = &mut mb[..n];
     file.fill(st, HEADER_SIZE as u32, mb).ok()?;
     let m = Meta::parse(mb).ok()?;
-    if !m.kind.is_extension() || hdr.is_data() != (m.kind != Kind::Wallpaper) {
+    if !m.kind.is_extension() || hdr.is_data() == m.kind.is_code() {
         return None;
     }
     let lay = hdr.layout(m.size as u32, |o, b| file.fill(st, o, b).is_ok()).ok()?;

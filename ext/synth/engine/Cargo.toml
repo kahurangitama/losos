@@ -1,0 +1,5 @@
+[package]
+name = "losos-audio"
+version = "0.6.0"
+edition.workspace = true
+description = "General MIDI synthesizer and player (losos-audio 0.6.0, sampled sound only; the samples are given from outside)"

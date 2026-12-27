@@ -2,6 +2,7 @@
 //! kernel, HAL or any driver.
 #![no_std]
 
+pub mod synth;
 pub mod ui;
 
 pub use sc_abi::{install, bt_send, net, text_entry, key, AUDIO_RATES, MIC_RATES, Event, RadioStatus, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_MEDIA, EV_NONE, EV_QUIT, EV_TIMER, RADIO_VOLUME_MAX, VOLUME_MAX};

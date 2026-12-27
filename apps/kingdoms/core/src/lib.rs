@@ -1246,19 +1246,26 @@ impl Game {
         }
     }
     pub fn end_turn(&mut self) {
+        self.end_turn_with(&mut || {});
+    }
+    /// `between` is called now and then, for what cannot wait until all have moved.
+    pub fn end_turn_with(&mut self, between: &mut dyn FnMut()) {
         for f in 0..4u8 {
             if f != 0 || self.observer {
                 self.ai(f);
+                between();
             }
         }
         for f in 0..4u8 {
             self.economy(f);
+            between();
         }
         self.run_contracts();
         self.world_event();
         self.political_tick();
         for f in 0..4u8 {
             let d = self.supply_map(f);
+            between();
             for i in 0..UNITS {
                 let u = self.units[i];
                 if u.owner != f {

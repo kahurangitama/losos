@@ -225,6 +225,10 @@ pub const UK: &[(&str, &str)] = &[
     ("Load campaign", "Відновити гру"),
     ("Governance", "Правління"),
     ("How to play", "Як грати"),
+    ("Sound: all", "Звук: увесь"),
+    ("Sound: effects", "Звук: ефекти"),
+    ("Sound: off", "Звук: вимкнено"),
+    ("Sound: no synthesizer", "Звук: нема синтезатора"),
     ("Page {} of {}", "Сторінка {} з {}"),
     ("Royal council", "Рада короля"),
     ("Decrees, stability and relief", "Укази, спокій і допомога"),
@@ -287,4 +291,5 @@ pub const UK: &[(&str, &str)] = &[
     ("No save on the memory card", "На картці немає збереження"),
     ("All units have moved: 0 ends the turn", "Усі походили: 0 завершує хід"),
     ("Autosave failed: no memory card?", "Не збережено: є картка?"),
+    ("Get the synthesizer in Caviar", "Синтезатор є в Кав'ярі"),
 ];

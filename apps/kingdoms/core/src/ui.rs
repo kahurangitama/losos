@@ -54,6 +54,7 @@ const _: () = assert!(ATLAS.len() == 95 * (7 * 14 + 8 * 17 + 10 * 22));
 pub enum PlatformCommand {
     Save,
     Load,
+    Sound,
 }
 /// Platform storage is deliberately outside the game engine.
 pub fn platform_command(c: &Controller, key: char) -> Option<PlatformCommand> {
@@ -63,6 +64,7 @@ pub fn platform_command(c: &Controller, key: char) -> Option<PlatformCommand> {
     match key {
         '1' => Some(PlatformCommand::Save),
         '2' => Some(PlatformCommand::Load),
+        '7' => Some(PlatformCommand::Sound),
         _ => None,
     }
 }
@@ -647,7 +649,7 @@ impl Screen {
             Menu::Contract(_) => 178,
             Menu::Chronicle => 216,
             Menu::Overview => 190,
-            Menu::System => 228,
+            Menu::System => 254,
             Menu::Inspect => 216,
             _ => 178,
         }
@@ -1123,6 +1125,7 @@ impl Screen {
                     "Victory goals",
                     "Governance",
                     "How to play",
+                    ["Sound: all", "Sound: effects", "Sound: off", "Sound: no synthesizer"][c.sound.min(3) as usize],
                 ]
                 .iter()
                 .enumerate()
