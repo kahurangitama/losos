@@ -9,7 +9,7 @@ pub const H: u16 = 320;
 const MIN_KHZ: u32 = 87_500;
 
 /// Table of host-native apps; `.cvr` entry_offset indexes into it.
-pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_keys::app_main, tone_app, app_radio::app_main, app_files::app_main, mic_app, app_recorder::app_main, app_video::app_main, app_camera::app_main, media_app, app_browser::app_main, language_app, synth_app];
+pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_keys::app_main, tone_app, app_radio::app_main, app_files::app_main, mic_app, app_recorder::app_main, app_video::app_main, app_camera::app_main, media_app, app_browser::app_main, language_app, synth_app, app_mail::app_main];
 
 /// Test app: a tune over and over with a short one over it, a second long; then the tune alone.
 extern "C" fn synth_app(api: *const SysApi) -> i32 {
@@ -296,7 +296,7 @@ pub const RADIO_STATIONS: [u32; 7] = [88_400, 91_200, 95_100, 98_000, 101_500, 1
 
 /// Virtual clock: `idle` advances time instantly. Exits the idle loop of the OS once the
 /// key script is exhausted (there is nothing left that could wake the system).
-pub struct SimPlatform { pub sh: Handle, pub now: u32, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>>, pub radio: Option<(u32, bool, u32)>, pub radio_volume: u8, pub bt: SimBt, pub mic: Option<(u32, u32, u32)>, pub rings: std::ops::Range<u32>, pub blind: bool, pub offer: SimOffer, pub ussd: Option<SimUssd>, pub http: Option<SimHttp>, pub page: Option<SimPage>, pub web: PathBuf, locked_sim: Option<sc_hal::dsp::Net> }
+pub struct SimPlatform { pub sh: Handle, pub now: u32, pub log: Rc<RefCell<Vec<String>>>, pub audio: Rc<RefCell<AudioState>>, pub radio: Option<(u32, bool, u32)>, pub radio_volume: u8, pub bt: SimBt, pub mic: Option<(u32, u32, u32)>, pub rings: std::ops::Range<u32>, pub blind: bool, pub offer: SimOffer, pub ussd: Option<SimUssd>, pub http: Option<SimHttp>, pub page: Option<SimPage>, pub talk: Option<SimTalk>, pub web: PathBuf, locked_sim: Option<sc_hal::dsp::Net> }
 
 /// A download over plain HTTP from this computer, and the bytes still to come.
 pub struct SimHttp { stream: std::io::BufReader<std::net::TcpStream>, left: usize }
@@ -424,7 +424,54 @@ impl Platform for SimPlatform {
         self.page = Some(SimPage::get(&self.web, url, want));
         true
     }
-    fn http_stop(&mut self) { (self.http, self.page) = (None, None); }
+    fn http_stop(&mut self) { (self.http, self.page, self.talk) = (None, None, None); }
+    fn secure_open(&mut self, host: &str, port: u16) -> bool {
+        self.http_stop();
+        self.log.borrow_mut().push(format!("secure {host} {port}"));
+        let seed = std::array::from_fn(|i| i as u8 ^ port as u8);
+        self.talk = if std::env::var_os("SIM_WEB").is_some() {
+            let Ok(s) = std::net::TcpStream::connect((host, port)) else { return false };
+            s.set_nonblocking(true).unwrap();
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            let (memory, host) = (Box::leak(Box::new(sc_https::Memory::new())), Box::leak(host.to_owned().into_boxed_str()));
+            sc_https::Stream::start(memory, Socket(s), host, now, seed).ok().map(SimTalk::Real)
+        } else {
+            let to = MAIL.get().map(|m| if port == 993 { m.0 } else { m.1 });
+            to.and_then(|p| std::net::TcpStream::connect(("127.0.0.1", p)).ok()).map(SimTalk::Plain)
+        };
+        self.talk.is_some()
+    }
+    fn secure_send(&mut self, data: &[u8]) -> usize {
+        match &mut self.talk {
+            Some(SimTalk::Real(s)) => s.send(data),
+            // as on the phone: not all at once
+            Some(SimTalk::Plain(s)) => std::io::Write::write(s, &data[..data.len().min(700)]).unwrap_or(0),
+            None => 0,
+        }
+    }
+    fn secure_recv(&mut self, buf: &mut [u8]) -> sc_hal::Http {
+        use sc_hal::{Http, HttpProblem};
+        let r = match &mut self.talk {
+            Some(SimTalk::Real(s)) => s.recv(buf),
+            Some(SimTalk::Plain(s)) => {
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(20)));
+                let n = buf.len().min(512);
+                match std::io::Read::read(s, &mut buf[..n]) {
+                    Ok(0) => Http::End,
+                    Ok(n) => Http::Data(n),
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => Http::Waiting,
+                    Err(_) => Http::Failed(HttpProblem::Network),
+                }
+            }
+            None => Http::Failed(HttpProblem::Network),
+        };
+        if r == Http::Waiting && matches!(self.talk, Some(SimTalk::Real(_))) { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        if matches!(r, Http::End | Http::Failed(_)) { self.talk = None; }
+        r
+    }
+    fn new_key(&mut self) -> Option<[u8; 32]> { Some([7; 32]) }
+    fn seal(&mut self, key: &[u8; 32], whose: &[u8], data: &mut [u8], len: usize) -> Option<usize> { sc_https::seal(key, [self.now as u8; 12], whose, data, len) }
+    fn unseal(&mut self, key: &[u8; 32], whose: &[u8], data: &mut [u8], len: usize) -> Option<usize> { sc_https::open(key, whose, data, len) }
     fn millis(&self) -> u32 { self.now }
     fn camera_open(&mut self) -> Option<sc_hal::camera::CameraInfo> {
         self.blind.then_some(sc_hal::camera::CameraInfo { width: 240, height: 320, name: *b"blind\0\0\0\0\0\0\0", flash: false })
@@ -676,6 +723,18 @@ pub fn run_unleveled(sdcard: PathBuf, script: Vec<Step>) -> Sim {
     AS_IS.set(false);
     s
 }
+/// Secure connections go to the real servers with `SIM_WEB` set, otherwise unencrypted to this computer: port 993 to the first of these ports,
+/// any other to the second. And the clock is set, to seconds after the beginning of 2000.
+pub fn run_with_mail(sdcard: PathBuf, script: Vec<Step>, ports: (u16, u16), clock: i64) -> Sim {
+    MAIL.set(Some(ports));
+    sc_shell::simulate_clock(clock);
+    let s = run(sdcard, script);
+    MAIL.set(None);
+    s
+}
+thread_local!(static MAIL: std::cell::Cell<Option<(u16, u16)>> = const { std::cell::Cell::new(None) });
+pub enum SimTalk { Real(sc_https::Stream<'static>), Plain(std::net::TcpStream) }
+
 thread_local!(static AS_IS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
 pub fn run(sdcard: PathBuf, script: Vec<Step>) -> Sim {
@@ -738,7 +797,7 @@ fn start_with(sdcard: PathBuf, script: Vec<Step>, rings: std::ops::Range<u32>, b
     let web = web_of(&sdcard);
     let mut sys: SimSystem = sc_kernel::System::new(
         SimDisplay::new(sh.clone()), SimKeypad::new(sh.clone()), SimStorage(sdcard),
-        SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone(), radio: None, radio_volume: 0, bt: SimBt::default(), mic: None, rings, blind, offer, ussd, http: None, page: None, web, locked_sim: locked_sim.then(sc_hal::dsp::Net::default) }, arena);
+        SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone(), radio: None, radio_volume: 0, bt: SimBt::default(), mic: None, rings, blind, offer, ussd, http: None, page: None, talk: None, web, locked_sim: locked_sim.then(sc_hal::dsp::Net::default) }, arena);
     sys.leveling = !AS_IS.get();
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sc_shell::run(&mut sys, sc_shell::Hooks { backlight: |_| {}, ram_exec: |_| false, cpu_info: || [0; 3], version: env!("CARGO_PKG_VERSION"), bundled, store })));
     let Err(p) = r;

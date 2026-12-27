@@ -84,6 +84,8 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             return Err(LoadError::Header(HeaderError::BadFlags)); // nothing to start
         }
         let (requested, language) = (about.permissions, about.language_for(self.language));
+        let (mut id, id_len) = ([0; sc_abi::STR_MAX], about.id.len());
+        id[..id_len].copy_from_slice(about.id.as_bytes());
 
         let mem = hdr.mem_size().ok_or(LoadError::TooBig)? as usize;
         if mem > self.arena_bytes() {
@@ -106,6 +108,8 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         ub[..n].copy_from_slice(&uri.as_bytes()[..n]);
 
         self.app_language = language;
+        self.app_id = [0; sc_abi::STR_MAX];
+        self.app_id[..id_len].copy_from_slice(&id[..id_len]);
         self.app_perms = requested & core::mem::take(&mut self.grants);
         let api = self.make_api();
         // SAFETY: image is loaded, zeroed, relocated and synced. `call_app` takes no `&mut` of

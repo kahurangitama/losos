@@ -1,0 +1,6 @@
+[package]
+name = "losos-mail"
+version = "0.1.0"
+edition.workspace = true
+license = "MIT"
+description = "Mail protocols with fixed memory (losos-mail 0.1.0 without its cache; headers in one go, flags, moving, other alphabets added)"

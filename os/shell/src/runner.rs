@@ -1129,6 +1129,10 @@ impl Saver {
     fn tick<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, shell: &mut Shell, now: u32) -> Option<&'static str> {
         shell.input_method = input::get().code(); // an app may have changed it
         shell.bond = sys.bt_bond();
+        if core::mem::take(&mut shell.vault_gone) {
+            sys.vault = None;
+        }
+        shell.vault = sys.vault;
         let current = Self::encode(shell);
         if current != self.seen {
             (self.seen, self.changed_at) = (current, now);
@@ -1216,6 +1220,7 @@ fn take_over<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D,
         }
     }
     sys.set_bt_bond(shell.bond);
+    sys.vault = shell.vault;
 }
 
 /// Look for extensions on the card and load the wallpaper engine. Overwrites the arena.

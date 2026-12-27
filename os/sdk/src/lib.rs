@@ -5,7 +5,7 @@
 pub mod synth;
 pub mod ui;
 
-pub use sc_abi::{install, bt_send, net, text_entry, key, AUDIO_RATES, MIC_RATES, Event, RadioStatus, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_MEDIA, EV_NONE, EV_QUIT, EV_TIMER, RADIO_VOLUME_MAX, VOLUME_MAX};
+pub use sc_abi::{SEALED, install, bt_send, net, text_entry, key, AUDIO_RATES, MIC_RATES, Event, RadioStatus, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_MEDIA, EV_NONE, EV_QUIT, EV_TIMER, RADIO_VOLUME_MAX, VOLUME_MAX};
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> u16 {
     ((r as u16 & 0xF8) << 8) | ((g as u16 & 0xFC) << 3) | (b as u16 >> 3)
@@ -498,6 +498,45 @@ impl<'a> Sys<'a> {
         if self.has_net() {
             (self.0.net_stop)(self.0.ctx)
         }
+    }
+
+    /// Connect to `host` over TLS; it must prove who it is. `Err`: one of `net::*`. Needs the `internet` permission.
+    pub fn secure_open(&self, host: &str, port: u16) -> Result<(), i32> {
+        if !self.has(core::mem::offset_of!(SysApi, secure_recv) + core::mem::size_of::<usize>()) {
+            return Err(net::UNSUPPORTED);
+        }
+        match (self.0.secure_open)(self.0.ctx, host.as_ptr(), host.len(), port as u32) {
+            0 => Ok(()),
+            e => Err(e),
+        }
+    }
+
+    /// How many bytes were taken; 0 = no room yet. They leave with the next `secure_recv`. Only after `secure_open`.
+    pub fn secure_send(&self, data: &[u8]) -> Result<usize, i32> {
+        let n = (self.0.secure_send)(self.0.ctx, data.as_ptr(), data.len());
+        usize::try_from(n).map_err(|_| n)
+    }
+
+    /// What the server says, 0 bytes = nothing yet. Only when it is its turn. `Err`: it is over, `net::END` = closed by the server.
+    pub fn secure_recv(&self, buf: &mut [u8]) -> Result<usize, i32> {
+        let n = (self.0.secure_recv)(self.0.ctx, buf.as_mut_ptr(), buf.len());
+        usize::try_from(n).map_err(|_| n)
+    }
+
+    /// Seal the first `len` bytes of `data` for the card (`SEALED` more). Only this app on this phone opens them. The new length.
+    pub fn seal(&self, data: &mut [u8], len: usize) -> Option<usize> {
+        if !self.has(core::mem::offset_of!(SysApi, secret_open) + core::mem::size_of::<usize>()) || len > data.len() {
+            return None;
+        }
+        usize::try_from((self.0.secret_seal)(self.0.ctx, data.as_mut_ptr(), len, data.len())).ok()
+    }
+
+    /// Open it again. `None`: it cannot be opened any more, ask the user anew.
+    pub fn unseal(&self, data: &mut [u8]) -> Option<usize> {
+        if !self.has(core::mem::offset_of!(SysApi, secret_open) + core::mem::size_of::<usize>()) {
+            return None;
+        }
+        usize::try_from((self.0.secret_open)(self.0.ctx, data.as_mut_ptr(), data.len())).ok()
     }
 
     pub fn read_file(&self, path: &str, offset: u32, buf: &mut [u8]) -> Option<usize> {

@@ -87,6 +87,11 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             synth_position: synth::synth_position::<D, K, S, P>,
             synth_render: synth::synth_render::<D, K, S, P>,
             mixer_level: mixer_level::<D, K, S, P>,
+            secure_open: secure_open::<D, K, S, P>,
+            secure_send: secure_send::<D, K, S, P>,
+            secure_recv: secure_recv::<D, K, S, P>,
+            secret_seal: secret_seal::<D, K, S, P>,
+            secret_open: secret_open::<D, K, S, P>,
         }
     }
 }
@@ -724,7 +729,6 @@ fn fetch<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, url: 
 
 extern "C" fn net_poll<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, buf: *mut u8, cap: usize) -> i32 {
     use sc_abi::net;
-    use sc_hal::{Http, HttpProblem as Problem};
     let s = unsafe { sys::<D, K, S, P>(ctx) };
     if s.app_perms & sc_abi::perm::INTERNET == 0 {
         return net::DENIED;
@@ -732,7 +736,14 @@ extern "C" fn net_poll<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut
     if buf.is_null() || cap == 0 {
         return 0;
     }
-    match s.platform.http_poll(unsafe { core::slice::from_raw_parts_mut(buf, cap.min(1 << 20)) }) {
+    came(s.platform.http_poll(unsafe { core::slice::from_raw_parts_mut(buf, cap.min(1 << 20)) }))
+}
+
+/// As the apps are told.
+fn came(what: sc_hal::Http) -> i32 {
+    use sc_abi::net;
+    use sc_hal::{Http, HttpProblem as Problem};
+    match what {
         Http::Waiting => 0,
         Http::Data(n) => n as i32,
         Http::End => net::END,
@@ -776,4 +787,56 @@ extern "C" fn package_install<D: Display, K: Keypad, S: Storage, P: Platform>(ct
     let mut pb = [0; APP_PATH];
     let Some(p) = path_arg(path, plen, &mut pb) else { return sc_abi::install::CARD };
     s.install(p)
+}
+
+extern "C" fn secure_open<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, host: *const u8, len: usize, port: u32) -> i32 {
+    use sc_abi::net;
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if s.app_perms & sc_abi::perm::INTERNET == 0 {
+        return net::DENIED;
+    }
+    let (Ok(host), Ok(port)) = (core::str::from_utf8(bytes(host, len)), u16::try_from(port)) else { return net::BAD_ADDRESS };
+    if s.platform.secure_open(host, port) { 0 } else { net::OFF }
+}
+
+extern "C" fn secure_send<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, data: *const u8, len: usize) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if s.app_perms & sc_abi::perm::INTERNET == 0 {
+        return sc_abi::net::DENIED;
+    }
+    s.platform.secure_send(bytes(data, len)) as i32
+}
+
+extern "C" fn secure_recv<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, buf: *mut u8, cap: usize) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if s.app_perms & sc_abi::perm::INTERNET == 0 {
+        return sc_abi::net::DENIED;
+    }
+    if buf.is_null() || cap == 0 {
+        return 0;
+    }
+    // SAFETY: the app promises `cap` bytes.
+    came(s.platform.secure_recv(unsafe { core::slice::from_raw_parts_mut(buf, cap.min(1 << 20)) }))
+}
+
+extern "C" fn secret_seal<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, data: *mut u8, len: usize, cap: usize) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    if data.is_null() || len > cap {
+        return -1;
+    }
+    if s.vault.is_none() {
+        s.vault = s.platform.new_key();
+    }
+    let Some(key) = s.vault else { return -1 };
+    // SAFETY: the app promises `cap` bytes.
+    let data = unsafe { core::slice::from_raw_parts_mut(data, cap.min(1 << 16)) };
+    s.platform.seal(&key, &s.app_id, data, len).map_or(-1, |n| n as i32)
+}
+
+extern "C" fn secret_open<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, data: *mut u8, len: usize) -> i32 {
+    let s = unsafe { sys::<D, K, S, P>(ctx) };
+    let Some(key) = s.vault.filter(|_| !data.is_null()) else { return -1 };
+    // SAFETY: the app promises `len` bytes.
+    let data = unsafe { core::slice::from_raw_parts_mut(data, len.min(1 << 16)) };
+    s.platform.unseal(&key, &s.app_id, data, len).map_or(-1, |n| n as i32)
 }

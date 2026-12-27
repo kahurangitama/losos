@@ -73,6 +73,7 @@ impl Shell {
         self.set_wallpaper(Wallpaper::PLAIN, wallpaper::DEFAULT_NAME);
         self.wallpaper_source = crate::settings::Source::NONE;
         self.ring_tones = [crate::settings::Source::NONE; 2];
+        (self.vault, self.vault_gone) = (None, true);
     }
 
     pub(crate) fn personal_key<H: Host>(&mut self, ui: &mut Ui, host: &H, k: u16) -> Action {

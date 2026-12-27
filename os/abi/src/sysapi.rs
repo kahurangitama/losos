@@ -275,7 +275,28 @@ pub struct SysApi {
     /// Change the level of all programs in the mixer by `change` steps (0: only read it). Returns it, 0..=`VOLUME_MAX`; a step is 2 dB. The
     /// radio follows it too. `system_volume` is the same in the eight steps of older systems.
     pub mixer_level: extern "C" fn(ctx: *mut c_void, change: i32) -> i32,
+
+    // ---- appended (OS 0.9.7); check `size` first. Need the `internet` permission ----
+    /// Connect to a server over TLS 1.3, for protocols where each side speaks in its turn, such as mail. The server must prove that it is
+    /// `host`; there is no way without that. One connection or download at a time; `net_stop` drops it, `net_step` tells how far it is.
+    /// Returns 0 or one of `net::*`.
+    pub secure_open: extern "C" fn(ctx: *mut c_void, host: *const u8, host_len: usize, port: u32) -> i32,
+    /// Give the server something; how many bytes were taken (they leave with the next `secure_recv`; 0 = call that first), or `net::*`.
+    pub secure_send: extern "C" fn(ctx: *mut c_void, data: *const u8, len: usize) -> i32,
+    /// What the server says: how many bytes were put at `buf`, 0 = nothing yet, or `net::*`, after which the connection is over
+    /// (`net::END`: the server closed it). Call it only when the server has something to say: until then nothing more is sent.
+    pub secure_recv: extern "C" fn(ctx: *mut c_void, buf: *mut u8, cap: usize) -> i32,
+
+    // ---- appended (OS 0.9.7); check `size` first ----
+    /// Seal a secret for the card: the first `len` of the `cap` bytes at `data` become `SEALED` longer. Only this app on this phone opens it
+    /// again. Returns the new length, or -1.
+    pub secret_seal: extern "C" fn(ctx: *mut c_void, data: *mut u8, len: usize, cap: usize) -> i32,
+    /// Returns the length of the secret, or -1: another app's, another phone's, from before the settings were reset, or damaged.
+    pub secret_open: extern "C" fn(ctx: *mut c_void, data: *mut u8, len: usize) -> i32,
 }
+
+/// `SysApi::secret_seal`
+pub const SEALED: usize = 28;
 
 /// Results of `SysApi::package_install`.
 pub mod install {

@@ -13,7 +13,7 @@ const VERSION: u8 = 2;
 const V1_MENU: [&str; 9] = ["Phone", "Contacts", "Messages", "Music", "Camera", "Gallery", "Files", "Settings", "Tools"];
 const PATH: usize = 160;
 /// Enough for [`Shell::encode_settings`].
-pub const ENCODED_MAX: usize = 24 + PATH + 4 + 2 * MAX_TILES + 12 + Templates::SAVED + 1 + BOND + 1 + Grants::MOST * 8 + 2 * (1 + PATH) + 5;
+pub const ENCODED_MAX: usize = 24 + PATH + 4 + 2 * MAX_TILES + 12 + Templates::SAVED + 1 + BOND + 1 + Grants::MOST * 8 + 2 * (1 + PATH) + 5 + 33;
 /// `sc_kernel::System::bt_bond`
 const BOND: usize = core::mem::size_of::<sc_kernel::bluetooth::Bond>();
 const _: () = assert!(ENCODED_MAX <= sc_hal::records::capacity(sc_hal::records::SETTINGS));
@@ -165,7 +165,11 @@ impl Shell {
         out[end..end + 3].copy_from_slice(&self.mixer);
         out[end + 3] = self.speaker_off as u8;
         out[end + 4] = self.brightness as u8;
-        end + 5
+        if let Some(key) = &self.vault {
+            out[end + 5] = 1;
+            out[end + 6..end + 38].copy_from_slice(key);
+        }
+        end + 38
     }
 
     /// Apply saved settings. Values this version does not know are clamped; anything unreadable is ignored.
@@ -220,7 +224,7 @@ impl Shell {
         };
         set_hue(0);
         (self.saving, self.saving_low, self.charge_limit, self.templates) = (false, false, false, Templates::new());
-        (self.bond, self.grants, self.ring_tones) = (None, Grants::NONE, [Source::NONE; 2]);
+        (self.bond, self.grants, self.ring_tones, self.vault) = (None, Grants::NONE, [Source::NONE; 2], None);
         if let Some(&[size, saving, ref texts @ ..]) = data.get(path_end + 4 + order_len + 10..).filter(|_| !v1) {
             self.font_size = size.clamp(*sc_nui::TEXT_SIZES.start(), *sc_nui::TEXT_SIZES.end());
             (self.saving, self.saving_low, self.charge_limit) = (saving & 1 != 0, saving & 2 != 0, saving & 4 != 0);
@@ -247,6 +251,9 @@ impl Shell {
                     self.speaker_off = off == 1;
                     if let Some(&b) = tones.get(4) {
                         self.brightness = (b as u32).clamp(1, crate::BRIGHTEST);
+                    }
+                    if let Some(&[1, ref key @ ..]) = tones.get(5..) {
+                        self.vault = key.first_chunk().copied();
                     }
                 }
             }
@@ -352,7 +359,8 @@ mod tests {
             assert_eq!((c.bond, c.grants.len, c.templates.count()), (bond, Grants::MOST, a.templates.count()));
             assert_eq!([7, 8, 39, 40].map(|i| c.grants.of(i)), [0, 5, 7, 0], "the first eight made room");
             // saved before there was any of it
-            let end = n - 2 - Grants::MOST * 8 - if bond.is_some() { BOND } else { 0 };
+            // (after it come two empty tones, the mixer and the key)
+            let end = n - 40 - 2 - Grants::MOST * 8 - if bond.is_some() { BOND } else { 0 };
             c.decode_settings(&b[..end]);
             assert_eq!((c.bond, c.grants.is_empty(), c.templates.count()), (None, true, a.templates.count()));
         }
@@ -379,6 +387,7 @@ mod tests {
         a.picture = Picture { soft: true, contrast: -4, tones: 3 };
         (a.saving, a.saving_low, a.charge_limit) = (true, true, true);
         a.ring_tones = [Source::new("/Мелодії/Марш.mid"), Source::NONE];
+        a.vault = Some([9; 32]);
         a.templates.remove(1);
         assert!(a.templates.put(Some(0), "Буду за годину") && a.templates.put(None, "Ok"));
         set_hue(3);
@@ -398,11 +407,11 @@ mod tests {
         assert_eq!(b.wallpaper_source.as_str(), "/Photos/beach.jpg");
         assert_eq!((b.language, b.input_method), (*b"uk\0\0", *b"uk\0\x80"));
         assert_eq!((b.ring_tones[0].as_str(), b.ring_tones[1].as_str()), ("/Мелодії/Марш.mid", ""));
-        assert_eq!(b.picture, a.picture);
+        assert_eq!((b.picture, b.vault), (a.picture, a.vault));
         assert!(b.saving && b.saving_low && b.charge_limit && hue() == 3);
         assert_eq!((b.templates.count(), b.templates.get(0), b.templates.get(1), b.templates.get(6)), (7, Some("Буду за годину"), Some("I cannot talk, please write an SMS"), Some("Ok")));
         // a save from before there was a mixer: no louder than the middle, and the loudspeaker is on
-        let n = n - 5;
+        let n = n - 38;
         b.decode_settings(&buf[..n]);
         assert_eq!((b.mixer, b.speaker_off, b.ring_tones[0].as_str(), b.brightness), ([6, 8, 7], false, "/Мелодії/Марш.mid", 4));
         // a save from before there were tones

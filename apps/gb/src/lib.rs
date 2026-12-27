@@ -1310,6 +1310,21 @@ mod tests {
         -1
     }
 
+    extern "C" fn secure_open(_: *mut c_void, _: *const u8, _: usize, _: u32) -> i32 {
+        -9
+    }
+    extern "C" fn secure_send(_: *mut c_void, _: *const u8, _: usize) -> i32 {
+        -9
+    }
+    extern "C" fn secure_recv(_: *mut c_void, _: *mut u8, _: usize) -> i32 {
+        -9
+    }
+    extern "C" fn secret_seal(_: *mut c_void, _: *mut u8, _: usize, _: usize) -> i32 {
+        -1
+    }
+    extern "C" fn secret_open(_: *mut c_void, _: *mut u8, _: usize) -> i32 {
+        -1
+    }
     extern "C" fn mixer_level(_: *mut c_void, _: i32) -> i32 {
         8
     }
@@ -1438,6 +1453,11 @@ mod tests {
             synth_position,
             synth_render,
             mixer_level,
+            secure_open,
+            secure_send,
+            secure_recv,
+            secret_seal,
+            secret_open,
         }))
     }
 

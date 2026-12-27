@@ -580,7 +580,31 @@ pub trait Platform {
     fn http_poll(&mut self, _buf: &mut [u8]) -> Http {
         Http::Failed(HttpProblem::Network)
     }
+    /// Drops a download and a secure connection alike.
     fn http_stop(&mut self) {}
+    /// Connect to `host` over TLS, which proves who it is. An earlier download or connection is dropped. False = there is no network.
+    fn secure_open(&mut self, _host: &str, _port: u16) -> bool {
+        false
+    }
+    /// How many bytes were taken; they leave with `secure_recv`.
+    fn secure_send(&mut self, _data: &[u8]) -> usize {
+        0
+    }
+    /// Never waits. After `End` and `Failed` the connection is over.
+    fn secure_recv(&mut self, _buf: &mut [u8]) -> Http {
+        Http::Failed(HttpProblem::Network)
+    }
+    /// A key nobody can guess. `None`: the phone cannot make one.
+    fn new_key(&mut self) -> Option<[u8; 32]> {
+        None
+    }
+    /// Seal the first `len` bytes of `data`, which grow; `whose` is needed to open them again. The new length.
+    fn seal(&mut self, _key: &[u8; 32], _whose: &[u8], _data: &mut [u8], _len: usize) -> Option<usize> {
+        None
+    }
+    fn unseal(&mut self, _key: &[u8; 32], _whose: &[u8], _data: &mut [u8], _len: usize) -> Option<usize> {
+        None
+    }
     /// What a download waits for: 0 = not known, else one of `sc_abi::net::STEP_*`.
     fn http_step(&self) -> u32 {
         0

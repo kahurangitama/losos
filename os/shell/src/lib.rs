@@ -9,6 +9,11 @@ mod book;
 mod call;
 mod bluetooth;
 mod clock;
+/// For simulations: it is so many seconds after the beginning of 2000.
+#[cfg(feature = "dev")]
+pub fn simulate_clock(seconds: i64) {
+    clock::restore(seconds, 0)
+}
 mod contacts;
 #[cfg(feature = "dev")]
 mod cpuinfo;
@@ -392,6 +397,9 @@ pub struct Shell {
     wallpaper_source: settings::Source,
     /// The MIDI files for a call and for a message; empty = the phone's own tune.
     pub(crate) ring_tones: [settings::Source; 2],
+    /// The key for the secrets of apps (`System::vault`); after a reset it is to be forgotten there too.
+    pub(crate) vault: Option<[u8; 32]>,
+    pub(crate) vault_gone: bool,
     /// Which of them is being chosen, and the row to be heard, since when.
     tone_of: usize,
     tone_try: Option<(usize, u32)>,
@@ -640,6 +648,8 @@ impl Shell {
             bt: bluetooth::BtUi::default(),
             wallpaper_source: settings::Source::NONE,
             ring_tones: [settings::Source::NONE; 2],
+            vault: None,
+            vault_gone: false,
             tone_of: 0,
             tone_try: None,
             clock_offset: None,

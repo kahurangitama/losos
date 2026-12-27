@@ -30,7 +30,7 @@ EMU         ?= emu/sc6531/target/release/sc6531efm
 KEYS        ?= 8:60000000:300000,15:62000000:300000,8:64000000:300000
 STOP_US     ?= 70000000
 BRINGUP_STOP_US ?= 120000000
-APPS         = books browser calculator calendar clock keys files radio
+APPS         = books browser mail calculator calendar clock keys files radio
 FAST_APPS    = nes gb music gallery video demo3d racer kingdoms camera recorder
 
 # Files of the languages, named by their code; used by several rules below
@@ -97,7 +97,7 @@ STORE       ?= build/store-sim
 store:
 	$(CARGO) run -q -p mkapp -- store --key $(CAVIAR_KEY) --meta apps --meta ext $(foreach a,$(APPS) $(FAST_APPS),build/apps/$(a).cvr) $(foreach e,$(CODE_EXTS) $(FAST_EXTS) $(DATA_EXTS),build/exts/$(e).cvr) -o build/store/2
 # app=its place in NATIVE_APPS of the simulator
-SIM_APPS     = keys=0 radio=2 files=3 recorder=5 video=6 camera=7 browser=9
+SIM_APPS     = keys=0 radio=2 files=3 recorder=5 video=6 camera=7 browser=9 mail=12
 store-sim:
 	mkdir -p build/store-sim/cvr
 	for a in $(SIM_APPS); do \

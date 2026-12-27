@@ -20,6 +20,7 @@ canon_ref: docs/guides/CANON.all.md
 | `/.losos/cellular/SMS1.BIN`, `SMS2.BIN` | messages, two copies written in turn | messages lost |
 | `/.losos/cellular/CALLS.BIN` | calls and their totals | list lost |
 | `/.losos/data/<app>/` | `camera`, `recorder`, `radio`, `gallery`: settings; `browser`: favourites with their icons; `gb`, `kingdoms`: saved games | settings, games lost |
+| `/.losos/data/mail/` | Mail: `MAIL.ACC` (address, servers, sealed password), `MAIL.LST` (the first 20 of the inbox), `MAIL.DRF` (draft) | asked for again, fetched again, lost |
 | `/.losos/cache/MENU.IDX` | the menu | made again; order from the settings, first 48 tiles |
 | `/.losos/cache/store/`, `parts/` | Caviar's lists and pictures; unfinished downloads | fetched again |
 | `/Screenshots`, `/Received`, `/DCIM`, `/Recordings` | screenshots, files by Bluetooth, camera, recorder | the user's |

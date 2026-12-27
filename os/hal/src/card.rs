@@ -19,7 +19,7 @@ pub const SCREENSHOTS: &str = "/Screenshots";
 pub const RECEIVED: &str = "/Received";
 
 /// The folder of an app in `DATA`, and the file it had in the root of the card.
-const APP_FILES: [(&str, &str); 5] = [("browser", "BROWSER.DAT"), ("camera", "CAMERA.CFG"), ("recorder", "RECORDER.CFG"), ("radio", "RADIO.CFG"), ("gallery", "GALLERY.DAT")];
+const APP_FILES: [(&str, &str); 8] = [("browser", "BROWSER.DAT"), ("camera", "CAMERA.CFG"), ("recorder", "RECORDER.CFG"), ("radio", "RADIO.CFG"), ("gallery", "GALLERY.DAT"), ("mail", "MAIL.ACC"), ("mail", "MAIL.LST"), ("mail", "MAIL.DRF")];
 const SAVES: &str = "saves";
 /// Longest path [`app_path`] makes.
 pub const APP_PATH: usize = 96;
@@ -106,8 +106,8 @@ const LONGEST_NAME: usize = 256;
 
 /// Make the folders of the system, if they are not there.
 pub fn folders<S: Storage + ?Sized>(st: &mut S) {
-    // the last one made, also on a card that a system before 0.9.5 has arranged
-    const LAST: &str = "/.losos/data/browser";
+    // the last one made, also on a card that a system before 0.9.7 has arranged
+    const LAST: &str = "/.losos/data/mail";
     if st.list(LAST, &mut |_, _| {}).is_ok() {
         return;
     }
@@ -263,6 +263,7 @@ mod tests {
         for (path, want) in [
             ("/CAMERA.CFG", Some("/.losos/data/camera/CAMERA.CFG")),
             ("/BROWSER.DAT", Some("/.losos/data/browser/BROWSER.DAT")),
+            ("/MAIL.LST", Some("/.losos/data/mail/MAIL.LST")),
             ("/gallery.dat", Some("/.losos/data/gallery/GALLERY.DAT")),
             ("/saves", Some("/.losos/data/gb")),
             ("/saves/", Some("/.losos/data/gb")),

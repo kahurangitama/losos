@@ -12,7 +12,11 @@ mod rsa;
 mod tests;
 #[cfg(any(test, feature = "trial"))]
 pub mod trial;
+mod seal;
+mod stream;
 mod trust;
+pub use seal::{open, seal, SEALED};
+pub use stream::Stream;
 
 use core::cell::RefCell;
 use core::convert::Infallible;
@@ -87,8 +91,9 @@ const PLACE: usize = 1024;
 /// Longest record of TLS 1.3 and what the library needs around it.
 const RECORD: usize = 16640;
 
-/// Everything a download needs: 30 KB on the phone.
+/// Everything a download needs: 31 KB on the phone.
 pub struct Memory {
+    wish: RefCell<stream::Wish>,
     record: [u8; RECORD],
     out: [u8; 1024],
     leaf: [u8; trust::LEAF],
@@ -99,6 +104,7 @@ impl Memory {
     #[allow(clippy::new_without_default)]
     pub const fn new() -> Self {
         Self {
+            wish: RefCell::new(stream::Wish::NONE),
             record: [0; RECORD],
             out: [0; 1024],
             leaf: [0; trust::LEAF],
@@ -116,6 +122,7 @@ impl Memory {
         unsafe {
             m.write_bytes(0, 1);
             (&raw mut (*m).pipe).write(RefCell::new(Pipe { data: [0; 512], at: 0, len: 0, secured: false }));
+            (&raw mut (*m).wish).write(RefCell::new(stream::Wish::NONE));
             &mut *m
         }
     }
@@ -198,7 +205,7 @@ impl<'a> Download<'a> {
         roots: &'a [TrustAnchor<'static>], memory: &'a mut Memory, link: impl Link + 'a, url: &'a str, part: Part, now: u64, seed: [u8; 32],
     ) -> Result<Self, Problem> {
         let (host, path) = parts(url).ok_or(Problem::Address)?;
-        let Memory { record, out, leaf, pipe, place } = memory;
+        let Memory { record, out, leaf, pipe, place, .. } = memory;
         *pipe.get_mut() = Pipe { data: [0; 512], at: 0, len: 0, secured: false };
         let pipe = &*pipe;
         let trust = trust::Trust::new(host, now, roots, rng::Rng::new(seed), leaf);
@@ -212,10 +219,8 @@ impl<'a> Download<'a> {
 
     /// Goes on as far as it can without waiting. The secret arithmetic at the beginning is not divided: some calls take long.
     pub fn poll(&mut self, to: &mut [u8]) -> Http {
-        if self.end.is_none() && self.pipe.borrow().len == 0 {
-            if let Poll::Ready(end) = self.job.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-                self.end = Some(end);
-            }
+        if self.pipe.borrow().len == 0 {
+            self.go();
         }
         let mut pipe = self.pipe.borrow_mut();
         let n = pipe.len.min(to.len());
@@ -228,6 +233,14 @@ impl<'a> Download<'a> {
             None => Http::Waiting,
             Some(Ok(())) => Http::End,
             Some(Err(p)) => Http::Failed(p),
+        }
+    }
+
+    fn go(&mut self) {
+        if self.end.is_none() {
+            if let Poll::Ready(end) = self.job.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+                self.end = Some(end);
+            }
         }
     }
 }
@@ -315,18 +328,7 @@ async fn get<L: Link>(
     link: Wire<L>, record: &mut [u8], out: &mut [u8], mut trust: trust::Trust<'_>, path: &str, part: Part, pipe: &RefCell<Pipe>,
 ) -> Result<(), Problem> {
     let host = trust.host;
-    let config = TlsConfig::new().with_server_name(host).enable_rsa_signatures();
-    let mut tls: TlsConnection<_, Aes128GcmSha256> = TlsConnection::new(link, record, out);
-    let opened = tls.open(TlsContext::new(&config, &mut trust)).await;
-    if let Some(p) = trust.problem {
-        return Err(p);
-    }
-    opened.map_err(|_| Problem::Network)?;
-    if !trust.proved {
-        return Err(Problem::Untrusted);
-    }
-    pipe.borrow_mut().secured = true;
-
+    let mut tls = secure(link, record, out, &mut trust, pipe).await?;
     ask(&mut tls, host, path, part).await?;
     let mut buf = [0; 512];
     let from = match part {
@@ -363,6 +365,22 @@ async fn hand_over(data: &[u8], pipe: &RefCell<Pipe>) {
 }
 
 type Tls<'a, L> = TlsConnection<'a, Wire<L>, Aes128GcmSha256>;
+
+/// Shake hands. Nothing can be said to a server before it has proved who it is.
+async fn secure<'a, L: Link + 'a>(link: Wire<L>, record: &'a mut [u8], out: &'a mut [u8], trust: &mut trust::Trust<'_>, pipe: &RefCell<Pipe>) -> Result<Tls<'a, L>, Problem> {
+    let config = TlsConfig::new().with_server_name(trust.host).enable_rsa_signatures();
+    let mut tls: Tls<'a, L> = TlsConnection::new(link, record, out);
+    let opened = tls.open(TlsContext::new(&config, &mut *trust)).await;
+    if let Some(p) = trust.problem {
+        return Err(p);
+    }
+    opened.map_err(|_| Problem::Network)?;
+    if !trust.proved {
+        return Err(Problem::Untrusted);
+    }
+    pipe.borrow_mut().secured = true;
+    Ok(tls)
+}
 
 /// The answer to a request for a web page or a picture.
 async fn page(from: &mut impl Talk, buf: &mut [u8; 512], want: Want, pipe: &RefCell<Pipe>) -> Result<(), Problem> {

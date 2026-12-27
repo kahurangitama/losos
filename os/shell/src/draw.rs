@@ -446,11 +446,7 @@ pub fn segments16(p: Obj, x: i32, y: i32, h: i32, level: i32, d: i32) {
     }
 }
 
-/// Block `b` of a level: violet on the left, pink on the right.
-pub fn segment(block: Obj, b: i32, level: i32, d: i32) {
-    segment_of(block, b, b, level, d)
-}
-
+/// Block `b` of a level in colour `color` of eight: violet on the left, pink on the right.
 pub fn segment_of(block: Obj, b: i32, color: i32, level: i32, d: i32) {
     const LIT: [u32; 8] = [0x9e5dff, 0xa65df7, 0xb259ef, 0xbe59eb, 0xc759e3, 0xd355db, 0xdf55d3, 0xeb55cb];
     let lit = if is_day() || hue() != 0 { accent() } else { LIT[color as usize & 7] };

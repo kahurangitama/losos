@@ -60,6 +60,8 @@ Keys: 1-4 up/down/left/right, 5 OK, 6/7 soft left/right, 8 Call, 9 End, 10 `*`, 
 | `net_picture` | `internet` | Like `net_get` for JPEG, PNG, BMP and icons (not SVG); then `net_poll`. OS 0.9.5 |
 | `UiApi::text_size` | - | Width and line height of a text at the size the user chose, `h << 16 \| w`. OS 0.9.5 |
 | `mixer_level` | - | The level of all programs, 0..=16, 2 dB a step; `system_volume` is the same in the eight steps of older systems. OS 0.9.6 |
+| `secure_open/send/recv` | `internet` | A TLS 1.3 connection both ways to a server that has proved its name, for protocols that take turns (mail). One connection or download at a time, `net_stop` drops it. `recv` only when the server is to speak: until then nothing more goes out. OS 0.9.7 |
+| `secret_seal/open` | - | AES-256-GCM for a secret on the card; the key is in the settings of the phone and never leaves it, the id of the app is part of the proof. Lost with a reset of the settings and in a trial from RAM. OS 0.9.7 |
 | `synth_*` | - | Music and effects from MIDI files, made by the synthesizer extension: `SYNTH.ai.md`. OS 0.9.6 |
 | all paths | - | `/saves/*` and the old settings files lead into `/.losos/data`; `/.losos` itself is refused, and names with a leading dot are not listed (`CARD.ai.md`) |
 | `input_*` | - | Layouts and T9; `input_select` changes the layout of the whole phone |
