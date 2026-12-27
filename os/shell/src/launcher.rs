@@ -253,7 +253,7 @@ impl Shell {
     }
 
     /// The icon of a tile at (x, y): its own, or the first letter of the name on a colour.
-    fn tile_icon<H: Host>(&self, host: &H, p: Obj, tile: &Tile, slot: usize, side: i32, x: i32, y: i32) -> Obj {
+    pub(crate) fn tile_icon<H: Host>(&self, host: &H, p: Obj, tile: &Tile, slot: usize, side: i32, x: i32, y: i32) -> Obj {
         if let Some(px) = app_icon(host, tile, slot, side as usize) {
             let icon = p.icon_image(side as u16, side as u16, px);
             icon.set_pos(x, y);
@@ -427,10 +427,12 @@ impl Shell {
 
     pub(crate) fn menu_options_screen(&mut self, root: Obj) {
         title(root, "Options");
-        for (i, t) in ["Move", "Info"].into_iter().enumerate() {
+        // what is in the firmware cannot go
+        let all = if self.info_tile.as_ref().is_some_and(|t| t.kind() == Kind::Card) { &["Move", "Info", "Delete"][..] } else { &["Move", "Info"] };
+        for (i, &t) in all.iter().enumerate() {
             self.rows[i] = Some(row(root, 42 + i as i32 * row_h(), None, tr(t)));
         }
-        self.count = 2;
+        self.count = all.len();
         softkeys(root, "Select", "Back");
     }
 

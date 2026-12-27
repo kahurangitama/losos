@@ -54,6 +54,7 @@ canon_ref: docs/canon.ai.md
 - **Arena** `[UPDATED_FROM_CODE]`: code, data, BSS from its start. The free tail may hold the second frame buffer. No separate heap or stack: the app runs on the caller's stack. `soc:sc6531e`: arena 2 MiB, about 1.4 MiB in a build tried from RAM; stack 128 KiB.
 - **Index** `/.losos/cache/MENU.IDX`: 32-byte head (`MIX1`) + 160 bytes per app, menu order, then the extensions; 36 tiles in memory. Rebuilt when `/.losos/apps` or the firmware changes. Without it every package is opened to find the extensions.
 - **Install without the store**: Files opens a `.cvr` and calls `package_install`: the package is moved to the others under a name made of its CRC, older ones of the same id go, the same or a newer version is refused. No signature is asked for.
+- **Remove**: from the options of a tile or in Caviar, one page (`os/shell/src/uninstall.rs`): every version of the id goes, and its permission. The data (`/.losos/data/<app>`) goes only if the box is marked, after a second question. No app is inside the firmware any more (`BUNDLED` in the Makefile and `build.rs` can name some).
 - **Duplicate ids** `[UPDATED_FROM_CODE]`: newest version, then the firmware copy, then the smallest file name.
 
 ## Entrypoints & Refs

@@ -84,6 +84,22 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         new.kind
     }
 
+    /// Delete every version of the app or extension with this id. False if there is none, or one could not be deleted.
+    pub fn uninstall(&mut self, id: &str) -> bool {
+        let (mut n, mut any, mut all) = (0, false, true);
+        while let Some(p) = self.nth_package(n) {
+            if self.about(p.path()).is_some_and(|a| a.id() == id.as_bytes()) {
+                any = true;
+                if self.storage.remove(p.path()).is_ok() {
+                    continue; // the next one has its number now
+                }
+                all = false;
+            }
+            n += 1;
+        }
+        any && all
+    }
+
     /// An app has installed something since the last call.
     pub fn take_installed(&mut self) -> bool {
         core::mem::take(&mut self.packages_changed)

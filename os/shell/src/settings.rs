@@ -76,6 +76,14 @@ impl Grants {
         self.list[..self.len].iter().find(|g| g.0 == id).map_or(0, |g| g.1)
     }
 
+    /// The app is gone: another start of it asks again.
+    pub fn forget(&mut self, id: u32) {
+        if let Some(i) = self.list[..self.len].iter().position(|g| g.0 == id) {
+            self.list.copy_within(i + 1..self.len, i);
+            self.len -= 1;
+        }
+    }
+
     /// When there is no room, whoever was allowed first is asked again.
     pub fn allow(&mut self, id: u32, bits: u32) {
         if let Some(g) = self.list[..self.len].iter_mut().find(|g| g.0 == id) {

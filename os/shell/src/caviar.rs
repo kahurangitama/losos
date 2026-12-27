@@ -8,6 +8,7 @@ use sc_appmgr::{AppManager, Kind as Lies, PATH_CAP};
 use sc_hal::{Display, Http, Keypad, Platform, Storage};
 use sc_kernel::{ext, System};
 use sc_nui::{icons, text_width, Align, Font, Obj, Ui, H, W};
+use crate::uninstall::{Answer, Removal};
 use sc_store::{clean, Entry, Job, Line, List, Media, Problem, Source, Step, LIST_MAX, MAX_APPS, MAX_SHOTS, THUMB};
 
 const DIR: &str = sc_hal::card::STORE;
@@ -722,7 +723,12 @@ impl Shell {
             // leaving the page stops the download, see `serve`
             key::SOFT_R => self.open_caviar(ui, host),
             key::OK | key::SOFT_L if self.caviar.step.is_some() => self.caviar.wish = Some(Wish::Stop),
-            key::SOFT_L if have.is_some_and(|h| h.card) => self.show(ui, host, Screen::CaviarRemove, 0),
+            key::SOFT_L if have.is_some_and(|h| h.card) => {
+                if let Some((_, e)) = self.caviar.entry() {
+                    self.removal = Removal::of(e.id, e.kind.is_extension());
+                    self.show(ui, host, Screen::CaviarRemove, 0)
+                }
+            }
             key::OK | key::CALL => match have {
                 Some(h) if h.version >= e.version && e.kind == Kind::Wallpaper => self.show(ui, host, Screen::Wallpapers, 0),
                 Some(h) if h.version >= e.version && ext => self.caviar.wish = Some(Wish::Use),
@@ -736,24 +742,19 @@ impl Shell {
     }
 
     pub(crate) fn caviar_remove_screen(&mut self, root: Obj) {
-        let ext = self.caviar.entry().is_some_and(|(_, e)| e.kind.is_extension());
-        title(root, if ext { "Delete extension?" } else { "Delete app?" });
-        if let Some((i, e)) = self.caviar.entry() {
-            app_tile(root, 108, 84, e.name, self.caviar.icon(i));
-            root.label(10, 116, 220, Font::Headline, ink(), Align::Center, tr(e.name)).ellipsis(20);
-        }
-        root.label(10, 144, 220, Font::Body, ink2(), Align::Center, tr(if ext { "The phone will do without it." } else { "The app's data stays on the card." })).wrap();
-        keys_danger(root, "", "Delete", "Back");
+        let Some((i, e)) = self.caviar.entry() else { return };
+        self.removal_page(root, e.name, self.caviar.icon(i));
     }
 
     pub(crate) fn caviar_remove_key<H: Host>(&mut self, ui: &mut Ui, host: &H, k: u16) -> Action {
-        match k {
-            key::OK => {
+        match self.removal.key(k) {
+            Answer::Wait => {}
+            Answer::Again => self.show(ui, host, Screen::CaviarRemove, 0),
+            Answer::Back => self.show(ui, host, Screen::CaviarApp, 0),
+            Answer::Remove => {
                 self.caviar.wish = Some(Wish::Remove);
                 self.show(ui, host, Screen::CaviarApp, 0)
             }
-            key::SOFT_R => self.show(ui, host, Screen::CaviarApp, 0),
-            _ => {}
         }
         Action::None
     }
@@ -1015,10 +1016,8 @@ pub(crate) fn serve<D: Display, K: Keypad, S: Storage, P: Platform>(
         }
         Some(Wish::Remove) => {
             let Some((_, e)) = c.entry() else { return Outcome::Nothing };
-            let mut path = [0; PATH_CAP];
-            let old = on_card(sys, mgr, &e, &mut path);
             (c.media, c.shown) = (None, None); // looking for apps takes the arena
-            return match old.is_some_and(|p| sys.storage.remove(p).is_ok()) {
+            return match crate::runner::uninstall(sys, shell, e.id) {
                 true if e.kind.is_extension() => Outcome::Extensions("Deleted"),
                 true => Outcome::Rescan("Deleted"),
                 false => Outcome::Show("Card error"),

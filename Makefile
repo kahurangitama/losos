@@ -79,9 +79,9 @@ exts: lang input
 	for l in $(INPUTS); do $(CARGO) run -q -p mkapp -- data --meta ext/input-$$l/metadata.json build/input/$$l.inp -o build/exts/input-$$l.cvr || exit 1; done
 
 # The apps that are in the firmware itself (vendor/ergo/e281/build.rs) and work without a card.
-BUNDLED      = files
+BUNDLED      =
 bundled:
-	$(MAKE) apps APPS="$(BUNDLED)" FAST_APPS=
+	$(if $(BUNDLED),$(MAKE) apps APPS="$(BUNDLED)" FAST_APPS=)
 
 # The app store (docs/STORE.md). The key stays outside the repository.
 CAVIAR_KEY  ?= $(HOME)/.config/caviar/main.pem

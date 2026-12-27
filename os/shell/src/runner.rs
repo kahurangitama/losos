@@ -620,6 +620,15 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 shell.zoom_out(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)));
                 ui.invalidate();
             }
+            Action::Uninstall => {
+                let Some(tile) = shell.info_tile else { continue };
+                let gone = uninstall(sys, &mut shell, tile.id());
+                rescan(sys, &mut mgr, &shell);
+                shell.info.card = sys.storage.space("/");
+                let at = shell.menu_sel.min(mgr.count().saturating_sub(1));
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Menu, at);
+                shell.toast(&ui, if gone { "Deleted" } else { "Card error" });
+            }
             Action::MoveTile(from, to) => {
                 let moved = mgr.swap(&mut sys.storage, from, to);
                 shell.tile_moved(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), to, moved);
@@ -1121,6 +1130,15 @@ impl Saver {
         // a failed save is not retried until something changes again
         (self.saved, self.seen) = (current, current);
     }
+}
+
+/// Remove an app or extension with everything the phone knows about it, and its files if the user marked that.
+pub(crate) fn uninstall<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell, id: &str) -> bool {
+    let gone = sys.uninstall(id);
+    if gone {
+        shell.grants.forget(id_hash(id));
+    }
+    gone && (!shell.removal.data || sc_hal::card::remove_data(&mut sys.storage, id))
 }
 
 /// Look for the apps again, in the firmware and on the card. No app may be running: its memory is used.

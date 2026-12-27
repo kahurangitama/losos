@@ -342,6 +342,32 @@ fn files_installs_a_package() {
     assert_eq!(visible(&sd), ["bad.cvr"]);
 }
 
+/// The options of a tile remove the app; its data only when that is marked and confirmed.
+#[test]
+fn the_menu_deletes_an_app_and_its_data_when_asked() {
+    let play = |tag: &str, keys: &str| {
+        let sd = sdcard(&format!("uninstall-{tag}"));
+        add_app_id(&sd, "radio.cvr", "com.sc6531e.radio", "Radio");
+        add_app_id(&sd, "zebra.cvr", "com.test.zebra", "Zebra");
+        for app in ["radio", "gallery"] {
+            fs::create_dir_all(sd.join(".losos/data").join(app)).unwrap();
+            fs::write(sd.join(".losos/data").join(app).join("X.CFG"), b"x").unwrap();
+        }
+        let r = run(sd.clone(), parse_script(&format!("wait500,ok,wait500,down,wait500,softl,wait500,snap,up,wait200,ok,wait500,snap,{keys},snap")).unwrap());
+        if let Ok(d) = std::env::var("SHOTS") {
+            for (i, f) in r.sh.borrow().snapshots.iter().enumerate() {
+                sim::write_png(&PathBuf::from(&d).join(format!("uninstall-{tag}{i}.png")), f);
+            }
+        }
+        assert!(sd.join(".losos/data/gallery/X.CFG").exists() && sd.join(".losos/apps/zebra.cvr").exists(), "nothing of the others");
+        (sd.join(".losos/apps/radio.cvr").exists(), sd.join(".losos/data/radio/X.CFG").exists())
+    };
+    assert_eq!(play("back", "softr,wait500"), (true, true));
+    assert_eq!(play("app", "ok,wait500"), (false, true));
+    assert_eq!(play("no", "softl,wait200,snap,ok,wait300,snap,softr,wait300,softl,wait200,ok,wait500"), (false, true), "thought better of it");
+    assert_eq!(play("data", "softl,wait200,ok,wait300,ok,wait500"), (false, false));
+}
+
 /// Scrolling through a big folder stays with the selected row; past the last one it begins again.
 #[test]
 fn files_scrolls_through_a_big_folder() {

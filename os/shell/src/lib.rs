@@ -24,6 +24,7 @@ mod motion;
 mod online;
 mod options;
 mod launcher;
+mod uninstall;
 mod palettes;
 mod personal;
 mod charge;
@@ -143,6 +144,8 @@ pub enum Action {
     SetWallpaper(usize),
     /// Switch the interface to language `n` of [`Shell::languages`].
     SetLanguage(usize),
+    /// Remove the app the question was about, and its data if that was marked.
+    Uninstall,
     /// Store what [`Shell::edited_contact`] returns.
     SaveContact,
     DeleteContact(usize),
@@ -265,6 +268,7 @@ pub enum Screen {
     Results,
     /// Hold OK on a launcher entry: Move / Info.
     MenuOptions,
+    DeleteApp,
     AppInfo,
     Usb,
     #[cfg(feature = "dev")]
@@ -456,6 +460,8 @@ pub struct Shell {
     alarm_ring: bool,
     /// What Info shows.
     info_tile: Option<Tile>,
+    /// The app or extension that may be removed.
+    removal: uninstall::Removal,
     wallpaper: Wallpaper,
     wallpaper_name: Text,
     wallpaper_moves: bool,
@@ -667,6 +673,7 @@ impl Shell {
             alarm_last: None,
             alarm_ring: false,
             info_tile: None,
+            removal: Default::default(),
             wallpaper: Wallpaper::PLAIN,
             wallpaper_name: {
                 let mut t = Text::new();
@@ -958,6 +965,7 @@ impl Shell {
             #[cfg(feature = "dev")]
             Screen::Results => self.results(root),
             Screen::MenuOptions => self.menu_options_screen(root),
+            Screen::DeleteApp => self.delete_app_screen(root, host),
             Screen::AppInfo => self.app_info_screen(root),
             Screen::Usb => self.usb_screen(root),
             #[cfg(feature = "dev")]
@@ -1440,17 +1448,23 @@ impl Shell {
             }
             Calls | CallCard | CallMenu | AskCalls | ClearCalls | CallMarks | CallTimes | QuickSms => return self.calls_key(ui, host, k),
             Messages | Message | MessageMenu | DeleteMessage | WriteMessage | Folders | Drafts | Marks | MessageInfo | Symbols | Templates | Whom => return self.messages_key(ui, host, k),
+            DeleteApp => return self.delete_app_key(ui, host, k),
             MenuOptions => match k {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
                 _ if back => self.show(ui, host, Menu, self.menu_sel),
                 _ if ok => {
-                    if self.sel == 0 {
-                        self.moving = true;
-                        self.show(ui, host, Menu, self.menu_sel);
-                        self.toast(ui, "Arrows move it, OK drops it");
-                    } else {
-                        self.show(ui, host, AppInfo, 0)
+                    match self.sel {
+                        0 => {
+                            self.moving = true;
+                            self.show(ui, host, Menu, self.menu_sel);
+                            self.toast(ui, "Arrows move it, OK drops it");
+                        }
+                        1 => self.show(ui, host, AppInfo, 0),
+                        _ => {
+                            self.removal = uninstall::Removal::of(self.info_tile.as_ref().map_or("", |t| t.id()), false);
+                            self.show(ui, host, DeleteApp, 0)
+                        }
                     }
                 }
                 _ => {}

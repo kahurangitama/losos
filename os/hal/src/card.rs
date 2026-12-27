@@ -66,6 +66,44 @@ pub fn app_path<'a>(path: &'a str, buf: &'a mut [u8; APP_PATH]) -> Option<&'a st
     Some(path)
 }
 
+/// The name of the folder in which the app with this id keeps its files. `None`: it has none.
+pub fn data_folder(id: &str) -> Option<&str> {
+    let app = id.strip_prefix("com.sc6531e.")?;
+    data_folders().any(|f| f == app).then_some(app)
+}
+
+fn data_folders() -> impl Iterator<Item = &'static str> {
+    APP_FILES.iter().map(|a| a.0).chain(["gb", "kingdoms"])
+}
+
+/// Delete the files of an app: its settings and saved games. False if some could not be deleted.
+pub fn remove_data<S: Storage + ?Sized>(st: &mut S, id: &str) -> bool {
+    let Some(app) = data_folder(id) else { return true };
+    // a listing cannot remove files: one per round
+    loop {
+        let (mut name, mut len) = ([0u8; LONGEST_NAME], 0);
+        let mut a = [0; APP_PATH];
+        let Some(dir) = Text::of(&mut a, &[DATA, "/", app]) else { return false };
+        let _ = st.list_long(dir, &mut |n, _, is_dir| {
+            if len == 0 && !is_dir && n.len() <= name.len() {
+                name[..n.len()].copy_from_slice(n.as_bytes());
+                len = n.len();
+            }
+        });
+        if len == 0 {
+            return true;
+        }
+        let mut b = [0; APP_PATH + LONGEST_NAME];
+        let path = core::str::from_utf8(&name[..len]).ok().and_then(|n| Text::of(&mut b, &[dir, "/", n]));
+        if !path.is_some_and(|p| st.remove(p).is_ok()) {
+            return false;
+        }
+    }
+}
+
+/// A file name in UTF-8.
+const LONGEST_NAME: usize = 256;
+
 /// Make the folders of the system, if they are not there.
 pub fn folders<S: Storage + ?Sized>(st: &mut S) {
     // the last one made
@@ -75,7 +113,7 @@ pub fn folders<S: Storage + ?Sized>(st: &mut S) {
     for f in [SYSTEM, APPS, CELLULAR, DATA] {
         let _ = st.mkdir(f);
     }
-    for app in APP_FILES.iter().map(|a| a.0).chain(["gb", "kingdoms"]) {
+    for app in data_folders() {
         let _ = Text::of(&mut [0; APP_PATH], &[DATA, "/", app]).map(|p| st.mkdir(p));
     }
     for f in [CACHE, STORE, PARTS] {

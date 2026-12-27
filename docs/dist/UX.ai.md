@@ -22,7 +22,7 @@ canon_ref: docs/_guides/CANON.ai.md
 | `*` + OK | same | screenshot to `/Screenshots/SHOTnnnn.BMP` on the card |
 | hold Up | Home | control panel |
 | hold Call | Home | recent apps (5, relaunch only) |
-| hold OK, or Soft Left | Menu | options: Move, Info |
+| hold OK, or Soft Left | Menu | options: Move, Info, Delete (apps on the card) |
 | Left; Right / OK / Soft Left; Soft Right | Home | Widgets; Menu; Contacts |
 | Up / Down, then OK / End | Home | select a notice, then open / clear it |
 | Up with no notice selected | Home | favourites: Left / Right choose, Call dials, Down / End close |
@@ -70,4 +70,4 @@ canon_ref: docs/_guides/CANON.ai.md
 ## Open Hypotheses
 
 - `[UNVERIFIED_DISASM]` `soc:sc6531e`: the time unit of `KPD_DEBOUNCE` = 16 is unknown. Check: measure press-to-event time on the phone.
-- Not implemented, `soc:all`: hold End clears all notices; hold `#` locks (confirmed by the owner: it does not lock); control panel from Lock or apps; suspended apps; uninstall in options; music and calendar widgets; SD-card notice; flashlight and Bluetooth rows. Check: `key_inner`, `home.rs`.
+- Not implemented, `soc:all`: hold End clears all notices; hold `#` locks (confirmed by the owner: it does not lock); control panel from Lock or apps; suspended apps; music and calendar widgets; SD-card notice; flashlight and Bluetooth rows. Check: `key_inner`, `home.rs`.

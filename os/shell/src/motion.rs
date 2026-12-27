@@ -24,7 +24,7 @@ fn way(from: Screen, to: Screen, back: bool) -> (i32, i32, i32) {
         // questions and calls come up from the soft keys
         #[cfg(feature = "store")]
         (_, CaviarRemove) if !back => (0, 300, STEP_MS),
-        (_, Call | MenuOptions | MessageMenu | Symbols | DeleteContact | DeleteMessage | CallMenu | AskCalls | ClearCalls | QuickSms | Reset) if !back => (0, 300, STEP_MS),
+        (_, Call | MenuOptions | DeleteApp | MessageMenu | Symbols | DeleteContact | DeleteMessage | CallMenu | AskCalls | ClearCalls | QuickSms | Reset) if !back => (0, 300, STEP_MS),
         // the tabs lie in a row
         (Contacts, Favourites) => (240, 0, STEP_MS),
         (Favourites, Contacts) => (-240, 0, STEP_MS),
