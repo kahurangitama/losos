@@ -16,6 +16,8 @@ use sc_hal::{Error, FlashProbe};
 
 #[cfg(not(any(feature = "adcfind", feature = "camhook")))]
 pub mod speed;
+#[cfg(not(any(feature = "adcfind", feature = "camhook")))]
+mod early;
 
 /// Flash offset of the records. Inside the stock resource area, which nothing reads once this OS has replaced the
 /// stock firmware; below the calibration data at 0x3a8000 and the stock user disk.

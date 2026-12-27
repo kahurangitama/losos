@@ -225,6 +225,11 @@ class Console:
                 path.write_text(json.dumps(snap, indent=1))
                 print(path, len(snap), "words")
                 row["file"] = path.name
+            elif op == "boot":
+                # Milliseconds since the reset at points of the start (opcode 20).
+                names = "before the copy", "main", "splash on", "card tried", "shell called", "shell runs"
+                row["ms"] = dict(zip(names, struct.unpack_from("<6I", self.request(20))))
+                print(*(f"{k}: {v} ms" for k, v in row["ms"].items()), sep="\n")
             elif op == "flash":
                 # Every way to read the flash (opcode 19), fastest first; nothing is written. flash:qpi (RAM trial) stays in QPI, for a
                 # look at what a reset makes of it.
@@ -298,7 +303,7 @@ def validate(steps):
         op, *a = step.split(":")
         if op == "regs" and len(a) == 1 and a[0] in GROUPS:
             continue
-        if op in ("shot", "snap", "msclog", "btlast", "flash") and not a or op == "flash" and a == ["qpi"]:
+        if op in ("shot", "snap", "msclog", "btlast", "flash", "boot") and not a or op == "flash" and a == ["qpi"]:
             continue
         if op == "key" and len(a) in (1, 2) and a[0] in KEYS and (len(a) == 1 or 20 <= int(a[1]) <= 5000):
             continue

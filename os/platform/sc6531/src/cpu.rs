@@ -101,6 +101,28 @@ sc_mmu_on:
     .global sc_enter_mapped
     .type sc_enter_mapped, %function
 sc_enter_mapped:
+    ldr r0, =0x8100300c            @ milliseconds, for `marks`
+    ldr r0, [r0]
+    ldr r1, =SC_MARKS
+    str r0, [r1]
+    ldr r0, =_early_start          @ quad reads of the flash, see nor/early.rs: copied to the bottom of the stack and called there
+    ldr r1, =_early_end
+    ldr r2, =_stack_low
+    mov r5, r2
+7:  cmp r0, r1
+    ldrcc r3, [r0], #4
+    strcc r3, [r2], #4
+    bcc 7b
+    mov r3, #0
+    mcr p15, 0, r3, c7, c10, 4     @ drain write buffer
+    mcr p15, 0, r3, c7, c5, 0      @ invalidate I-cache
+    ldr r0, =_early_start
+    ldr r1, =sc_early
+    sub r1, r1, r0
+    add r1, r1, r5
+    blx r1
+    mov r3, #0
+    mcr p15, 0, r3, c7, c5, 0
     ldr r4, =SC_TTB
     ldr r3, =0xc12                 @ section, full access, uncached
     mov r1, #0
@@ -292,6 +314,25 @@ pub fn clean_dcache(start: *const u8, len: usize) {
 struct Ttb([u32; 4096]);
 #[no_mangle]
 static mut SC_TTB: Ttb = Ttb([0; 4096]);
+
+/// Milliseconds since the reset at some points of the start: 0 before the copy, 1 `__main`, 2 splash on, 3 card tried, 4 shell called, 5 its
+/// loop runs. For the console.
+#[no_mangle]
+static mut SC_MARKS: [u32; 6] = [0; 6];
+
+pub fn mark(i: usize) {
+    // SAFETY: plain words, one writer.
+    unsafe {
+        if SC_MARKS[i] == 0 {
+            SC_MARKS[i] = crate::hw::millis();
+        }
+    }
+}
+
+pub fn marks() -> [u32; 6] {
+    // SAFETY: as above.
+    unsafe { SC_MARKS }
+}
 
 /// Identity-map the address space and turn on the MMU and the data cache.
 ///

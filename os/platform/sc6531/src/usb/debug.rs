@@ -277,6 +277,13 @@ impl Console {
                 Some(v) => reply[8..12].copy_from_slice(&v.to_le_bytes()),
                 None => reply[5] = 1,
             },
+            // When the start got where, see `cpu::marks`.
+            #[cfg(feature = "usb-debug")]
+            20 => {
+                for (out, v) in reply[8..32].chunks_exact_mut(4).zip(crate::cpu::marks()) {
+                    out.copy_from_slice(&v.to_le_bytes());
+                }
+            }
             // The flash: 0xff its id and status registers, 0xfe (RAM trial) stays in QPI, otherwise the speed of mode `arg`:
             // KiB/s, state, in use, name.
             #[cfg(feature = "usb-debug")]

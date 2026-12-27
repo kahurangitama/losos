@@ -42,9 +42,6 @@ const FB_W: usize = 240;
 const FB_H: usize = 320;
 static mut FRAMEBUF: [u16; FB_W * FB_H] = [0; FB_W * FB_H];
 
-/// How long the boot splash stays up at least, in milliseconds.
-const SPLASH_MS: u32 = 1500;
-
 /// Last-resort status indicator before the screen works: blink the backlight `n` times, forever.
 fn blink_forever(n: u32) -> ! {
     loop {
@@ -128,9 +125,12 @@ fn set_lights(percent: u32) {
 
 #[no_mangle]
 pub extern "C" fn __main() -> ! {
-    // Early receive window, while nothing uses the arena yet and no device runs.
+    // Early receive window, while nothing uses the arena yet and no device runs. Five seconds, so only with a cable.
     #[cfg(feature = "ram-resident")]
-    unsafe { soc::usb::ram_boot(soc::arena()) };
+    if soc::power::cable_within(100) {
+        // SAFETY: called once, see there.
+        unsafe { soc::usb::ram_boot(soc::arena()) }
+    }
     #[cfg(feature = "ram-trial")]
     if !soc::watchdog::set_enabled(true) {
         // The resident already armed the hardware timer. Never run unguarded.
@@ -141,6 +141,7 @@ pub extern "C" fn __main() -> ! {
     unsafe {
         soc::cpu::enable_caches()
     };
+    soc::cpu::mark(1);
     // SAFETY: linker symbols; in a RAM trial the memory outside .bss (layout.x), used by nothing yet, otherwise empty.
     unsafe {
         unsafe extern "C" {
@@ -170,12 +171,12 @@ pub extern "C" fn __main() -> ! {
     let fb: &'static mut [u16] = unsafe { &mut *core::ptr::addr_of_mut!(FRAMEBUF) };
     let mut lcd = LcdcDisplay::new(&lcm, fb, FB_W as u16, FB_H as u16);
     // Boot splash: drawn before the backlight comes on, so no half-drawn frame is ever seen. It stays up while the card is
-    // mounted and the shell starts, and for at least SPLASH_MS in all.
+    // mounted and the shell starts.
     sc_gfx::splash::show(&mut lcd, env!("OS_VERSION"));
     lcd.flush();
     lcd.wait_idle();
-    let splash_at = hw::millis();
     set_lights(100);
+    soc::cpu::mark(2);
 
     let keys = SprdKeypad::new(&KEYMAP, ROW_MASK, COL_MASK, END);
 
@@ -186,18 +187,17 @@ pub extern "C" fn __main() -> ! {
     // SAFETY: flash is identity-mapped and nothing writes to it while we run.
     let store = unsafe { core::slice::from_raw_parts(sc_fat::sprd::E281_OFFSET as *const u8, sc_fat::sprd::E281_LEN) };
     let storage = Mounted::new(storage, "Phone memory", NvDisk::new(store).and_then(|d| Fat::new(d).ok()));
+    soc::cpu::mark(3);
     // SAFETY: called once.
     let arena = unsafe { soc::arena() };
     let mut sys = System::new(lcd, keys, storage, Sc6531ePlatform::default(), arena);
-    while hw::millis().wrapping_sub(splash_at) < SPLASH_MS {
-        hw::delay_ms(10);
-    }
     #[cfg(feature = "selftest")]
     if !soc::mem::self_test() {
         loop {} // the memory routines are wrong: the benchmark screen never comes up
     }
     // Stays off if no wake-up timer passes the probe.
     soc::sleep::set_enabled(true);
+    soc::cpu::mark(4);
     sc_shell::run(&mut sys, sc_shell::Hooks { backlight: set_lights, ram_exec: |_| true, cpu_info, version: env!("OS_VERSION"), bundled: BUNDLED,
         #[cfg(feature = "store")]
         store: sc_store::Source { url: "https://kahurangitama.github.io/caviar/", keys: &sc_store::KEYS },

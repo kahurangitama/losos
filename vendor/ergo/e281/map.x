@@ -29,6 +29,11 @@ SECTIONS
   .boot ORIGIN(NOR) : {
     KEEP(*(.vectors))
     *(.text.sc_map .text.sc_launch .text.sc_boot .text.sc_boot_init .rodata.sc_boot)
+    . = ALIGN(4);
+    _early_start = .; /* runs from the bottom of the stack */
+    *(.text.sc_early)
+    . = ALIGN(4);
+    _early_end = .;
   } > NOR
   .cold : ALIGN(4) {
     INCLUDE cold.x
@@ -49,6 +54,7 @@ SECTIONS
   _high_end = _high_start + SIZEOF(.high);
 
   .stack ORIGIN(RAM) (NOLOAD) : { . += _stack_size; } > RAM
+  _stack_low = ORIGIN(RAM);
   _stack_top = ORIGIN(RAM) + _stack_size;
   .bss (NOLOAD) : ALIGN(32) {
     _sbss = .;

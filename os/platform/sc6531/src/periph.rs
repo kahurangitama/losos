@@ -72,6 +72,7 @@ impl Platform for Sc6531ePlatform {
         true
     }
     fn watchdog_feed(&mut self) {
+        crate::cpu::mark(5);
         if crate::watchdog::enabled() {
             crate::watchdog::feed();
         }
