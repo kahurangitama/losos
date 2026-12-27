@@ -281,10 +281,6 @@ pub fn probe(ask: bool) -> DspProbe {
 /// Start the DSP, set it up, start the frames; when all that worked run `body`; put the DSP back into reset.
 fn session(body: impl FnOnce(&mut DspProbe)) -> DspProbe {
     let mut p = DspProbe::default();
-    if crate::audio::speaker_enabled() {
-        p.state = DspState::SpeakerOn;
-        return p;
-    }
     p.state = start(&mut p);
     p.words = [get(OURS), get(THEIRS)];
     p.regs = [rd(BOOT), rd(MODE), rd(SIGNALS)];
@@ -804,7 +800,7 @@ impl Requests {
         // counted before anything else, so that no failure leads to more
         // SAFETY: one thread, never touched by an interrupt
         let before = unsafe { ASKED };
-        if before >= self.cap || crate::audio::speaker_enabled() {
+        if before >= self.cap {
             return false;
         }
         unsafe { ASKED = before + 1 };

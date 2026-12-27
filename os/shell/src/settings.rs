@@ -13,7 +13,7 @@ const VERSION: u8 = 2;
 const V1_MENU: [&str; 9] = ["Phone", "Contacts", "Messages", "Music", "Camera", "Gallery", "Files", "Settings", "Tools"];
 const PATH: usize = 160;
 /// Enough for [`Shell::encode_settings`].
-pub const ENCODED_MAX: usize = 24 + PATH + 4 + 2 * MAX_TILES + 12 + Templates::SAVED + 1 + BOND + 1 + Grants::MOST * 8 + 2 * (1 + PATH);
+pub const ENCODED_MAX: usize = 24 + PATH + 4 + 2 * MAX_TILES + 12 + Templates::SAVED + 1 + BOND + 1 + Grants::MOST * 8 + 2 * (1 + PATH) + 4;
 /// `sc_kernel::System::bt_bond`
 const BOND: usize = core::mem::size_of::<sc_kernel::bluetooth::Bond>();
 const _: () = assert!(ENCODED_MAX <= sc_hal::records::capacity(sc_hal::records::SETTINGS));
@@ -105,9 +105,8 @@ impl Shell {
         out[0] = VERSION;
         // brightness is 1..=8 (bits 0-3), the layout is 0 or 1 (bits 4-5; 2 and 3 were layouts of older versions), bit 6 = moving wallpaper, bit 7 = loudspeaker amplifier off
         out[1] = self.brightness as u8 | (self.menu_layout as u8) << 4 | (self.wallpaper_moves as u8) << 6 | (self.speaker_off as u8) << 7;
-        for (o, &v) in out[2..5].iter_mut().zip(&self.volumes) {
-            *o = v as u8;
-        }
+        // older versions: eight steps for each profile
+        (out[2], out[3]) = (self.mixer[0] / 2, self.mixer[0] / 2);
         out[5] = self.profile as u8;
         out[6] = self.backlight_time as u8;
         out[7] = self.lock_time as u8;
@@ -163,7 +162,9 @@ impl Shell {
             out[end + 1..end + 1 + path.len()].copy_from_slice(path);
             end += 1 + path.len();
         }
-        end
+        out[end..end + 3].copy_from_slice(&self.mixer);
+        out[end + 3] = self.speaker_off as u8;
+        end + 4
     }
 
     /// Apply saved settings. Values this version does not know are clamped; anything unreadable is ignored.
@@ -188,10 +189,10 @@ impl Shell {
         self.brightness = (data[1] as u32 & 0xf).clamp(1, 8);
         self.menu_layout = ((data[1] >> 4) & 3 == 1) as usize;
         self.wallpaper_moves = data[1] & 0x40 != 0;
-        self.speaker_off = data[1] & 0x80 != 0;
-        for (v, &b) in self.volumes.iter_mut().zip(&data[2..5]) {
-            *v = index(b, 9);
-        }
+        // until there was a mixer the loudspeaker could be off, and was forgotten so: it is on again, and nothing begins loud on it
+        let old = sc_hal::mixer::from_eight(data[2]);
+        self.mixer = [old.min(8), old.clamp(8, 10), crate::LEVELS[2]];
+        self.speaker_off = false;
         self.profile = index(data[5], PROFILES.len());
         self.backlight_time = index(data[6], BACKLIGHT_TIMES.len());
         self.lock_time = index(data[7], LOCK_TIMES.len());
@@ -239,6 +240,10 @@ impl Shell {
                 for t in &mut self.ring_tones {
                     let Some((path, rest)) = tones.split_first().and_then(|(&n, rest)| rest.split_at_checked(n as usize)) else { break };
                     (*t, tones) = (core::str::from_utf8(path).map_or(Source::NONE, Source::new), rest);
+                }
+                if let &[a, b, c, off, ..] = tones {
+                    self.mixer = [a, b, c].map(|v| v.min(crate::LOUDEST));
+                    self.speaker_off = off == 1;
                 }
             }
         }
@@ -354,7 +359,7 @@ mod tests {
         let _themed = THEMED.lock();
         let mut a = Shell::new();
         a.brightness = 3;
-        a.volumes = [5, 2, 1];
+        a.mixer = [5, 2, 16];
         (a.profile, a.backlight_time, a.lock_time, a.font_size) = (2, 4, 0, 17);
         a.menu_layout = 1;
         a.speaker_off = true;
@@ -378,7 +383,7 @@ mod tests {
         let n = a.encode_settings(&mut buf);
         let mut b = Shell::new();
         b.decode_settings(&buf[..n]);
-        assert_eq!((b.brightness, b.volumes, b.profile, b.backlight_time, b.lock_time, b.font_size), (3, [5, 2, 1], 2, 4, 0, 17));
+        assert_eq!((b.brightness, b.mixer, b.profile, b.backlight_time, b.lock_time, b.font_size), (3, [5, 2, 16], 2, 4, 0, 17));
         assert_eq!(b.menu_layout, 1);
         assert!(b.speaker_off && b.wallpaper_moves);
         assert_eq!((b.wallpaper_speed, b.wallpaper_colors), (a.wallpaper_speed, a.wallpaper_colors));
@@ -392,6 +397,10 @@ mod tests {
         assert_eq!(b.picture, a.picture);
         assert!(b.saving && b.saving_low && b.charge_limit && hue() == 3);
         assert_eq!((b.templates.count(), b.templates.get(0), b.templates.get(1), b.templates.get(6)), (7, Some("Буду за годину"), Some("I cannot talk, please write an SMS"), Some("Ok")));
+        // a save from before there was a mixer: no louder than the middle, and the loudspeaker is on
+        let n = n - 4;
+        b.decode_settings(&buf[..n]);
+        assert_eq!((b.mixer, b.speaker_off, b.ring_tones[0].as_str()), ([6, 8, 7], false, "/Мелодії/Марш.mid"));
         // a save from before there were tones
         let n = n - 2 - a.ring_tones[0].as_str().len();
         b.decode_settings(&buf[..n]);
@@ -431,7 +440,7 @@ mod tests {
         old[34] = 6;
         old[35] = 45;
         a.decode_settings(&old);
-        assert_eq!(a.volumes, [5, 2, 1]);
+        assert_eq!(a.mixer, [8, 10, 7]);
         assert_eq!((a.alarm_on, a.alarm_h, a.alarm_m), (true, 6, 45));
         let want = ["Music", "Contacts", "Messages", "Phone", "Camera", "Gallery", "Files", "Settings"].map(tile_hash);
         assert_eq!(a.saved_len, 8);
@@ -453,6 +462,6 @@ mod tests {
         d[0] = VERSION;
         d[23] = 0;
         s.decode_settings(&d);
-        assert!(s.brightness == 8 && s.volumes == [8; 3] && s.profile == 2);
+        assert!(s.brightness == 8 && s.mixer == [8, 10, 7] && s.profile == 2);
     }
 }

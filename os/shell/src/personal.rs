@@ -53,7 +53,7 @@ impl Shell {
     pub(crate) fn reset_settings(&mut self) {
         let fresh = Shell::new();
         self.brightness = fresh.brightness;
-        self.volumes = fresh.volumes;
+        self.mixer = fresh.mixer;
         self.profile = fresh.profile;
         self.backlight_time = fresh.backlight_time;
         self.lock_time = fresh.lock_time;
@@ -391,10 +391,9 @@ impl Shell {
     }
 
     pub(crate) fn profiles_screen(&mut self, root: Obj) {
-        let names = PROFILES.map(|p| p.0);
-        self.choices(root, "Profiles", &names, self.profile);
-        root.label(12, 186, 216, Font::S12, ink2(), Align::Center, tr("Each profile has its own volume."));
-        root.label(12, 202, 216, Font::S12, ink2(), Align::Center, tr("Change it in Settings > Sound."));
+        self.choices(root, "Profiles", &PROFILES, self.profile);
+        root.label(12, 186, 216, Font::S12, ink2(), Align::Center, tr("For calls and messages; music keeps"));
+        root.label(12, 202, 216, Font::S12, ink2(), Align::Center, tr("the level it has in the mixer."));
     }
 
     pub(crate) fn reset_screen(&mut self, root: Obj) {

@@ -13,9 +13,9 @@ const ADC_8K: u32 = 2;
 const DAC: u32 = 1 << 12;
 /// The earpiece's mixer there: stock's mode "Handset" is output 2, mask 0x40 of the table at 0xa4c20, 0x78b3c, 0x488f0. Its drivers in
 /// `B+0x1c` (bits 1, 2, 5) are on since `codec_on`. No amplifier of its own; `B+0x24` 11:8 only mutes it (15), its gain is [`EAR_GAIN`].
-const EAR: u32 = 1 << 2 | 1 << 7 | DAC;
+pub(super) const EAR: u32 = 1 << 2 | 1 << 7 | DAC;
 /// The headphones' mixer, left and right: "Headset", output 4, mask 0x10, 0x7829c, 0x48bd0. Calls used it for the earpiece until 0.9.2.
-const HEADSET: u32 = 1 << 8 | 1 << 9 | DAC;
+pub(super) const HEADSET: u32 = 1 << 8 | 1 << 9 | DAC;
 // three outputs, nothing in common but the DAC's switch
 const _: () = assert!(EAR & HEADSET == DAC && EAR & SPEAKER_MIX == DAC && HEADSET & SPEAKER_MIX == DAC);
 /// How often a call looks whether a headset is plugged in.
@@ -70,7 +70,7 @@ enum Out {
 }
 
 /// The analog die's input 21 is the headset detector, in either of the two readings.
-fn plugged(jack: [u8; 4]) -> bool {
+pub(super) fn plugged(jack: [u8; 4]) -> bool {
     (jack[1] | jack[3]) & 1 << 5 != 0
 }
 

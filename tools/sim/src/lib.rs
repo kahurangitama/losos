@@ -669,6 +669,15 @@ pub struct Sim { pub sh: Handle, pub log: Rc<RefCell<Vec<String>>>, pub audio: R
 /// The shell and its UI toolkit keep global state: one simulated phone at a time, even when tests run in parallel.
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Sound reaches the simulated speaker as the app gave it, not at the common loudness.
+pub fn run_unleveled(sdcard: PathBuf, script: Vec<Step>) -> Sim {
+    AS_IS.set(true);
+    let s = run(sdcard, script);
+    AS_IS.set(false);
+    s
+}
+thread_local!(static AS_IS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
 pub fn run(sdcard: PathBuf, script: Vec<Step>) -> Sim {
     start(sdcard, script, 0..0, false, SimOffer::default())
 }
@@ -730,6 +739,7 @@ fn start_with(sdcard: PathBuf, script: Vec<Step>, rings: std::ops::Range<u32>, b
     let mut sys: SimSystem = sc_kernel::System::new(
         SimDisplay::new(sh.clone()), SimKeypad::new(sh.clone()), SimStorage(sdcard),
         SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone(), radio: None, radio_volume: 0, bt: SimBt::default(), mic: None, rings, blind, offer, ussd, http: None, page: None, web, locked_sim: locked_sim.then(sc_hal::dsp::Net::default) }, arena);
+    sys.leveling = !AS_IS.get();
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sc_shell::run(&mut sys, sc_shell::Hooks { backlight: |_| {}, ram_exec: |_| false, cpu_info: || [0; 3], version: env!("CARGO_PKG_VERSION"), bundled, store })));
     let Err(p) = r;
     if p.downcast_ref::<ScriptDone>().is_none() { std::panic::resume_unwind(p) }

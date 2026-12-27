@@ -1,4 +1,4 @@
-//! A steady tone on the earpiece without a call, to measure from outside what the analog registers do to its loudness.
+//! A steady tone on the earpiece or the loudspeaker without a call, to measure from outside what the analog registers do to its loudness.
 //! The codec is set up as for a call (`voice::begin`), but the ARM keeps the VBC, which repeats its two buffers for ever.
 use super::*;
 
@@ -8,7 +8,10 @@ const SINE: [i32; 8] = [0, 724, 1024, 724, 0, -724, -1024, -724];
 const LOUDEST: u32 = 12_000;
 /// The loudspeaker's amplifiers and mixer in `B+0x20` stay off.
 const NOT_OURS: u32 = 1 | SPEAKER_MIX & !(1 << 12);
+/// On the loudspeaker: -18 dB of what the DAC can do, so that the most the analog gain adds stays about where music is at full volume.
+const LOUDEST_ALOUD: u32 = 1000;
 static mut ON: bool = false;
+static mut ALOUD: bool = false;
 
 fn fill(level: i32) {
     for half in [0, 1 << 9] {
@@ -55,24 +58,28 @@ fn length(i: i64, q: i64) -> u32 {
 }
 
 /// `what << 24 | value`: 0 ends, 1 a tone this loud, 2 to 7 write `B+0x24`, `+0x20`, `+0x1c`, `+0x18`, `+0x00`, `+0x10`, 8 VBC `+0x44`,
-/// 9 listens ([`hear`]). Returns those registers. None: a call or an app has the codec, or it is not allowed.
+/// 9 listens ([`hear`]), 10 the loudspeaker (1) or the earpiece (0), silent until the next tone. Returns those registers. None: a call or an app has the codec, or it is not allowed.
 pub fn set(ask: u32) -> Option<[u32; 8]> {
     let (what, v) = (ask >> 24, ask & 0xffff);
     // SAFETY: only the main program is here.
-    let on = unsafe { &mut *(&raw mut ON) };
+    let (on, aloud) = unsafe { (&mut *(&raw mut ON), &mut *(&raw mut ALOUD)) };
     if voice::active() || unsafe { S.rate != 0 } {
         return None;
     }
     match what {
         0 if *on => {
             fill(0);
+            if core::mem::take(aloud) {
+                speaker(false);
+                speaker_cut();
+            }
             fld(false, B + 0x20, 1 << 2 | 1 << 7 | 1 << 12);
             hw::wr(SWITCHES, 0);
             *on = false;
             voice::end();
         }
         0 => {}
-        1 if v <= LOUDEST => {
+        1 if v <= if *aloud { LOUDEST_ALOUD } else { LOUDEST } => {
             if !*on {
                 fm::record::stop();
                 fm::close();
@@ -105,6 +112,19 @@ pub fn set(ask: u32) -> Option<[u32; 8]> {
         9 if *on => {
             let [sum, all, peak] = hear();
             return Some([1, sum, all, peak, 0, 0, 0, 0]);
+        }
+        10 if *on => {
+            fill(0);
+            *aloud = v == 1;
+            fld(!*aloud, B + 0x20, 1 << 2 | 1 << 7);
+            if *aloud {
+                fld(true, B + 0x20, SPEAKER_MIX);
+                speaker(true);
+            } else {
+                speaker(false);
+                speaker_cut();
+                fld(true, B + 0x20, 1 << 12);
+            }
         }
         8 if *on => hw::wr((VBC + 0x44) as usize, v),
         _ => return None,

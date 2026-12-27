@@ -411,11 +411,10 @@ impl Shell {
         Action::None
     }
 
-    /// Volume bars (0..=8) change by `delta`; returns the new value.
-    pub fn change_volume(&mut self, delta: i32) -> usize {
-        let v = &mut self.volumes[self.profile];
-        *v = (*v as i32 + delta).clamp(0, 8) as usize;
-        *v
+    /// The level of programs changes by `delta`; returns the new one.
+    pub fn change_volume(&mut self, delta: i32) -> u8 {
+        self.set_volume((self.volume() as i32 + delta).max(0) as u8);
+        self.volume()
     }
 
     /// Whether tile `i` of the control panel is on, and what it says.
@@ -470,11 +469,11 @@ impl Shell {
                 segments(r, 138, 9, level, self.level_change(0, level as usize));
             } else {
                 // the louder, the higher
-                const HEIGHT: [i32; 8] = [5, 6, 8, 9, 10, 11, 13, 14];
-                let level = self.volumes[self.profile] as i32;
+                let level = self.volume() as i32;
                 let d = self.level_change(1, level as usize);
-                for (b, h) in (0..).zip(HEIGHT) {
-                    segment(r.rect(138 + b * 10, 23 - h, 8, h), b, level, d);
+                for b in 0..16 {
+                    let h = 4 + b * 2 / 3;
+                    segment_of(r.rect(138 + b * 5, 23 - h, 4, h), b, b / 2, level, d);
                 }
             }
         }
@@ -584,7 +583,7 @@ impl Shell {
             }
             _ => {
                 self.enter_group(SOUND, 0);
-                self.show(ui, host, Screen::Volume, 0)
+                self.show(ui, host, Screen::Mixer, 0)
             }
         }
         Action::None

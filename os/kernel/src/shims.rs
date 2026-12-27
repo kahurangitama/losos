@@ -86,6 +86,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             synth_seek: synth::synth_seek::<D, K, S, P>,
             synth_position: synth::synth_position::<D, K, S, P>,
             synth_render: synth::synth_render::<D, K, S, P>,
+            mixer_level: mixer_level::<D, K, S, P>,
         }
     }
 }
@@ -303,8 +304,7 @@ extern "C" fn dir_list_long<D: Display, K: Keypad, S: Storage, P: Platform>(
 
 extern "C" fn audio_open<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, rate_hz: u32) -> i32 {
     let s = unsafe { sys::<D, K, S, P>(ctx) };
-    if sc_abi::AUDIO_RATES.contains(&rate_hz) && s.platform.audio_open(rate_hz) {
-        s.apply_volume();
+    if sc_abi::AUDIO_RATES.contains(&rate_hz) && s.sound_open(rate_hz, false) {
         0
     } else {
         -1
@@ -321,7 +321,7 @@ extern "C" fn audio_write<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *
         return -1;
     }
     let b = unsafe { core::slice::from_raw_parts(pcm, count) };
-    s.platform.audio_write(b).min(i32::MAX as usize) as i32
+    s.sound_write(b).min(i32::MAX as usize) as i32
 }
 
 extern "C" fn audio_space<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void) -> i32 {
@@ -518,10 +518,19 @@ extern "C" fn radio_volume<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: 
 
 extern "C" fn system_volume<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, change: i32) -> i32 {
     let s = unsafe { sys::<D, K, S, P>(ctx) };
+    // two of today's steps are one of those
+    volume_step(s, change.saturating_mul(2)).div_ceil(2) as i32
+}
+
+pub(crate) extern "C" fn mixer_level<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, change: i32) -> i32 {
+    volume_step(unsafe { sys::<D, K, S, P>(ctx) }, change) as i32
+}
+
+fn volume_step<D: Display, K: Keypad, S: Storage, P: Platform>(s: &mut Sys<D, K, S, P>, change: i32) -> u32 {
     if change != 0 {
         s.set_volume((s.volume as i32).saturating_add(change).clamp(0, sc_abi::VOLUME_MAX as i32) as u8);
     }
-    s.volume as i32
+    s.volume as u32
 }
 
 extern "C" fn bt_send<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, path: *const u8, plen: usize, size: u32) -> i32 {

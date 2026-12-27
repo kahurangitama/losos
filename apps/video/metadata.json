@@ -2,7 +2,7 @@
   "id": "com.sc6531e.video",
   "name": "Video",
   "vendor": "LOSOS",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "min_os": "0.9.3",
   "about": {
     "en": "Plays films from the card.",

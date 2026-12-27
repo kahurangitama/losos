@@ -132,7 +132,7 @@ fn design() {
     snap(&mut ui, "unlock");
     sh.unlocking = false;
     // the state of the pictures: brightness 70 %, volume 50 %, data and a headset on
-    (sh.brightness, sh.volumes[0], sh.net_line) = (6, 4, "On");
+    (sh.brightness, sh.mixer[0], sh.net_line) = (6, 8, "On");
     let controller = sc_hal::BtController { address_ok: true, ..Default::default() };
     sh.bt.state.status = Some(sc_hal::BtStatus { stage: 13, controller: Some(controller), ..Default::default() });
     sh.bt.state.pair = Some(sc_hal::BtPair::Paired);

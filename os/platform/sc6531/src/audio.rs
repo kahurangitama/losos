@@ -75,18 +75,9 @@ pub fn set_speaker_allowed(on: bool) {
         if SPEAKER_OK == on {
             return;
         }
-        let playing = S.rate != 0;
-        if playing && !on {
-            speaker(false);
-        }
         SPEAKER_OK = on;
-        if !on {
-            speaker_cut();
-        }
-        if playing && on {
-            // the loudspeaker mixer bits were taken away while it was off
-            fld(true, B + 0x20, SPEAKER_MIX);
-            speaker(true);
+        if WAY != Way::Off {
+            set_way(best_way());
         }
     }
 }
@@ -107,9 +98,73 @@ fn speaker_cut() {
     fld(false, B, 0x580);
 }
 
-/// Whether an enable of either amplifier variant is on (reads only). A call's own sound does not count.
-pub fn speaker_enabled() -> bool {
-    !voice::active() && (hw::adi_read(B + 0x20) & 3 != 0 || hw::adi_read(B) & 0x580 != 0)
+/// What the phone's own sound comes out of, whoever makes it: programs, the radio, the ringer. Calls have theirs (`voice`).
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Off,
+    /// Only while the loudspeaker is switched off in the settings.
+    Ear,
+    /// Plugged in; the loudspeaker is silent then.
+    Headset,
+    Speaker,
+}
+static mut WAY: Way = Way::Off;
+/// When was looked for a headset.
+static mut WAY_AT: u32 = 0;
+const WAY_MS: u32 = 500;
+
+fn best_way() -> Way {
+    if voice::plugged(crate::power::jack_raw()) {
+        Way::Headset
+    } else if speaker_allowed() {
+        Way::Speaker
+    } else {
+        Way::Ear
+    }
+}
+
+fn set_way(to: Way) {
+    // SAFETY: single-threaded.
+    let way = unsafe { &mut *(&raw mut WAY) };
+    if *way == to {
+        return;
+    }
+    match core::mem::replace(way, to) {
+        Way::Off => {}
+        Way::Ear => fld(false, B + 0x20, voice::EAR),
+        Way::Headset => fld(false, B + 0x20, voice::HEADSET),
+        Way::Speaker => {
+            speaker(false);
+            speaker_cut();
+        }
+    }
+    match to {
+        Way::Off => {}
+        Way::Ear => fld(true, B + 0x20, voice::EAR),
+        Way::Headset => fld(true, B + 0x20, voice::HEADSET),
+        Way::Speaker => {
+            fld(true, B + 0x20, SPEAKER_MIX);
+            speaker(true);
+        }
+    }
+    // SAFETY: as above
+    unsafe { WAY_AT = hw::millis() }
+}
+
+/// The outputs were all taken away by somebody who set the codec up anew.
+fn no_way() {
+    // SAFETY: as above
+    unsafe { WAY = Way::Off }
+}
+
+/// While something is heard: a headset may have come or gone. Often called.
+fn follow_way() {
+    // SAFETY: as above
+    if unsafe { WAY != Way::Off && hw::millis().wrapping_sub(WAY_AT) >= WAY_MS } {
+        // SAFETY: as above
+        unsafe { WAY_AT = hw::millis() }
+        set_way(best_way());
+    }
 }
 
 fn speaker(on: bool) {
@@ -336,7 +391,9 @@ pub fn probe_dma_full() -> u32 {
 /// Amplifier choice: 0 = like stock (ADC), 1 = A, 2 = B. B by default: the ADC reading was 2650 on one boot and 4095 on another, so the stock rule flipped the amplifier between boots.
 static mut T_PA: u8 = 2;
 /// Analog gain fields (see docs/_reference/AUDIO.md): left/right nibbles, the muted-with-15 nibble, 2-bit, 3-bit.
-static mut T_GAIN: [u8; 4] = [4, 4, 0, 4];
+/// The first is the earpiece's and the headphones', the third the loudspeaker's: 0, +2.7, +4.2, +7 dB (measured from outside); 1 is what
+/// stock's table begins with.
+static mut T_GAIN: [u8; 4] = [4, 4, 1, 4];
 /// `DAHPCTL` choice: 0 = 24-bit, filter bypassed (driver default), 1 = stock's 0xd7f (6-band IIR and ALC on), 2 = 16-bit.
 static mut T_OUT: u8 = 0;
 /// 0..=2 = software shift 10, 9, 8; 3 = shift 8 and +6 dB in the VBC.
@@ -579,11 +636,14 @@ pub fn open(rate_hz: u32) -> bool {
     fm::close();
     close();
     if !s.powered {
-        power_on(false);
+        power_on(true);
         s.powered = true;
     }
-    codec_on(false);
-    speaker(true);
+    // nothing is connected while the codec starts, or it would be heard
+    codec_on(true);
+    speaker_cut();
+    no_way();
+    set_way(best_way());
     (s.rate, s.data, s.running, s.phase, s.prev) = (rate_hz, 0, false, 0, 0);
     (s.staged, s.staged_at) = (0, 0);
     // SAFETY: single-threaded.
@@ -601,7 +661,7 @@ pub fn close() {
     if s.rate == 0 {
         return;
     }
-    speaker(false);
+    set_way(Way::Off);
     hw::wr((VBC + 0x18) as usize, 0);
     for (ch, ..) in DMA {
         hw::wr(ch + CFG, 0);
@@ -660,6 +720,7 @@ pub fn space() -> usize {
     if s.rate == 0 {
         return 0;
     }
+    follow_way();
     let left = unplayed(s);
     maybe_push(s, left);
     room(s, left).saturating_sub(s.staged).min(STAGE - s.staged)

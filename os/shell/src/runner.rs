@@ -217,6 +217,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         }
         sys.set_backlight_policy(hooks.backlight, shell.backlight_percent(), shell.backlight_timeout_ms());
         sys.set_volume(shell.volume());
+        sys.set_ring_volume(shell.ring_volume());
+        if !shell.call_alive() {
+            sys.platform.call_volume(shell.call_volume());
+        }
         sys.platform.audio_speaker(!shell.speaker_off());
         if shell.screen() != Screen::Lock && !shell.call_alive() && shell.lock_after_ms() != 0 && sys.idle_ms() >= shell.lock_after_ms() {
             held = None;
@@ -277,13 +281,16 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             shell.toast(&ui, t);
         }
         match post.sound.take() {
-            Some(Some((tune, again))) => ringer.start(sys, tune, shell.ring_tones[!again as usize].as_str(), again),
+            Some(Some((tune, again))) => ringer.start(sys, tune, shell.ring_tones[!again as usize].as_str(), again, false),
             Some(None) => ringer.stop(sys),
             None => {}
         }
         if let Some(row) = shell.tone_to_try(now) {
             let file = row.checked_sub(1).map_or("", |i| tones().path(i));
-            ringer.start(sys, [ringer::CALL, ringer::MESSAGE][shell.tone_of()], file, false);
+            ringer.start(sys, [ringer::CALL, ringer::MESSAGE][shell.tone_of()], file, false, false);
+        }
+        if let Some(program) = shell.level_to_try(now) {
+            ringer.start(sys, ringer::MESSAGE, "", false, program);
         }
         ringer.tick(sys);
         if let Some(event) = sys.bt_step() {
@@ -486,7 +493,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 } else {
                     pressed = Some(e.key);
                     // Up/Down repeat everywhere; Left/Right only where they move a selection (the launcher)
-                    let repeats = matches!(e.key, key::UP | key::DOWN) || (matches!(e.key, key::LEFT | key::RIGHT) && shell.screen() == Screen::Menu);
+                    let repeats = matches!(e.key, key::UP | key::DOWN) || (matches!(e.key, key::LEFT | key::RIGHT) && matches!(shell.screen(), Screen::Menu | Screen::Mixer));
                     held = repeats.then_some((e.key, now.wrapping_add(REPEAT_DELAY_MS)));
                 }
             }

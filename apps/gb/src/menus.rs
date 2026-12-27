@@ -431,7 +431,7 @@ fn set_value(sys: &Sys, c: &Cfg, i: usize) -> &'static str {
         2 => ["Off", "Minimal", "Bar", "Debug"][c.hud as usize & 3],
         3 => ["Auto", "Off"][c.frameskip as usize & 1],
         4 => onoff(c.sound),
-        5 => ["0", "1", "2", "3", "4", "5", "6", "7", "8"][sys.system_volume(0).unwrap_or(VOLUME_MAX).min(VOLUME_MAX) as usize],
+        5 => ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"][sys.system_volume(0).unwrap_or(VOLUME_MAX).min(VOLUME_MAX) as usize],
         6 => onoff(c.turbo_a),
         _ => onoff(c.turbo_b),
     }

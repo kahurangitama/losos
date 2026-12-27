@@ -446,10 +446,21 @@ pub fn segments(p: Obj, x: i32, y: i32, level: i32, d: i32) {
     }
 }
 
+/// The sixteen steps of the mixer over the width of a row.
+pub fn segments16(p: Obj, x: i32, y: i32, h: i32, level: i32, d: i32) {
+    for b in 0..16 {
+        segment_of(p.rect(x + b * 27 / 2, y, 11, h), b, b / 2, level, d);
+    }
+}
+
 /// Block `b` of a level: violet on the left, pink on the right.
 pub fn segment(block: Obj, b: i32, level: i32, d: i32) {
+    segment_of(block, b, b, level, d)
+}
+
+pub fn segment_of(block: Obj, b: i32, color: i32, level: i32, d: i32) {
     const LIT: [u32; 8] = [0x9e5dff, 0xa65df7, 0xb259ef, 0xbe59eb, 0xc759e3, 0xd355db, 0xdf55d3, 0xeb55cb];
-    let lit = if is_day() || hue() != 0 { accent() } else { LIT[b as usize & 7] };
+    let lit = if is_day() || hue() != 0 { accent() } else { LIT[color as usize & 7] };
     block.fill(if b < level { lit } else { raised() }, 1);
     hop_changed(block, b, level, d);
 }

@@ -1310,6 +1310,9 @@ mod tests {
         -1
     }
 
+    extern "C" fn mixer_level(_: *mut c_void, _: i32) -> i32 {
+        8
+    }
     extern "C" fn synth_open(_: *mut c_void, _: u32) -> i32 {
         -1
     }
@@ -1434,6 +1437,7 @@ mod tests {
             synth_seek,
             synth_position,
             synth_render,
+            mixer_level,
         }))
     }
 

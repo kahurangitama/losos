@@ -270,6 +270,11 @@ pub struct SysApi {
     /// Make the next `count` samples of everything together, for `audio_write`; an app can add sounds of its own. 1, or 0: all of it is
     /// silence and stays so until something is played.
     pub synth_render: extern "C" fn(ctx: *mut c_void, pcm: *mut i16, count: usize) -> i32,
+
+    // ---- appended (OS 0.9.6); check `size` first ----
+    /// Change the level of all programs in the mixer by `change` steps (0: only read it). Returns it, 0..=`VOLUME_MAX`; a step is 2 dB. The
+    /// radio follows it too. `system_volume` is the same in the eight steps of older systems.
+    pub mixer_level: extern "C" fn(ctx: *mut c_void, change: i32) -> i32,
 }
 
 /// Results of `SysApi::package_install`.
@@ -353,8 +358,8 @@ pub mod bt_send {
 }
 
 pub const RADIO_VOLUME_MAX: u8 = 10;
-/// `system_volume`.
-pub const VOLUME_MAX: u8 = 8;
+/// `mixer_level`.
+pub const VOLUME_MAX: u8 = 16;
 
 /// What `radio_status` tells.
 #[repr(C)]

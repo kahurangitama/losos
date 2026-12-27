@@ -98,7 +98,7 @@ The datasheet puts the VBC controls at `0x8b00_0044`; stock and the phone use `0
 | `0x8200_12b0` / `0x8200_12b8` | 4, 2 / 4:0 | DAC L/R / interface on |
 | `B+0x10` | 8, 7 | DAC L/R power, before the DAC enables |
 | `B+0x14` | 10 | Pulsed before the amplifier goes on |
-| `B+0x24` | 7:4, 3:0 / 11:8 / 13:12 | Analog gain L, R: 0 loudest, 2 to 10 falling, 11 to 14 as loud as 1, 15 mute (GSM E-154) / gain that stock mutes with 15 / 2-bit gain. Every write clicks, so volume is done in software. |
+| `B+0x24` | 7:4, 3:0 / 11:8 / 13:12 | Analog gain L, R: 0 loudest, 2 to 10 falling, 11 to 14 as loud as 1, 15 mute (GSM E-154) / gain that stock mutes with 15 / the loudspeaker's gain: 0, +2.7, +4.2, +7 dB (measured 2026-12-27 with a 1 kHz tone and a computer's microphone, two passes within 1 dB; 7:0, 11:8 and `B+0x18` 8:6 do nothing there). Every write clicks, so volume is done in software. |
 | `B+0x18` | 8:6 | 3-bit gain; the microphone PGA while recording |
 | `B+0x1c` | `0x3823` | DAC enables, output drivers |
 | `B+0x20` | 0 / 1 | Amplifier B (E281) / amplifier A |
@@ -216,7 +216,7 @@ Taken on one E281. Raw captures are not in the repository.
 | All AUD registers read 0 | `0x8b00_01c4` bits 10:9 |
 | VBC reads 0 or ignores writes | `0x8b00_01c4` bits 8 and 2, VBC clock |
 | Click on open, then silence, registers look right | Boot-time analog writes |
-| No click at all | Amplifier: `B+0x20` bit 0, `B+0x28`; Settings > Sound > Speaker |
+| No click at all | Amplifier: `B+0x20` bit 0, `B+0x28`; Tests > Loudspeaker |
 | Click but no tone | `B+0x20` bits 11, 5; `B+0x10` bits 8, 7; Aud_dig enables |
 | DMA consumes nothing | `CFG` for an error code, AHB enable, request map |
 | Old or garbage samples | Missing `clean_dcache` |
@@ -227,6 +227,6 @@ Taken on one E281. Raw captures are not in the repository.
 - Which boot-time analog write enables sound is not isolated; the oscillator supply is the suspect.
 - Moving DMA channels to a new buffer while they run was heard only on a damaged speaker. Repeat on a good one.
 - Headset detection: analog EIC input 21 high is taken as plugged (`headset_plugged`), but the polarity is not confirmed on a phone.
-- Headphone mode is missing: a plugged headset plays together with the loudspeaker unless the Speaker setting is off.
+- A headset switches the loudspeaker off (`set_way`): written 2026-12-27, not tried with a headset.
 - The codec stays powered after `audio_close`; the battery cost is not measured.
 - The resampler has no low-pass filter, and `rate << 16` overflows above 65,535 Hz, which `AUDIO_RATES` does not reach.

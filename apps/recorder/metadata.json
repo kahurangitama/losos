@@ -2,7 +2,7 @@
   "id": "com.sc6531e.recorder",
   "name": "Диктофон",
   "vendor": "LOSOS",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "min_os": "0.9.3",
   "about": {
     "en": "Records sound with the microphone.",

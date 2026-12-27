@@ -108,7 +108,11 @@ impl<'a> Sys<'a> {
     /// Move the volume of the phone, the one for all apps, by `change` steps (0: only read it). Returns it, 0 to `VOLUME_MAX`; None:
     /// this OS does not let apps ask.
     pub fn system_volume(&self, change: i32) -> Option<u8> {
-        self.has(core::mem::offset_of!(SysApi, system_volume) + core::mem::size_of::<usize>()).then(|| (self.0.system_volume)(self.0.ctx, change) as u8)
+        if self.has(core::mem::offset_of!(SysApi, mixer_level) + core::mem::size_of::<usize>()) {
+            return Some((self.0.mixer_level)(self.0.ctx, change) as u8);
+        }
+        // eight steps before OS 0.9.6
+        self.has(core::mem::offset_of!(SysApi, system_volume) + core::mem::size_of::<usize>()).then(|| (self.0.system_volume)(self.0.ctx, change.signum()) as u8 * 2)
     }
 
     pub fn audio_close(&self) {

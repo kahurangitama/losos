@@ -424,6 +424,11 @@ pub(super) fn louder(up: bool) {
     unsafe { VOLUME[SPEAKER as usize] = if up { (volume() + 1).min(LOUDEST) } else { (volume() - 1).max(1) } }
     state().call.volume = volume() as u8;
 }
+/// Where the earpiece begins in the next call, 1 to `LOUDEST`; the user can change it in the call.
+pub fn set_volume(level: u8) {
+    // SAFETY: one aligned word; the job only steps it, in a call, and then the mixer follows the call
+    unsafe { core::ptr::write_volatile(&raw mut VOLUME[0], (level as u16).clamp(1, LOUDEST)) }
+}
 /// The loudspeaker may be at an ear: it always begins at the quietest.
 pub(super) fn aloud(on: bool) {
     // SAFETY: in the job
@@ -839,7 +844,6 @@ fn serve(p: &mut DspProbe, sim: &mut Card, imsi: sc_gsm::bcd::Digits, centre: Op
         if !first && !here && unsafe { DUE }.is_none_or(|(_, ms)| ms > 15_000) {
             due_in(0);
         }
-        let speaker = crate::audio::speaker_enabled();
         let (why, talk) = if called {
             (Why::Paged, Talk::Short(None))
         } else if let Some(to) = unsafe { (*(&raw mut DIAL)).take() } {
@@ -849,20 +853,20 @@ fn serve(p: &mut DspProbe, sim: &mut Card, imsi: sc_gsm::bcd::Digits, centre: Op
                 continue;
             }
             (Why::Call, Talk::Call(to))
-        } else if to_ask() && here && !speaker {
+        } else if to_ask() && here {
             let Some(d) = code() else {
                 no_dialogue();
                 continue;
             };
             (Why::Services, Talk::Services(d))
-        } else if is_due() && !speaker {
+        } else if is_due() {
             let reason = match (first, here) {
                 (true, _) => Reason::SwitchedOn,
                 (_, true) => Reason::Periodic,
                 _ => Reason::Moved,
             };
             (Why::Register, Talk::Register(reason))
-        } else if to_send() && here && !speaker {
+        } else if to_send() && here {
             // SAFETY: in the job, and `send` leaves it alone while it is full
             let out = unsafe { &*(&raw const OUT) };
             let string = |b| core::str::from_utf8(b).unwrap_or("");
@@ -885,7 +889,7 @@ fn serve(p: &mut DspProbe, sim: &mut Card, imsi: sc_gsm::bcd::Digits, centre: Op
                     continue;
                 }
             }
-        } else if here && !first && !speaker && to_attach() {
+        } else if here && !first && to_attach() {
             fresh(p);
             let n = state();
             // SAFETY: in the job
@@ -932,7 +936,7 @@ fn serve(p: &mut DspProbe, sim: &mut Card, imsi: sc_gsm::bcd::Digits, centre: Op
                 called = here && sc_gsm::rr::paged(b, &phone);
                 let moved = here && b[1] == 6 && b[2] == 0x1b && phone.area.is_some_and(|a| a != b[5..10]);
                 let ready = is_due() || here && (to_send() || to_ask() || !first && to_attach());
-                called || moved || unsafe { core::ptr::read_volatile(&raw const USED) } || still() == Still::Asked || here && to_call() || ready && !crate::audio::speaker_enabled()
+                called || moved || unsafe { core::ptr::read_volatile(&raw const USED) } || still() == Still::Asked || here && to_call() || ready
             }, |_, _, _| false);
             let now = state().lost;
             if now.0 - now.1 > lost.0 - lost.1 || p.stay.1 > p.stay.0 {

@@ -123,7 +123,7 @@ fn main() {
         ("contact", Screen::Contact, 0),
         ("dial", Screen::Dial, 0),
         ("lock", Screen::Lock, 0),
-        ("volume", Screen::Volume, 0),
+        ("mixer", Screen::Mixer, 0),
         ("settings", Screen::Settings, 0),
         ("brightness", Screen::Brightness, 0),
         ("picture", Screen::Picture, 1),

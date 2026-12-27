@@ -540,8 +540,8 @@ impl App<'_> {
         self.sys.fill_rect(16, 284, 8, 8, BG);
         self.text(16, 284, "vol", DIM, BG);
         let volume = self.volume() as u16;
-        for i in 0..8u16 {
-            self.sys.fill_rect(48 + i * 22, 284, 20, 8, if i < volume { ACCENT } else { TRACK_BG });
+        for i in 0..sc_sdk::VOLUME_MAX as u16 {
+            self.sys.fill_rect(48 + i * 11, 284, 9, 8, if i < volume { ACCENT } else { TRACK_BG });
         }
         self.footer("OK pause  4/6 seek  * #");
         self.st.shown_second = u32::MAX;

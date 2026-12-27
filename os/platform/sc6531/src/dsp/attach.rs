@@ -121,9 +121,6 @@ pub fn attach(slot: usize, pin: &str, job: Job) -> Attach {
             common_blocks(p, &mut cell, &mut number, WAIT_FRAMES, |_, _, _| false, |_, _, _| false);
             return;
         }
-        if crate::audio::speaker_enabled() {
-            return;
-        }
         let (phone, key) = if job == Job::Register {
             (phone(imsi), [0; 8])
         } else {

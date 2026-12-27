@@ -35,15 +35,16 @@ pub(crate) struct Ringer {
 }
 
 impl Ringer {
-    /// `again`: from the start until `stop`. `file`: a MIDI file to be played instead; empty = none.
-    pub fn start<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, tune: Tune, file: &str, again: bool) {
+    /// `again`: from the start until `stop`. `file`: a MIDI file to be played instead; empty = none. `program`: as loud as
+    /// programs are, not as calls.
+    pub fn start<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, tune: Tune, file: &str, again: bool, program: bool) {
         self.stop(sys);
-        if sys.volume() == 0 {
+        if sys.ring_volume() == 0 && !program {
             return;
         }
         // first the file: reading it takes a moment, in which nothing would be played
         let midi = !file.is_empty() && sys.tone_open(file, RATE, again).is_ok();
-        if !sys.platform.audio_open(RATE) {
+        if !sys.sound_open(RATE, !program) {
             sys.tone_close();
         } else {
             *self = Self { tune: Some(tune), midi, again, ..Self::default() };
@@ -53,7 +54,7 @@ impl Ringer {
 
     pub fn stop<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>) {
         if self.tune.take().is_some() {
-            sys.platform.audio_close();
+            sys.sound_close();
             sys.tone_close();
         }
     }
@@ -94,7 +95,7 @@ impl Ringer {
                     }
                 }
             };
-            sys.platform.audio_write(&pcm[..n]);
+            sys.sound_write(&pcm[..n]);
             if n < pcm.len() {
                 self.ended = Some(now);
             }

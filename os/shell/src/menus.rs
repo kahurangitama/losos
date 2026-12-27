@@ -2,7 +2,7 @@
 use crate::clock;
 use crate::draw::*;
 use crate::wallpaper::{COLORS, SPEEDS};
-use crate::{Action, Host, Screen, Shell, BACKLIGHT_TIMES, LOCK_TIMES, MENU_LAYOUTS, PROFILES};
+use crate::{Action, Host, Screen, Shell, BACKLIGHT_TIMES, LOCK_TIMES, LOUDEST, MENU_LAYOUTS, PROFILES};
 use core::fmt::Write;
 use sc_abi::key;
 use sc_nui::{icons, Align, Font, Obj, Ui};
@@ -26,7 +26,7 @@ pub static GROUPS: [Group; 9] = [
         icon: &icons::VOLUME_13,
         colors: (0xff51be, 0x8e28a6),
         name: "Sound",
-        items: &[(&icons::VOLUME_14, "Volume"), (&icons::SILENT_14, "Profile"), (&icons::EQUALIZER_14, "Speaker"), (&icons::BELL_14, "Ringtone"), (&icons::VOLUME_14, "Message tone")],
+        items: &[(&icons::EQUALIZER_14, "Mixer"), (&icons::SILENT_14, "Profile"), (&icons::BELL_14, "Ringtone"), (&icons::VOLUME_14, "Message tone")],
     },
     Group {
         icon: &icons::BRIGHTNESS_SOLID_13,
@@ -119,7 +119,7 @@ impl Shell {
     fn group_note(&self, name: &str) -> Text {
         let mut t = Text::new();
         match name {
-            "Sound" => t.say("{} · volume {}%", &[&tr(PROFILES[self.profile].0), &(self.volumes[self.profile] * 100 / 8)]),
+            "Sound" => t.say("{} · volume {}%", &[&tr(PROFILES[self.profile]), &(self.volume() as u32 * 100 / LOUDEST as u32)]),
             "Display & theme" => t.say("{} · brightness {}%", &[&tr(THEMES[theme_index()]), &(self.brightness * 100 / 8)]),
             "Connections" if self.net_line == "On" && self.packets => t.say("SIM 1 · data", &[]),
             "Connections" if self.net_line == "On" => t.say("SIM 1", &[]),
@@ -190,20 +190,18 @@ impl Shell {
                 "Menu layout" => tr(MENU_LAYOUTS[self.menu_layout]),
                 "Mobile network" => tr(self.net_line),
                 "Language" => self.languages.name(self.languages.index(self.language)),
-                "Profile" => tr(PROFILES[self.profile].0),
+                "Profile" => tr(PROFILES[self.profile]),
                 "Ringtone" => self.tone_name(0),
                 "Message tone" => self.tone_name(1),
                 "Power bank" if !self.power_bank_supported => tr("Not available yet"),
                 _ => "",
             };
             match name {
-                "Brightness" | "Volume" => {
-                    let bright = name == "Brightness";
-                    let level = if bright { self.brightness as usize } else { self.volumes[self.profile] };
+                "Brightness" => {
+                    let level = self.brightness as usize;
                     r.texts_until(144);
-                    segments(r, 148, 6 + (row_h() - 28) / 2, level as i32, self.level_change(!bright as usize, level));
+                    segments(r, 148, 6 + (row_h() - 28) / 2, level as i32, self.level_change(0, level));
                 }
-                "Speaker" => row_switch(r, !self.speaker_off),
                 "Moving wallpaper" if no_engine => row_value(r, tr("No extension"), true),
                 "Moving wallpaper" => row_switch(r, self.wallpaper_moves),
                 "Notices on the lock screen" => row_switch(r, self.lock_notices),
@@ -343,9 +341,6 @@ impl Shell {
                 let d = if k == key::LEFT { -1 } else { 1 };
                 match GROUPS[self.settings_sel].items[self.sel].1 {
                     "Brightness" => self.brightness = (self.brightness as i32 + d).clamp(1, 8) as u32,
-                    "Volume" => {
-                        self.change_volume(d);
-                    }
                     _ => return Action::None,
                 }
                 self.show_again(ui, host)
@@ -361,7 +356,7 @@ impl Shell {
                     "Theme" => self.show(ui, host, Theme, theme_index()),
                     "Colour theme" => self.show(ui, host, Hue, hue()),
                     "Font size" => self.show(ui, host, FontSize, (self.font_size - sc_nui::TEXT_SIZES.start()) as usize),
-                    "Volume" => self.show(ui, host, Volume, 0),
+                    "Mixer" => self.show(ui, host, Mixer, 0),
                     "Profile" => self.show(ui, host, Profiles, self.profile),
                     "Ringtone" => return Action::Tones(0),
                     "Message tone" => return Action::Tones(1),
@@ -385,7 +380,6 @@ impl Shell {
                             "Auto-lock" => self.lock_time = (self.lock_time + 1) % LOCK_TIMES.len(),
                             "Menu layout" => self.menu_layout = (self.menu_layout + 1) % MENU_LAYOUTS.len(),
                             "Notices on the lock screen" => self.lock_notices = !self.lock_notices,
-                            "Speaker" => self.speaker_off = !self.speaker_off,
                             "Moving wallpaper" => self.wallpaper_moves = !self.wallpaper_moves,
                             "Motion speed" => self.wallpaper_speed = (self.wallpaper_speed + 1) % SPEEDS.len(),
                             _ => {
@@ -413,7 +407,7 @@ mod tests {
     fn named_groups_are_where_the_constants_say() {
         assert_eq!((GROUPS[CONNECTIONS].name, GROUPS[TIME].name), ("Connections", "Date & time"));
         assert_eq!((GROUPS[SOUND].name, GROUPS[DISPLAY].name), ("Sound", "Display & theme"));
-        assert_eq!((GROUPS[SOUND].items[0].1, GROUPS[SOUND].items[1].1, GROUPS[DISPLAY].items[2].1), ("Volume", "Profile", "Brightness"));
+        assert_eq!((GROUPS[SOUND].items[0].1, GROUPS[SOUND].items[1].1, GROUPS[DISPLAY].items[2].1), ("Mixer", "Profile", "Brightness"));
         assert_eq!(GROUPS[CONNECTIONS].items[0].1, "Mobile network");
         assert_eq!(GROUPS[TIME].items[1].1, "Alarm");
     }

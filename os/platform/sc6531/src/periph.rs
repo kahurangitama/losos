@@ -534,6 +534,9 @@ impl Platform for Sc6531ePlatform {
         }
         crate::audio::dry()
     }
+    fn call_volume(&mut self, level: u8) {
+        crate::dsp::service::set_volume(level)
+    }
     fn audio_speaker(&mut self, on: bool) {
         crate::audio::set_speaker_allowed(on)
     }

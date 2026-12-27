@@ -208,9 +208,9 @@ fn audio_api_streams_pcm_and_the_os_closes_it_when_the_app_returns() {
     let s = run(sd, parse_script("wait500,ok,wait500,5,wait800").unwrap());
     let a = s.audio.borrow();
     assert_eq!((a.opens, a.rate), (1, 8000));
-    // The whole second reached the "DAC", in order, unmodified.
+    // The whole second reached the "DAC", in order, at the common loudness.
     assert_eq!(a.played.len(), 8000, "all samples drained");
-    assert!(a.played[..8].iter().all(|&x| x == 8000) && a.played[8..16].iter().all(|&x| x == -8000));
+    assert!(a.played.chunks(8).enumerate().all(|(i, c)| c.iter().all(|&x| (4000..=8000).contains(&(x * [1, -1][i % 2])))));
     assert!(a.underruns <= 1, "only the final partial drain tick may find the queue empty (got {})", a.underruns);
     // The app never called audio_close: the loader did when it returned.
     assert!(!a.open && a.closes == 1);
@@ -544,7 +544,7 @@ fn recorder_keeps_what_was_said_and_plays_it_quietly() {
     assert_eq!(a.rate, 48_000);
     assert!((a.played.len() as f32 / 48_000.0 - sound).abs() < 0.2, "{} played", a.played.len());
     assert!(a.played.iter().any(|s| s.abs() > 1000) && a.played[..480].iter().all(|s| s.abs() < 600), "fades in");
-    assert_eq!(a.loudest, 96, "the system volume: from the middle one step up");
+    assert_eq!(a.loudest, 81, "the level of programs in the mixer: from 10 one step up");
 }
 
 #[test]
@@ -582,10 +582,10 @@ fn film_is_heard_stops_and_jumps() {
     add_native(&sd, "video.cvr", "com.sc6531e.video", "Video", 6);
     fs::write(sd.join("Film.avi"), film()).unwrap();
     // watch, louder once, a pause, on, ten seconds ahead, to the list
-    let r = run(sd, parse_script("wait500,ok,wait500,5,wait300,ok,wait400,up,wait400,ok,wait400,ok,wait400,right,wait800,softr,wait100,end,wait200").unwrap());
+    let r = sim::run_unleveled(sd, parse_script("wait500,ok,wait500,5,wait300,ok,wait400,up,wait400,ok,wait400,ok,wait400,right,wait800,softr,wait100,end,wait200").unwrap());
     let a = r.audio.borrow();
     assert!(!a.open && a.rate == 8000 && a.opens == 3, "{} opened", a.opens);
-    assert_eq!(a.loudest, 96, "the system volume: from the middle one step up");
+    assert_eq!(a.loudest, 81, "the level of programs in the mixer: from 10 one step up");
     let p = &a.played;
     let starts: Vec<_> = (1..p.len()).filter(|&i| (p[i] - p[i - 1]).abs() > 40).collect();
     // 200 ms after a start the fade is over: which moment of the film is heard then?

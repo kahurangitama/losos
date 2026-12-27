@@ -127,8 +127,13 @@ pub struct Info {
 
 const BACKLIGHT_TIMES: [(u32, &str); 5] = [(15, "15 s"), (30, "30 s"), (60, "1 min"), (300, "5 min"), (0, "Never")];
 const LOCK_TIMES: [(u32, &str); 4] = [(0, "Never"), (30, "after 30 s"), (60, "after 1 min"), (300, "after 5 min")];
-/// Name and initial number of volume bars.
-const PROFILES: [(&str, usize); 3] = [("General", 4), ("Quiet", 3), ("Silent", 0)];
+const PROFILES: [&str; 3] = ["General", "Quiet", "Silent"];
+/// The levels of the mixer (`Shell::levels`): programs, calls and messages that come in, the voice in a call.
+const PROGRAMS: usize = 0;
+const RING: usize = 1;
+const VOICE: usize = 2;
+const LEVELS: [u8; 3] = [10, 12, 7];
+const LOUDEST: u8 = sc_hal::mixer::STEPS;
 const MENU_LAYOUTS: [&str; 2] = ["Grid 3x4", "List"];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -255,7 +260,7 @@ pub enum Screen {
     Battery,
     Brightness,
     Picture,
-    Volume,
+    Mixer,
     Dial,
     /// The phone call there is, or how the last one ended.
     Call,
@@ -414,8 +419,10 @@ pub struct Shell {
     settings_sel: usize,
     group_sel: usize,
     brightness: u32,
-    /// Volume bars of each profile.
-    volumes: [usize; PROFILES.len()],
+    /// The mixer, 0..=`LOUDEST` each.
+    pub(crate) mixer: [u8; 3],
+    /// The level that was just changed is to be heard, since when.
+    level_try: Option<(usize, u32)>,
     profile: usize,
     backlight_time: usize,
     /// The loudspeaker amplifier stays off (a broken speaker; headset only)
@@ -527,7 +534,7 @@ pub struct Shell {
     /// 1: the next page of the launcher is shown, -1: the one before.
     page_turn: i32,
     /// The bars on the screen as last drawn, see `level_change`.
-    levels: [Option<usize>; 2],
+    levels: [Option<usize>; 3],
     /// Digits of the dialled number as last drawn.
     dial_shown: usize,
     /// The next clock face, notice or lock card drawn moves.
@@ -651,7 +658,8 @@ impl Shell {
             settings_sel: 0,
             group_sel: 0,
             brightness: 8,
-            volumes: PROFILES.map(|p| p.1),
+            mixer: LEVELS,
+            level_try: None,
             profile: 0,
             backlight_time: 1,
             speaker_off: false,
@@ -730,7 +738,7 @@ impl Shell {
             mark: None,
             back: false,
             page_turn: 0,
-            levels: [None; 2],
+            levels: [None; 3],
             dial_shown: 0,
             minute_new: false,
             notice_new: false,
@@ -864,7 +872,7 @@ impl Shell {
             headset: self.headset_plugged(),
             bluetooth: self.hardware.bt_sign,
             alarm: self.alarm_on,
-            silent: self.volume() == 0,
+            silent: self.ring_volume() == 0,
             messages: host.messages().is_some_and(|m| m.count_new() > 0),
             missed: host.calls().is_some_and(|c| c.missed() > 0),
             saving: self.saves_power(),
@@ -875,13 +883,33 @@ impl Shell {
         }
     }
 
-    /// 0..=`VOLUME_MAX`, of the profile in use.
+    /// Of programs, 0..=`LOUDEST`. No profile changes it.
     pub fn volume(&self) -> u8 {
-        self.volumes[self.profile] as u8
+        self.mixer[PROGRAMS]
     }
 
     pub fn set_volume(&mut self, volume: u8) {
-        self.volumes[self.profile] = volume as usize;
+        self.mixer[PROGRAMS] = volume.min(LOUDEST);
+    }
+
+    /// Of calls and messages that come in, with the profile in use.
+    pub fn ring_volume(&self) -> u8 {
+        match PROFILES[self.profile] {
+            "Silent" => 0,
+            // 8 dB
+            "Quiet" => self.mixer[RING].saturating_sub(4).max((self.mixer[RING] > 0) as u8),
+            _ => self.mixer[RING],
+        }
+    }
+
+    /// Of the voice in a call, in the nine steps of the modem.
+    pub fn call_volume(&self) -> u8 {
+        ((self.mixer[VOICE] * 9 + 8) / 16).clamp(1, 9)
+    }
+
+    /// One of those steps in ours.
+    pub(crate) fn call_level(step: u8) -> u8 {
+        (step.min(9) * 16 + 4) / 9
     }
 
     pub fn show<H: Host>(&mut self, ui: &mut Ui, host: &H, screen: Screen, sel: usize) {
@@ -913,7 +941,7 @@ impl Shell {
         self.mark = None;
         self.call_dots = None;
         if from != screen {
-            self.levels = [None; 2];
+            self.levels = [None; 3];
             self.dial_shown = 0;
         }
         draw::begin_switches(from == screen && self.animate);
@@ -958,7 +986,7 @@ impl Shell {
             Screen::Hardware => self.hardware_screen(root),
             Screen::BtSettings => self.bt_settings_screen(root),
             Screen::BtSend => self.bt_send_screen(root, host),
-            Screen::Volume => self.volume_screen(root),
+            Screen::Mixer => self.mixer_screen(root),
             Screen::Dial => self.dial(root, host),
             Screen::Call => self.call_screen(root, host),
             Screen::Code => self.code_screen(root),
@@ -1506,12 +1534,16 @@ impl Shell {
             },
             Group => return self.group_key(ui, host, k),
             SimPin => return self.sim_pin_key(ui, host, k),
-            Volume => match k {
-                key::LEFT | key::DOWN | key::RIGHT | key::UP => {
-                    let up = k == key::RIGHT || k == key::UP;
-                    let v = &mut self.volumes[self.profile];
-                    *v = if up { (*v + 1).min(8) } else { v.saturating_sub(1) };
-                    self.show(ui, host, Volume, 0);
+            Mixer => match k {
+                key::UP => self.step(host, -1),
+                key::DOWN => self.step(host, 1),
+                key::LEFT | key::RIGHT => {
+                    let v = &mut self.mixer[self.sel];
+                    // a voice is never silent
+                    let least = (self.sel == VOICE) as u8;
+                    *v = if k == key::RIGHT { (*v + 1).min(LOUDEST) } else { v.saturating_sub(1).max(least) };
+                    self.level_try = (self.sel != VOICE).then_some((self.sel, self.now));
+                    self.show(ui, host, Mixer, self.sel);
                 }
                 _ if ok || back => self.show_group(ui, host),
                 _ => {}
@@ -1656,21 +1688,39 @@ impl Shell {
         softkeys(root, "OK", "Back");
     }
 
-    fn volume_screen(&mut self, root: Obj) {
-        title(root, "Volume");
-        let volume = self.volumes[self.profile];
-        root.label(0, 126, 240, Font::S12, ink2(), Align::Center, tr(PROFILES[self.profile].0));
-        let icon = root.icon(104, 82, &icons::VOLUME_32, accent());
-        let d = self.level_change(0, volume);
-        level_blocks(root, icon, volume as i32, d);
-        for (x, s) in [(32, sym::MINUS), (148, sym::PLUS)] {
-            let b = root.rect(x, 206, 60, 34).fill(card(), 10);
-            b.label(0, 9, 60, Font::S16, ink(), Align::Center, s);
+    /// Three levels on one scale.
+    fn mixer_screen(&mut self, root: Obj) {
+        title(root, "Mixer");
+        let text = sc_nui::line_height(Font::Row).max(17);
+        let high = text + 41;
+        let l = self.make_list(root, 42, 252, high);
+        for (i, (icon, name)) in [(&icons::VOLUME_14, "Music and apps"), (&icons::BELL_14, "Calls and messages"), (&icons::USERS_14, "Voice in a call")].into_iter().enumerate() {
+            let level = self.mixer[i];
+            let r = l.rect(4, i as i32 * high + 1, 232, high - 2);
+            r.icon(8, 6 + (text - 14) / 2, icon, accent());
+            r.label(28, 6, 168, Font::Row, ink(), Align::Left, tr(name)).ellipsis(text);
+            let mut t = Text::new();
+            t.say("{}", &[&level]);
+            r.label(196, 6, 28, Font::RowValue, ink2(), Align::Right, t.as_str());
+            let d = self.level_change(i, level as usize);
+            segments16(r, 8, text + 13, 14, level as i32, d);
+            self.rows[i] = Some(r);
         }
-        if volume == 0 {
-            root.label(0, 260, 240, Font::S12, ink2(), Align::Center, tr("Muted"));
+        self.count = 3;
+        if self.ring_volume() < self.mixer[RING] {
+            let text = if self.ring_volume() == 0 { "Profile Silent: calls are not heard" } else { "Profile Quiet: calls are quieter" };
+            root.label(8, 48 + 3 * high, 224, Font::S12, ink2(), Align::Center, tr(text));
         }
         softkeys(root, "OK", "Back");
+    }
+
+    /// The level that was changed last is to be heard now.
+    pub(crate) fn level_to_try(&mut self, now: u32) -> Option<bool> {
+        let (row, since) = self.level_try.filter(|_| self.screen == Screen::Mixer)?;
+        (now.wrapping_sub(since) >= 250).then(|| {
+            self.level_try = None;
+            row == PROGRAMS
+        })
     }
 
     fn about<H: Host>(&mut self, root: Obj, host: &H) {

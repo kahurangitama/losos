@@ -407,7 +407,7 @@ impl App<'_> {
             t.rect(32, 12, 64, 4).fill(TRACK, 2);
             let volume = self.volume();
             if volume > 0 {
-                t.rect(32, 12, 8 * volume as i32, 4).fill(PINK, 2);
+                t.rect(32, 12, 64 * volume as i32 / sc_sdk::VOLUME_MAX as i32, 4).fill(PINK, 2);
             }
             let mut l = Line { b: [0; 64], n: 0 };
             l.num(volume as u32);

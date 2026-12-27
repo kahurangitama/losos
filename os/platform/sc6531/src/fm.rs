@@ -435,10 +435,10 @@ pub fn start(khz: u32, seek: i32) -> bool {
     true
 }
 
-/// Set the volume, 0 (silent) to `RADIO_VOLUME_MAX`. It is silent anyway while the receiver tunes or seeks.
+/// Set the volume, a level of the mixer. It is silent anyway while the receiver tunes or seeks.
 pub fn volume(level: u8) -> bool {
     let s = state();
-    s.volume = level.min(sc_abi::RADIO_VOLUME_MAX);
+    s.volume = level.min(sc_hal::mixer::STEPS);
     if s.open && s.busy.is_none() {
         sound(s);
     }
@@ -449,7 +449,7 @@ pub fn volume(level: u8) -> bool {
 fn sound(s: &State) {
     if crate::bt::headset() {
         let silent = s.volume == 0 || s.sought && !s.ok;
-        crate::bt::sound::set_volume(if silent { 0 } else { (s.volume as u32 * 255 / sc_abi::RADIO_VOLUME_MAX as u32) as u8 });
+        crate::bt::sound::set_volume(if silent { 0 } else { sc_hal::mixer::gain(s.volume) });
         if !silent {
             soft_mute(false);
             record::start();
@@ -492,6 +492,7 @@ pub fn sound_poll() {
 
 pub fn status() -> Option<RadioStatus> {
     sound_poll();
+    crate::audio::fm::follow();
     let s = state();
     if !s.open {
         return None;
