@@ -1,5 +1,5 @@
 //! Connects the shell to a real [`System`]: keys, display, app launching, the benchmark.
-use crate::pictures::Pictures;
+use crate::pictures::{Pictures, Tones};
 #[cfg(feature = "dev")]
 use crate::sweep::{self, sine, Sweep};
 use crate::{contacts::ENCODED_MAX as BOOK_MAX, draw, settings, wallpaper, Wallpaper, Action, Contacts, Host, Info, Saving, Screen, Shell};
@@ -1035,9 +1035,9 @@ fn favourite_key(k: u16) -> Option<u8> {
 }
 
 /// The MIDI files on the card, as they were when the user last chose a tone.
-static mut TONES: Pictures = Pictures::tones();
+static mut TONES: Tones = Tones::new();
 
-fn tones() -> &'static Pictures {
+fn tones() -> &'static Tones {
     // SAFETY: single-threaded; only `Action::Tones` changes it, between two screens.
     unsafe { &*core::ptr::addr_of!(TONES) }
 }
