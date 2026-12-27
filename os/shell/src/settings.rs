@@ -4,6 +4,7 @@ use crate::lang::ENGLISH;
 use crate::launcher::tile_hash;
 use crate::wallpaper::{COLORS, SPEEDS};
 use crate::{clock, Shell, BACKLIGHT_TIMES, FONT_SIZES, LOCK_TIMES, MAX_TILES, PROFILES};
+use sc_hal::Picture;
 
 /// Version 2 saves the launcher order as name hashes; version 1 saved a permutation of the nine old entries.
 const VERSION: u8 = 2;
@@ -11,7 +12,7 @@ const VERSION: u8 = 2;
 const V1_MENU: [&str; 9] = ["Phone", "Contacts", "Messages", "Music", "Camera", "Gallery", "Files", "Settings", "Tools"];
 const PATH: usize = 160;
 /// Enough for [`Shell::encode_settings`].
-pub const ENCODED_MAX: usize = 24 + PATH + 4 + 2 * MAX_TILES + 8;
+pub const ENCODED_MAX: usize = 24 + PATH + 4 + 2 * MAX_TILES + 10;
 
 /// Where the wallpaper came from: `#2` or `#1:` and its look for a built-in one, a path for a picture, empty if none was chosen.
 #[derive(Clone, Copy)]
@@ -79,7 +80,11 @@ impl Shell {
         let end = end + 4 + 2 * n;
         out[end..end + 4].copy_from_slice(&self.language);
         out[end + 4..end + 8].copy_from_slice(&self.input_method);
-        end + 8
+        // the picture: bit 0 the soft set; contrast (low four bits) and tones (high), each from 0 = the lowest
+        let step = |v: i8| (v + Picture::STEPS) as u8;
+        out[end + 8] = self.picture.soft as u8;
+        out[end + 9] = step(self.picture.contrast) | step(self.picture.tones) << 4;
+        end + 10
     }
 
     /// Apply saved settings. Values this version does not know are clamped; anything unreadable is ignored.
@@ -90,9 +95,9 @@ impl Shell {
         }
         let rest = data.len() - path_end;
         let v1 = data[0] == 1;
-        // the language and the text entry layout (4 bytes each) follow the order; older saves end before them
+        // the language and the text entry layout (4 bytes each) and the picture (2) follow the order; older saves end before them
         let order_len = data.get(path_end + 3).map_or(0, |&n| 2 * n as usize);
-        let ok = rest == 0 || if v1 { matches!(rest, 9 | 12) } else { rest >= 4 && data[path_end + 3] as usize <= MAX_TILES && [0, 4, 8].iter().any(|n| rest - 4 == order_len + n) };
+        let ok = rest == 0 || if v1 { matches!(rest, 9 | 12) } else { rest >= 4 && data[path_end + 3] as usize <= MAX_TILES && [0, 4, 8, 10].iter().any(|n| rest - 4 == order_len + n) };
         if !ok {
             return;
         }
@@ -121,6 +126,13 @@ impl Shell {
         let code = |i: usize| data.get(path_end + 4 + order_len + 4 * i..).and_then(|d| d.first_chunk::<4>()).copied().filter(|_| !v1);
         self.language = code(0).unwrap_or(ENGLISH);
         self.input_method = code(1).unwrap_or([0; 4]);
+        self.picture = match data.get(path_end + 4 + order_len + 8..) {
+            Some(&[set, steps]) if !v1 => {
+                let step = |v: u8| index(v, 2 * Picture::STEPS as usize + 1) as i8 - Picture::STEPS;
+                Picture { soft: set & 1 != 0, contrast: step(steps & 0xf), tones: step(steps >> 4) }
+            }
+            _ => Picture::default(),
+        };
         if v1 {
             if rest >= 9 {
                 // only a permutation of the nine old entries is an order; "Tools" no longer exists
@@ -214,6 +226,7 @@ mod tests {
         a.wallpaper_source = Source::new("/Photos/beach.jpg");
         a.language = *b"uk\0\0";
         a.input_method = *b"uk\0\x80";
+        a.picture = Picture { soft: true, contrast: -4, tones: 3 };
         let mut buf = [0; ENCODED_MAX];
         let n = a.encode_settings(&mut buf);
         let mut b = Shell::new();
@@ -228,11 +241,15 @@ mod tests {
         assert_eq!(b.clock_offset, Some((-12345, 999)));
         assert_eq!(b.wallpaper_source.as_str(), "/Photos/beach.jpg");
         assert_eq!((b.language, b.input_method), (*b"uk\0\0", *b"uk\0\x80"));
+        assert_eq!(b.picture, a.picture);
+        // a save from before the picture could be set
+        b.decode_settings(&buf[..n - 2]);
+        assert_eq!((b.picture, b.input_method), (Picture::default(), *b"uk\0\x80"));
         // a save from before the layout was kept
-        b.decode_settings(&buf[..n - 4]);
+        b.decode_settings(&buf[..n - 6]);
         assert_eq!((b.language, b.input_method, b.saved_len), (*b"uk\0\0", [0; 4], 3));
         // a save from before there were languages
-        b.decode_settings(&buf[..n - 8]);
+        b.decode_settings(&buf[..n - 10]);
         assert_eq!((b.language, b.saved_len), (ENGLISH, 3));
         // a cut-off order is not an order
         let mut c = Shell::new();

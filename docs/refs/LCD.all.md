@@ -107,8 +107,16 @@ Addresses are the `@` comments in `vendor/ergo/e281/re/ps.S`. LCDC setters are a
 | `0x23e18..0x23ed4`, `0x25e70` | Key colour widened from 565 by the same rule as +0 bits 17:16 | Key repeats the top bits |
 | `0x24450` | YUV registers = 1, `0x40`, `0x40`, 0 | `compose_layers` |
 | `0x7315c` | Reads panel command `0x04`, compares with `0x9307` | `gc9307::read_id` |
-| `0x72e24`, reached from `0x7308e` in the panel table `0xa4400` | Full GC9307 init: MADCTL `0x48`, COLMOD `0x05`, `0x35 0x00`, `0x44 0x00 0x0a`, own gamma | `gc9307::init_chip1` differs in `0x89`, `0xec`, `0xc3`, `0xc4`, `0xc9`, `0xf0..0xf3` |
+| `0x72e24`, reached from `0x7308e` in the panel table `0xa4400` | Full GC9307 init: MADCTL `0x48`, COLMOD `0x05`, `0x35 0x00`, `0x44 0x00 0x0a`, own gamma | `gc9307::init` sends the same values since 2026-12-27; before that `0x89`, `0xec`, `0xc3`, `0xc4`, `0xc9`, `0xf0..0xf3` came from fpdoom |
 | `0xa4430` | Bus timing 30, 150, 150, 40, 50, 50 ns | Equal to `gc9307::TIMING` |
+
+### Picture settings (Settings > Display & theme > Screen picture)
+
+- `Picture` in `os/hal`, page in `os/shell/src/picture.rs`, registers in `gc9307::set_picture`. Applied without redrawing.
+- **Contrast**: only `0xc9` (vrh), 2 codes = 0.04 V a step. The swing is 3.7 V + 0.02 V * vrh in both polarities (datasheet 6.4.4 to 6.4.6), so its middle stays.
+- **Middle tones**: levels 20 and 43 in `0xf0..0xf3`, 3 codes a step, both polarities alike.
+- `0xc3`, `0xc4` are not offered: they move the middle of the swing, which must match the module (flicker, image left on the glass). Calculated middle: stock 0.66 V, fpdoom set 0.88 V.
+- The panel has one curve for red, green and blue, so warmth would cost CPU time per pixel.
 
 ### 5. Build & Tooling
 
@@ -122,5 +130,5 @@ Addresses are the `@` comments in `vendor/ergo/e281/re/ps.S`. LCDC setters are a
 - RGB666 mode (colours, word order, frame time) has not been confirmed on the phone; see `docs/need_improve/human-check-needed.md`.
 - LCM splitting `0x70` should send 3 bytes per 32-bit word (datasheet table 5.4-3), which would allow RGB666 without CPU expansion; untested.
 - LCDC +0 bit 1 probably means "do not wait for FMARK". Command `0x35` turns the panel's TE output **on**; whether the E281 routes it to the FMARK pin is unknown.
-- Whether the stock gamma and voltage values look better than those in `init_chip1` is untested.
+- Whether the stock gamma and voltages look better than the fpdoom ones (`SOFT`), and whether "Middle tones" to the right makes them lighter, is untested on the phone.
 - Meaning of layer bits 15 and 16, and of +0xe0 bits 10:8, 15 and 16, is unknown.

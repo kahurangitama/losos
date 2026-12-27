@@ -120,3 +120,5 @@
   Порівняти від `secured` до `first data`: було 10,0 / 4,2 / 5,9 / 14,9 с. Якщо з добрим сигналом у GPRS не ввійде, шукати помилку в коді.
 - [ ] **Вхідний дзвінок і SMS після браузера** на цій збірці. На попередній, `20261227-031207-5bf69f18`, усе працювало (27.12.2026).
 - [ ] **Довга сторінка за доброго сигналу:** чи завантажується до кінця, чи працює Stop.
+
+- **Screen picture** (Settings > Display & theme): compare the sets Factory and Softer; contrast and middle tones change at once; "Middle tones" to the right must make greys lighter; no flicker at either end.

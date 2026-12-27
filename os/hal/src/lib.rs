@@ -75,6 +75,21 @@ pub fn ramp_rgb565(x: u16, w: u16, channel: u8) -> u16 {
     (r as u16 >> 1) << 11 | (g as u16) << 5 | b as u16 >> 1
 }
 
+/// How the panel turns levels into light, as the user set it. Zeros = as the maker of the phone set it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Picture {
+    /// Another set of voltages and curves instead of the maker's.
+    pub soft: bool,
+    /// Swing of the voltage on the crystals, `-STEPS..=STEPS`.
+    pub contrast: i8,
+    /// Middle tones darker or lighter, `-STEPS..=STEPS`.
+    pub tones: i8,
+}
+
+impl Picture {
+    pub const STEPS: i8 = 4;
+}
+
 /// Pixel sink for an LCD. RGB565, no framebuffer required (saves RAM).
 pub trait Display {
     /// Status when the lab console owns the USB controller.
@@ -94,6 +109,8 @@ pub trait Display {
     fn panel_test(&mut self, _mode: u8) {}
     /// Choose how the panel is fed from now on and resend the whole frame in it. A display that has only one format ignores this.
     fn set_color_mode(&mut self, _mode: ColorMode) {}
+    /// Set the panel's voltages and curves. Shows at once, nothing is redrawn. Panels without it ignore this.
+    fn set_picture(&mut self, _picture: Picture) {}
     /// Colour test: paint rows `y0..y0 + h` straight to the panel (not through the frame buffer, so call it after the last
     /// `flush`) with a horizontal ramp of `channel` (`RAMP_*`) in `mode`. The default can only show 565.
     fn color_ramp(&mut self, y0: u16, h: u16, channel: u8, _mode: ColorMode) {

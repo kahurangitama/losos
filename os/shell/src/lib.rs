@@ -25,6 +25,7 @@ mod options;
 mod launcher;
 mod personal;
 mod charge;
+mod picture;
 mod pictures;
 mod ringer;
 mod runner;
@@ -239,6 +240,7 @@ pub enum Screen {
     Group,
     SimPin,
     Brightness,
+    Picture,
     Volume,
     Dial,
     /// The phone call there is, or how the last one ended.
@@ -395,6 +397,8 @@ pub struct Shell {
     speaker_off: bool,
     /// Panel pixel format. Not saved: it starts as RGB565 at every boot, so a bad 666 path can never lock the user out.
     color_mode: sc_hal::ColorMode,
+    /// The voltages and curves of the panel.
+    picture: sc_hal::Picture,
     /// The languages on the card, and the chosen one. The choice is kept while its pack is missing.
     pub languages: lang::Languages,
     pub(crate) language: lang::Code,
@@ -606,6 +610,7 @@ impl Shell {
             backlight_time: 1,
             speaker_off: false,
             color_mode: sc_hal::ColorMode::Rgb565,
+            picture: sc_hal::Picture::default(),
             languages: lang::Languages::new(),
             language: lang::ENGLISH,
             input_method: [0; 4],
@@ -913,6 +918,7 @@ impl Shell {
             Screen::Group => self.group_screen(root),
             Screen::SimPin => self.sim_pin_screen(root),
             Screen::Brightness => self.brightness_screen(root),
+            Screen::Picture => self.picture_screen(root),
             Screen::About => self.about(root, host),
             #[cfg(feature = "dev")]
             Screen::Results => self.results(root),
@@ -1434,6 +1440,7 @@ impl Shell {
                 _ if ok || back => self.show_group(ui, host),
                 _ => {}
             },
+            Picture => self.picture_key(ui, host, k),
             Wallpapers | WallpaperPreview | WallpaperColors | Theme | FontSize | Profiles | DateTime | Reset | Language => {
                 return self.personal_key(ui, host, k);
             }

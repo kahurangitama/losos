@@ -113,3 +113,26 @@ fn the_keys_lead_through_the_screens() {
     press(sh, ui, phone, &[key::SOFT_L, key::STAR]);
     assert!(sh.screen() != Screen::Lock);
 }
+
+#[test]
+fn keys_change_the_picture_within_its_range() {
+    use sc_hal::Picture;
+    let _tree = TREE.lock();
+    // SAFETY: `TREE` is held
+    let ui = &mut unsafe { Ui::init() };
+    let phone = &mut Phone { contacts: Contacts::new(), calls: Box::new(Calls::new()), messages: Box::new(Messages::new()) };
+    let sh = &mut Shell::new();
+    sh.show(ui, phone, Screen::Settings, crate::menus::DISPLAY);
+    press(sh, ui, phone, &[key::OK, key::DOWN, key::DOWN, key::OK]);
+    assert!(sh.screen() == Screen::Picture);
+    press(sh, ui, phone, &[key::DOWN]);
+    press(sh, ui, phone, &[key::RIGHT; 9]);
+    assert_eq!(sh.picture, Picture { soft: false, contrast: 4, tones: 0 });
+    // OK goes round
+    press(sh, ui, phone, &[key::OK, key::DOWN, key::LEFT, key::UP, key::UP, key::OK]);
+    assert_eq!((sh.picture, sh.picture_name()), (Picture { soft: true, contrast: -4, tones: -1 }, "Adjusted"));
+    press(sh, ui, phone, &[key::DOWN, key::DOWN, key::DOWN, key::OK]);
+    assert_eq!((sh.picture, sh.picture_name()), (Picture::default(), "Factory"));
+    press(sh, ui, phone, &[key::SOFT_R]);
+    assert!(sh.screen() == Screen::Group && sh.sel == 2);
+}

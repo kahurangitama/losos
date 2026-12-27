@@ -180,6 +180,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     #[cfg(feature = "autobench")]
     let mut autobench_done = false;
     let mut applied_mode = sc_hal::ColorMode::Rgb565;
+    let mut applied_picture = sc_hal::Picture::default();
     // `*` is held back until its release so that `*` + another key can be a system shortcut: None = up, Some(used)
     let mut star: Option<bool> = None;
     // a key pressed before `*` was released, handled in the next pass, after the `*`
@@ -200,6 +201,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         if shell.color_mode() != applied_mode {
             applied_mode = shell.color_mode();
             sys.display.set_color_mode(applied_mode);
+        }
+        if shell.picture != applied_picture {
+            applied_picture = shell.picture;
+            sys.display.set_picture(applied_picture);
         }
         sys.set_backlight_policy(hooks.backlight, shell.backlight_percent(), shell.backlight_timeout_ms());
         sys.set_volume(shell.volume());

@@ -35,6 +35,7 @@ pub static GROUPS: [Group; 9] = [
         items: &[
             (&icons::MOON_14, "Theme"),
             (&icons::BRIGHTNESS_14, "Brightness"),
+            (&icons::EQUALIZER_14, "Screen picture"),
             (&icons::LANGUAGE_SOLID_14, "Font size"),
             (&icons::IMAGE_SOLID_14, "Wallpaper"),
             (&icons::SUN_14, "Backlight time"),
@@ -179,6 +180,7 @@ impl Shell {
                 "Font size" => tr(FONT_SIZES[self.font_size]),
                 "Auto-lock" => tr(LOCK_TIMES[self.lock_time].1),
                 "Colour mode" => self.color_mode.name(),
+                "Screen picture" => tr(self.picture_name()),
                 "Menu layout" => tr(MENU_LAYOUTS[self.menu_layout]),
                 "Mobile network" => tr(self.net_line),
                 "Language" => self.languages.name(self.languages.index(self.language)),
@@ -347,6 +349,7 @@ impl Shell {
                 self.group_sel = self.sel;
                 match GROUPS[self.settings_sel].items[self.sel].1 {
                     "Brightness" => self.show(ui, host, Brightness, 0),
+                    "Screen picture" => self.show(ui, host, Picture, 0),
                     "Wallpaper" => self.show(ui, host, Wallpapers, self.wallpaper_sel),
                     "Wallpaper colours" => self.show(ui, host, WallpaperColors, self.wallpaper_colors),
                     "Theme" => self.show(ui, host, Theme, theme_index()),

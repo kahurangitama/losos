@@ -51,6 +51,7 @@ impl Shell {
         self.font_size = 0;
         self.menu_layout = 0;
         self.speaker_off = false;
+        self.picture = fresh.picture;
         self.wallpaper_moves = false;
         self.wallpaper_speed = 0;
         self.wallpaper_colors = 0;

@@ -126,6 +126,7 @@ fn main() {
         ("volume", Screen::Volume, 0),
         ("settings", Screen::Settings, 0),
         ("brightness", Screen::Brightness, 0),
+        ("picture", Screen::Picture, 1),
         ("about", Screen::About, 0),
         ("control", Screen::Control, 0),
         ("recents", Screen::Recents, 0),

@@ -4,7 +4,7 @@
 use drv_lcd_gc9307 as gc9307;
 use drv_lcd_st7789 as st7789;
 use sc_hal::{LcdBus, McuTiming};
-use soc_sc6531e::lcd::Lcm;
+use soc_sc6531e::lcd::{LcdcDisplay, Lcm};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Panel {
@@ -39,6 +39,14 @@ pub fn init(lcm: &mut Lcm, p: Panel) {
     match p {
         Panel::Gc9307 => gc9307::init(lcm, gc9307::MADCTL),
         Panel::St7789 => st7789::init(lcm, 0x00),
+    }
+}
+
+/// Let the user's picture settings reach the panel. The ST7789 has no such settings here.
+#[allow(dead_code)] // not used by the bring-up binary
+pub fn tunable(lcd: &mut LcdcDisplay, p: Panel) {
+    if p == Panel::Gc9307 {
+        lcd.on_picture(gc9307::set_picture);
     }
 }
 
