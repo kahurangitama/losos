@@ -234,6 +234,10 @@ pub trait Storage {
     fn rename(&mut self, _path: &str, _name: &str) -> Result<(), Error> {
         Err(Error::Unsupported)
     }
+    /// Move a file to the path `to`, which names it as well; its folder must exist, and nothing is replaced. The data is not copied.
+    fn relocate(&mut self, _path: &str, _to: &str) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
     /// Delete a file or an empty folder.
     fn remove(&mut self, _path: &str) -> Result<(), Error> {
         Err(Error::Unsupported)
@@ -838,6 +842,7 @@ pub trait Platform {
     }
 }
 
+pub mod card;
 pub mod camera;
 pub mod dsp;
 pub mod jpeg;

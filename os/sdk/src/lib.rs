@@ -4,7 +4,7 @@
 
 pub mod ui;
 
-pub use sc_abi::{bt_send, net, text_entry, key, AUDIO_RATES, MIC_RATES, Event, RadioStatus, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_MEDIA, EV_NONE, EV_QUIT, EV_TIMER, RADIO_VOLUME_MAX, VOLUME_MAX};
+pub use sc_abi::{install, bt_send, net, text_entry, key, AUDIO_RATES, MIC_RATES, Event, RadioStatus, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_MEDIA, EV_NONE, EV_QUIT, EV_TIMER, RADIO_VOLUME_MAX, VOLUME_MAX};
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> u16 {
     ((r as u16 & 0xF8) << 8) | ((g as u16 & 0xFC) << 3) | (b as u16 >> 3)
@@ -379,6 +379,21 @@ impl<'a> Sys<'a> {
     /// Give a file or folder a new name in its folder; any letters. False if the name is taken.
     pub fn rename_file(&self, path: &str, name: &str) -> bool {
         self.has_recording() && (self.0.file_rename)(self.0.ctx, path.as_ptr(), path.len(), name.as_ptr(), name.len()) == 0
+    }
+
+    /// The OS can move files and install packages.
+    pub fn has_move(&self) -> bool {
+        self.has(core::mem::offset_of!(SysApi, package_install) + core::mem::size_of::<usize>())
+    }
+
+    /// Move a file or folder to the path `to`, which ends in its name there. Nothing is replaced.
+    pub fn move_file(&self, path: &str, to: &str) -> bool {
+        self.has_move() && (self.0.file_move)(self.0.ctx, path.as_ptr(), path.len(), to.as_ptr(), to.len()) == 0
+    }
+
+    /// Install a package: its kind, or one of `sc_abi::install::*`.
+    pub fn install(&self, path: &str) -> i32 {
+        if self.has_move() { (self.0.package_install)(self.0.ctx, path.as_ptr(), path.len()) } else { sc_abi::install::CARD }
     }
 
     /// Size of the card and, if known, free space on it, in KiB.

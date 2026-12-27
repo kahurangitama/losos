@@ -314,6 +314,9 @@ impl<B: BlockDevice> Fat<B> {
 
 /// "name.ext" -> space padded upper-case 8.3.
 fn to_83(s: &str) -> Option<[u8; 11]> {
+    if s.starts_with('.') {
+        return None;
+    }
     let mut out = [b' '; 11];
     let (base, ext) = match s.rfind('.') {
         Some(i) if i > 0 => (&s[..i], &s[i + 1..]),
@@ -349,8 +352,8 @@ impl<B: BlockDevice> Fat<B> {
             if d && (n[0] == b'.') {
                 return false; // "." and ".."
             }
-            // The "._*" metadata macOS leaves next to every file: its short name looks like a real file's.
-            if !long_names && long.is_some_and(|l| l.starts_with("._")) {
+            // Hidden folders, and the "._*" metadata macOS leaves next to every file: its short name looks like a real file's.
+            if !long_names && long.is_some_and(|l| l.starts_with('.')) {
                 return false;
             }
             // Systems up to 0.7.0 kept the old short name in a rename: "clock.cvr" could still be "1A2B3C4D.PRT".
@@ -441,6 +444,10 @@ impl<B: BlockDevice> Storage for Fat<B> {
 
     fn rename(&mut self, path: &str, name: &str) -> Result<(), Error> {
         self.rename_at(path, name)
+    }
+
+    fn relocate(&mut self, path: &str, to: &str) -> Result<(), Error> {
+        self.relocate_at(path, to)
     }
 
     fn remove(&mut self, path: &str) -> Result<(), Error> {

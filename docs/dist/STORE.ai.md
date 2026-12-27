@@ -20,8 +20,8 @@ canon_ref: docs/canon.ai.md
 - **Version 1** (`CAVIAR 1`, no columns between permissions and name) stays in the root of the repository for OS before 0.9.3; version 2 is in the folder `2/`.
 - **Limits**: 46 entries, list 12 KiB, 4 pictures each, id and name 1..=47 bytes, id `[a-z0-9._-]` (it goes into the URL).
 - **`icons.bin`**: 24x24 icons in list order, one LZMA stream; the CRC covers the packed bytes.
-- **Pictures**: `media/<id>-<version>.bin` = 48x48 icon and thumbnails of 120x160, `media/<id>-<version>-<n>.bin` = picture n, 240x320 RGB565; each one LZMA stream, unsigned (only shown). Fetched when the page or the picture is open, kept in `/STORE/<CRC>.MED` and `.S<n>` until the list loses the version. Unpacked in the idle arena.
-- **Extensions** go to `/ext`, apps to `/apps`; the kind in the package must be that of the list.
+- **Pictures**: `media/<id>-<version>.bin` = 48x48 icon and thumbnails of 120x160, `media/<id>-<version>-<n>.bin` = picture n, 240x320 RGB565; each one LZMA stream, unsigned (only shown). Fetched when the page or the picture is open, kept in `/.losos/cache/store/<CRC>.MED` and `.S<n>` until the list loses the version. Unpacked in the idle arena.
+- Apps and extensions go to `/.losos/apps`; the kind in the package must be that of the list.
 - **Display**: an entry that names displays, but not this one, cannot be installed.
 - **Package**: `apps/<id>-<version>.cvr`. The last 64 bytes are Ed25519 (`verify_strict`) over SHA-256(`"caviar app 1\0"` + all bytes before the signature). Either key in `os/store/keys` is valid.
 - **Trust**: the list is unsigned; HTTPS protects it in transit. Package id, version, permissions and size must match the list, then the signature is checked.
@@ -44,7 +44,7 @@ canon_ref: docs/canon.ai.md
 
 - Cargo feature `store` is not a default. `make fw` enables it; `make fw-emu` and `make fw-debug` do not, so those images have no Caviar.
 - Work runs only while a Caviar page is open. Back, End or a call stops it.
-- Only packages resume (`/apps/<CRC>.PRT` or `/ext/<CRC>.PRT`, CRC of id + version + size). The list and icons restart from byte 0.
+- Only packages resume (`/.losos/cache/parts/<CRC>.PRT`, CRC of id + version + size). The list and icons restart from byte 0.
 - A damaged package is deleted; after a network failure the `.PRT` stays. Unlisted `.PRT` files are removed after a good list load.
 - `replace` removes the target before the rename: after power loss the old version, the new one or the whole `.PRT` remains. Keep that order.
 - Never open the camera and keep a download: they share memory; `camera_open` stops it. `soc:sc6531e`

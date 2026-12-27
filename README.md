@@ -107,7 +107,7 @@ Host check: `cargo run -p sc-nes --release --example dump -- game.nes build/fram
 The emulator is `apps/gb/core` (`sc-gb`, `no_std`, no heap, own implementation, built in ARM state at `opt-level=3` like the NES core): SM83 CPU, scanline PPU for DMG and CGB
 (BG, window, 8x8/8x16 sprites, CGB palettes, VRAM/WRAM banks, HDMA, double speed), 4-channel APU (mono, 22.05 kHz through the System audio API), MBC1/2/3/5.
 ROM banks are paged from the card into a 24-bank (384 KB) cache, so ROMs larger than RAM work (the first visit to a bank costs one SD read).
-Battery RAM (and the MBC3 clock) is saved to `/saves/<NAME><HASH>.SAV` two seconds after the last change and when leaving; it is loaded again on start.
+Battery RAM (and the MBC3 clock) is saved to `/.losos/data/gb/<NAME><HASH>.SAV` two seconds after the last change and when leaving; it is loaded again on start.
 Controls: arrows or 2/4/6/8 = d-pad, OK / 5 / 3 = A, 0 / 1 = B, Soft-L / 9 = Start, Soft-R / 7 = Select, `#` = 1.5x (240x216, smoothed) or 1x, `*` or End = back to the list.
 Checked on the host with Blargg's `cpu_instrs` and `instr_timing` (all pass) and `dmg-acid2` / `cgb-acid2` (pixel-correct); the test ROMs are not in the repository:
 `GB_TEST_ROMS=/dir cargo test -p sc-gb --release` runs them from `$GB_TEST_ROMS` (default `/tmp/gbtest_dl`) and skips what is missing.
@@ -152,7 +152,7 @@ make plan         # which flash sectors change vs your stock dump (flashes nothi
 <summary><b>What <code>make emu</code> builds, and the emulator keys</b></summary>
 
 What `make emu` builds: `build/e281.bin` (the OS, about 1 MB with fonts and icons), `build/apps/*.cvr`, `build/sd.img`
-(FAT32 with `/apps`), and `build/flash_e281.bin` = your stock dump with our firmware at flash
+(FAT32 with `/apps`, which the OS moves into its own folder at the first start), and `build/flash_e281.bin` = your stock dump with our firmware at flash
 0x100000 and the vendor's reset handler at 0x90b34 redirected to it. Our own start (`os/platform/sc6531/src/boot.rs`) sets up the
 clocks and the PSRAM controller; none of the vendor's start runs. **This overwrites the
 vendor user code in the image** (the original is untouched on disk). Do not flash it to a

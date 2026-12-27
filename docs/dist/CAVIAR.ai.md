@@ -21,7 +21,7 @@ canon_ref: docs/canon.ai.md
 [0,32) Header | Metadata (M) | Packing (12+8*H) | Executable (stored) | Relocations (4*N) | Resources? | Signature (64)?
 ```
 
-**Two types** (OS 0.9.3): an app is started from the menu and lies in `/apps`; an **extension** adds to the system and lies in `/ext`. Kinds: 0 app, 1 `language` (resource 1 = `.lng`), 2 `input` (resource 1 = `.inp`, read in place), 3 `wallpaper` (code). New kinds are appended; an OS refuses one it does not know.
+**Two types** (OS 0.9.3): an app is started from the menu; an **extension** adds to the system. Both lie in `/.losos/apps` (`CARD.ai.md`); the kind in the package tells them apart. Kinds: 0 app, 1 `language` (resource 1 = `.lng`), 2 `input` (resource 1 = `.inp`, read in place), 3 `wallpaper` (code). New kinds are appended; an OS refuses one it does not know.
 
 - **Data packages** (flag 4): no executable, packing or relocations, all sizes 0, resources required.
 - **Code of an extension**: linked like an app with the entry `ext_main(*mut call) -> i32`; image + BSS <= 32 KiB, in memory of its own (`MEMORY` in `os/kernel/src/ext.rs`), so it stays while apps run. Called with `WallpaperCall` (`NAME`, `PAINT`). One engine: the first found.
@@ -52,7 +52,8 @@ canon_ref: docs/canon.ai.md
 - **Entry**: `int app_main(const SysApi *api, const char *launch_uri)`; URI is `""` from the menu, cut at 256 bytes. Exit = return.
 - **`SysApi`**: `abi_version, size, ctx, fns...`; append-only, `ctx` is the first argument. Check `size` before a later entry.
 - **Arena** `[UPDATED_FROM_CODE]`: code, data, BSS from its start. The free tail may hold the second frame buffer. No separate heap or stack: the app runs on the caller's stack. `soc:sc6531e`: arena 2 MiB, about 1.4 MiB in a build tried from RAM; stack 128 KiB.
-- **Index** `/apps/MENU.IDX`: 32-byte head (`MIX1`) + 160 bytes per app, menu order; 36 tiles in memory. Rebuilt when `/apps` or the firmware changes.
+- **Index** `/.losos/cache/MENU.IDX`: 32-byte head (`MIX1`) + 160 bytes per app, menu order, then the extensions; 36 tiles in memory. Rebuilt when `/.losos/apps` or the firmware changes. Without it every package is opened to find the extensions.
+- **Install without the store**: Files opens a `.cvr` and calls `package_install`: the package is moved to the others under a name made of its CRC, older ones of the same id go, the same or a newer version is refused. No signature is asked for.
 - **Duplicate ids** `[UPDATED_FROM_CODE]`: newest version, then the firmware copy, then the smallest file name.
 
 ## Entrypoints & Refs
@@ -62,7 +63,7 @@ canon_ref: docs/canon.ai.md
 - Loader -> `os/kernel/src/loader.rs` (`run_app`, `load`, `relocate`)
 - System API -> `os/abi/src/sysapi.rs`; wrapper -> `os/sdk/src/lib.rs`
 - Scan and index -> `os/appmgr/src/lib.rs`
-- Permission question, `/saves/PERMS.DAT` -> `os/shell/src/runner.rs` (`permission_check`)
+- Permission question; answers for 32 apps are kept with the settings (`Grants`) -> `os/shell/src/runner.rs` (`permission_check`)
 - Software LZMA -> `os/lzma/src/lib.rs` (`unpack`)
 - `soc:sc6531e` LZMA and caches -> `os/platform/sc6531/src/lzma.rs`, `os/platform/sc6531/src/cpu.rs` (`sync_code`)
 - Packer -> `tools/mkapp/src/lib.rs`, `tools/mkapp/src/elf.rs`

@@ -39,8 +39,8 @@ impl Storage for Card {
         self.files.get_mut(path).ok_or(Error::NotFound)?.extend_from_slice(data);
         Ok(())
     }
-    fn rename(&mut self, path: &str, name: &str) -> Result<(), Error> {
-        let to = format!("{}/{name}", path.rsplit_once('/').unwrap().0);
+    fn relocate(&mut self, path: &str, to: &str) -> Result<(), Error> {
+        let to = to.to_string();
         assert!(!self.files.contains_key(&to), "{to} is taken");
         let d = self.files.remove(path).ok_or(Error::NotFound)?;
         self.files.insert(to, d);
@@ -150,8 +150,8 @@ fn installs_with_either_key() {
         let (mut net, list) = shop("1.0.0", signer);
         let mut card = Card::default();
         assert_eq!(install(&mut card, &mut net, &list, None), Step::Done);
-        assert_eq!(names(&card), ["/apps/calculat.cvr"]);
-        assert_eq!(&card.files["/apps/calculat.cvr"], package(&mut net));
+        assert_eq!(names(&card), ["/.losos/apps/calculat.cvr"]);
+        assert_eq!(&card.files["/.losos/apps/calculat.cvr"], package(&mut net));
     }
 }
 
@@ -180,7 +180,7 @@ fn goes_on_after_a_break() {
     net.left = None;
     assert_eq!(install(&mut card, &mut net, &list, None), Step::Done);
     assert_eq!(net.asked[1].1, 9000);
-    assert_eq!(&card.files["/apps/calculat.cvr"], package(&mut net));
+    assert_eq!(&card.files["/.losos/apps/calculat.cvr"], package(&mut net));
 }
 
 #[test]
@@ -199,11 +199,11 @@ fn stopping_keeps_what_was_fetched() {
 #[test]
 fn an_update_replaces_the_old_file() {
     let (mut net, list) = shop("1.1.0", 1);
-    for old in ["/apps/calculat.cvr", "/apps/my calculator.cvr"] {
+    for old in ["/.losos/apps/calculat.cvr", "/.losos/apps/my calculator.cvr"] {
         let mut card = Card::default();
         card.files.insert(old.into(), vec![1]);
         assert_eq!(install(&mut card, &mut net, &list, Some(old)), Step::Done);
-        assert_eq!(names(&card), ["/apps/calculat.cvr"]);
+        assert_eq!(names(&card), ["/.losos/apps/calculat.cvr"]);
     }
 }
 
@@ -212,20 +212,20 @@ fn a_failed_update_leaves_the_old_file() {
     let (mut net, list) = shop("1.1.0", 1);
     package(&mut net)[5000] ^= 1;
     let mut card = Card::default();
-    card.files.insert("/apps/calculat.cvr".into(), vec![1]);
-    assert_eq!(install(&mut card, &mut net, &list, Some("/apps/calculat.cvr")), Step::Failed(Problem::Damaged));
-    assert_eq!(names(&card), ["/apps/calculat.cvr"]);
-    assert_eq!(card.files["/apps/calculat.cvr"], [1]);
+    card.files.insert("/.losos/apps/calculat.cvr".into(), vec![1]);
+    assert_eq!(install(&mut card, &mut net, &list, Some("/.losos/apps/calculat.cvr")), Step::Failed(Problem::Damaged));
+    assert_eq!(names(&card), ["/.losos/apps/calculat.cvr"]);
+    assert_eq!(card.files["/.losos/apps/calculat.cvr"], [1]);
 }
 
 #[test]
 fn another_app_keeps_its_file() {
     let (mut net, list) = shop("1.0.0", 1);
     let mut card = Card::default();
-    card.files.insert("/apps/calculat.cvr".into(), vec![1]);
+    card.files.insert("/.losos/apps/calculat.cvr".into(), vec![1]);
     assert_eq!(install(&mut card, &mut net, &list, None), Step::Done);
     assert_eq!(card.files.len(), 2);
-    assert_eq!(card.files["/apps/calculat.cvr"], [1]);
+    assert_eq!(card.files["/.losos/apps/calculat.cvr"], [1]);
     assert!(card.files.keys().all(|k| k.ends_with(".cvr")));
 }
 
@@ -288,11 +288,11 @@ fn clean_removes_only_forgotten_downloads() {
     net.left = Some(5000);
     install(&mut card, &mut net, &list, None);
     let kept = names(&card)[0].to_string();
-    for n in ["/apps/01234567.PRT", "/apps/89ABCDEF.PRT", "/apps/a.cvr", "/apps/notes.prt"] {
+    for n in ["/.losos/cache/parts/01234567.PRT", "/.losos/cache/parts/89ABCDEF.PRT", "/.losos/apps/a.cvr", "/.losos/cache/parts/notes.prt"] {
         card.files.insert(n.into(), vec![1]);
     }
     clean(&mut card, &List::parse(&list).unwrap());
-    let mut want = vec![kept.as_str(), "/apps/a.cvr", "/apps/notes.prt"];
+    let mut want = vec![kept.as_str(), "/.losos/apps/a.cvr", "/.losos/cache/parts/notes.prt"];
     want.sort();
     assert_eq!(names(&card), want);
 }

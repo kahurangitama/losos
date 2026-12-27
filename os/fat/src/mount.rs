@@ -124,6 +124,12 @@ impl<A: Storage, B: Storage> Storage for Mounted<A, B> {
             None => self.main.rename(path, name),
         }
     }
+    fn relocate(&mut self, path: &str, to: &str) -> Result<(), Error> {
+        match self.inner(path).or(self.inner(to)) {
+            Some(_) => Err(Error::Unsupported),
+            None => self.main.relocate(path, to),
+        }
+    }
     fn remove(&mut self, path: &str) -> Result<(), Error> {
         match self.inner(path) {
             Some(_) => Err(Error::Unsupported),

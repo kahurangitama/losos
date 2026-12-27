@@ -55,6 +55,9 @@ Keys: 1-4 up/down/left/right, 5 OK, 6/7 soft left/right, 8 Call, 9 End, 10 `*`, 
 | `bt_send*` | `bluetooth` | `size` must equal the file size. Moves only inside `poll_event`; cancelled on exit |
 | `net_get/poll/stop/step` | `internet` | One text page over `https://`, TLS 1.3 only, moves on only in `net_poll`; codes `net::*`. `MOVED`: the bytes were the new address. `net_step`: what it waits for, `STEP_*`. The OS never switches the mobile network on; closed by the camera and at exit |
 | `language` | - | Code of the language to speak, 4 bytes in a u32, first letter lowest; one of the package's `languages` if it lists any. OS 0.9.2 |
+| `file_move` | - | File or folder to another path, which names it too; the data is not copied, nothing is replaced. OS 0.9.4 |
+| `package_install` | - | Moves a `.cvr` to the installed ones (`CAVIAR.ai.md`); the kind, or `install::*`. OS 0.9.4 |
+| all paths | - | `/saves/*` and the old settings files lead into `/.losos/data`; `/.losos` itself is refused, and names with a leading dot are not listed (`CARD.ai.md`) |
 | `input_*` | - | Layouts and T9; `input_select` changes the layout of the whole phone |
 
 `bt_send` codes: `DONE` 101, `NO_SERVICE` -2, `REFUSED` -5, `DENIED` -101, `UNSUPPORTED` -102, `OFF` -103, `NOT_PAIRED` -104, `BUSY` -105, `BAD_FILE` -106, `IDLE` -107.

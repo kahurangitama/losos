@@ -9,7 +9,7 @@ use std::{fs, net::TcpListener, path::{Path, PathBuf}, time::{SystemTime, UNIX_E
 fn folder(tag: &str) -> PathBuf {
     let ns = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let d = std::env::temp_dir().join(format!("sc6531e-store-{tag}-{}-{ns}", std::process::id()));
-    fs::create_dir_all(d.join("apps")).unwrap();
+    fs::create_dir_all(d.join(".losos/apps")).unwrap();
     d
 }
 
@@ -66,7 +66,7 @@ fn serve(dir: &Path, key: u8) -> Source {
 
 fn card(tag: &str) -> PathBuf {
     let sd = folder(tag);
-    fs::write(sd.join("apps/alpha.cvr"), app(&spec("Alpha", "1.0.0"))).unwrap();
+    fs::write(sd.join(".losos/apps/alpha.cvr"), app(&spec("Alpha", "1.0.0"))).unwrap();
     sd
 }
 
@@ -96,7 +96,7 @@ fn apps(sd: &Path) -> Vec<String> {
 
 fn parts(sd: &Path) -> Vec<u64> {
     let of = |e: fs::DirEntry| e.path().extension().is_some_and(|x| x == "PRT").then(|| e.metadata().unwrap().len());
-    fs::read_dir(sd.join("apps")).unwrap().filter_map(|e| of(e.unwrap())).collect()
+    fs::read_dir(sd.join(".losos/cache/parts")).unwrap().filter_map(|e| of(e.unwrap())).collect()
 }
 
 /// From Home to the list: after Messages, Contacts, Phone, Settings and Alpha.
@@ -153,8 +153,10 @@ fn without_a_network_the_saved_list_is_shown() {
     assert!(at(&online, 60) == at(&saved, 60));
 }
 
+/// The packages that are no apps.
 fn in_ext(sd: &Path) -> Vec<String> {
-    let mut v: Vec<_> = fs::read_dir(sd.join("ext")).map(|d| d.map(|e| e.unwrap().file_name().to_string_lossy().to_uppercase()).collect()).unwrap_or_default();
+    let mut v: Vec<_> = fs::read_dir(sd.join(".losos/apps")).map(|d| d.map(|e| e.unwrap().file_name().to_string_lossy().to_uppercase()).collect()).unwrap_or_default();
+    v.retain(|n: &String| !n.starts_with("ALPHA") && !n.starts_with("BETA"));
     v.sort();
     v
 }
@@ -193,7 +195,7 @@ fn an_app_shows_its_pictures() {
     assert_eq!([middle(3), middle(4), middle(5), middle(6)], [0xF800, 0x07E0, 0x001F, 0xF800], "round and round");
     assert!(s.snapshots[1] == s.snapshots[7], "back on the page");
     // they are kept while the list has the app, not the pieces of older versions
-    let kept: Vec<_> = fs::read_dir(sd.join("STORE")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).filter(|n| n.contains(".S") || n.ends_with(".MED")).collect();
+    let kept: Vec<_> = fs::read_dir(sd.join(".losos/cache/store")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).filter(|n| n.contains(".S") || n.ends_with(".MED")).collect();
     assert_eq!(kept.len(), 4, "{kept:?}");
 }
 

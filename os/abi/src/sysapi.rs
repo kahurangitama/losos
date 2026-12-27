@@ -237,6 +237,23 @@ pub struct SysApi {
     /// The language the app should speak: four bytes of its code, zero padded, the first one lowest (`"uk"` = 0x6b75). It is the one the
     /// user chose for the phone if the metadata lists it or lists none, else the first of that list. Does not change while the app runs.
     pub language: extern "C" fn(ctx: *mut c_void) -> u32,
+
+    // ---- appended (OS 0.9.4); check `size` first ----
+    /// Move a file or folder to the path `to`, which ends in its name there. The folder of `to` must exist; nothing is replaced, and the
+    /// data is not copied. 0, or -1: the name is taken, the card cannot do it, or a folder was to go into itself.
+    pub file_move: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize, to: *const u8, to_len: usize) -> i32,
+    /// Install the package at `path`, which is moved to the other apps and extensions; an older version goes. The menu has it when the
+    /// app returns. Returns the kind of the package (0 = an app) or one of `install::*`.
+    pub package_install: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize) -> i32,
+}
+
+/// Results of `SysApi::package_install`.
+pub mod install {
+    pub const CARD: i32 = -1;
+    /// Damaged, not a package, or made for a newer system.
+    pub const NOT_A_PACKAGE: i32 = -2;
+    /// This version or a newer one is installed.
+    pub const HAVE_NEWER: i32 = -3;
 }
 
 /// Results of `SysApi::net_get` and `net_poll`.

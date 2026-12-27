@@ -6,7 +6,7 @@ use std::{fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
 fn sdcard(tag: &str) -> PathBuf {
     let ns = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let d = std::env::temp_dir().join(format!("sc6531e-sim-{tag}-{}-{ns}", std::process::id()));
-    fs::create_dir_all(d.join("apps")).unwrap();
+    fs::create_dir_all(d.join(".losos/apps")).unwrap();
     d
 }
 
@@ -15,7 +15,7 @@ fn spec(id: &str, name: &str, icons: Option<Vec<Vec<u8>>>) -> mkapp::AppSpec {
 }
 
 fn add_app_spec(sd: &PathBuf, file: &str, s: &mkapp::AppSpec) {
-    fs::write(sd.join("apps").join(file), mkapp::sim_app(s, 0).unwrap()).unwrap();
+    fs::write(sd.join(".losos/apps").join(file), mkapp::sim_app(s, 0).unwrap()).unwrap();
 }
 
 fn add_app_id(sd: &PathBuf, file: &str, id: &str, name: &str) {
@@ -45,6 +45,6 @@ fn a_call_ends_the_app_and_is_listed_as_missed() {
     }
     assert_eq!(px(&sh.snapshots[0], 200, 150), sc_sdk::rgb(0, 24, 0), "inside the app");
     assert_ne!(sh.snapshots[0], sh.snapshots[1], "the call takes its place");
-    let file = fs::read(sd.join("CALLS.BIN")).expect("the list is on the card");
+    let file = fs::read(sd.join(".losos/cellular/CALLS.BIN")).expect("the list is on the card");
     assert_eq!((file.len(), file[8], &file[10..13]), (8 + 28, 3, &b"555"[..]), "one call, missed and seen");
 }

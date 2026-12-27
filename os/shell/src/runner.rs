@@ -120,6 +120,7 @@ const LONG_PRESS_MS: u32 = 600;
 pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, hooks: Hooks) -> ! {
     let mut mgr = AppManager::new(&crate::BUILTIN, hooks.bundled);
     let mut saving = Saving::Ready;
+    arrange_card(sys);
     // Contacts that were ever edited are the saved book; until then they are whatever the vCard files say.
     // SAFETY: `run` is entered once, single-threaded, and this reference ends before any other is made.
     let book = unsafe { &mut *core::ptr::addr_of_mut!(CONTACTS) };
@@ -147,13 +148,17 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     render_fast(sys, &mut ui);
     let mut shell = Shell::new();
     sys.ui = Some(crate::appui::provider());
-    let mut record = [0; settings::ENCODED_MAX];
+    let (mut record, mut recorded) = ([0; settings::ENCODED_MAX], 0);
     match sys.platform.load_record(store::SETTINGS, &mut record) {
-        Ok(n) => shell.decode_settings(&record[..n]),
+        Ok(n) => {
+            shell.decode_settings(&record[..n]);
+            recorded = n;
+        }
         Err(e) => saving = saving_after(Err(e)),
     }
+    take_over(sys, &mut shell);
     rescan(sys, &mut mgr, &shell);
-    find_extensions(sys);
+    find_extensions(sys, &mgr);
     sc_nui::set_text_size(shell.font_size);
     shell.version = hooks.version;
     input::get().want(shell.input_method);
@@ -168,7 +173,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     let mut jack_at = measured_at;
     #[cfg(feature = "dev")]
     let mut online_at = measured_at;
-    let mut saver = Saver::new(&shell);
+    let mut saver = Saver::new(&shell, &record[..recorded]);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
     shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Home, 0);
     // the page of the menu whose neighbours are in memory
@@ -385,7 +390,8 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 Outcome::Progress => shell.caviar_progress(),
                 Outcome::Show(toast) => shell.caviar_again(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), toast),
                 Outcome::Extensions(toast) => {
-                    extensions_changed(sys, &mut shell);
+                    rescan(sys, &mut mgr, &shell);
+                    extensions_changed(sys, &mgr, &mut shell);
                     shell.info.card = sys.storage.space("/");
                     shell.caviar_again(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), toast);
                 }
@@ -587,7 +593,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 };
                 let wanted = tile.permissions();
                 if wanted != 0 {
-                    let granted = permission_check(sys, &mut ui, tile.id(), tile.name(), wanted);
+                    let granted = permission_check(sys, &mut ui, &mut shell, tile.id(), tile.name(), wanted);
                     // the question took the place of the shell's page
                     shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), shell.screen(), shell.redraw_sel());
                     sys.grant_next_app(granted);
@@ -599,6 +605,11 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                     sys.log("launch failed");
                 }
                 shell.set_volume(sys.volume());
+                if sys.take_installed() {
+                    rescan(sys, &mut mgr, &shell);
+                    extensions_changed(sys, &mgr, &mut shell);
+                    shell.info.card = sys.storage.space("/");
+                }
                 // the app may have drawn into either frame
                 sys.display.flush();
                 sys.display.wait_idle();
@@ -1060,8 +1071,12 @@ struct Saver {
 }
 
 impl Saver {
-    fn new(shell: &Shell) -> Self {
+    /// `was`: what the phone's memory holds. If that lacks what came from the card, it is written soon.
+    fn new(shell: &Shell, was: &[u8]) -> Self {
         let now = Self::encode(shell);
+        if (shell.bond.is_some() || !shell.grants.is_empty()) && was != &now.0[..now.1] {
+            return Saver { saved: ([0; settings::ENCODED_MAX], 0), seen: now, changed_at: 0, warned: false };
+        }
         Saver { saved: now, seen: now, changed_at: 0, warned: false }
     }
 
@@ -1073,6 +1088,7 @@ impl Saver {
 
     fn tick<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, shell: &mut Shell, now: u32) -> Option<&'static str> {
         shell.input_method = input::get().code(); // an app may have changed it
+        shell.bond = sys.bt_bond();
         let current = Self::encode(shell);
         if current != self.seen {
             (self.seen, self.changed_at) = (current, now);
@@ -1115,23 +1131,67 @@ fn rescan<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K,
 
 /// A card was inserted after boot: list its apps and pictures and tell the Info screens about it.
 fn card_appeared<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, mgr: &mut AppManager, shell: &mut Shell) {
+    arrange_card(sys);
     rescan(sys, mgr, shell);
     // SAFETY: single-threaded; nothing holds the list while the shell loop calls this.
     unsafe { (*core::ptr::addr_of_mut!(PICTURES)).scan(&mut sys.storage) };
-    extensions_changed(sys, shell);
+    extensions_changed(sys, mgr, shell);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
 }
 
+/// Bring the card into the order of this system.
+fn arrange_card<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>) {
+    let platform = &mut sys.platform;
+    sc_hal::card::arrange(&mut sys.storage, &mut || platform.watchdog_feed());
+}
+
+/// What older systems kept on the card and this one keeps with the settings: the paired device and the permissions of the apps. The
+/// files go at the first start that finds them in the phone's own memory.
+fn take_over<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell) {
+    const BOND: &str = "/BTBOND.BIN";
+    const PERMS: &str = "/saves/PERMS.DAT";
+    let (mut bond, mut perms) = ([0; core::mem::size_of::<sc_kernel::bluetooth::Bond>()], [0; settings::Grants::MOST * 8]);
+    if let Ok(n) = sys.storage.read(BOND, 0, &mut bond) {
+        if shell.bond.is_some() {
+            let _ = sys.storage.remove(BOND);
+        } else if n == bond.len() {
+            shell.bond = Some(bond);
+        }
+    }
+    if let Ok(n) = sys.storage.read(PERMS, 0, &mut perms) {
+        if !shell.grants.is_empty() {
+            let _ = sys.storage.remove(PERMS);
+            let _ = sys.storage.remove("/saves"); // if nothing else is in it
+        } else {
+            shell.grants = settings::Grants::read(&perms[..n]);
+        }
+    }
+    sys.set_bt_bond(shell.bond);
+}
+
 /// Look for extensions on the card and load the wallpaper engine. Overwrites the arena.
-fn find_extensions<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>) {
-    sc_kernel::ext::installed().scan(&mut sys.storage);
+fn find_extensions<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, mgr: &AppManager) {
+    use sc_kernel::ext::{installed, Place, DIR, MAX};
+    // the index knows which packages are extensions
+    let (mut files, mut n) = ([Place::NONE; 2 * MAX], 0);
+    let known = mgr.extensions(&mut sys.storage, &mut |name, size| {
+        if let Some((to, p)) = files.get_mut(n).zip(Place::new(DIR, name, 0, size)) {
+            (*to, n) = (p, n + 1);
+        }
+    });
+    if known {
+        installed().clear();
+        files[..n].iter().for_each(|f| installed().add(&mut sys.storage, *f));
+    } else {
+        installed().scan(&mut sys.storage);
+    }
     sys.load_engine();
     wallpaper::set_styles(sys.engine().names());
 }
 
 /// The extensions on the card may be other ones: use what is there now.
-fn extensions_changed<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell) {
-    find_extensions(sys);
+fn extensions_changed<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, mgr: &AppManager, shell: &mut Shell) {
+    find_extensions(sys, mgr);
     load_language(sys, shell);
     if shell.wallpaper_source.as_str().starts_with('#') {
         // SAFETY: single-threaded, and `PICTURES` changes only between two screens.
@@ -1477,17 +1537,19 @@ fn color_test<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D
     }
 }
 
-/// Save the frame on screen as `/SHOTnnnn.BMP` (16-bit, top-down). Returns the text for the toast.
+/// Save the frame on screen as `/Screenshots/SHOTnnnn.BMP` (16-bit, top-down). Returns the text for the toast.
 fn screenshot<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>) -> &'static str {
     let Some(fb) = sc_nui::last_frame() else { return "No screenshot here" };
     let (w, h) = (sys.display.width() as usize, sys.display.height() as usize);
-    let mut name = *b"/SHOT0000.BMP";
+    let mut name = *b"/Screenshots/SHOT0000.BMP";
+    let digits = name.len() - 8;
+    let _ = sys.storage.mkdir(sc_hal::card::SCREENSHOTS);
     let mut n = 0u32;
     loop {
         for i in 0..4 {
-            name[5 + i] = b'0' + (n / 10u32.pow(3 - i as u32) % 10) as u8;
+            name[digits + i] = b'0' + (n / 10u32.pow(3 - i as u32) % 10) as u8;
         }
-        let path = core::str::from_utf8(&name).unwrap_or("/SHOT0000.BMP");
+        let path = core::str::from_utf8(&name).unwrap_or("");
         let mut one = [0u8; 1];
         if sys.storage.read(path, 0, &mut one).is_err() {
             break;
@@ -1497,7 +1559,7 @@ fn screenshot<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D
             return "Too many screenshots";
         }
     }
-    let path = core::str::from_utf8(&name).unwrap_or("/SHOT0000.BMP");
+    let path = core::str::from_utf8(&name).unwrap_or("");
     let mut hd = [0u8; 70];
     let size = 70 + w * h * 2;
     hd[0..2].copy_from_slice(b"BM");
@@ -1562,8 +1624,9 @@ fn usb_session<D: Display, K: Keypad, S: Storage, P: Platform>(
     sys.platform.usb_close();
     // the host may have changed anything: start over with the card
     sys.storage.remount();
+    arrange_card(sys);
     rescan(sys, mgr, shell);
-    extensions_changed(sys, shell);
+    extensions_changed(sys, mgr, shell);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
     shell.show_group(ui, &Board::<S>::new(mgr, book_ref(), pictures, None));
 }
@@ -1724,45 +1787,20 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
     shell.show_tests(ui, &Board::<S>::new(mgr, book_ref(), pictures, None), 8);
 }
 
-const PERMS_FILE: &str = "/saves/PERMS.DAT";
-const PERMS_MAX: usize = 32;
-
 fn id_hash(id: &str) -> u32 {
     id.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
 }
 
-/// Records of `(id hash, granted bits)`, 8 bytes each, little endian.
-fn perms_load<S: Storage>(st: &mut S, buf: &mut [u8; PERMS_MAX * 8]) -> usize {
-    st.read(PERMS_FILE, 0, buf).map_or(0, |n| n / 8 * 8)
-}
-
-/// What the app may use out of `wanted`: the answer remembered on the card, else the user is asked (Allow is remembered when
-/// the card can be written; Deny is not, so the next launch asks again).
-fn permission_check<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui, id: &str, name: &str, wanted: u32) -> u32 {
+/// What the app may use out of `wanted`: the answer given before, else the user is asked (Allow is remembered; Deny is not, so the
+/// next launch asks again).
+fn permission_check<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui, shell: &mut Shell, id: &str, name: &str, wanted: u32) -> u32 {
     let h = id_hash(id);
-    let mut buf = [0u8; PERMS_MAX * 8];
-    let n = perms_load(&mut sys.storage, &mut buf);
-    let mut at = None;
-    for (k, r) in buf[..n].chunks_exact(8).enumerate() {
-        if u32::from_le_bytes([r[0], r[1], r[2], r[3]]) == h {
-            at = Some(k);
-            let have = u32::from_le_bytes([r[4], r[5], r[6], r[7]]);
-            if have & wanted == wanted {
-                return wanted;
-            }
+    if shell.grants.of(h) & wanted != wanted {
+        if !permission_prompt(sys, ui, name, wanted) {
+            return 0;
         }
+        shell.grants.allow(h, wanted);
     }
-    if !permission_prompt(sys, ui, name, wanted) {
-        return 0;
-    }
-    let (k, len) = match at {
-        Some(k) => (k, n),
-        None if n / 8 < PERMS_MAX => (n / 8, n + 8),
-        None => return wanted, // table full: allowed for this launch only
-    };
-    buf[k * 8..k * 8 + 4].copy_from_slice(&h.to_le_bytes());
-    buf[k * 8 + 4..k * 8 + 8].copy_from_slice(&wanted.to_le_bytes());
-    let _ = sys.storage.write_file(PERMS_FILE, &buf[..len]);
     wanted
 }
 

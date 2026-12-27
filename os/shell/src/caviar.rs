@@ -10,7 +10,7 @@ use sc_kernel::{ext, System};
 use sc_nui::{icons, text_width, Align, Font, Obj, Ui, H, W};
 use sc_store::{clean, Entry, Job, Line, List, Media, Problem, Source, Step, LIST_MAX, MAX_APPS, MAX_SHOTS, THUMB};
 
-const DIR: &str = "/STORE";
+const DIR: &str = sc_hal::card::STORE;
 const PART: &str = "NEW.PRT";
 const ICONS: &str = "ICONS2.BIN";
 /// In `Caviar::rows`: a heading, not an app.
@@ -878,7 +878,7 @@ fn saved_as(e: &Entry, what: What) -> Line<12> {
 fn clean_pictures<S: Storage>(st: &mut S, list: &List) {
     // a listing cannot remove files: one per round
     for _ in 0..32 {
-        let mut found: Option<Line<24>> = None;
+        let mut found: Option<Line<40>> = None;
         let _ = st.list(DIR, &mut |n, _| {
             let ours = n.is_ascii() && n.len() >= 11 && (n[8..].starts_with(".S") || n[8..].starts_with(".MED"));
             if ours && found.is_none() && !list.iter().any(|e| u32::from_str_radix(&n[..8], 16) == Ok(cache_name(&e))) {
@@ -891,7 +891,7 @@ fn clean_pictures<S: Storage>(st: &mut S, list: &List) {
     }
 }
 
-fn file(name: &str) -> Line<24> {
+fn file(name: &str) -> Line<40> {
     Line::new(format_args!("{DIR}/{name}"))
 }
 
@@ -994,7 +994,7 @@ pub(crate) fn serve<D: Display, K: Keypad, S: Storage, P: Platform>(
     match c.wish.take() {
         Some(Wish::Stop) => return Outcome::Show(""),
         Some(Wish::Refresh) => {
-            let _ = sys.storage.mkdir(DIR);
+            sc_hal::card::folders(&mut sys.storage);
             *work = Fetch::start(&mut sys.platform, source, name, What::List);
             if matches!(work, Work::None) {
                 return no_list(c, Problem::Network);

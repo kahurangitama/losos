@@ -256,6 +256,11 @@ impl Storage for SimStorage {
         if to.exists() { return Err(Error::Unsupported); }
         std::fs::rename(from, to).map_err(|_| Error::NotFound)
     }
+    fn relocate(&mut self, path: &str, to: &str) -> Result<(), Error> {
+        let (from, to) = (self.resolve(path), self.resolve(to));
+        if to.exists() || !from.is_file() { return Err(Error::Unsupported); }
+        std::fs::rename(from, to).map_err(|_| Error::NotFound)
+    }
     fn space(&mut self, _: &str) -> Option<(u32, Option<u32>)> { Some((7_600_000, Some(2_516_582))) }
 }
 

@@ -1,11 +1,11 @@
-//! Extensions: packages in `/ext` that add to what the system can do (`sc_abi::Kind`). Languages and dictionaries are only read; the
+//! Extensions: packages on the card, among the apps, that add to what the system can do (`sc_abi::Kind`). Languages and dictionaries are only read; the
 //! wallpaper engine is code, loaded into its own small piece of memory, where it stays while apps run.
 use crate::{LoadError, Package, System};
 use core::ptr::addr_of_mut;
 use sc_abi::{find_resource, meta_size, Header, HeaderError, InputHeader, Kind, Meta, Version, WallpaperCall, wallpaper, DATA_RES, HEADER_SIZE, INPUT_HEADER, LANG_HEADER, META_MAX, STR_MAX};
 use sc_hal::{Display, Error, Keypad, Platform, Storage};
 
-pub const DIR: &str = "/ext";
+pub const DIR: &str = sc_hal::card::APPS;
 const EXTENSION: &str = ".cvr";
 pub const MAX: usize = 16;
 /// Longest file name.
@@ -130,28 +130,45 @@ fn look<S: Storage>(st: &mut S, file: Place) -> Option<Ext> {
 }
 
 impl Extensions {
-    /// Look for the extensions on the card. Of two with one id the newer one counts.
+    /// Look into every package on the card. Of two extensions with one id the newer one counts.
     pub fn scan<S: Storage>(&mut self, st: &mut S) {
-        self.list = [None; MAX];
-        let mut files = [None; MAX];
-        let mut n = 0;
-        let _ = st.list(DIR, &mut |name, size| {
-            let b = name.as_bytes();
-            let ours = b.len() > EXTENSION.len() && b[b.len() - EXTENSION.len()..].eq_ignore_ascii_case(EXTENSION.as_bytes()) && !name.starts_with('.');
-            if let Some(p) = Place::new(DIR, name, 0, size).filter(|_| ours && n < MAX) {
-                files[n] = Some(p);
-                n += 1;
-            }
-        });
-        for file in files.into_iter().flatten() {
-            let Some(e) = look(st, file) else { continue };
-            match self.list.iter_mut().flatten().find(|o| o.id() == e.id()) {
-                Some(old) if old.version >= e.version => {}
-                Some(old) => *old = e,
-                None => {
-                    if let Some(free) = self.list.iter_mut().find(|o| o.is_none()) {
-                        *free = Some(e);
+        self.clear();
+        let mut done = 0;
+        loop {
+            let mut files = [Place::NONE; MAX];
+            let (mut n, mut seen) = (0, 0);
+            let _ = st.list(DIR, &mut |name, size| {
+                let b = name.as_bytes();
+                let ours = b.len() > EXTENSION.len() && b[b.len() - EXTENSION.len()..].eq_ignore_ascii_case(EXTENSION.as_bytes()) && !name.starts_with('.');
+                if let Some(p) = Place::new(DIR, name, 0, size).filter(|_| ours) {
+                    if seen >= done && n < MAX {
+                        files[n] = p;
+                        n += 1;
                     }
+                    seen += 1;
+                }
+            });
+            files[..n].iter().for_each(|f| self.add(st, *f));
+            done += n;
+            if n < MAX {
+                return;
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.list = [None; MAX];
+    }
+
+    /// Take this package, if it is an extension and none newer is known.
+    pub fn add<S: Storage>(&mut self, st: &mut S, file: Place) {
+        let Some(e) = look(st, file) else { return };
+        match self.list.iter_mut().flatten().find(|o| o.id() == e.id()) {
+            Some(old) if old.version >= e.version => {}
+            Some(old) => *old = e,
+            None => {
+                if let Some(free) = self.list.iter_mut().find(|o| o.is_none()) {
+                    *free = Some(e);
                 }
             }
         }

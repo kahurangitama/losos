@@ -13,7 +13,10 @@ const VERSION: u8 = 2;
 const V1_MENU: [&str; 9] = ["Phone", "Contacts", "Messages", "Music", "Camera", "Gallery", "Files", "Settings", "Tools"];
 const PATH: usize = 160;
 /// Enough for [`Shell::encode_settings`].
-pub const ENCODED_MAX: usize = 24 + PATH + 4 + 2 * MAX_TILES + 12 + Templates::SAVED;
+pub const ENCODED_MAX: usize = 24 + PATH + 4 + 2 * MAX_TILES + 12 + Templates::SAVED + 1 + BOND + 1 + Grants::MOST * 8;
+/// `sc_kernel::System::bt_bond`
+const BOND: usize = core::mem::size_of::<sc_kernel::bluetooth::Bond>();
+const _: () = assert!(ENCODED_MAX <= sc_hal::records::capacity(sc_hal::records::SETTINGS));
 
 /// Where the wallpaper came from: `#2` or `#1:` and its look for a built-in one, a path for a picture, empty if none was chosen.
 #[derive(Clone, Copy)]
@@ -41,6 +44,50 @@ impl Source {
 
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.buf[..self.len as usize]).unwrap_or("")
+    }
+}
+
+/// What the user allowed the apps: a hash of the id and `perm::*` bits for each.
+#[derive(Clone, Copy)]
+pub(crate) struct Grants {
+    list: [(u32, u32); Self::MOST],
+    len: usize,
+}
+
+impl Grants {
+    pub const MOST: usize = 32;
+    pub const NONE: Self = Self { list: [(0, 0); Self::MOST], len: 0 };
+
+    /// The records as they are saved, 8 bytes each. Less than a whole one at the end is ignored.
+    pub fn read(b: &[u8]) -> Self {
+        let mut g = Self::NONE;
+        for r in b.chunks_exact(8).take(Self::MOST) {
+            g.list[g.len] = (u32::from_le_bytes([r[0], r[1], r[2], r[3]]), u32::from_le_bytes([r[4], r[5], r[6], r[7]]));
+            g.len += 1;
+        }
+        g
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn of(&self, id: u32) -> u32 {
+        self.list[..self.len].iter().find(|g| g.0 == id).map_or(0, |g| g.1)
+    }
+
+    /// When there is no room, whoever was allowed first is asked again.
+    pub fn allow(&mut self, id: u32, bits: u32) {
+        if let Some(g) = self.list[..self.len].iter_mut().find(|g| g.0 == id) {
+            g.1 = bits;
+            return;
+        }
+        if self.len == Self::MOST {
+            self.list.rotate_left(1);
+            self.len -= 1;
+        }
+        self.list[self.len] = (id, bits);
+        self.len += 1;
     }
 }
 
@@ -87,7 +134,22 @@ impl Shell {
         out[end + 9] = step(self.picture.contrast) | step(self.picture.tones) << 4;
         out[end + 10] = self.font_size;
         out[end + 11] = self.saving as u8 | (self.saving_low as u8) << 1 | (self.charge_limit as u8) << 2 | (hue() as u8) << 3;
-        end + 12 + self.templates.encode(&mut out[end + 12..])
+        let mut end = end + 12 + self.templates.encode(&mut out[end + 12..]);
+        // the paired device and the permissions of the apps
+        out[end] = self.bond.is_some() as u8;
+        end += 1;
+        if let Some(b) = self.bond {
+            out[end..end + BOND].copy_from_slice(&b);
+            end += BOND;
+        }
+        out[end] = self.grants.len as u8;
+        end += 1;
+        for (id, bits) in &self.grants.list[..self.grants.len] {
+            out[end..end + 4].copy_from_slice(&id.to_le_bytes());
+            out[end + 4..end + 8].copy_from_slice(&bits.to_le_bytes());
+            end += 8;
+        }
+        end
     }
 
     /// Apply saved settings. Values this version does not know are clamped; anything unreadable is ignored.
@@ -102,7 +164,7 @@ impl Shell {
         let order_len = data.get(path_end + 3).map_or(0, |&n| 2 * n as usize);
         let ok = rest == 0 || if v1 { matches!(rest, 9 | 12) } else { rest >= 4 && data[path_end + 3] as usize <= MAX_TILES && match rest.checked_sub(4 + order_len) {
             Some(0 | 4 | 8 | 10) => true,
-            Some(12..) => Templates::decode(&data[path_end + 4 + order_len + 12..]).is_some(),
+            Some(12..) => Templates::decode(split(&data[path_end + 4 + order_len + 12..]).0).is_some(),
             _ => false,
         } };
         if !ok {
@@ -142,11 +204,24 @@ impl Shell {
         };
         set_hue(0);
         (self.saving, self.saving_low, self.charge_limit, self.templates) = (false, false, false, Templates::new());
+        (self.bond, self.grants) = (None, Grants::NONE);
         if let Some(&[size, saving, ref texts @ ..]) = data.get(path_end + 4 + order_len + 10..).filter(|_| !v1) {
             self.font_size = size.clamp(*sc_nui::TEXT_SIZES.start(), *sc_nui::TEXT_SIZES.end());
             (self.saving, self.saving_low, self.charge_limit) = (saving & 1 != 0, saving & 2 != 0, saving & 4 != 0);
             set_hue(index(saving >> 3 & 7, HUES.len()));
+            let (texts, rest) = split(texts);
             self.templates = Templates::decode(texts).unwrap_or(Templates::new());
+            let grants = match rest {
+                [1, rest @ ..] => rest.split_first_chunk::<BOND>().map(|(b, rest)| {
+                    self.bond = Some(*b);
+                    rest
+                }),
+                [_, rest @ ..] => Some(rest),
+                [] => None,
+            };
+            if let Some(&[n, ref list @ ..]) = grants {
+                self.grants = Grants::read(&list[..list.len().min(n as usize * 8)]);
+            }
         }
         if v1 {
             if rest >= 9 {
@@ -200,6 +275,12 @@ impl Shell {
 
 }
 
+/// The saved templates, which begin with their length, and what follows them.
+fn split(b: &[u8]) -> (&[u8], &[u8]) {
+    let n = b.first_chunk::<2>().map_or(0, |n| 2 + u16::from_le_bytes(*n) as usize);
+    b.split_at_checked(n).unwrap_or((b, &[]))
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -223,6 +304,30 @@ mod tests {
         assert_eq!(s.alarm_rtc(None), None);
         s.clock_offset = None;
         assert_eq!(s.alarm_rtc(Some(1000)), None);
+    }
+
+    #[test]
+    fn the_paired_device_and_the_permissions_are_kept() {
+        let _themed = THEMED.lock();
+        let mut a = Shell::new();
+        assert!(a.templates.put(None, "Ok"));
+        for bond in [None, Some([7; BOND])] {
+            a.bond = bond;
+            for i in 0..40 {
+                a.grants.allow(i, 5);
+            }
+            a.grants.allow(39, 7);
+            let mut b = [0; ENCODED_MAX];
+            let n = a.encode_settings(&mut b);
+            let mut c = Shell::new();
+            c.decode_settings(&b[..n]);
+            assert_eq!((c.bond, c.grants.len, c.templates.count()), (bond, Grants::MOST, a.templates.count()));
+            assert_eq!([7, 8, 39, 40].map(|i| c.grants.of(i)), [0, 5, 7, 0], "the first eight made room");
+            // saved before there was any of it
+            let end = n - 2 - Grants::MOST * 8 - if bond.is_some() { BOND } else { 0 };
+            c.decode_settings(&b[..end]);
+            assert_eq!((c.bond, c.grants.is_empty(), c.templates.count()), (None, true, a.templates.count()));
+        }
     }
 
     #[test]
@@ -266,7 +371,7 @@ mod tests {
         assert_eq!(b.picture, a.picture);
         assert!(b.saving && b.saving_low && b.charge_limit && hue() == 3);
         assert_eq!((b.templates.count(), b.templates.get(0), b.templates.get(1), b.templates.get(6)), (7, Some("Буду за годину"), Some("I cannot talk, please write an SMS"), Some("Ok")));
-        let n = n - texts;
+        let n = n - texts - 2; // no paired device, no permissions
         // a save from before the font had a size in points: large was one step more
         b.decode_settings(&buf[..n - 2]);
         assert_eq!((b.font_size, b.saving, b.templates.count(), b.picture), (14, false, 7, a.picture));

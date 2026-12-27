@@ -3,7 +3,7 @@
 use sc_hal::{BtPair, BtSend, BtStatus, Platform, Storage};
 
 /// The device paired last: address, link key, name length (bit 7: a headset), name.
-const BOND_FILE: &str = "/BTBOND.BIN";
+pub type Bond = [u8; BOND_LEN];
 const BOND_LEN: usize = 47;
 const NAME: usize = 24;
 const NO_LINK: u8 = 1;
@@ -171,7 +171,9 @@ pub struct Session {
     /// An app sends it and follows it by itself: no event for the shell.
     by_app: bool,
     /// The file being received, empty = none, and how much of it is stored.
-    file: Name<16>,
+    file: Name<24>,
+    /// The shell keeps it in the phone's memory.
+    bond: Option<Bond>,
     stored: u32,
     /// The user stopped it: the rest is refused.
     dropped: bool,
@@ -182,7 +184,15 @@ pub struct Session {
 
 impl Session {
     pub const fn new() -> Self {
-        Self { state: State::OFF, path: [0; crate::BT_PATH_MAX], path_len: 0, by_app: false, file: Name::EMPTY, stored: 0, dropped: false, missed: None, looked: 0 }
+        Self { state: State::OFF, path: [0; crate::BT_PATH_MAX], path_len: 0, by_app: false, file: Name::EMPTY, bond: None, stored: 0, dropped: false, missed: None, looked: 0 }
+    }
+
+    pub fn bond(&self) -> Option<Bond> {
+        self.bond
+    }
+
+    pub fn set_bond(&mut self, bond: Option<Bond>) {
+        self.bond = bond;
     }
 
     pub fn state(&self) -> &State {
@@ -192,13 +202,15 @@ impl Session {
     pub fn ask<S: Storage, P: Platform>(&mut self, wish: Wish, p: &mut P, st: &mut S) -> Result<(), Refusal> {
         let s = &mut self.state;
         let ok = match wish {
-            Wish::On => return self.on(p, st),
+            Wish::On => return self.on(p),
             Wish::Off => {
                 self.off(p, st);
                 true
             }
             Wish::Unpair => {
-                let _ = st.remove(BOND_FILE);
+                self.bond = None;
+                // older systems kept it there
+                let _ = st.remove("/BTBOND.BIN");
                 self.off(p, st);
                 true
             }
@@ -357,7 +369,7 @@ impl Session {
         Ok(())
     }
 
-    fn on<S: Storage, P: Platform>(&mut self, p: &mut P, st: &mut S) -> Result<(), Refusal> {
+    fn on<P: Platform>(&mut self, p: &mut P) -> Result<(), Refusal> {
         let s = &mut self.state;
         s.want = true;
         (s.visible, s.pair) = (None, None);
@@ -371,7 +383,7 @@ impl Session {
             }
         }
         if s.ready() {
-            self.restore_bond(p, st);
+            self.restore_bond(p);
             return Ok(());
         }
         s.want = false;
@@ -398,7 +410,7 @@ impl Session {
         let was = self.state.pair.replace(pair);
         let event = match (was, pair) {
             (_, BtPair::Paired) => {
-                self.save_bond(p, st);
+                self.save_bond(p);
                 Event::Paired
             }
             // the platform's own code for "nobody answered in time"
@@ -472,7 +484,7 @@ impl Session {
         self.file = Name::EMPTY;
     }
 
-    fn save_bond<S: Storage, P: Platform>(&self, p: &mut P, st: &mut S) {
+    fn save_bond<P: Platform>(&mut self, p: &mut P) {
         let Some((addr, key, audio)) = p.bt_bond() else { return };
         let mut b = [0u8; BOND_LEN];
         let name = self.state.peer_name.bytes();
@@ -480,14 +492,14 @@ impl Session {
         b[6..22].copy_from_slice(&key);
         b[22] = name.len() as u8 | (audio as u8) << 7;
         b[23..23 + name.len()].copy_from_slice(name);
-        let _ = st.write_file(BOND_FILE, &b);
+        self.bond = Some(b);
     }
 
     /// Wait for the device paired earlier, without a code.
-    fn restore_bond<S: Storage, P: Platform>(&mut self, p: &mut P, st: &mut S) {
-        let mut b = [0u8; BOND_LEN];
+    fn restore_bond<P: Platform>(&mut self, p: &mut P) {
+        let Some(b) = self.bond else { return };
         let len = |b: &[u8; BOND_LEN]| (b[22] & 0x7f) as usize;
-        if !matches!(st.read(BOND_FILE, 0, &mut b), Ok(BOND_LEN)) || len(&b) > NAME {
+        if len(&b) > NAME {
             return;
         }
         let (addr, key): ([u8; 6], [u8; 16]) = (b[..6].try_into().unwrap(), b[6..22].try_into().unwrap());
@@ -512,21 +524,23 @@ fn feed<S: Storage, P: Platform>(p: &mut P, st: &mut S, path: &str) {
     p.bt_send_loaded(ok);
 }
 
-/// Store the start of a received file as `/BTnnnn.EXT` (8.3 names only); the first free number wins.
+/// Store the start of a received file as `BTnnnn.EXT` in `/Received` (8.3 names only); the first free number wins.
 /// `file` is set once something was created.
-fn create<S: Storage>(st: &mut S, name: &[u8], data: &[u8], file: &mut Name<16>) -> bool {
+fn create<S: Storage>(st: &mut S, name: &[u8], data: &[u8], file: &mut Name<24>) -> bool {
     let ext = name.iter().rposition(|&b| b == b'.').map_or(&[][..], |i| &name[i + 1..]);
     let ext = &ext[..ext.len().min(3)];
-    let mut b = *b"/BT0000.DAT";
+    let mut b = *b"/Received/BT0000.DAT";
+    let at = b.len() - 8;
     let mut len = b.len();
+    let _ = st.mkdir(sc_hal::card::RECEIVED);
     if !ext.is_empty() && ext.iter().all(u8::is_ascii_alphanumeric) {
-        len = 8 + ext.len();
-        b[8..len].copy_from_slice(ext);
-        b[8..len].make_ascii_uppercase();
+        len = at + 5 + ext.len();
+        b[at + 5..len].copy_from_slice(ext);
+        b[at + 5..len].make_ascii_uppercase();
     }
     for n in 1..10000u32 {
         for (i, d) in [1000, 100, 10, 1].into_iter().enumerate() {
-            b[3 + i] = b'0' + (n / d % 10) as u8;
+            b[at + i] = b'0' + (n / d % 10) as u8;
         }
         let Ok(path) = core::str::from_utf8(&b[..len]) else { return false };
         if st.read(path, 0, &mut [0u8; 1]).is_ok() {

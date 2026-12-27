@@ -71,7 +71,7 @@ All flash copies of an NV item must match, otherwise the start fails with `e5`. 
 |---|---|
 | Controller (observed) | HCI/LMP version 6, ACL 1021 bytes, 5 credits; BR/EDR, SSP, extended inquiry |
 | ACL packets we send | At most 480 bytes, 8 credits |
-| Bond | One, in `/BTBOND.BIN` |
+| Bond | One, in the phone's memory with the settings |
 | SBC | Stereo, 16 blocks, 8 subbands, loudness, 44.1 kHz preferred over 48, bitpool up to 53, 5 frames per packet |
 | Headset level | Hard cap at −30 dB (`PEAK`), 1 s fade-in, 150 ms lead in [`sound.rs`](../../os/platform/sc6531/src/bt/sound.rs) |
 

@@ -18,7 +18,7 @@ canon_ref: docs/guides/CANON.all.md
 | ROMs | `/roms/*.gb`, `*.gbc`; 64 listed, long names | `/roms/*.NES`; 64 listed, names up to 16 bytes |
 | ROM in RAM | 38 banks of 16 KiB, paged from the card | whole, at most 640 KiB |
 | Mappers | none, MBC1, 2, 3 (clock), 5 | 0, 1, 2, 3, 4, 7, 11, 66 |
-| Saves | `/saves/<NAME>.SAV`; states `.ST0` (automatic, on leaving) to `.ST4`; `GB.CFG` | none |
+| Saves | `/saves/<NAME>.SAV`, which the OS keeps in `/.losos/data/gb` (`CARD.ai.md`); states `.ST0` (automatic, on leaving) to `.ST4`; `GB.CFG` | none |
 | Picture | 1.5x or 1x (`#`), sent in strips | 240x240 |
 | Sound | 22,050 Hz mono | 22,050 Hz mono |
 | Leave | End or the pause menu (`*`) | `*` or End = list |

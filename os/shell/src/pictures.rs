@@ -51,7 +51,7 @@ impl Pictures {
                 return;
             }
             if is_dir {
-                let skip = depth == 0 && ["apps", "roms", "System Volume Information"].iter().any(|s| name.eq_ignore_ascii_case(s));
+                let skip = depth == 0 && ["roms", "System Volume Information"].iter().any(|s| name.eq_ignore_ascii_case(s));
                 if !skip && nsubs < subs.len() && b.len() <= 64 {
                     subs[nsubs][..b.len()].copy_from_slice(b);
                     sub_lens[nsubs] = b.len();

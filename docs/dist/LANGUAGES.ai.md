@@ -13,7 +13,7 @@ canon_ref: docs/canon.ai.md
 
 ## Contracts
 
-Little-endian. English is built in for both; everything else is on the card, as extensions in `/ext` (from Caviar, `CAVIAR.ai.md`). Loose files are not read (since 0.9.3).
+Little-endian. English is built in for both; everything else is on the card, as extensions in `/.losos/apps` (from Caviar, `CAVIAR.ai.md`). Loose files are not read (since 0.9.3).
 
 | | Language pack | Text entry module |
 |---|---|---|

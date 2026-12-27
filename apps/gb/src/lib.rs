@@ -1324,6 +1324,12 @@ mod tests {
     extern "C" fn language(_: *mut c_void) -> u32 {
         u32::from_le_bytes(*b"en\0\0")
     }
+    extern "C" fn file_move(_: *mut c_void, _: *const u8, _: usize, _: *const u8, _: usize) -> i32 {
+        -1
+    }
+    extern "C" fn package_install(_: *mut c_void, _: *const u8, _: usize) -> i32 {
+        -1
+    }
     extern "C" fn net_step(_: *mut c_void) -> u32 {
         0
     }
@@ -1392,6 +1398,8 @@ mod tests {
             net_stop,
             net_step,
             language,
+            file_move,
+            package_install,
         }))
     }
 

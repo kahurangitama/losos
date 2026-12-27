@@ -6,7 +6,7 @@ use std::{fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
 fn sdcard(tag: &str) -> PathBuf {
     let ns = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let d = std::env::temp_dir().join(format!("sc6531e-sim-{tag}-{}-{ns}", std::process::id()));
-    fs::create_dir_all(d.join("apps")).unwrap();
+    fs::create_dir_all(d.join(".losos/apps")).unwrap();
     d
 }
 
@@ -15,7 +15,7 @@ fn spec(id: &str, name: &str, icons: Option<Vec<Vec<u8>>>) -> mkapp::AppSpec {
 }
 
 fn add_app_spec(sd: &PathBuf, file: &str, s: &mkapp::AppSpec) {
-    fs::write(sd.join("apps").join(file), mkapp::sim_app(s, 0).unwrap()).unwrap();
+    fs::write(sd.join(".losos/apps").join(file), mkapp::sim_app(s, 0).unwrap()).unwrap();
 }
 
 fn add_app_id(sd: &PathBuf, file: &str, id: &str, name: &str) {
@@ -51,7 +51,7 @@ fn names(sd: &PathBuf, m: &AppManager) -> Vec<String> {
 fn finds_apps_among_many_other_files() {
     let sd = sdcard("scan-many");
     for i in 0..40 {
-        fs::write(sd.join(format!("apps/._{i}.cvr")), vec![0u8; 4096]).unwrap();
+        fs::write(sd.join(format!(".losos/apps/._{i}.cvr")), vec![0u8; 4096]).unwrap();
     }
     for i in 0..18 {
         add_app(&sd, &format!("app{i}.cvr"), &format!("App{i}"));
@@ -65,8 +65,8 @@ fn discovers_only_valid_app_files() {
     let sd = sdcard("scan");
     add_app(&sd, "b.cvr", "Beta");
     add_app(&sd, "a.CVR", "Alpha");
-    fs::write(sd.join("apps/readme.txt"), b"not an app").unwrap();
-    fs::write(sd.join("apps/broken.cvr"), vec![0xAAu8; 200]).unwrap();
+    fs::write(sd.join(".losos/apps/readme.txt"), b"not an app").unwrap();
+    fs::write(sd.join(".losos/apps/broken.cvr"), vec![0xAAu8; 200]).unwrap();
     let (m, r) = scan(&sd);
     // The broken package was seen and refused; the text file was ignored silently.
     assert_eq!((r.registered, r.rejected), (2, 1));
@@ -79,9 +79,9 @@ fn duplicate_ids_first_file_wins_and_corrupt_packages_are_refused() {
     add_app_id(&sd, "a.cvr", "com.test.same", "First");
     add_app_id(&sd, "b.cvr", "com.test.same", "Second");
     // Truncated package: total_size no longer equals the file size.
-    let mut p = fs::read(sd.join("apps/a.cvr")).unwrap();
+    let mut p = fs::read(sd.join(".losos/apps/a.cvr")).unwrap();
     p.truncate(p.len() - 1);
-    fs::write(sd.join("apps/c.cvr"), p).unwrap();
+    fs::write(sd.join(".losos/apps/c.cvr"), p).unwrap();
     let (m, r) = scan(&sd);
     assert!(r.rejected >= 1);
     assert_eq!(m.count(), 1, "only one app registered");
@@ -197,7 +197,7 @@ fn bad_icon_size_is_rejected_by_the_packer() {
 }
 
 fn add_native(sd: &PathBuf, file: &str, id: &str, name: &str, index: u32) {
-    fs::write(sd.join("apps").join(file), mkapp::sim_app(&spec(id, name, None), index).unwrap()).unwrap();
+    fs::write(sd.join(".losos/apps").join(file), mkapp::sim_app(&spec(id, name, None), index).unwrap()).unwrap();
 }
 
 #[test]
@@ -220,7 +220,7 @@ fn audio_api_streams_pcm_and_the_os_closes_it_when_the_app_returns() {
 fn files_send(tag: &str, keys: &str) -> Vec<String> {
     let sd = sdcard(tag);
     let s = mkapp::AppSpec { permissions: sc_abi::perm::BLUETOOTH, ..spec("com.test.files", "Files", None) };
-    fs::write(sd.join("apps/files.cvr"), mkapp::sim_app(&s, 3).unwrap()).unwrap();
+    fs::write(sd.join(".losos/apps/files.cvr"), mkapp::sim_app(&s, 3).unwrap()).unwrap();
     fs::write(sd.join("a note.txt"), vec![1u8; 50_000]).unwrap();
     let r = run(sd, parse_script(&format!("wait500,ok,wait500,4,wait100,{keys}")).unwrap());
     let log = r.log.borrow().iter().filter(|l| l.starts_with("bt ")).cloned().collect();
@@ -230,29 +230,137 @@ fn files_send(tag: &str, keys: &str) -> Vec<String> {
 #[test]
 fn files_sends_a_file_by_bluetooth_when_allowed() {
     // allow, open the file, Send
-    assert_eq!(files_send("bt-ok", "ok,wait50,down,ok,wait50,softl,wait800,end,wait100"), ["bt send a note.txt 50000", "bt sent 50000"]);
-    assert_eq!(files_send("bt-deny", "softr,wait50,down,star,wait50,end,wait100"), [""; 0]);
-    assert_eq!(files_send("bt-end", "ok,wait50,down,star,wait10,end,wait100"), ["bt send a note.txt 50000", "bt cancelled"]);
+    assert_eq!(files_send("bt-ok", "ok,wait50,ok,wait50,softl,wait800,end,wait100"), ["bt send a note.txt 50000", "bt sent 50000"]);
+    assert_eq!(files_send("bt-deny", "softr,wait50,softl,wait50,down,wait30,down,wait30,down,wait30,down,wait30,down,wait30,down,wait30,ok,wait50,end,wait100"), [""; 0]);
+    assert_eq!(files_send("bt-end", "ok,wait50,softl,wait50,down,wait30,down,wait30,down,wait30,down,wait30,down,wait30,down,wait30,ok,wait10,end,wait100"), ["bt send a note.txt 50000", "bt cancelled"]);
+}
+
+/// Files in Ukrainian or English on the card `sd`; the keys are pressed in its first list. Pictures go to `SHOTS`.
+fn files(sd: &std::path::Path, tag: &str, keys: &str) {
+    add_native(&sd.to_path_buf(), "files.cvr", "com.test.files", "Files", 3);
+    let r = run(sd.to_path_buf(), parse_script(&format!("wait500,ok,wait500,4,wait300,{keys},wait300,end,wait300")).unwrap());
+    if let Ok(d) = std::env::var("SHOTS") {
+        for (i, f) in r.sh.borrow().snapshots.iter().enumerate() {
+            sim::write_png(&std::path::PathBuf::from(&d).join(format!("files-{tag}{i}.png")), f);
+        }
+    }
+}
+
+const DOWN: &str = "down,wait50";
+fn downs(n: usize) -> String {
+    vec![DOWN; n].join(",")
+}
+
+fn visible(dir: &std::path::Path) -> Vec<String> {
+    let mut v: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with('.')).collect();
+    v.sort();
+    v
 }
 
 /// Files deletes through its options and offers no deleting in the phone's own memory.
 #[test]
 fn files_deletes_from_the_options() {
     let sd = sdcard("files-del");
-    add_native(&sd, "files.cvr", "com.test.files", "Files", 3);
     fs::create_dir_all(sd.join("Phone memory/Photos")).unwrap();
-    fs::write(sd.join("a note.txt"), b"text").unwrap();
-    // rows: Phone memory, apps, a note.txt
-    let phone = "softl,wait100,snap,softr,wait100,ok,wait100,softl,wait100,snap,down,wait50,ok,wait100,softr,wait100,softr,wait100";
-    let file = "down,wait50,down,wait50,softl,wait100,snap,down,wait50,down,wait50,ok,wait100,snap";
-    let r = run(sd.clone(), parse_script(&format!("wait500,ok,wait500,4,wait300,snap,{phone},{file},softr,wait100,snap,softl,wait100,up,wait50,ok,wait100,softl,wait300,snap,end,wait300")).unwrap());
-    if let Ok(d) = std::env::var("SHOTS") {
-        for (i, f) in r.sh.borrow().snapshots.iter().enumerate() {
-            sim::write_png(&PathBuf::from(&d).join(format!("files{i}.png")), f);
-        }
+    fs::create_dir_all(sd.join("old/deep")).unwrap();
+    for f in ["old/x.txt", "old/deep/y.txt", "old/deep/._y.txt", "a note.txt"] {
+        fs::write(sd.join(f), b"text").unwrap();
     }
-    assert!(!sd.join("a note.txt").exists(), "deleted after the question");
+    // rows: Phone memory, old, a note.txt. In the phone's memory the options are Open, Choose several, Choose all, Copy
+    let phone = "ok,wait100,softl,wait100,snap,softr,wait100,pound,wait100,snap,softr,wait100";
+    // the last option of the note; then the folder with the key
+    let gone = format!("{},softl,wait100,up,wait50,snap,ok,wait100,snap,softl,wait300", downs(2));
+    files(&sd, "del", &format!("snap,{phone},{gone},snap,pound,wait100,snap,ok,wait300,snap"));
+    assert_eq!(visible(&sd), ["Phone memory"]);
     assert!(sd.join("Phone memory/Photos").exists());
+}
+
+#[test]
+fn files_moves_and_copies_several_at_once() {
+    let sd = sdcard("files-move");
+    fs::create_dir_all(sd.join("Album/in")).unwrap();
+    for i in 1..6 {
+        fs::write(sd.join(format!("f{i}.txt")), vec![i as u8; 40_000]).unwrap();
+    }
+    fs::write(sd.join("Album/in/z.txt"), b"z").unwrap();
+    // rows: Album, f1 .. f5 in the order of the directory: whichever two are chosen with *, they move into Album
+    let choose = format!("{DOWN},star,wait50,star,wait50,snap");
+    // with files chosen the options are Choose all, Move, Copy, Delete
+    let mv = format!("softl,wait100,snap,{DOWN},ok,wait100,up,wait50,up,wait50,up,wait50,snap,ok,wait100,softl,wait100,snap,ok,wait500,snap");
+    files(&sd, "move", &format!("{choose},{mv}"));
+    let moved: Vec<_> = visible(&sd.join("Album")).into_iter().filter(|n| n != "in").collect();
+    assert_eq!((moved.len(), visible(&sd).len()), (2, 4), "{moved:?}");
+    for n in &moved {
+        assert_eq!(fs::read(sd.join("Album").join(n)).unwrap(), vec![n.as_bytes()[1] - b'0'; 40_000]);
+    }
+    // the folder is copied beside itself, with all that is in it; options: Open, Choose several, Choose all, Move, Copy
+    files(&sd, "copy", &format!("softl,wait100,{},ok,wait100,softl,wait100,ok,wait900,snap", downs(4)));
+    assert_eq!(visible(&sd.join("Album (2)")), visible(&sd.join("Album")));
+    assert_eq!(fs::read(sd.join("Album (2)/in/z.txt")).unwrap(), b"z");
+    for n in &moved {
+        assert_eq!(fs::read(sd.join("Album (2)").join(n)).unwrap().len(), 40_000);
+    }
+}
+
+#[test]
+fn files_renames_and_makes_folders() {
+    let sd = sdcard("files-name");
+    fs::write(sd.join("q.txt"), b"text").unwrap();
+    // Rename is the sixth option; "q" goes, "ad" comes
+    let type_ad = "softr,wait100,2,wait1500,3,wait1500";
+    files(&sd, "name", &format!("softl,wait100,snap,{},ok,wait100,snap,{type_ad},snap,ok,wait300,snap", downs(5)));
+    assert_eq!(visible(&sd).iter().map(|n| n.to_lowercase()).collect::<Vec<_>>(), ["ad.txt"]);
+    // New folder is the last but one; an empty name is refused
+    files(&sd, "folder", "softl,wait100,up,wait50,up,wait50,ok,wait100,ok,wait100,snap,2,wait1500,ok,wait300,snap");
+    assert_eq!(visible(&sd).iter().map(|n| n.to_lowercase()).collect::<Vec<_>>(), ["a", "ad.txt"]);
+    assert!(sd.join(visible(&sd)[0].as_str()).is_dir());
+}
+
+#[test]
+fn files_installs_a_package() {
+    let sd = sdcard("files-install");
+    let app = |v: &str| mkapp::sim_app(&mkapp::AppSpec { version: sc_abi::Version::parse(v).unwrap(), ..spec("com.test.new", "Newcomer", None) }, 0).unwrap();
+    let installed = |sd: &std::path::Path| {
+        let mut v = visible(&sd.join(".losos/apps"));
+        v.retain(|n| n != "files.cvr");
+        v
+    };
+    fs::write(sd.join("downloaded app.cvr"), app("1.0.0")).unwrap();
+    // the menu has it at once: End leaves Files, whose tile stays selected, and the new one is beside it
+    files(&sd, "install", "ok,wait100,snap,ok,wait300,snap,softr,wait100,snap,end,wait500,snap");
+    let first = installed(&sd);
+    assert_eq!((visible(&sd).len(), first.len()), (0, 1), "{first:?}");
+    // the same again is refused, a newer one takes its place, and what is no package stays
+    fs::write(sd.join("again.cvr"), app("1.0.0")).unwrap();
+    files(&sd, "again", "ok,wait100,ok,wait300,snap");
+    assert_eq!((visible(&sd), installed(&sd)), (vec!["again.cvr".to_string()], first.clone()));
+    fs::write(sd.join("again.cvr"), app("1.1.0")).unwrap();
+    files(&sd, "newer", "ok,wait100,ok,wait300,snap");
+    assert!(visible(&sd).is_empty() && installed(&sd).len() == 1 && installed(&sd) != first);
+    fs::write(sd.join("bad.cvr"), vec![7; 900]).unwrap();
+    files(&sd, "bad", "ok,wait100,ok,wait300,snap");
+    assert_eq!(visible(&sd), ["bad.cvr"]);
+}
+
+/// Scrolling through a big folder stays with the selected row; past the last one it begins again.
+#[test]
+fn files_scrolls_through_a_big_folder() {
+    let sd = sdcard("files-many");
+    for i in 0..80 {
+        fs::write(sd.join(format!("file {i:02}.txt")), b"x").unwrap();
+    }
+    add_native(&sd, "files.cvr", "com.test.files", "Files", 3);
+    let steps: Vec<_> = (0..80).map(|_| "down,wait300,snap").collect();
+    let r = run(sd.clone(), parse_script(&format!("wait500,ok,wait500,4,wait300,snap,{},end,wait300", steps.join(","))).unwrap());
+    let shots = &r.sh.borrow().snapshots;
+    // the row with the frame of the selection: its top left part has the colour of the selection
+    let selected = |f: &[u16]| (51..290usize).find(|&y| { let p = px(f, 150, y); (p & 31) > 14 && (p >> 11) < 10 });
+    let rows: Vec<_> = shots.iter().map(|f| selected(f)).collect();
+    assert!(rows.iter().all(|r| r.is_some()), "{rows:?}");
+    // it goes down to the lowest place and stays there until the end
+    let lowest = rows.iter().flatten().max().unwrap();
+    assert!(rows[10..80].iter().all(|r| r.unwrap() + 2 >= *lowest), "{rows:?}");
+    assert_eq!(shots[80], shots[0], "after the last one comes the first");
 }
 
 /// Settings > Bluetooth, from the home screen.
@@ -313,7 +421,7 @@ fn offered(tag: &str, app: u32, at: u32, keys: &str, rings: std::ops::Range<u32>
     let sd = sdcard(tag);
     let (id, name) = if app == 5 { ("com.sc6531e.recorder", "Recorder") } else { ("com.test.app", "App") };
     let s = mkapp::AppSpec { permissions: if app == 5 { sc_abi::perm::MICROPHONE | sc_abi::perm::BLUETOOTH } else { 0 }, ..spec(id, name, None) };
-    fs::write(sd.join("apps/app.cvr"), mkapp::sim_app(&s, app).unwrap()).unwrap();
+    fs::write(sd.join(".losos/apps/app.cvr"), mkapp::sim_app(&s, app).unwrap()).unwrap();
     let r = run_offered(sd.clone(), parse_script(keys).unwrap(), at, 20_000, rings);
     let log = r.log.borrow().iter().filter(|l| l.starts_with("bt ") || l.starts_with("mic")).cloned().collect();
     let shots = r.sh.borrow().snapshots.clone();
@@ -332,7 +440,7 @@ fn an_offered_file_is_asked_about_over_the_app() {
     let keys = format!("{KEYS},wait900,snap,ok,wait250,snap,wait700,snap,end,wait100,snap,end,wait300,snap");
     let (log, s, sd) = offered("bt-in", 0, 7000, &keys, 0..0);
     assert!(log.len() == 1 && log[0].starts_with("bt answer true"), "{log:?}");
-    assert_eq!(fs::read(sd.join("BT0001.JPG")).unwrap(), [1; 20_000]);
+    assert_eq!(fs::read(sd.join("Received/BT0001.JPG")).unwrap(), [1; 20_000]);
     assert!(s[0] == s[4], "the app stands as it stood");
     assert!(s[5] != s[4], "a second End leaves the app");
     for i in 1..5 {
@@ -372,7 +480,7 @@ fn a_call_comes_before_the_offer() {
 fn record(tag: &str, key: &str) -> (Vec<String>, PathBuf) {
     let sd = sdcard(tag);
     let s = mkapp::AppSpec { permissions: sc_abi::perm::MICROPHONE, ..spec("com.test.mic", "Mic", None) };
-    fs::write(sd.join("apps/mic.cvr"), mkapp::sim_app(&s, 4).unwrap()).unwrap();
+    fs::write(sd.join(".losos/apps/mic.cvr"), mkapp::sim_app(&s, 4).unwrap()).unwrap();
     let r = run(sd.clone(), parse_script(&format!("wait500,ok,wait500,5,wait100,{key},wait300")).unwrap());
     let log = r.log.borrow().iter().filter(|l| l.starts_with("mic")).cloned().collect();
     (log, sd)
@@ -392,7 +500,7 @@ fn recording_needs_the_permission_and_ends_with_the_app() {
 fn recorder(tag: &str, keys: &str) -> (PathBuf, sim::Sim) {
     let sd = sdcard(tag);
     let s = mkapp::AppSpec { permissions: sc_abi::perm::MICROPHONE | sc_abi::perm::BLUETOOTH, ..spec("com.sc6531e.recorder", "Recorder", None) };
-    fs::write(sd.join("apps/recorder.cvr"), mkapp::sim_app(&s, 5).unwrap()).unwrap();
+    fs::write(sd.join(".losos/apps/recorder.cvr"), mkapp::sim_app(&s, 5).unwrap()).unwrap();
     fs::create_dir_all(sd.join("input")).unwrap();
     let r = run(sd.clone(), parse_script(&format!("wait500,ok,wait500,5,wait300,ok,wait1500,{keys},wait300,end,wait500")).unwrap());
     (sd, r)
@@ -468,7 +576,7 @@ fn film_is_heard_stops_and_jumps() {
 fn a_camera_without_pictures_can_be_left() {
     let sd = sdcard("camera-blind");
     let s = mkapp::AppSpec { permissions: sc_abi::perm::CAMERA | sc_abi::perm::DISPLAY_DIRECT, ..spec("com.sc6531e.camera", "Camera", None) };
-    fs::write(sd.join("apps/camera.cvr"), mkapp::sim_app(&s, 7).unwrap()).unwrap();
+    fs::write(sd.join(".losos/apps/camera.cvr"), mkapp::sim_app(&s, 7).unwrap()).unwrap();
     let r = run_blind(sd, parse_script("wait500,ok,wait500,snap,4,wait300,ok,wait500,ok,wait10,snap,end,wait500,snap").unwrap());
     let shots = &r.sh.borrow().snapshots;
     // the third tile, whichever of the others is marked
@@ -481,7 +589,7 @@ fn a_camera_without_pictures_can_be_left() {
 fn camera_films_with_sound() {
     let sd = sdcard("camera-film");
     let s = mkapp::AppSpec { permissions: sc_abi::perm::CAMERA | sc_abi::perm::MICROPHONE | sc_abi::perm::DISPLAY_DIRECT, ..spec("com.sc6531e.camera", "Camera", None) };
-    fs::write(sd.join("apps/camera.cvr"), mkapp::sim_app(&s, 7).unwrap()).unwrap();
+    fs::write(sd.join(".losos/apps/camera.cvr"), mkapp::sim_app(&s, 7).unwrap()).unwrap();
     let r = run(sd.clone(), parse_script("wait500,ok,wait500,4,wait300,ok,wait500,snap,down,wait200,ok,wait500,snap,ok,wait3000,snap,ok,wait600,snap,softl,wait300,snap,end,wait200,end,wait300").unwrap());
     if let Ok(dir) = std::env::var("SHOTS") {
         for (i, f) in r.sh.borrow().snapshots.iter().enumerate() {
@@ -578,7 +686,7 @@ fn browse(tag: &str, pages: &[(&str, String)], keys: &str) -> Vec<Vec<u16>> {
         fs::write(web.join(name), text).unwrap();
     }
     let s = mkapp::AppSpec { permissions: sc_abi::perm::INTERNET, ..spec("com.sc6531e.browser", "Browser", None) };
-    fs::write(sd.join("apps/browser.cvr"), mkapp::sim_app(&s, 9).unwrap()).unwrap();
+    fs::write(sd.join(".losos/apps/browser.cvr"), mkapp::sim_app(&s, 9).unwrap()).unwrap();
     let script = sim::parse_script(&format!("ok,wait60,down,ok,wait60,{keys},end,end")).unwrap();
     let r = sim::run(sd, script);
     let shots = r.sh.borrow().snapshots.clone();
@@ -604,15 +712,15 @@ fn an_app_speaks_the_language_of_the_phone_if_it_can() {
     let pack = |code: &str, name: &str| mkapp::lang::build(&format!("@code {code}\n@name {name}\nMenu = Меню\n")).unwrap();
     let v = |v| sc_abi::Version::parse(v).unwrap();
     let package = mkapp::AppSpec { kind: sc_abi::Kind::Language, tells: true, version: v("1.0.0"), min_os: v("0.9.3"), ..spec("com.test.uk", "Ukrainian", None) };
-    fs::create_dir_all(sd.join("ext")).unwrap();
-    fs::write(sd.join("ext/uk.cvr"), mkapp::data_app(&package, &pack("uk", "Ukrainian")).unwrap()).unwrap();
+    fs::create_dir_all(sd.join(".losos/apps")).unwrap();
+    fs::write(sd.join(".losos/apps/uk.cvr"), mkapp::data_app(&package, &pack("uk", "Ukrainian")).unwrap()).unwrap();
     // older systems had loose files: this one would come first
     fs::create_dir_all(sd.join("lang")).unwrap();
     fs::write(sd.join("lang/pl.lng"), pack("pl", "Polish")).unwrap();
     // what the packages list: English first, English second, nothing
     for (id, langs) in [("a", &["en", "uk"][..]), ("b", &["pl", "en"]), ("c", &[])] {
         let s = mkapp::AppSpec { languages: langs.iter().map(|l| l.to_string()).collect(), ..spec(&format!("com.test.{id}"), id, None) };
-        fs::write(sd.join(format!("apps/{id}.cvr")), mkapp::sim_app(&s, 10).unwrap()).unwrap();
+        fs::write(sd.join(format!(".losos/apps/{id}.cvr")), mkapp::sim_app(&s, 10).unwrap()).unwrap();
     }
     let apps = "ok,wait500,5,wait800,6,wait800,7,wait800";
     // Settings, third from the end: Language & input, Language, the second one

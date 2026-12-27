@@ -7,12 +7,12 @@ struct Card(Vec<(&'static str, Vec<u8>)>);
 
 impl Storage for Card {
     fn list(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32)) -> Result<(), Error> {
-        assert_eq!(dir, "/ext", "nothing is looked for anywhere else");
+        assert_eq!(dir, "/.losos/apps", "nothing is looked for anywhere else");
         self.0.iter().for_each(|(n, d)| f(n, d.len() as u32));
         Ok(())
     }
     fn read(&mut self, path: &str, offset: u32, buf: &mut [u8]) -> Result<usize, Error> {
-        let (_, d) = self.0.iter().find(|(n, _)| path == format!("/ext/{n}")).ok_or(Error::NotFound)?;
+        let (_, d) = self.0.iter().find(|(n, _)| path == format!("/.losos/apps/{n}")).ok_or(Error::NotFound)?;
         let d = &d[(offset as usize).min(d.len())..];
         let n = d.len().min(buf.len()).min(700);
         buf[..n].copy_from_slice(&d[..n]);

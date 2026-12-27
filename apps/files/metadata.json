@@ -2,14 +2,14 @@
   "id": "com.sc6531e.files",
   "name": "Files",
   "vendor": "LOSOS",
-  "version": "1.1.1",
-  "min_os": "0.9.3",
+  "version": "2.0.0",
+  "min_os": "0.9.4",
   "about": {
-    "en": "Files on the card: open, send, delete.",
-    "uk": "Файли на картці: відкрити, надіслати, видалити."
+    "en": "Files on the card: move, copy, rename, send, delete, install.",
+    "uk": "Файли на картці: перемістити, скопіювати, перейменувати, надіслати, видалити, встановити."
   },
   "category": "tools",
-  "languages": ["en"],
+  "languages": ["en", "uk"],
   "screens": ["240x320"],
   "permissions": ["bluetooth"],
   "shots": "shots",

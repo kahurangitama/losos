@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, VecDeque};
 
 const ADDR: [u8; 6] = [1, 2, 3, 4, 5, 6];
 const KEY: [u8; 16] = [7; 16];
-const BOND: &str = "/BTBOND.BIN";
 
 #[derive(Default)]
 struct Card {
@@ -249,14 +248,14 @@ fn a_new_bond_is_kept_and_used_after_the_next_start() {
         assert_eq!(p.pair(BtPair::Paired), [Event::Paired]);
         assert!(!p.s.state().is_visible());
         // the format on the card: address, key, name length with the headset bit, name
-        let b = p.c.files[BOND].clone();
+        let b = p.s.bond().unwrap();
         assert_eq!(b.len(), 47);
         assert_eq!((&b[..6], &b[6..22]), (&ADDR[..], &KEY[..]));
         assert_eq!(b[22], 14 | (audio as u8) << 7);
         assert_eq!(&b[23..37], "Ноутбук".as_bytes());
 
         let mut q = Phone::new();
-        q.c = p.c;
+        q.s.set_bond(Some(b));
         q.ask(Wish::On).unwrap();
         assert_eq!(q.r.restored, Some((ADDR, KEY, audio)));
         assert!(q.s.state().paired());
@@ -264,18 +263,18 @@ fn a_new_bond_is_kept_and_used_after_the_next_start() {
         assert_eq!(q.s.state().peer_name.get(), Some("Ноутбук"));
 
         q.ask(Wish::Unpair).unwrap();
-        assert!(q.c.files.is_empty() && !q.s.state().paired());
+        assert!(q.s.bond().is_none() && !q.s.state().paired());
         assert_eq!((q.s.state().peer, q.s.state().peer_name.get()), (None, None));
     }
 }
 
 #[test]
 fn a_damaged_bond_is_ignored() {
-    let mut long = vec![0; 47];
+    let mut long = [0; 47];
     long[22] = 25;
-    for bad in [vec![0; 46], long, vec![]] {
+    {
         let mut p = Phone::new();
-        p.c.files.insert(BOND.into(), bad);
+        p.s.set_bond(Some(long));
         assert_eq!(p.ask(Wish::On), Ok(()));
         assert_eq!(p.r.restored, None);
         assert!(!p.s.state().paired());
@@ -382,7 +381,7 @@ fn switching_off_leaves_no_half_file() {
 fn stores_a_file_in_parts_under_the_first_free_name() {
     let d = noise(5000);
     let mut p = Phone::on();
-    p.c.files.insert("/BT0001.JPG".into(), vec![1]);
+    p.c.files.insert("/Received/BT0001.JPG".into(), vec![1]);
     let parts = vec![
         ("a.b.jpeg", d[..2000].to_vec(), true, None),
         ("a.b.jpeg", d[2000..4999].to_vec(), false, None),
@@ -391,16 +390,16 @@ fn stores_a_file_in_parts_under_the_first_free_name() {
     ];
     // ".jpeg" is cut to three letters, so it is not the file that is there
     assert_eq!(p.receive(parts), [Event::Received]);
-    assert_eq!(p.c.files["/BT0001.JPE"], d);
+    assert_eq!(p.c.files["/Received/BT0001.JPE"], d);
     assert_eq!(p.receive(vec![("x.jpg", d.clone(), true, Some(true))]), [Event::Received]);
-    assert_eq!(p.c.files["/BT0002.JPG"], d);
-    assert_eq!(p.c.files["/BT0001.JPG"], [1]);
+    assert_eq!(p.c.files["/Received/BT0002.JPG"], d);
+    assert_eq!(p.c.files["/Received/BT0001.JPG"], [1]);
     assert_eq!(p.r.done, [true; 5]);
 }
 
 #[test]
 fn names_without_a_usable_extension_become_dat() {
-    for (name, path) in [("photo", "/BT0001.DAT"), ("a.", "/BT0001.DAT"), ("a.я", "/BT0001.DAT"), ("a.x/y", "/BT0001.DAT"), ("a.c", "/BT0001.C"), ("a.7z", "/BT0001.7Z")] {
+    for (name, path) in [("photo", "/Received/BT0001.DAT"), ("a.", "/Received/BT0001.DAT"), ("a.я", "/Received/BT0001.DAT"), ("a.x/y", "/Received/BT0001.DAT"), ("a.c", "/Received/BT0001.C"), ("a.7z", "/Received/BT0001.7Z")] {
         let mut p = Phone::on();
         assert_eq!(p.receive(vec![(name, vec![1, 2], true, Some(true))]), [Event::Received]);
         assert_eq!(p.c.files.keys().collect::<Vec<_>>(), [path], "{name}");
@@ -420,14 +419,14 @@ fn a_broken_off_file_is_deleted() {
 fn a_full_or_lying_card_leaves_nothing() {
     for (room, lossy) in [(Some(100), false), (Some(1000), false), (None, true)] {
         let mut p = Phone::on();
-        p.c.files.insert("/BT0001.TXT".into(), vec![9]);
+        p.c.files.insert("/Received/BT0001.TXT".into(), vec![9]);
         (p.c.room, p.c.lossy) = (room, lossy);
         let mut all = p.receive(vec![("a.txt", noise(900), true, None)]);
         if all.is_empty() {
             all = p.receive(vec![("a.txt", noise(900), false, None)]);
         }
         assert_eq!(all, [Event::NotReceived(NotReceived::NotStored)]);
-        assert_eq!(p.c.files.keys().collect::<Vec<_>>(), ["/BT0001.TXT"]);
+        assert_eq!(p.c.files.keys().collect::<Vec<_>>(), ["/Received/BT0001.TXT"]);
         assert_eq!(p.r.done.last(), Some(&false));
         // and the next one is taken again
         (p.c.room, p.c.lossy) = (None, false);

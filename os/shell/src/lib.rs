@@ -422,6 +422,9 @@ pub struct Shell {
     pub(crate) power: sc_kernel::Power,
     /// Charge to 80 % only.
     charge_limit: bool,
+    /// Belongs to the kernel; kept here to be saved with the settings.
+    pub(crate) bond: Option<sc_kernel::bluetooth::Bond>,
+    pub(crate) grants: settings::Grants,
     templates: write::Templates,
     /// The screen the templates were opened from.
     templates_for: Screen,
@@ -641,6 +644,8 @@ impl Shell {
             history: battery::History::new(),
             power: sc_kernel::Power::Battery,
             charge_limit: false,
+            bond: None,
+            grants: settings::Grants::NONE,
             templates: write::Templates::new(),
             templates_for: Screen::Folders,
             menu_layout: 0,

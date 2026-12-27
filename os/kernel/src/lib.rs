@@ -4,6 +4,7 @@
 pub mod bluetooth;
 mod incoming;
 pub mod input;
+mod install;
 mod loader;
 mod charger;
 pub mod ext;
@@ -181,6 +182,8 @@ pub struct System<D, K, S, P> {
     /// When the battery was last read for it.
     charger_at: u32,
     engine: ext::Engine,
+    /// `take_installed`
+    pub(crate) packages_changed: bool,
 }
 
 impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
@@ -188,7 +191,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
     pub fn new(display: D, keypad: K, storage: S, platform: P, arena: &'static mut [u32]) -> Self {
         let backlight = Backlight { set: None, percent: 100, timeout_ms: 0, last_key_ms: 0, level: 100, off: false, held: [0; 4], swallowed: 0 };
         let app_end = arena.len();
-        Self { app_end, call_at: 0, second: false, mic: false, busy_at: None, power_bank: Default::default(), charger: charger::Charger::new(), charger_at: 0, engine: ext::Engine::NONE, ui: None, backlight, volume: VOLUME_MAX, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, language: *b"en\0\0", app_language: *b"en\0\0", bt: bluetooth::Session::new(), display, keypad, storage, platform, arena }
+        Self { app_end, call_at: 0, second: false, mic: false, busy_at: None, power_bank: Default::default(), charger: charger::Charger::new(), charger_at: 0, engine: ext::Engine::NONE, packages_changed: false, ui: None, backlight, volume: VOLUME_MAX, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, language: *b"en\0\0", app_language: *b"en\0\0", bt: bluetooth::Session::new(), display, keypad, storage, platform, arena }
     }
 
     /// Allow the next app launched to use these `perm::*` bits, if it asks for them. Only for one launch.
@@ -334,6 +337,15 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
 
     pub fn bt_ask(&mut self, wish: bluetooth::Wish) -> Result<(), bluetooth::Refusal> {
         self.bt.ask(wish, &mut self.platform, &mut self.storage)
+    }
+
+    /// The device paired last, to be kept over a restart: address, link key, length of its name (bit 7: a headset), name.
+    pub fn bt_bond(&self) -> Option<bluetooth::Bond> {
+        self.bt.bond()
+    }
+
+    pub fn set_bt_bond(&mut self, bond: Option<bluetooth::Bond>) {
+        self.bt.set_bond(bond);
     }
 
     /// Call often: pairing and files only move on in here.
