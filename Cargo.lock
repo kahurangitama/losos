@@ -127,6 +127,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-kingdoms"
+version = "0.8.0"
+dependencies = [
+ "sc-sdk",
+ "tiny-kingdoms",
+]
+
+[[package]]
 name = "app-music"
 version = "0.9.2"
 dependencies = [
@@ -1248,6 +1256,10 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
+
+[[package]]
+name = "tiny-kingdoms"
+version = "0.6.0"
 
 [[package]]
 name = "typenum"

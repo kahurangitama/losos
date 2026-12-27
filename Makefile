@@ -31,7 +31,7 @@ KEYS        ?= 8:60000000:300000,15:62000000:300000,8:64000000:300000
 STOP_US     ?= 70000000
 BRINGUP_STOP_US ?= 120000000
 APPS         = books browser calculator calendar clock keys files radio
-FAST_APPS    = nes gb music gallery video demo3d racer camera recorder
+FAST_APPS    = nes gb music gallery video demo3d racer kingdoms camera recorder
 
 .PHONY: bundled store store-sim store-serve lang input fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot
 test:

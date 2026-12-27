@@ -1,0 +1,5 @@
+[package]
+name = "tiny-kingdoms"
+version = "0.6.0"
+edition = "2021"
+description = "Tiny Kingdoms: deterministic 4X strategy core, no_std, no heap, scanline renderer"

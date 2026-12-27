@@ -1,0 +1,17 @@
+[package]
+name = "app-kingdoms"
+version.workspace = true
+edition.workspace = true
+description = "Tiny Kingdoms: a turn-based 4X strategy game"
+
+[dependencies]
+sc-sdk.workspace = true
+tiny-kingdoms = { path = "core" }
+
+[features]
+device = []
+
+[[bin]]
+name = "kingdoms"
+path = "src/bin/kingdoms.rs"
+required-features = ["device"]
