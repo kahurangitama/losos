@@ -639,9 +639,10 @@ pub fn tabs(root: Obj, names: &[&str], chosen: usize) {
     root.icon(224, 50, &icons::TRI_R_7, ink3());
 }
 
-/// The tabs alone.
-pub fn chips(root: Obj, names: &[&str], chosen: usize) {
+/// The tabs alone. Returns where each of the first four ends.
+pub fn chips(root: Obj, names: &[&str], chosen: usize) -> [i32; 4] {
     let mut x = 8;
+    let mut ends = [0; 4];
     // closer together if they would not fit
     let all: i32 = names.iter().map(|n| sc_nui::text_width(Font::Caption, n.as_bytes()) + 20).sum();
     let (pad, gap) = if all > 238 { (4, 3) } else { (7, 6) };
@@ -649,8 +650,12 @@ pub fn chips(root: Obj, names: &[&str], chosen: usize) {
         let w = sc_nui::text_width(Font::Caption, name.as_bytes()) + 2 * pad;
         let (under, on) = if i == chosen { (fill(), WHITE) } else { (raised(), ink2()) };
         root.rect(x, 46, w, 16).fill(under, 8).label(pad, 1, w - 2 * pad + 1, Font::Caption, on, Align::Left, name);
+        if let Some(end) = ends.get_mut(i) {
+            *end = x + w;
+        }
         x += w + gap;
     }
+    ends
 }
 
 /// The state of the text entry at the right end of (`right`, `y`): "T9", "Abc".

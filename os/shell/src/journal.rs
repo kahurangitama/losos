@@ -456,9 +456,8 @@ impl Shell {
         }
         title_note(root, note.as_str());
         let names = [tr("All"), tr("Missed calls"), tr("Incoming calls"), tr("Outgoing calls")];
-        chips(root, &names, tab);
-        let before: i32 = names[..2].iter().map(|n| text_width(Font::Caption, n.as_bytes()) + 20).sum();
-        badge(root, 8 + before - 15, 41, new);
+        let ends = chips(root, &names, tab);
+        badge(root, ends[1] - 9, 41, new);
         if self.count > 0 {
             let hint = tab == 1 && new > 0;
             self.call_rows(root, host, (LIST.0, if hint { 204 } else { LIST.1 }));
