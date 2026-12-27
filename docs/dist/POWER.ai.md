@@ -26,7 +26,7 @@ canon_ref: docs/guides/CANON.all.md
 | RTC alarm | `ALM_UPD` `+0x20..2c`, enable `+0x30` bit 4, raw `+0x34`, clear `+0x38`. `RTC_SPARE` `+0x50` / update `+0x54`: low byte `0xa5` = may power on, `0xa4` = may not; high byte `0xbb` = clean power-off | phone: status 2.9-3.0 s after an alarm set 3 s ahead |
 | Power off | `RTC_SPARE` -> LDO power-down bits (CAMD, RF, USB, SIM1, SIM0, SD, CAMA, BTPA) -> unlock `0x82001588` = `0x6e7f`, wait for `0x8000` (100 ms) -> `POWER_PD_SW` `0x82001418` = `0x1f`. If the unlock fails, the LDOs are restored and it returns | phone: goes dark; see Hypotheses |
 | Battery | AUXADC channel 2, median of 7; calibration from efuse block 5 (default 3504 / 3008 = raw at 4200 / 3600 mV); separate charge and discharge curves from stock | phone: raw 2949 = 3813 mV, 53 % (stock 50 %) |
-| Charger | `CHGR_STATUS` `0x8200155c`: any of bits 4:2 = connected. No battery = bit 4 set and channel 0 > 157 | phone |
+| Charger | `CHGR_STATUS` `0x8200155c`: any of bits 4:2 = connected. Bit 4 = constant voltage (4.06 V as we leave it): a nearly full battery or none, the readings are the same (2026-12-27), so one is always assumed; the charge then comes from the discharge curve | phone |
 | Keypad light | `0x82001540`: level in bits 15:12, bit 11 = off; follows the screen | phone |
 
 ## Entrypoints & Refs

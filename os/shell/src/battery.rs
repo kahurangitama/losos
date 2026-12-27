@@ -115,7 +115,7 @@ impl Shell {
     fn battery_state(&self, percent: u8, cable: bool) -> &'static str {
         let holds = self.hardware.battery.is_some_and(|b| b.charger & FULL_VOLTAGE != 0);
         match cable {
-            true if percent >= 100 || holds && percent >= 98 => "Charged",
+            true if percent >= 100 || holds => "Charged",
             true => "Charging",
             false => "On battery",
         }
@@ -150,7 +150,7 @@ impl Shell {
         c.label(108, 6, 110, Font::Large, ink(), Align::Left, tr(if charge.is_some() { self.battery_state(percent, cable) } else { "No battery" })).ellipsis(18);
         let mut left = Text::new();
         match charge.and_then(|_| self.history.minutes_left(self.now, percent)) {
-            _ if charge.is_none() || cable && percent >= 100 => {}
+            _ if charge.is_none() || cable && self.battery_state(percent, cable) == "Charged" => {}
             Some(m) if m >= 60 => left.say(if cable { "Full in {} h {} min" } else { "{} h {} min left" }, &[&(m / 60), &(m % 60)]),
             Some(m) => left.say(if cable { "Full in {} min" } else { "{} min left" }, &[&m]),
             None => left.say("Time left: measuring", &[]),
