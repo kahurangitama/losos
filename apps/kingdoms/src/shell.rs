@@ -4,6 +4,7 @@ use tiny_kingdoms::{
     input::{Controller, Menu},
     render::{self, Motion, Scene, View, MAP_H},
     save::{self, SAVE_SIZE},
+    text::Lang,
     ui::{self, PlatformCommand, Screen},
     Error, Game,
 };
@@ -38,6 +39,8 @@ pub trait Os {
     fn read(&mut self, path: &str, buf: &mut [u8]) -> Option<usize>;
     fn write(&mut self, path: &str, data: &[u8]) -> bool;
     fn make_dir(&mut self, path: &str);
+    /// Code of the language to speak.
+    fn language(&self) -> [u8; 4];
 }
 
 fn explain(e: Error, g: &Game) -> &'static str {
@@ -75,6 +78,8 @@ pub struct App<'a, O: Os> {
     game: Game,
     ctl: Controller,
     screen: Screen,
+    lang: Lang,
+    /// In English, translated on the screen.
     status: &'static str,
     focus: usize,
     /// Units before the last action and when it happened, while they are on the way.
@@ -95,9 +100,10 @@ impl<'a, O: Os> App<'a, O> {
         if fresh {
             ctl.menu = Menu::House;
         }
-        let screen = Screen::new(&game, &ctl, W, H, "");
+        let lang = Lang::from_code(os.language());
+        let screen = Screen::speaking(lang, &game, &ctl, W, H, "");
         let saved_turn = game.turn as u32;
-        Self { os, scene, pixels, game, ctl, screen, status: "", focus: 0, motion: None, held: None, last_key: now, saved_turn }
+        Self { os, scene, pixels, game, ctl, screen, lang, status: "", focus: 0, motion: None, held: None, last_key: now, saved_turn }
     }
 
     pub fn run(&mut self) {
@@ -167,7 +173,7 @@ impl<'a, O: Os> App<'a, O> {
         self.status = "";
         let menu = self.ctl.menu;
         if menu != Menu::Map {
-            let paged = matches!(menu, Menu::Projects | Menu::ProjectPage(_) | Menu::Research | Menu::ResearchPage(_));
+            let paged = matches!(menu, Menu::Projects | Menu::ProjectPage(_) | Menu::Research | Menu::ResearchPage(_) | Menu::Guide { .. });
             match k {
                 key::LEFT if paged => self.act('8'),
                 key::RIGHT if paged => self.act('9'),
@@ -186,7 +192,7 @@ impl<'a, O: Os> App<'a, O> {
                 }
             }
             // A page turned in place keeps the line, any other menu starts at the top.
-            if self.ctl.menu != menu && !(paged && matches!(self.ctl.menu, Menu::ProjectPage(_) | Menu::ResearchPage(_))) {
+            if self.ctl.menu != menu && !(paged && matches!(self.ctl.menu, Menu::ProjectPage(_) | Menu::ResearchPage(_) | Menu::Guide { .. })) {
                 self.focus = 0;
             }
             return;
@@ -273,7 +279,7 @@ impl<'a, O: Os> App<'a, O> {
     }
 
     fn refresh(&mut self) {
-        self.screen = Screen::new(&self.game, &self.ctl, W, H, self.status);
+        self.screen = Screen::speaking(self.lang, &self.game, &self.ctl, W, H, self.status);
         if self.ctl.menu != Menu::Map {
             self.focus = self.focus.min(self.screen.entries().saturating_sub(1));
             self.screen.focus(self.focus);

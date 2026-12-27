@@ -21,6 +21,8 @@ pub enum Menu {
     Overview,
     System,
     Inspect,
+    /// How to play; `start`: opened from the choice of a kingdom.
+    Guide { page: u8, start: bool },
 }
 impl Menu {
     /// Where Back leads.
@@ -31,7 +33,8 @@ impl Menu {
             Self::Goods(_) => Self::Trade,
             Self::Contract(o) => Self::Goods(o),
             Self::House | Self::Goals => Self::System,
-            Self::Scenario(_) => Self::House,
+            Self::Scenario(_) | Self::Guide { start: true, .. } => Self::House,
+            Self::Guide { .. } => Self::System,
             Self::History => Self::Governance,
             _ => Self::Main,
         }
@@ -56,6 +59,7 @@ impl Menu {
             Self::Governance => "1 Decree | 2 Festival | 3 Relief | 4 History | S Close",
             Self::History => "World history | S Close",
             Self::Inspect => "1 Construction | S Close",
+            Self::Guide { .. } => "9 Next page | 8 Previous",
         }
     }
 }
@@ -127,6 +131,20 @@ impl Controller {
             }
             if m == Menu::System && n == 4 {
                 self.menu = Menu::Goals;
+                return Ok(());
+            }
+            if m == Menu::System && n == 6 || m == Menu::House && n == 5 {
+                self.menu = Menu::Guide { page: 0, start: m == Menu::House };
+                return Ok(());
+            }
+            if let Menu::Guide { page, start } = m {
+                let all = guide::PAGES as u8;
+                let page = match n {
+                    8 => (page + all - 1) % all,
+                    9 => (page + 1) % all,
+                    _ => return Err(Error::Invalid),
+                };
+                self.menu = Menu::Guide { page, start };
                 return Ok(());
             }
             if m == Menu::System && n == 5 {

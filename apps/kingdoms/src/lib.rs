@@ -31,6 +31,9 @@ impl Os for Phone<'_> {
     fn make_dir(&mut self, path: &str) {
         self.0.make_dir(path); // fails if it exists; the write that follows tells the rest
     }
+    fn language(&self) -> [u8; 4] {
+        self.0.language()
+    }
 }
 
 static mut SCENE: Scene = Scene::new();

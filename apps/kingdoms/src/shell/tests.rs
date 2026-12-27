@@ -7,6 +7,7 @@ struct World {
     script: Vec<(u32, u16, u16)>,
     files: HashMap<String, Vec<u8>>,
     no_card: bool,
+    ukrainian: bool,
     screen: Vec<u16>,
 }
 #[derive(Clone)]
@@ -45,6 +46,9 @@ impl Os for Bench {
         !w.no_card && w.files.insert(path.into(), data.to_vec()).is_none_or(|_| true)
     }
     fn make_dir(&mut self, _: &str) {}
+    fn language(&self) -> [u8; 4] {
+        if self.0.borrow().ukrainian { *b"uk\0\0" } else { *b"en\0\0" }
+    }
 }
 
 fn bench() -> Bench {
@@ -102,6 +106,36 @@ fn saves_survive_a_broken_copy_and_a_missing_card_is_told() {
 }
 
 #[test]
+fn the_guide_opens_before_the_first_game_and_goes_back() {
+    let b = bench();
+    play(&b, &[D + 5, key::OK, key::OK, key::LEFT], |a| assert_eq!(a.ctl.menu, Menu::Guide { page: 1, start: true }));
+    let b = bench();
+    play(&b, &[D + 5, key::OK, key::SOFT_R], |a| assert_eq!(a.ctl.menu, Menu::House));
+    let b = bench();
+    play(&b, &[D + 1, D + 1, key::SOFT_L, D + 9, D + 6, key::LEFT, key::SOFT_R], |a| assert_eq!(a.ctl.menu, Menu::System));
+}
+
+#[test]
+fn everything_the_shell_tells_is_translated() {
+    let mut g = Game::campaign(5, 0, 0);
+    let all = [Error::Invalid, Error::NotOwned, Error::Occupied, Error::Impassable, Error::NoMoves, Error::Peace, Error::TooFar, Error::Limit,
+        Error::Locked, Error::Poor, Error::NoTarget, Error::Refused];
+    let mut told: Vec<&str> = all.map(|e| explain(e, &g)).to_vec();
+    g.observer = true;
+    told.push(explain(Error::Locked, &g));
+    // the other lines are string literals given to `status`
+    let source = include_str!("../shell.rs");
+    told.extend(source.lines().filter(|l| l.contains("status = ")).flat_map(|l| l.split('"').skip(1).step_by(2)).filter(|t| !t.is_empty()));
+    assert!(told.len() >= 19, "{told:?}");
+    for t in told {
+        assert_ne!(Lang::Ukrainian.tr(t), t);
+    }
+    let b = bench();
+    b.0.borrow_mut().ukrainian = true;
+    play(&b, &[D + 1, D + 1], |a| assert_eq!(a.lang, Lang::Ukrainian));
+}
+
+#[test]
 fn arrows_repeat_while_held_and_stop_on_release() {
     let b = bench();
     play(&b, &[D + 1, D + 1], |_| {});
@@ -137,12 +171,12 @@ fn every_menu_is_usable_with_arrows() {
     }
 }
 
-/// `SHOTS=folder cargo test -p app-kingdoms shots` writes pictures to look at.
+/// `SHOTS=folder cargo test -p app-kingdoms shots` writes pictures to look at, with `SHOTS_LANG=uk` in Ukrainian.
 #[test]
 fn shots() {
     let Ok(folder) = std::env::var("SHOTS") else { return };
     let start = [D + 1, D + 1];
-    let cases: [(&str, &[u16]); 10] = [
+    let cases: [(&str, &[u16]); 20] = [
         ("house", &[]),
         ("map", &[D + 1, D + 1]),
         ("turns", &[D, D, D, key::POUND, key::RIGHT, key::OK]),
@@ -152,10 +186,21 @@ fn shots() {
         ("council", &[key::CALL]),
         ("system", &[key::SOFT_L, D + 9, D + 1]),
         ("goods", &[key::SOFT_L, D + 4, D + 1, key::DOWN]),
+        ("chronicle", &[D, D, D, D, key::SOFT_L, D + 7]),
+        ("overview", &[key::SOFT_L, D + 8]),
+        ("history", &[key::CALL, D + 4]),
+        ("city", &[key::SOFT_L, D]),
+        ("goals", &[key::SOFT_L, D + 9, D + 4]),
+        ("guide1", &[key::SOFT_L, D + 9, D + 6]),
+        ("guide2", &[key::SOFT_L, D + 9, D + 6, key::OK]),
+        ("guide4", &[key::SOFT_L, D + 9, D + 6, key::RIGHT, key::RIGHT, key::RIGHT]),
+        ("guide7", &[key::SOFT_L, D + 9, D + 6, key::LEFT, key::LEFT, key::LEFT]),
+        ("guide9", &[key::SOFT_L, D + 9, D + 6, key::LEFT]),
         ("zoom", &[key::STAR, key::STAR, key::POUND]),
     ];
     for (i, (name, keys)) in cases.into_iter().enumerate() {
         let b = bench();
+        b.0.borrow_mut().ukrainian = std::env::var("SHOTS_LANG").is_ok_and(|l| l == "uk");
         if i > 1 {
             play(&b, &start, |_| {});
         }

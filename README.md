@@ -86,6 +86,7 @@ English is built in, other languages are packs on the card, Ukrainian included (
 | `video` | Motion-JPEG AVI films with PCM sound |
 | `nes`, `gb` | emulators, see below |
 | `racer`, `demo3d` | 3D game and test scene |
+| `kingdoms` | Tiny Kingdoms, a turn-based strategy game, in English and Ukrainian |
 | `keys` | small example and key test |
 
 <details>
@@ -217,7 +218,7 @@ Settings > USB storage hands the SD card to a computer. `os/usb-msc` is the prot
 ## Known limits / not done
 
 - FAT32 only, 512-byte sectors, first partition. Long names are read; new files get 8.3 names.
-- One app at a time, cooperative: an app that ignores `EV_QUIT` hangs the phone unless the watchdog is on (service menu (dial `#*56767*#`)).
+- One app at a time, cooperative: an app that ignores `EV_QUIT` hangs the phone unless the watchdog is on (a switch in the service menu, `#*56767*#`, of debug builds).
 - The System API has no calls, SMS or network access, no notifications and no background apps (`docs/APP_API.md`, section 11).
 - GSM: networks that need A5/4 or 3G/4G are out of reach of the chip; weak cells often fail to register.
 - What nobody has checked by hand on the phone yet: [human-check-needed.md](docs/need_improve/human-check-needed.md). Open items: [docs/TODO.md](docs/need_improve/TODO.md).

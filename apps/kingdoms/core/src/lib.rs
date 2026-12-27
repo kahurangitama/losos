@@ -2,6 +2,8 @@
 pub mod input;
 pub mod render;
 pub mod save;
+pub mod guide;
+pub mod text;
 pub mod ui;
 pub const SIDE: usize = 32;
 pub const CELLS: usize = SIDE * SIDE;
