@@ -10,7 +10,7 @@ pub(crate) struct Console {
     trace: [u8; 14],
     retry_at: Option<u32>,
     held: Option<(u16, u32)>,
-    #[cfg(feature = "ram-trial")]
+    #[cfg(feature = "lab")]
     value: u32,
 }
 
@@ -207,7 +207,7 @@ impl Console {
                 adi_write(0x8200_157c, arg & 0xff);
                 reply[8..12].copy_from_slice(&adi_read(0x8200_157c).to_le_bytes());
             }
-            #[cfg(feature = "ram-trial")]
+            #[cfg(feature = "lab")]
             10 => match crate::bt::sample(arg) {
                 Some(v) => reply[8..12].copy_from_slice(&v.to_le_bytes()),
                 None => reply[5] = 1,
@@ -235,44 +235,44 @@ impl Console {
                 }
             }
             // FM receiver bring-up, one register at a time: 11 = remember a value, 12 = write it, 13 = read.
-            #[cfg(feature = "ram-trial")]
+            #[cfg(feature = "lab")]
             11 => self.value = arg,
-            #[cfg(feature = "ram-trial")]
+            #[cfg(feature = "lab")]
             12 if crate::fm::is_register(arg) => wr(arg as usize, self.value),
             // Word `arg` of what the JPEG encoder made last.
-            #[cfg(feature = "ram-trial")]
+            #[cfg(feature = "lab")]
             14 => match crate::jpeg::made(arg as usize) {
                 Some(v) => reply[8..12].copy_from_slice(&v.to_le_bytes()),
                 None => reply[5] = 1,
             },
-            #[cfg(feature = "ram-trial")]
+            #[cfg(feature = "lab")]
             13 if arg & 3 == 0 && matches!(arg, 0x8200_1180..=0x8200_11d7 | 0x8200_1400..=0x8200_15ff) => reply[8..12].copy_from_slice(&adi_read(arg).to_le_bytes()),
-            #[cfg(feature = "ram-trial")]
+            #[cfg(feature = "lab")]
             13 if arg & 3 == 0 && matches!(arg, 0x8b00_0000..=0x8b00_03ff) => reply[8..12].copy_from_slice(&rd(arg as usize).to_le_bytes()),
-            #[cfg(feature = "ram-trial")]
+            #[cfg(feature = "lab")]
             13 if crate::fm::is_register(arg) => reply[8..12].copy_from_slice(&rd(arg as usize).to_le_bytes()),
             // The recording for Bluetooth: DMA position, samples, rate; halves lost; times dry, queue, refused.
-            #[cfg(feature = "ram-trial")]
+            #[cfg(feature = "lab")]
             15 => {
                 for (out, v) in reply[8..36].chunks_exact_mut(4).zip(crate::audio::fm::record::seen().into_iter().chain([crate::audio::fm::record::lost()]).chain(crate::bt::sound::seen())) {
                     out.copy_from_slice(&v.to_le_bytes());
                 }
             }
             // Nothing runs for `arg` ms, as while flash is erased: how the radio stands it.
-            #[cfg(feature = "ram-trial")]
+            #[cfg(feature = "lab")]
             16 if arg <= 1000 => crate::irq::masked(|| {
                 let t = crate::hw::millis();
                 while crate::hw::millis().wrapping_sub(t) < arg {}
             }),
             // The same as a save does it; answers whether it was the time for it.
-            #[cfg(feature = "ram-trial")]
+            #[cfg(feature = "lab")]
             17 if arg <= 1000 => {
                 reply[8] = crate::dsp::service::quiet(|| crate::irq::masked(|| {
                     let t = crate::hw::millis();
                     while crate::hw::millis().wrapping_sub(t) < arg {}
                 })).is_some() as u8;
             }
-            #[cfg(feature = "ram-trial")]
+            #[cfg(feature = "lab")]
             18 => match crate::dsp::trace_word(arg as usize) {
                 Some(v) => reply[8..12].copy_from_slice(&v.to_le_bytes()),
                 None => reply[5] = 1,
@@ -302,7 +302,7 @@ impl Console {
                     out.copy_from_slice(&v.to_le_bytes());
                 }
             }
-            #[cfg(feature = "ram-trial")]
+            #[cfg(feature = "lab")]
             19 if arg == 0xfe => reply[8] = crate::nor::speed::stay_in_qpi() as u8,
             #[cfg(feature = "usb-debug")]
             19 => match crate::nor::speed::measure(arg as usize) {
@@ -314,10 +314,10 @@ impl Console {
                 }
                 None => reply[5] = 1,
             },
-            #[cfg(any(feature = "ram-resident", feature = "ram-trial"))]
+            #[cfg(feature = "ram-resident")]
             7 => {
-                reply[8..12].copy_from_slice(b"RAM1");
-                reply[12] = if cfg!(feature = "ram-resident") { 1 } else { 2 };
+                reply[8..12].copy_from_slice(b"RAM2");
+                reply[12] = if crate::cpu::trial() { 2 } else { 1 };
                 reply[16..48].copy_from_slice(RAM_PUBLIC);
             }
             _ => reply[5] = 1,

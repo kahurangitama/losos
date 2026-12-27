@@ -14,7 +14,7 @@ pub mod attach;
 pub mod service;
 pub mod line;
 mod packet;
-#[cfg(feature = "ram-trial")]
+#[cfg(feature = "lab")]
 pub(crate) use packet::trace_word;
 pub use packet::online;
 mod voice;

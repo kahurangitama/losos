@@ -105,6 +105,9 @@ sc_enter_mapped:
     ldr r0, [r0]
     ldr r1, =SC_MARKS
     str r0, [r1]
+    mrc p15, 0, r9, c1, c0, 0
+    ands r9, r9, #1                @ the MMU is on: a copy in RAM, started by `cpu::launch`
+    bne 8f
     ldr r0, =_early_start          @ quad reads of the flash, see nor/early.rs: copied to the bottom of the stack and called there
     ldr r1, =_early_end
     ldr r2, =_stack_low
@@ -123,7 +126,7 @@ sc_enter_mapped:
     blx r1
     mov r3, #0
     mcr p15, 0, r3, c7, c5, 0
-    ldr r4, =SC_TTB
+8:  ldr r4, =SC_TTB
     ldr r3, =0xc12                 @ section, full access, uncached
     mov r1, #0
 1:  orr r2, r3, r1, lsl #20
@@ -147,12 +150,29 @@ sc_enter_mapped:
     bne 2b
     mov r2, #0
     str r2, [r4, #0x3f * 4]        @ nothing below the stack
+    cmp r9, #0
+    beq 9f
+    mrc p15, 0, r0, c2, c0, 0      @ the pages that stand for the flash, from the table we were started with
+    ldr r0, [r0, #1 * 4]
+    bic r0, r0, #0xff
+    bic r0, r0, #0x300
+    ldr r1, =SC_PAGES
+    orr r2, r1, #0x11              @ coarse table, domain 0
+    str r2, [r4, #1 * 4]
+    add r2, r2, #0x400
+    str r2, [r4, #2 * 4]
+    add r3, r1, #512 * 4
+10: ldr r2, [r0], #4
+    str r2, [r1], #4
+    cmp r1, r3
+    bne 10b
+9:
 
     mov r1, #0
     mcr p15, 0, r1, c7, c6, 0      @ invalidate D-cache (it has never been on)
     mcr p15, 0, r1, c7, c10, 4     @ drain write buffer
-    mcr p15, 0, r1, c8, c7, 0      @ invalidate TLBs
     mcr p15, 0, r4, c2, c0, 0      @ translation table base
+    mcr p15, 0, r1, c8, c7, 0      @ invalidate TLBs
     mov r1, #1
     mcr p15, 0, r1, c3, c0, 0      @ domain 0 = client
     mrc p15, 0, r1, c1, c0, 0
@@ -201,34 +221,30 @@ sc_enter_mapped:
     b 4b
     .pool
 
-    @ void sc_launch(const void *image, size_t len, void *to): leave this firmware for one that lies in RAM: MMU and caches off,
-    @ copy it over whatever is at `to`, jump. Runs in place from the flash, never returns.
-    .section .text.sc_launch,"ax"
+    @ void sc_switch(const uint32_t *table): leave this firmware for the one that `table` shows at 0x00100000. The data cache goes off, the
+    @ MMU stays on: `sc_enter_mapped` knows by that. Runs from RAM, where both tables show the same. Never returns.
+    .section .text.sc_switch,"ax"
     .arm
-    .global sc_launch
-    .type sc_launch, %function
-sc_launch:
+    .global sc_switch
+    .type sc_switch, %function
+sc_switch:
     msr cpsr_c, #0xD3
 1:  mrc p15, 0, APSR_nzcv, c7, c14, 3
     bne 1b
     mov r3, #0
     mcr p15, 0, r3, c7, c10, 4
-    mrc p15, 0, r4, c1, c0, 0
-    bic r4, r4, #5
-    mcr p15, 0, r4, c1, c0, 0
-    nop
-    nop
-    nop
+    mrc p15, 0, r1, c1, c0, 0
+    bic r1, r1, #4
+    mcr p15, 0, r1, c1, c0, 0
+    mcr p15, 0, r3, c7, c6, 0
+    mcr p15, 0, r0, c2, c0, 0
     mcr p15, 0, r3, c8, c7, 0
-    mov r5, r2
-    add r1, r0, r1
-2:  cmp r0, r1
-    ldrcc r4, [r0], #4
-    strcc r4, [r5], #4
-    bcc 2b
-    mcr p15, 0, r3, c7, c10, 4
     mcr p15, 0, r3, c7, c5, 0
+    nop
+    nop
+    ldr r2, =0x00100000
     bx r2
+    .pool
 
     .section .text.sc_cpu,"ax"
     .arm
@@ -315,12 +331,37 @@ struct Ttb([u32; 4096]);
 #[no_mangle]
 static mut SC_TTB: Ttb = Ttb([0; 4096]);
 
+/// The pages of the two megabytes from [`IMAGE`] on, when they are a copy in RAM: one entry for each 4 KiB.
+#[repr(C, align(1024))]
+struct Pages([u32; 512]);
+#[no_mangle]
+static mut SC_PAGES: Pages = Pages([0; 512]);
+
+/// Where the firmware is linked: in the flash, or in the pages that stand for it.
+const IMAGE: usize = 0x0010_0000;
+
+/// Whether this firmware was loaded into RAM to be tried, instead of started from the flash. It is the same image, byte for byte; it must
+/// not write to the flash, where another one lies.
+pub fn trial() -> bool {
+    // SAFETY: written once, at the start
+    unsafe { core::ptr::read_volatile(&raw const SC_TTB.0[IMAGE >> 20]) & 3 == 1 }
+}
+
+/// Where in the RAM the flash's part of a trial begins; it reaches up to the Bluetooth controller's window.
+pub fn trial_from() -> Option<usize> {
+    // SAFETY: as above
+    trial().then(|| unsafe { core::ptr::read_volatile(&raw const SC_PAGES.0[0]) } as usize & !0xfff)
+}
+
 /// Milliseconds since the reset at some points of the start: 0 before the copy, 1 `__main`, 2 splash on, 3 card tried, 4 shell called, 5 its
 /// loop runs. For the console.
 #[no_mangle]
 static mut SC_MARKS: [u32; 6] = [0; 6];
 
 pub fn mark(i: usize) {
+    if !cfg!(feature = "usb-debug") {
+        return;
+    }
     // SAFETY: plain words, one writer.
     unsafe {
         if SC_MARKS[i] == 0 {
@@ -419,16 +460,50 @@ pub fn in_ram(f: usize) -> bool {
     control_register() & 1 != 0 && (0x0040_0000..0x0080_0000).contains(&f)
 }
 
-/// Start the firmware `image`, which was linked for `to` in the PSRAM and expects the MMU to be off.
+/// Start the firmware in the first `len` bytes of `room` without writing it to the flash: the MMU shows it where the flash was. `room` is
+/// the arena, up to its end. `stays`: so much of the image is used after its start and has to lie at the end of the arena; the rest is only
+/// what the start copies, and becomes part of the arena of the new firmware. Returns only if there is no room.
 ///
 /// # Safety
-/// Only from a firmware laid out by map.x. Nothing may be left running that writes to memory.
+/// Only from a firmware laid out by map.x, before anything uses the arena or a device that writes to memory.
 #[cfg(feature = "ram-resident")]
-pub unsafe fn launch(image: &[u8], to: usize) -> ! {
+#[inline(never)]
+pub unsafe fn launch(room: &mut [u32], len: usize, stays: usize) {
     extern "C" {
-        fn sc_launch(image: *const u8, len: usize, to: usize) -> !;
+        fn sc_switch(table: *const u32) -> !;
+        static _stack_low: u32;
     }
-    sc_launch(image.as_ptr(), image.len(), to)
+    const PAGE: usize = 4096;
+    let (keep, all) = (stays.next_multiple_of(PAGE), len.next_multiple_of(PAGE));
+    let end = room.as_ptr() as usize + room.len() * 4;
+    if stays > len || all > 512 * PAGE || end % PAGE != 0 || all / 4 > room.len() {
+        return;
+    }
+    let from = room.len() - all / 4;
+    room.copy_within(..len.div_ceil(4), from);
+    // what stays goes behind the rest
+    room[from..].rotate_left(keep / 4);
+    let rest = end - all;
+    // the tables lie at the bottom of the stack, which neither firmware needs that deep at its start
+    let table = (&raw const _stack_low as usize + 0x4000) as *mut u32;
+    let pages = table.add(4096);
+    core::ptr::copy_nonoverlapping(&raw const SC_TTB.0 as *const u32, table, 4096);
+    for i in 0..512 {
+        let at = i * PAGE;
+        // small pages with full access: RAM written back, flash written through
+        let entry = if at < keep {
+            (end - keep + at) as u32 | 0xffe
+        } else if at < all {
+            (rest + at - keep) as u32 | 0xffe
+        } else {
+            (IMAGE + at) as u32 | 0xffa
+        };
+        pages.add(i).write_volatile(entry);
+    }
+    for i in 0..2 {
+        table.add((IMAGE >> 20) + i).write_volatile(pages.add(i * 256) as u32 | 0x11);
+    }
+    sc_switch(table)
 }
 
 /// Drop everything cached, for when memory changed underneath the caches.

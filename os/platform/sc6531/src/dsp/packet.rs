@@ -35,7 +35,7 @@ const OUT: usize = 540;
 /// more than 5 together. Class 12 (4 and 4) works too, but this network gives it no more and an echo takes longer (E-147).
 const CLASS: u8 = 10;
 /// To compare them on the same cell: every other connection of a trial build as a phone of class 12. **Only for tests.**
-const COMPARE: bool = cfg!(feature = "ram-trial") && option_env!("E281_COMPARE").is_some();
+const COMPARE: bool = cfg!(feature = "lab") && option_env!("E281_COMPARE").is_some();
 static mut NOW: u8 = CLASS;
 /// The same with the window of TCP as it was before, 5,472 bytes (`E281_COMPARE=window`), or the class (any other value).
 fn small_window() -> bool {
@@ -55,7 +55,7 @@ fn most() -> Most {
 /// What the test of the internet may use: connections since the phone started, bytes of IP packets in each, milliseconds.
 const OPENS: u8 = 20;
 /// A trial build may load 200 KB, to see how a longer connection does. **Only for tests, costs data.**
-const LARGE: bool = cfg!(feature = "ram-trial") && option_env!("E281_LARGE").is_some();
+const LARGE: bool = cfg!(feature = "lab") && option_env!("E281_LARGE").is_some();
 const MOST_BYTES: u32 = if LARGE { 320_000 } else { 20_000 };
 const MOST_TIME: u32 = if LARGE { 600_000 } else { 120_000 };
 const ACCESS_POINT: &str = "internet";
@@ -168,10 +168,10 @@ pub(super) fn spent() -> bool {
 }
 
 /// What a connection did, for the console of a trial build: how many words, then four for each round or packet.
-#[cfg(feature = "ram-trial")]
+#[cfg(feature = "lab")]
 static mut TRACE: ([[u32; 4]; 1024], usize) = ([[0; 4]; 1024], 0);
 
-#[cfg(feature = "ram-trial")]
+#[cfg(feature = "lab")]
 pub(crate) fn trace_word(i: usize) -> Option<u32> {
     // SAFETY: words, only for looking at
     let (rows, n) = unsafe { &*(&raw const TRACE) };
@@ -194,7 +194,7 @@ pub(super) fn trace_settings(order: u8, power: u8, advance: u8, kind: u8) {
 }
 
 fn trace(_row: [u32; 4]) {
-    #[cfg(feature = "ram-trial")]
+    #[cfg(feature = "lab")]
     // SAFETY: in the job, the only writer
     unsafe {
         // of a long connection only the course: rounds, orders, holes and the file
@@ -607,7 +607,7 @@ impl Session<'_> {
             }
             OPENED += !load as u8;
             ASKED = 0;
-            #[cfg(feature = "ram-trial")]
+            #[cfg(feature = "lab")]
             {
                 TRACE.1 = 0;
             }

@@ -29,8 +29,8 @@ lzma-test = ["sc-shell/lzma-test"]
 # Caviar, the app store, over the phone's own network
 store = ["sc-shell/store", "soc-sc6531e/https", "dep:sc-store"]
 sleep-test = ["sc-shell/sleep-test"]
-ram-trial = ["usb-debug", "soc-sc6531e/ram-trial"]
-usb-debug = ["soc-sc6531e/usb-debug", "watchdog"]
+lab = ["usb-debug", "soc-sc6531e/lab"]
+usb-debug = ["soc-sc6531e/usb-debug", "sc-shell/dev", "watchdog"]
 # The hardware watchdog as a switch among the tests; without it only a restart from the crash screen uses it
 watchdog = ["soc-sc6531e/watchdog", "sc-shell/watchdog"]
 adc-capture = ["soc-sc6531e/adc-capture"]
@@ -39,4 +39,4 @@ autobench = ["sc-shell/autobench"]
 # Check the assembly memcpy/memset/memcmp against byte loops at start; hang if they are wrong (use with the emulator)
 selftest = []
 # Emulator-only: alias matrix idx 30 to END (the emulator cannot toggle the power key).
-emu-end = []
+emu-end = ["sc-shell/dev"]

@@ -349,6 +349,8 @@ def main():
             entry = q.add_mutually_exclusive_group()
             entry.add_argument("--manual", action="store_true", help="wait for manual BootROM entry")
             entry.add_argument("--hub", metavar="LOCATION:PORT", help="power-cycle dedicated uhubctl port")
+        if cmd == "ram-cycle":
+            q.add_argument("--build-id", help="try an image that is there already, instead of compiling")
         if cmd in ("run", "cycle", "ram-cycle"):
             q.add_argument("steps", nargs="*", help="key:ok[:ms] wait:500 shot reg:clock[:expected] regs:usb")
     args = p.parse_args()
@@ -395,9 +397,9 @@ def main():
     if args.op.startswith("ram-"):
         import ram
         if args.op == "ram-cycle":
-            ram.cycle(sys.modules[__name__], out, tag, steps)
+            ram.cycle(sys.modules[__name__], out, tag, steps, args.build_id)
         else:
-            ram.build(sys.modules[__name__], out, tag, args.op == "ram-resident")
+            ram.build(sys.modules[__name__], out, tag)
         return
     if args.op == "build" or (args.op == "cycle" and args.build_id is None):
         build(out, tag)

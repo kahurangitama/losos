@@ -1,15 +1,11 @@
 use std::{env, fs, path::{Path, PathBuf}};
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let trial = env::var_os("CARGO_FEATURE_RAM_TRIAL").is_some();
-    let resident = env::var_os("CARGO_FEATURE_RAM_RESIDENT").is_some();
-    assert!(!(trial && resident), "RAM trial and resident are distinct images");
     for part in ["map.x", "cold.x"] {
         fs::copy(part, out.join(part)).unwrap();
         println!("cargo:rerun-if-changed={part}");
     }
-    let memory = if trial { "trial.x" } else { "memory.x" };
-    let memory = fs::read_to_string(memory).unwrap() + &fs::read_to_string("layout.x").unwrap();
+    let memory = fs::read_to_string("memory.x").unwrap() + &fs::read_to_string("layout.x").unwrap();
     fs::write(out.join("memory.x"), memory).unwrap();
     // The packages of the apps that are in the firmware (`make bundled`), and the list of them for `main.rs`.
     let (mut code, mut list) = (String::new(), String::new());
@@ -22,7 +18,6 @@ fn main() {
         list += &format!("&APP{i}, ");
     }
     fs::write(out.join("bundled.rs"), format!("{code}static BUNDLED: &[&[u8]] = &[{list}];\n")).unwrap();
-    println!("cargo:rerun-if-changed=trial.x");
     println!("cargo:rerun-if-changed=layout.x");
     println!("cargo:rustc-link-arg-bins=--enable-non-contiguous-regions");
     // Version string of the boot splash: "<workspace version>[-<OS_TAG>].<build number, 4 digits>". The build number is the
@@ -36,7 +31,10 @@ fn main() {
     println!("cargo:rerun-if-changed=../../../.build_number");
     println!("cargo:rerun-if-env-changed=OS_TAG");
     println!("cargo:rustc-link-search={}", out.display());
-    println!("cargo:rustc-link-arg-bin=e281=-T{}", if trial { "link.x" } else { "map.x" });
+    println!("cargo:rustc-link-arg-bin=e281=-Tmap.x");
+    // what apps are promised (`ARENA` in tools/mkapp); the bring-up commands need some of it
+    let least = if env::var_os("CARGO_FEATURE_LAB").is_some() { "1M" } else { "2M" };
+    println!("cargo:rustc-link-arg-bin=e281=--defsym=_arena_least={least}");
     println!("cargo:rustc-link-arg-bin=bringup=-Tlink.x");
     println!("cargo:rerun-if-changed=memory.x");
     println!("cargo:rerun-if-changed=src/pinmap.rs");

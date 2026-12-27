@@ -227,10 +227,10 @@ fn powered<T>(what: impl FnOnce() -> T) -> T {
 }
 
 /// Where the last encoded data lies and how long it is, for the lab console.
-#[cfg(feature = "ram-trial")]
+#[cfg(feature = "lab")]
 static mut MADE: (usize, usize) = (0, 0);
 
-#[cfg(feature = "ram-trial")]
+#[cfg(feature = "lab")]
 pub fn made(word: usize) -> Option<u32> {
     // SAFETY: the console runs in the main code, as the encoder does; the place is ordinary RAM
     unsafe { (word < MADE.1).then(|| core::ptr::read_volatile((MADE.0 as *const u32).add(word))) }
@@ -335,7 +335,7 @@ pub fn encode(w: usize, h: usize, quant: &[[u8; 64]; 2], work: &mut [u8], rows: 
             return Err(e);
         }
     };
-    #[cfg(feature = "ram-trial")]
+    #[cfg(feature = "lab")]
     // SAFETY: as in `made`
     unsafe {
         MADE = (out.as_ptr() as usize, bytes.min(2 * half) / 4);

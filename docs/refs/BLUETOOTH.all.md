@@ -25,7 +25,7 @@ flowchart LR
 | none | `0x1f000000` | Mask ROM, not dumped |
 
 - **Window:** [`layout.x`](../../vendor/ergo/e281/layout.x) links blob B exactly at `0x04374000` and keeps firmware code out of `0x04374000..0x043b0000`.
-- **Clean copy:** the running controller writes the first ten 4 KiB pages of blob B (observed), so every start needs a fresh copy. A flash build copies it from NOR. A `ram-trial` build has no NOR copy: it keeps pages 0, 1, 8, 9, zeroes the other pages below 10 and checksums the rest.
+- **Clean copy:** the running controller writes the first ten 4 KiB pages of blob B (observed), so every start needs a fresh copy. A flash build copies it from NOR. A build tried from RAM copies it from the pages that stand for NOR.
 - **Cache:** flush and invalidate the D-cache over the window before the controller starts.
 
 ### Control registers

@@ -1,8 +1,11 @@
 //! Connects the shell to a real [`System`]: keys, display, app launching, the benchmark.
 use crate::pictures::Pictures;
+#[cfg(feature = "dev")]
 use crate::sweep::{self, sine, Sweep};
-use crate::{contacts::ENCODED_MAX as BOOK_MAX, draw, settings, wallpaper, Wallpaper, Action, Bench, Contacts, Host, Info, Saving, Screen, Shell};
+use crate::{contacts::ENCODED_MAX as BOOK_MAX, draw, settings, wallpaper, Wallpaper, Action, Contacts, Host, Info, Saving, Screen, Shell};
 use crate::home::NoticeKind;
+#[cfg(feature = "dev")]
+use crate::Bench;
 use crate::calls::Calls;
 use crate::messages::{Line, Messages, State, TEXT, WHO};
 use crate::ringer::{self, Ringer, Tune};
@@ -165,6 +168,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     shell.set_power_bank_supported(sys.platform.power_bank_supported());
     let mut measured_at = sys.platform.millis();
     let mut jack_at = measured_at;
+    #[cfg(feature = "dev")]
     let mut online_at = measured_at;
     let mut saver = Saver::new(&shell);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
@@ -283,22 +287,28 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         if shell.screen() != Screen::BtSettings && shell.bt.state.is_visible() {
             let _ = bt_ask(sys, &mut shell, Wish::Visible(false));
         }
+        #[cfg(feature = "dev")]
         let hardware_page = shell.screen() == Screen::Hardware;
-        // the chip is only talked to when somebody wants to see the answer, not on every boot
-        if !hardware_page {
-            shell.hardware.flash = None;
-        } else if shell.hardware.flash.is_none() {
-            shell.hardware.flash = sys.platform.probe_flash();
-            if shell.hardware.flash.is_some() {
-                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Hardware, 0);
+        #[cfg(not(feature = "dev"))]
+        let hardware_page = false;
+        #[cfg(feature = "dev")]
+        {
+            // the chip is only talked to when somebody wants to see the answer, not on every boot
+            if !hardware_page {
+                shell.hardware.flash = None;
+            } else if shell.hardware.flash.is_none() {
+                shell.hardware.flash = sys.platform.probe_flash();
+                if shell.hardware.flash.is_some() {
+                    shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Hardware, 0);
+                }
             }
-        }
-        if shell.screen() == Screen::Online && now.wrapping_sub(online_at) >= crate::online::EVERY_MS {
-            online_at = now;
-            let before = shell.online;
-            shell.set_online(sys.platform.gsm_online(), sys.platform.gsm_net().level);
-            if shell.online != before {
-                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Online, 0);
+            if shell.screen() == Screen::Online && now.wrapping_sub(online_at) >= crate::online::EVERY_MS {
+                online_at = now;
+                let before = shell.online;
+                shell.set_online(sys.platform.gsm_online(), sys.platform.gsm_net().level);
+                if shell.online != before {
+                    shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Online, 0);
+                }
             }
         }
         if now.wrapping_sub(jack_at) >= JACK_MS {
@@ -306,7 +316,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             let was = (shell.headset_plugged(), shell.hardware.bt_sign);
             shell.hardware.jack = sys.platform.jack_raw();
             shell.torch = sys.platform.torch_on();
-            shell.hardware.bt = sys.platform.bt_probe();
+            #[cfg(feature = "dev")]
+            {
+                shell.hardware.bt = sys.platform.bt_probe();
+            }
             shell.hardware.bt_sign = sys.platform.bt_indicator();
             let plugged = shell.headset_plugged();
             if was != (plugged, shell.hardware.bt_sign) {
@@ -523,11 +536,13 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             card_appeared(sys, &mut mgr, &mut shell);
             shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Menu, shell.redraw_sel());
         }
+        #[cfg(feature = "dev")]
         if shell.screen() == Screen::Tests && before != Screen::Tests {
             crate::testrun::refresh_switches(sys, &mut shell);
             let sel = shell.sel;
             shell.show(&mut ui, &Board::<S>::new(&mgr, book_ref(), pictures, None), Screen::Tests, sel);
         }
+        #[cfg(feature = "dev")]
         let action = if let Action::RunTest(i) = action {
             held = None;
             let (next, table) = crate::testrun::run(sys, &mut shell, i);
@@ -547,7 +562,9 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             action
         };
         match action {
-            Action::None | Action::RunTest(_) => {}
+            Action::None => {}
+            #[cfg(feature = "dev")]
+            Action::RunTest(_) => {}
             Action::Launch(i) => {
                 held = None;
                 after_star = None;
@@ -583,6 +600,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 let moved = mgr.swap(&mut sys.storage, from, to);
                 shell.tile_moved(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), to, moved);
             }
+            #[cfg(feature = "dev")]
             Action::Benchmark => {
                 held = None;
                 // SAFETY: single-threaded, only used here.
@@ -813,6 +831,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 shell.toast(&ui, message);
                 sys.touch();
             }
+            #[cfg(feature = "dev")]
             Action::AudioTest => {
                 held = None;
                 audio_session(sys, &mut ui, &mut shell, &mgr, pictures);
@@ -885,6 +904,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                     shell.toast(&ui, "Search failed");
                 }
             }
+            #[cfg(feature = "dev")]
             Action::ColorTest => {
                 held = None;
                 color_test(sys, shell.color_mode());
@@ -896,6 +916,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 held = None;
                 usb_session(sys, &mut ui, &mut shell, &mut mgr, pictures);
             }
+            #[cfg(feature = "dev")]
             Action::DisplayTest => {
                 held = None;
                 display_test(sys);
@@ -1105,9 +1126,11 @@ fn measure<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     shell.hardware.charge.update(shell.hardware.battery);
     shell.hardware.battery_registers = if shell.hardware.battery.is_none() { sys.platform.battery_registers() } else { None };
     shell.hardware.rtc = sys.platform.rtc_seconds();
+    #[cfg(feature = "dev")]
     if shell.hardware.pa_reading.is_none() {
         shell.hardware.pa_reading = sys.platform.speaker_select_reading();
     }
+    #[cfg(feature = "dev")]
     if shell.hardware.dma_full.is_none() {
         shell.hardware.dma_full = sys.platform.dma_full_channels();
     }
@@ -1252,8 +1275,10 @@ fn render_fast<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<
     }
 }
 
+#[cfg(feature = "dev")]
 const BENCH_PASSES: usize = 5;
 
+#[cfg(feature = "dev")]
 /// Each row is timed in `BENCH_PASSES` passes and the median is shown.
 /// Times real interactions the way the shell normally renders (straight into the framebuffer, changed rows only). All rows but "per frame" are latency: from the key
 /// press until the panel has the last pixel. "Scroll: per frame" is throughput: frames back to back, where drawing may
@@ -1322,6 +1347,7 @@ fn benchmark<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D,
     shell.show(ui, host, Screen::Results, 0);
 }
 
+#[cfg(feature = "dev")]
 /// Provokes partial-transfer glitches: many bands sent back to back, each one a separate transfer. A healthy display
 /// shows clean stripes; lost or garbled transfer tails show up as dots or notches at the right end of the stripes.
 /// Left toggles the driver's workarounds, OK runs again, right soft key leaves.
@@ -1368,6 +1394,7 @@ fn display_test<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System
     }
 }
 
+#[cfg(feature = "dev")]
 /// Gradients for comparing the two pixel formats. Four ramps (grey, red, green, blue), each drawn twice straight to the
 /// panel: the upper strip as RGB565, the lower as RGB666. On a 666 panel the lower strip has twice the steps in grey, red
 /// and blue (64 against 32), so its bands are half as wide; green is 6 bits in both and must look the same (the control).
@@ -1495,6 +1522,7 @@ fn usb_session<D: Display, K: Keypad, S: Storage, P: Platform>(
     shell.show_group(ui, &Board::<S>::new(mgr, book_ref(), pictures, None));
 }
 
+#[cfg(feature = "dev")]
 /// Audio test page: play a looping test signal and let the user change the output settings while it plays.
 /// Rows 0 to 3 are the signal, its level and two lab switches (backlight, loop); the rest are the platform's knobs.
 fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(

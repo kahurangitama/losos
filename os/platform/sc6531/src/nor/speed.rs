@@ -151,10 +151,10 @@ fn try_switch(to: usize) -> bool {
     ok
 }
 
-/// Sum of some of the flash: the start of this firmware, and a word from every 16 KiB of the chip for the address lines.
+/// Sum of some of the flash: the start of the vendor's code, which never changes and is never shown from RAM, and a word from every 16 KiB of the chip for the address lines.
 fn sum() -> u32 {
     let add = |s: u32, at: usize| s.rotate_left(1) ^ rd(at);
-    let s = (0x10_0000..0x10_4000).step_by(4).fold(0, add);
+    let s = (0..0x4000).step_by(4).fold(0, add);
     // below the saved records: they change
     (0..REGION).step_by(0x4000).fold(s, add)
 }
@@ -226,7 +226,7 @@ pub fn measure(index: usize) -> Option<FlashSpeed> {
             let (t, mut done, mut took) = (millis(), 0, 0);
             while done < 0x10_0000 && took < 60 {
                 (0..PART).step_by(32).for_each(|at| {
-                    rd(0x10_0000 + done + at);
+                    rd(done + at);
                 });
                 done += PART;
                 took = millis().wrapping_sub(t);
@@ -253,7 +253,7 @@ pub fn registers() -> [u32; 2] {
 }
 
 /// LAB: stay in QPI although the watchdog runs, to see what the ROM makes of it after the reset.
-#[cfg(feature = "ram-trial")]
+#[cfg(feature = "lab")]
 pub fn stay_in_qpi() -> bool {
     crate::irq::masked(|| {
         let ok = try_switch(0);

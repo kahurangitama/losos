@@ -27,13 +27,13 @@ canon_ref: docs/canon.ai.md
 | 4 | screenshot: size, then a separate 153600-byte RGB565 IN transfer | `shot` |
 | 5 | watchdog reset; arg must be `0x52535432` (RST2) | `reboot`, `probe-rom` |
 | 6 | write the low 8 bits of `HWRST_RTC`; arg = `0x525443 << 8 \| value` | `rtc:<value>` |
-| 7 | RAM boot role and key; `ram-resident`, `ram-trial` only | `ram-cycle` |
+| 7 | RAM boot role and key; `ram-resident` only | `ram-cycle` |
 | 8 | word of the last camera register snapshot (RAM copy) | `snap` |
 | 9 | entry of the last USB storage session log | `msclog` |
-| 10..=18 | driver bring-up, `ram-trial` only | `btlast` = op 10 |
+| 10..=18 | driver bring-up, feature `lab` only | `btlast` = op 10 |
 
 - Register groups: `clock pads bootpads reset usb ui dcam`. `reg:<name or addr>:<expected>` compares the full word and stops on a mismatch.
-- Writes: op 6; in `ram-trial` also ops 11 + 12, FM registers only. There is no arbitrary write.
+- Writes: op 6; with `lab` also ops 11 + 12, FM registers only. There is no arbitrary write.
 - **NOR image**, 4 MiB: live handset dump + ARM branches at `0x90b34` (our start) and `0x90c14` + firmware in `0x100000..0x300000`. Everything else comes from the live dump.
 
 ## Entrypoints & Refs

@@ -379,11 +379,13 @@ impl Shell {
     }
 
     /// Rows of the Audio test page: (name, largest value, value).
+    #[cfg(feature = "dev")]
     pub fn set_tune_rows(&mut self, rows: &[(&'static str, u8, u8)]) {
         self.tune_len = rows.len().min(self.tune_rows.len());
         self.tune_rows[..self.tune_len].copy_from_slice(&rows[..self.tune_len]);
     }
 
+    #[cfg(feature = "dev")]
     pub(crate) fn tune_screen(&mut self, root: Obj) {
         title(root, "Audio test");
         for i in 0..self.tune_len {

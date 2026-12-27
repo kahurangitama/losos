@@ -32,8 +32,6 @@ struct Inbox {
     /// The user has not decided yet.
     asked: bool,
 }
-/// In a section of its own: a RAM trial has no room for it in the ordinary RAM (layout.x).
-#[link_section = ".bss.behind_image"]
 static mut INBOX: Inbox = Inbox { data: [0; FILE_MAX], len: 0, name: [0; 48], name_len: 0, open: false, ready: false, parts: 0, last: false, whole: false, size: None, asked: false };
 
 fn inbox() -> &'static mut Inbox {

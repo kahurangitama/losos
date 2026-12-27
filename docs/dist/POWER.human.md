@@ -51,7 +51,7 @@ flowchart LR
 
 ## Збірка та інструменти
 
-- Сервісне меню `#*56767*#`: «Idle and sleep», «Interrupts», «Watchdog reset test», «Idle hold (power meter)».
+- Сервісне меню `#*56767*#` (лише в debug-збірках): «Idle and sleep», «Interrupts», «Watchdog reset test», «Idle hold (power meter)».
 - Глибокий сон потрапляє лише у збірку з ознакою `sleep-test`.
 - **Пастка:** емулятор не має watchdog, будильника RTC та регістрів сну. Успіх там означає лише, що код виконався.
 - **Пастка:** після вимкнення без кабелю тримайте червону клавішу 8–12 с. Причина не знайдена.

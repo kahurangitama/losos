@@ -26,10 +26,6 @@ const _: () = assert!(REGION % SECTOR == 0 && REGION + SIZE <= 0x3a_0000);
 
 /// Whether this code can go on while the flash cannot be read.
 fn in_ram() -> bool {
-    // all of a RAM trial lies in the PSRAM; it never writes to the flash (`Records`)
-    if cfg!(feature = "ram-trial") {
-        return true;
-    }
     // the hooks run from a copy of the fourth megabyte, shown at its own address
     #[cfg(any(feature = "adcfind", feature = "camhook"))]
     return cpu::runs_from(0x0030_0000, 0x0430_0000);
@@ -342,7 +338,8 @@ impl Nor for Records {
     }
 
     fn erase(&mut self, offset: usize) -> core::result::Result<(), Error> {
-        if cfg!(feature = "ram-trial") || offset % SECTOR != 0 || offset >= SIZE {
+        // a trial leaves the flash alone
+        if cpu::trial() || offset % SECTOR != 0 || offset >= SIZE {
             return Err(Error::Unsupported);
         }
         let (_, _, result) = session(|| {
@@ -356,7 +353,7 @@ impl Nor for Records {
     }
 
     fn program(&mut self, offset: usize, data: &[u8]) -> core::result::Result<(), Error> {
-        if cfg!(feature = "ram-trial") || offset > SIZE || data.len() > SIZE - offset {
+        if cpu::trial() || offset > SIZE || data.len() > SIZE - offset {
             return Err(Error::Unsupported);
         }
         if data.is_empty() {

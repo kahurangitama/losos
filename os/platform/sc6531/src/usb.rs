@@ -14,7 +14,7 @@ pub(crate) mod debug;
 mod ram;
 #[cfg(feature = "ram-resident")]
 pub use ram::ram_boot;
-#[cfg(any(feature = "ram-resident", feature = "ram-trial"))]
+#[cfg(feature = "ram-resident")]
 const RAM_PUBLIC: &[u8; 32] = include_bytes!(concat!(env!("OUT_DIR"), "/ram.pub"));
 use crate::hw::*;
 use sc_hal::{BlockDevice, UsbState};

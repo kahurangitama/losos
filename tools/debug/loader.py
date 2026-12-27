@@ -273,8 +273,8 @@ def deploy(out, stock_path, uf, manual, connect, discover, location, *, write=Fa
         compose_hook(stock, stock, hooked)
     elif write or verify:
         meta = json.loads((out / "manifest.json").read_text())
-        if meta["build"] != out.name or meta.get("kind") == "ram-trial":
-            raise RuntimeError("wrong build or RAM-only image")
+        if meta["build"] != out.name:
+            raise RuntimeError("wrong build")
         stock = stock_path.read_bytes()
         fw = (out / "firmware.bin").read_bytes()
         template = (out / "template.bin").read_bytes()

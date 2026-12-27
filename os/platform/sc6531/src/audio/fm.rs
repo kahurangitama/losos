@@ -391,13 +391,13 @@ pub mod record {
     }
 
     /// For the console: halves that ran full.
-    #[cfg(feature = "ram-trial")]
+    #[cfg(feature = "lab")]
     pub fn lost() -> u32 {
         rec().lost
     }
 
     /// For the console: the DMA's position (microphone: halves that ran full), samples so far, the rate.
-    #[cfg(feature = "ram-trial")]
+    #[cfg(feature = "lab")]
     pub fn seen() -> [u32; 3] {
         let r = rec();
         [if r.mic { r.lost } else { hw::rd(CH + DST) }, r.total, r.rate]

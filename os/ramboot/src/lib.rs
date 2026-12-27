@@ -5,8 +5,9 @@
 use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
 
-pub const BASE: usize = 0x0430_0000;
-pub const CAPACITY: usize = 1 << 20;
+/// Where the image is linked; it is the one for the flash.
+pub const BASE: usize = 0x0010_0000;
+pub const CAPACITY: usize = 2 << 20;
 pub const BEGIN: u32 = 0xffff_fff0;
 pub const SIG_A: u32 = BEGIN + 1;
 pub const SIG_B: u32 = BEGIN + 2;
@@ -17,7 +18,18 @@ const TOTAL: u32 = 90000;
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Continue,
-    Boot(usize),
+    /// Length of the image, and how much of it is used after its start.
+    Boot(usize, usize),
+}
+
+/// The end of what stays, as the image says behind its vectors (os/platform/sc6531/src/lib.rs).
+fn stays(image: &[u8]) -> Option<usize> {
+    let word = |at: usize| Some(u32::from_le_bytes(image.get(at..at + 4)?.try_into().ok()?));
+    // ARM B reset
+    if word(0)? != 0xea00_0006 || image.get(0x24..0x28)? != b"BOOT" {
+        return None;
+    }
+    (word(0x2c)? as usize).checked_sub(BASE).filter(|&n| n > 0 && n <= image.len())
 }
 
 pub struct Receiver<'a> {
@@ -114,11 +126,7 @@ impl<'a> Receiver<'a> {
                 self.key
                     .verify_strict(&hash, &Signature::from_bytes(&self.sig))
                     .map_err(|_| 5u8)?;
-                // ARM B reset in os/platform/sc6531/src/lib.rs.
-                if image[..4] != 0xea00_0006u32.to_le_bytes() {
-                    return Err(6);
-                }
-                return Ok(Action::Boot(self.size));
+                return stays(image).map(|n| Action::Boot(self.size, n)).ok_or(6);
             } else {
                 return Err(4);
             }
@@ -151,6 +159,8 @@ mod tests {
         header[16] = b'x';
         let mut image = [1; 64];
         image[..4].copy_from_slice(&0xea00_0006u32.to_le_bytes());
+        image[0x24..0x28].copy_from_slice(b"BOOT");
+        image[0x2c..0x30].copy_from_slice(&(BASE as u32 + 60).to_le_bytes());
         let hash = Sha256::new()
             .chain_update(header)
             .chain_update(image)
@@ -176,8 +186,22 @@ mod tests {
         for f in &frames[..4] {
             assert_eq!(rx.accept(f, 0), Ok(Action::Continue));
         }
-        assert_eq!(rx.accept(&frames[4], 0), Ok(Action::Boot(64)));
+        assert_eq!(rx.accept(&frames[4], 0), Ok(Action::Boot(64, 60)));
         assert_eq!(rx.accept(&frames[4], 0), Err(1));
+    }
+
+    #[test]
+    fn an_image_says_what_stays() {
+        let mut image = [0; 64];
+        image[..4].copy_from_slice(&0xea00_0006u32.to_le_bytes());
+        image[0x24..0x28].copy_from_slice(b"BOOT");
+        let mut with = |end: u32| {
+            image[0x2c..0x30].copy_from_slice(&end.to_le_bytes());
+            stays(&image)
+        };
+        assert_eq!((with(0x10_0001), with(0x10_0040)), (Some(1), Some(64)));
+        assert_eq!((with(0), with(0x10_0000), with(0x10_0041)), (None, None, None));
+        assert_eq!((stays(&image[..32]), stays(&[0; 64])), (None, None));
     }
 
     #[test]

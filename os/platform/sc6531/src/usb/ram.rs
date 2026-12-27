@@ -1,14 +1,13 @@
 //! USB lab boot window. The ROM download protocol is never involved.
 use super::*;
-use sc_ramboot::{Action, Receiver, BASE, CAPACITY};
+use sc_ramboot::{Action, Receiver, CAPACITY};
 
 /// # Safety
 /// Call once from the resident NOR image, IRQ/FIQ masked, before any DMA and before anything else uses `arena`: the image is received
-/// there and copied to where it runs, over this firmware, only when it is accepted.
+/// there, and takes the place of the flash only when it is accepted.
 pub unsafe fn ram_boot(arena: &'static mut [u32]) {
     let dst = arena.as_mut_ptr() as *mut u8;
     assert!(arena.len() * 4 >= CAPACITY);
-    core::ptr::write_bytes(dst, 0, CAPACITY);
     let buf = core::slice::from_raw_parts_mut(dst, CAPACITY);
     let mut usb = debug::Console::default();
     usb.initialize();
@@ -26,9 +25,9 @@ pub unsafe fn ram_boot(arena: &'static mut [u32]) {
         let result = rx.accept(&frame[..n], millis());
         match result {
             Ok(Action::Continue) => {}
-            Ok(Action::Boot(len)) => {
+            Ok(Action::Boot(len, stays)) => {
                 if crate::watchdog::arm_debug_reset() {
-                    boot = Some(len);
+                    boot = Some((len, stays));
                 } else {
                     ack[8] = 7;
                 }
@@ -51,7 +50,7 @@ pub unsafe fn ram_boot(arena: &'static mut [u32]) {
     w(ENDP_RST, 0xfff);
     w(ENDP_RST, 0);
     delay_ms(150);
-    if let Some(len) = boot {
-        crate::cpu::launch(core::slice::from_raw_parts(dst, len), BASE);
+    if let Some((len, stays)) = boot {
+        crate::cpu::launch(arena, len, stays);
     }
 }

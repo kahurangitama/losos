@@ -21,7 +21,7 @@ canon_ref: docs/guides/CANON.all.md
 | Light sleep | `WFI`, at most `nap_ms` = 30 ms per step; 4 ms (busy) while USB storage, sound, call audio, FM, vibration, camera, Bluetooth or an HTTPS load is active. A key ends it. On at boot | phone: 10.0 ms for 10, 50.0 for 50 |
 | Wake timer | GP timer 0 (line 4) is probed first; on the E281 it has no clock, so the system-timer alarm (`0x81003000`, line 24) is used. If both probes fail, sleep stays off and `idle` spins | phone |
 | Background job | `task.rs`: one job, own 32 KiB stack, entered from the timer interrupt and never interrupted; the main program gets at least 4 ms between its turns; `light_sleep` then waits on its ticks | code |
-| Watchdog | 20 s, ADI `0x82001040`; off at boot in release, on in `ram-trial` (cannot be switched there). Register map: canon `watchdog.adi_map` | phone: reset after 19.8 s, 2026-12-24 |
+| Watchdog | 20 s, ADI `0x82001040`; off at boot in release, on in a build tried from RAM. Register map: canon `watchdog.adi_map` | phone: reset after 19.8 s, 2026-12-24 |
 | RTC | Counters `0x82001180..8c` (s, min, h, day), read until two reads agree. Never written: the OS stores an offset | code |
 | RTC alarm | `ALM_UPD` `+0x20..2c`, enable `+0x30` bit 4, raw `+0x34`, clear `+0x38`. `RTC_SPARE` `+0x50` / update `+0x54`: low byte `0xa5` = may power on, `0xa4` = may not; high byte `0xbb` = clean power-off | phone: status 2.9-3.0 s after an alarm set 3 s ahead |
 | Power off | `RTC_SPARE` -> LDO power-down bits (CAMD, RF, USB, SIM1, SIM0, SD, CAMA, BTPA) -> unlock `0x82001588` = `0x6e7f`, wait for `0x8000` (100 ms) -> `POWER_PD_SW` `0x82001418` = `0x1f`. If the unlock fails, the LDOs are restored and it returns | phone: goes dark; see Hypotheses |
@@ -36,7 +36,7 @@ canon_ref: docs/guides/CANON.all.md
 - RTC, power off, battery, efuse, keypad light -> `power.rs`
 - deep sleep test -> `deep.rs`, feature `sleep-test`
 - policy -> `periph.rs` (`idle`, `nap_ms`), `os/kernel/src/lib.rs` (`next_event`), `os/shell/src/settings.rs` (`alarm_rtc`)
-- service menu `#*56767*#` -> `os/shell/src/tests.rs`, `testrun.rs`: Idle and sleep, Light sleep, Watchdog, Watchdog reset test, Interrupts, Idle hold
+- service menu `#*56767*#`, not in a release -> `os/shell/src/tests.rs`, `testrun.rs`: Idle and sleep, Light sleep, Watchdog, Watchdog reset test, Interrupts, Idle hold
 
 ## Vendor evidence (`soc:sc6531e`, `ps.S`)
 

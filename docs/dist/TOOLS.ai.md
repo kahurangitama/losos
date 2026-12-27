@@ -44,7 +44,7 @@ canon_ref: docs/guides/CANON.all.md
 | Unlock (auto-lock after 1 min by default) | `key:soft_l wait:100 key:star` |
 | Between keys | `wait:50` |
 | Home | `soft_l` Menu, `soft_r` Contacts |
-| Service menu | dial `#*56767*#` |
+| Service menu | dial `#*56767*#`; debug and emulator builds only (feature `dev` of `sc-shell`) |
 | Bluetooth on / search | 6-7 s, keys ignored / 10-11 s |
 | `ram-cycle shot` | 60-120 s |
 
@@ -63,7 +63,7 @@ Settings, top to bottom `[UPDATED_FROM_CODE]`: Profiles; Display; Appearance; So
 - Writing NOR needs the owner's approval each time. Before handing over an image: compare with stock, `make plan`, `make check-release`.
 - `tools/flash.sh` makes no backup and overwrites settings and messages; prefer `tools/e281 flash --write`.
 - Never retry an uncertain write: `tools/e281 verify --manual <id>`.
-- Never ship `make fw-debug` output.
+- Never ship `make fw-debug` output. A release has no console, service menu, tests or benchmarks: `make fw` fails if `tools/check_release.sh` finds any. New developer code goes behind `dev` (shell) or `usb-debug` (platform), and its name into that script.
 - After a takeover from running stock firmware the flash is in QPI mode: leave it before sending flash commands.
 - Dumps, backups, Bluetooth and DSP blobs, NV identity stay local. `bt_params.py` must never print NV identity.
 - `gb_ab.sh` replaces `apps/gb/core/src/ppu.rs` while it runs; after an interruption check `git diff`.

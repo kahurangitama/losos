@@ -21,12 +21,19 @@ sc-store = { path = "../store", optional = true }
 mkapp = { path = "../../tools/mkapp" }
 
 [features]
+# What only developers need: the service menu with its tests, the benchmarks, the hardware readings. **Never in a release**
+# (tools/check_release.sh)
+dev = []
 # The page that compares the LZMA unpacker with software (docs/LZMA_HW.md)
-lzma-test = ["dep:sc-lzma"]
-sleep-test = []
+lzma-test = ["dev", "dep:sc-lzma"]
+sleep-test = ["dev"]
 # The hardware watchdog among the tests
-watchdog = []
+watchdog = ["dev"]
 # Caviar, the app store (docs/dist/STORE.ai.md). Not in the release until there is HTTPS
 store = ["dep:sc-store", "dep:sc-lzma"]
 # Emulator measurements: run the UI benchmark by itself a few seconds after boot (see tools/os_bench.sh)
-autobench = []
+autobench = ["dev"]
+
+[[example]]
+name = "preview"
+required-features = ["dev"]

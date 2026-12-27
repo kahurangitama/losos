@@ -1,4 +1,5 @@
 /* The firmware in the flash and in RAM (Ergo E281: 4 MiB SPI-NOR, 4 MiB PSRAM). docs/need_improve/MEMORY_MAP_V2.md has the figures.
+   The same image is tried from RAM: then the MMU shows a copy of .boot, .cold and .bt_image, at the end of the arena, in place of the flash.
 
    Everything that stays lies side by side; all that is left is one arena, and its size follows from the rest.
 
@@ -28,7 +29,7 @@ SECTIONS
   /* runs before anything has been copied: may use nothing of the other sections */
   .boot ORIGIN(NOR) : {
     KEEP(*(.vectors))
-    *(.text.sc_map .text.sc_launch .text.sc_boot .text.sc_boot_init .rodata.sc_boot)
+    *(.text.sc_map .text.sc_boot .text.sc_boot_init .rodata.sc_boot)
     . = ALIGN(4);
     _early_start = .; /* runs from the bottom of the stack */
     *(.text.sc_early)
@@ -63,8 +64,6 @@ SECTIONS
     . = ALIGN(4);
     _ebss = .;
   } > RAM
-  _sbehind = _ebss; /* the Bluetooth file buffer is part of .bss here */
-  _ebehind = _ebss;
   .data : ALIGN(4) {
     _sdata = .;
     *(.data .data.*)
@@ -86,8 +85,11 @@ SECTIONS
   _arena_end = ORIGIN(RAM) + LENGTH(RAM);
   _enter = sc_enter_mapped;
   _boot = sc_boot_entry;
+  _stays = ADDR(.bt_image) + SIZEOF(.bt_image);
 
   ASSERT(_low_end <= _arena_end, "RAM overflow: the code reaches into the Bluetooth controller's window")
-  ASSERT(_arena_end - _arena_start >= 2M, "less than 2 MiB left for apps")
+  ASSERT(_arena_end - _arena_start >= _arena_least, "less than 2 MiB left for apps")
+  /* tried from RAM (cpu.rs, `launch`), the image lies at the end of the arena while the code is copied out of it */
+  ASSERT(_low_end + (_low_load + SIZEOF(.low) - ORIGIN(NOR)) + 8K <= _arena_end, "no room to try the image from RAM")
   ASSERT(_low_load + SIZEOF(.low) <= 0x00300000, "the image is too long for the flash tools (END in tools/debug/loader.py)")
 }

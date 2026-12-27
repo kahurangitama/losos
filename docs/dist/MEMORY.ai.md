@@ -33,7 +33,7 @@ canon_ref: docs/guides/CANON.all.md
 | `.bt_image` | copied to the window at Bluetooth start | blob B |
 | `.high`, `.low` | copied at boot; VA = PA - `0x03f00000` / PA - `0x03b00000` | hot code |
 
-- The RAM trial (`trial.x` + `layout.x`) and the bring-up binary (`memory.x` + `layout.x`) keep the older layout: arena 896 KiB / 1 MiB, stack 64 KiB.
+- Tried from RAM, the same image has its NOR part at the end of the arena, which is then about 1.4 MiB (`RAM_BOOT.ai.md`). Only the bring-up binary (`memory.x` + `layout.x`) keeps the older layout.
 
 **Largest static buffers**, bytes
 
@@ -67,8 +67,8 @@ DTR: not in chips with id `ef4016`. Page "Flash speed" of the tests and `tools/e
 
 ## Entrypoints & Refs
 
-- layout -> `vendor/ergo/e281/map.x`, `.cold` list -> `cold.x`; trial image -> `trial.x`, `layout.x`, `os/platform/sc6531/link.x`
-- copy, MMU table -> `os/platform/sc6531/src/cpu.rs` (`sc_enter_mapped`); trial and hooks -> `enable_caches`, `set_ram_exec`
+- layout -> `vendor/ergo/e281/map.x`, `.cold` list -> `cold.x`; bring-up -> `memory.x`, `layout.x`, `os/platform/sc6531/link.x`
+- copy, MMU table -> `os/platform/sc6531/src/cpu.rs` (`sc_enter_mapped`); hooks -> `enable_caches`, `set_ram_exec`
 - `memcpy`, `memset`, `memcmp`, division in ARM assembly -> `os/platform/sc6531/src/mem.rs`; check with feature `selftest`
 - CPU line of the UI benchmark -> `os/shell/src/cpuinfo.rs`
 
@@ -79,7 +79,7 @@ DTR: not in chips with id `ef4016`. Page "Flash speed" of the tests and `tools/e
 - A copy that does not read back equal is made again, without end: a dark screen then means bad PSRAM.
 - Every assembly symbol called from Thumb needs `.type %function`, or the call lands in ARM code in Thumb state.
 - DMA: clean before the device reads; clean and invalidate before and after it writes, 32-byte aligned.
-- RAM trial images must fit 1 MiB as a whole, have no `COLD` and an 896 KiB arena.
+- The image and the RAM below the arena must fit under the Bluetooth window together, or it cannot be tried from RAM (`map.x` asserts).
 
 ## Open Hypotheses
 

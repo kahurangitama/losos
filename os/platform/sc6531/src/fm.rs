@@ -537,7 +537,7 @@ pub fn close() {
 }
 
 /// Registers this driver uses, for the debug console of trial builds.
-#[cfg(feature = "ram-trial")]
+#[cfg(feature = "lab")]
 pub fn is_register(a: u32) -> bool {
     a & 3 == 0 && matches!(a, 0x8800_2000..=0x8800_2480 | 0x8d00_0000 | 0x2050_0040 | 0x8b00_0068 | 0x8b00_00a8 | 0x8b00_00ac | 0x8b00_02c8 | 0x8b00_02e4)
 }
