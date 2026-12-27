@@ -18,17 +18,11 @@ const DRAIN_MS: u32 = 300;
 
 /// Of a MIDI file that plays once, at most this much is heard.
 const ONCE: u32 = 10 * RATE;
-/// MIDI files leave room for many notes at once and are quiet: at most this much louder (256 = as it is) ...
-const BOOST: i32 = 768;
-/// ... and up to here.
-const CEILING: i32 = 20_000;
 
 #[derive(Default)]
 pub(crate) struct Ringer {
     /// The synthesizer makes the sound; `tune` is what is heard if it cannot go on.
     midi: bool,
-    /// How much louder it is made now.
-    boost: i32,
     made: u32,
     tune: Option<Tune>,
     again: bool,
@@ -52,7 +46,7 @@ impl Ringer {
         if !sys.platform.audio_open(RATE) {
             sys.tone_close();
         } else {
-            *self = Self { tune: Some(tune), midi, boost: BOOST, again, ..Self::default() };
+            *self = Self { tune: Some(tune), midi, again, ..Self::default() };
             self.tick(sys);
         }
     }
@@ -91,7 +85,6 @@ impl Ringer {
                         if !self.again && self.made + RATE / 10 >= ONCE {
                             sys.tone_fade();
                         }
-                        self.louder(&mut pcm);
                         pcm.len()
                     }
                     Some(_) => 0,
@@ -106,20 +99,6 @@ impl Ringer {
                 self.ended = Some(now);
             }
         }
-    }
-
-    /// Quiet passages up, but nothing over `CEILING`.
-    fn louder(&mut self, pcm: &mut [i16]) {
-        let peak = pcm.iter().map(|s| (*s as i32).abs()).max().unwrap_or(0).max(1);
-        let most = CEILING * 256 / peak;
-        // down at once, up slowly: a second from once to three times as loud
-        let from = self.boost.min(most);
-        let to = (from + 5).min(BOOST).min(most);
-        let n = pcm.len() as i32;
-        for (i, s) in pcm.iter_mut().enumerate() {
-            *s = (*s as i32 * (from + (to - from) * i as i32 / n) >> 8) as i16;
-        }
-        self.boost = to;
     }
 
     /// Returns how many samples were made: fewer than asked for at the end of the tune.
@@ -177,27 +156,6 @@ mod tests {
             assert!(jump < PEAK * 3 / 4, "{jump}");
             assert!(last.abs() < 200);
         }
-    }
-
-    #[test]
-    fn midi_is_made_louder_up_to_the_ceiling() {
-        let mut r = Ringer { boost: BOOST, ..Default::default() };
-        let wave = |peak: i32| core::array::from_fn::<i16, 160, _>(|i| if i % 20 < 10 { peak as i16 } else { -peak as i16 });
-        let mut out = |peak, blocks| {
-            let mut last = 0;
-            for _ in 0..blocks {
-                let mut b = wave(peak);
-                r.louder(&mut b);
-                assert!(b.iter().all(|s| (*s as i32).abs() <= CEILING));
-                last = b[159] as i32;
-            }
-            last.abs()
-        };
-        assert_eq!(out(3000, 1), 9000);
-        assert!((CEILING - 200..=CEILING).contains(&out(30_000, 1)));
-        assert!(out(3000, 1) < 2200, "not at once");
-        assert_eq!(out(3000, 200), 9000);
-        assert_eq!(out(0, 3), 0);
     }
 
     #[test]

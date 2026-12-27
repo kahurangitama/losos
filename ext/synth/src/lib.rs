@@ -13,6 +13,10 @@ const BLOCK: usize = 64;
 const SOUNDS: usize = 160;
 /// Full volume; it moves by `STEP` with every block.
 const FULL: i32 = 1 << 12;
+/// The engine leaves room for many notes at once, which makes most music far quieter than a recording: this much louder ...
+const LOUDER: i32 = 4;
+/// ... and where that is too much, no higher than this.
+const CEILING: i32 = 29_000;
 
 /// The file of the app.
 #[derive(Clone, Copy)]
@@ -85,6 +89,8 @@ struct Mix {
     /// Of music and effects: as wanted, and now.
     want: [i32; 2],
     now: [i32; 2],
+    /// What the ceiling leaves of the sound, 256 = all of it.
+    limit: i32,
 }
 
 fn ms(samples: u64, rate: u32) -> i32 {
@@ -103,7 +109,7 @@ fn start<const V: usize>(player: &mut Player<V>, bank: &mut Reader, mut silence:
 
 impl Mix {
     fn new(rate: u32) -> Option<Self> {
-        Some(Mix { rate, music: None, effects: [None, None], last: 0, live: GmSynth::new(rate).ok()?, want: [FULL; 2], now: [FULL; 2] })
+        Some(Mix { rate, music: None, effects: [None, None], last: 0, live: GmSynth::new(rate).ok()?, want: [FULL; 2], now: [FULL; 2], limit: 256 })
     }
 
     fn play(&mut self, call: &SynthCall, bank: &mut Reader) -> i32 {
@@ -181,8 +187,13 @@ impl Mix {
                 self.live.render(part, bank.pcm());
                 add(part, gains[1]);
             }
-            for (o, s) in out.iter_mut().zip(sum) {
-                *o = s.clamp(-32768, 32767) as i16;
+            // down at once for a peak, up again within a quarter of a second
+            let peak = sum.iter().map(|s| s.abs()).max().unwrap_or(0).max(1) * LOUDER;
+            let most = (CEILING * 256 / peak).min(256);
+            let from = self.limit.min(most);
+            self.limit = (from + 1 + 256 * 4 * BLOCK as i32 / self.rate as i32).min(most);
+            for (i, (o, s)) in out.iter_mut().zip(sum).enumerate() {
+                *o = (s * LOUDER * (from + ((self.limit - from) * i as i32 >> 6)) >> 8) as i16;
             }
         }
         any
@@ -367,6 +378,8 @@ mod tests {
         let mut p = Phone::open(288 << 10);
         assert_eq!(p.render(100), (vec![0; 100], 0));
         let ms = p.play(synth::MUSIC, DEMO, 0);
+        // so quiet that the ceiling is never reached; the glide there is over before the first note is loud
+        p.ask(synth::VOLUME, synth::MUSIC, 25, &[], &mut []);
         let (reads, used) = (p.reads, unsafe { (*(p.memory.as_ptr() as *const State)).sounds.used });
         std::println!("{ms} ms, {reads} sounds, {used} bytes; state {} bytes", size_of::<State>());
         assert!(reads > 3 && used < 200_000);
@@ -384,7 +397,7 @@ mod tests {
         let mut whole = SmfPlayer::<_, 32, 16>::new(losos_audio::midi::SliceSource(DEMO), 16_000, 0).unwrap();
         let mut want = vec![0; n];
         whole.render(&mut want, &mut losos_audio::midi::Whole(SAMPLES)).unwrap();
-        assert!(all[..n] == want);
+        assert!(all[1600..n].iter().zip(&want[1600..]).all(|(a, w)| (*a as i32 - *w as i32).abs() <= 4));
         assert_eq!(p.ask(synth::POSITION, synth::MUSIC, 0, &[], &mut []), synth::ENDED);
     }
 
@@ -446,6 +459,19 @@ mod tests {
             assert!(power(&p.render(4000).0) > 0, "{i}");
         }
         assert_eq!(Phone::new(64).ask(synth::OPEN, 0, 16_000, &[], &mut []), synth::MEMORY);
+    }
+
+    #[test]
+    fn it_is_loud_but_never_over_the_ceiling() {
+        let mut p = Phone::open(288 << 10);
+        // twelve notes at full strength
+        for k in 0..12 {
+            p.ask(synth::SEND, 0, 0x7F_00_90 | (48 + 3 * k) << 8, &[], &mut []);
+        }
+        p.play(synth::MUSIC, DEMO, 0);
+        let s = p.render(48_000).0;
+        let peak = s.iter().map(|x| (*x as i32).abs()).max().unwrap();
+        assert!((CEILING - 500..=CEILING).contains(&peak), "{peak}");
     }
 
     #[test]

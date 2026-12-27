@@ -16,9 +16,10 @@ status: active
 - **Extension call**: `ext_main(*mut SynthCall)`; state only in `memory`, no statics. Reads its samples through `read`.
 - **`SysApi::synth_*`**: `open(rate)`, `close`, `play(voice, data, len, flags)`, `send(message)`, `volume(voice, percent)`, `seek(voice, ms)`, `position(voice)`, `render(pcm, count)`. No permission. Codes `synth::*`; `MISSING` = no extension: an app must go on without music.
 - **Voices**: `MUSIC` one piece, 16 notes at once; `EFFECT` two pieces over it, 8 notes each; notes of `send` on channels of their own with the volume of the effects. `LOOP` starts again without a gap.
+- **Level**: four times what the engine gives, held under a peak of 29,000 (`LOUDER`, `CEILING`), as loud as a recording.
 - **Files**: SMF 0, 1, 2 (first pattern), at most 32 tracks. `data` must stay unchanged while it plays (`sc_sdk::synth::Synth` holds the borrow).
 - **SDK**: `sc_sdk::synth::Synth` = synthesizer and output: `open`, `music`, `effect`, `send`, `volume`, `pump`. An app that mixes sounds of its own takes `render` and `audio_write`.
-- **Tones** (Settings > Sound): files up to 64 KB from anywhere on the card, listed when the page opens. Kept as paths behind the permissions in the settings. A tone rests selected for 0.5 s = it is heard; a message tone and a trial end after 10 s. Raised to a peak of 20,000 (`ringer.rs`, `louder`). Missing, damaged or no extension = the built-in tune.
+- **Tones** (Settings > Sound): files up to 64 KB from anywhere on the card, listed when the page opens. Kept as paths behind the permissions in the settings. A tone rests selected for 0.5 s = it is heard; a message tone and a trial end after 10 s. Missing, damaged or no extension = the built-in tune.
 - **Scores**: `tools/score.rs` makes MIDI files of text scores in the `build.rs` of an app; example `apps/kingdoms/music`.
 
 ## Entrypoints & Refs
