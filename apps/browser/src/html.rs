@@ -1,16 +1,42 @@
+//! HTML as a stream of letters and tags.
 use core::ops::Range;
 
-pub enum Item {
+pub enum Item<'a> {
     Text(char),
-    /// The raw text of `<title>`.
-    Title(Range<usize>),
-    Break,
-    /// A paragraph or a heading begins or ends.
-    Gap,
-    Link(Range<usize>),
-    EndLink,
-    /// What the page is about begins here, behind the menus.
-    Main,
+    Open(&'a str, Attrs<'a>),
+    Close(&'a str),
+    /// What stands in an element whose contents are not HTML: `title`, `style`, `textarea`. Where it is in the source.
+    Raw(&'a str, Range<usize>),
+}
+
+#[derive(Clone, Copy)]
+pub struct Attrs<'a>(&'a str);
+
+impl<'a> Attrs<'a> {
+    #[cfg(test)]
+    pub fn new(text: &'a str) -> Self {
+        Self(text)
+    }
+    pub fn get(self, name: &str) -> Option<&'a str> {
+        attr(self.0, name)
+    }
+    pub fn has(self, name: &str) -> bool {
+        self.get(name).is_some() || self.0.split([' ', '\n', '\t', '/']).any(|a| a.eq_ignore_ascii_case(name))
+    }
+    pub fn number(self, name: &str) -> Option<i32> {
+        let v = self.get(name)?.trim().trim_end_matches("px");
+        v.parse().ok().filter(|v| (0..10_000).contains(v))
+    }
+}
+
+/// Where a part of `source` is in it.
+pub fn place(source: &str, part: &str) -> (u32, u32) {
+    let from = (part.as_ptr() as usize).wrapping_sub(source.as_ptr() as usize);
+    if from <= source.len() { (from as u32, (from + part.len()) as u32) } else { (0, 0) }
+}
+
+pub fn cut(source: &str, at: (u32, u32)) -> &str {
+    source.get(at.0 as usize..at.1 as usize).unwrap_or("")
 }
 
 fn entity(input: &str) -> Option<(char, usize)> {
@@ -42,7 +68,14 @@ fn entity(input: &str) -> Option<(char, usize)> {
         "copy" => '©',
         "deg" => '°',
         "euro" => '€',
-        "times" => 'x',
+        "times" => '×',
+        "prime" => '\'',
+        "larr" => '<',
+        "rarr" | "rsaquo" => '>',
+        "lsaquo" => '<',
+        "sect" => '§',
+        "reg" => '®',
+        "trade" => '™',
         "shy" | "zwnj" | "zwj" => '\u{ad}',
         _ => {
             let number = name.strip_prefix('#')?;
@@ -93,93 +126,63 @@ fn attr<'a>(mut attrs: &'a str, wanted: &str) -> Option<&'a str> {
     None
 }
 
-pub fn read(input: &str, mut emit: impl FnMut(Item)) {
+/// Elements whose contents are not shown, or are not HTML.
+const CLOSED: [&str; 13] = ["script", "style", "title", "svg", "template", "textarea", "iframe", "object", "video", "audio", "canvas", "math", "noembed"];
+
+pub fn read<'a>(input: &'a str, mut emit: impl FnMut(Item<'a>)) {
     let mut rest = input;
-    let mut hidden: Option<&str> = None;
     while !rest.is_empty() {
-        if let Some(name) = hidden {
-            let Some(start) = rest.find("</") else { break };
-            rest = &rest[start..];
-            let closing = &rest[2..];
-            if !closing
-                .get(..name.len())
-                .is_some_and(|s| s.eq_ignore_ascii_case(name))
-                || !closing
-                    .as_bytes()
-                    .get(name.len())
-                    .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>')
-            {
-                rest = closing;
-                continue;
-            }
-        }
         if let Some(comment) = rest.strip_prefix("<!--") {
-            let Some((_, after)) = comment.split_once("-->") else {
-                break;
-            };
+            let Some((_, after)) = comment.split_once("-->") else { break };
             rest = after;
-        } else if rest.starts_with('<')
-            && rest
-                .as_bytes()
-                .get(1)
-                .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'!' | b'/' | b'?'))
-        {
+            continue;
+        }
+        let is_tag = rest.starts_with('<') && rest.as_bytes().get(1).is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'!' | b'/' | b'?'));
+        if is_tag {
             let Some(end) = tag_end(rest) else { break };
             let tag = &rest[1..end];
-            let closing = tag.starts_with('/');
-            let tag = tag.strip_prefix('/').unwrap_or(tag);
-            let end_name = tag
-                .find(|c: char| c.is_ascii_whitespace() || c == '/')
-                .unwrap_or(tag.len());
-            let name = &tag[..end_name];
-            let is = |candidate: &str| name.eq_ignore_ascii_case(candidate);
-            if hidden.is_some() {
-                hidden = None;
-            } else if !closing && ["script", "style", "title", "svg", "template", "select", "textarea"].into_iter().any(is) {
-                if !tag.ends_with('/') {
-                    hidden = Some(name);
-                }
-                let from = input.len() - rest.len() + end + 1;
-                if is("title") {
-                    emit(Item::Title(from..from + input[from..].find('<').unwrap_or(0)));
-                }
-            } else if is("a") {
-                if closing {
-                    emit(Item::EndLink);
-                } else if let Some(value) = attr(&tag[end_name..], "href") {
-                    let start = value.as_ptr() as usize - input.as_ptr() as usize;
-                    emit(Item::Link(start..start + value.len()));
-                }
-            } else if !closing && (is("main") || is("article")) {
-                emit(Item::Main);
-            } else if is("li") {
-                emit(Item::Break);
-                if !closing {
-                    emit(Item::Text('-'));
-                    emit(Item::Text(' '));
-                }
-            } else if is("td") || is("th") {
-                emit(Item::Text(' '));
-            } else if ["p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "table", "blockquote"].into_iter().any(is) {
-                emit(Item::Gap);
-            } else if [
-                "br", "div", "hr", "tr", "section", "article", "header", "footer", "nav", "dt", "dd", "option", "pre", "form",
-            ]
-            .into_iter()
-            .any(is)
-            {
-                emit(Item::Break);
-            }
             rest = &rest[end + 1..];
+            if let Some(name) = tag.strip_prefix('/') {
+                emit(Item::Close(name.split(|c: char| c.is_ascii_whitespace() || c == '/').next().unwrap_or("")));
+                continue;
+            }
+            if tag.starts_with(['!', '?']) {
+                continue;
+            }
+            let (name, attrs) = tag.split_at(tag.find(|c: char| c.is_ascii_whitespace() || c == '/').unwrap_or(tag.len()));
+            let closed = CLOSED.iter().any(|c| c.eq_ignore_ascii_case(name)) && !tag.ends_with('/');
+            emit(Item::Open(name, Attrs(attrs)));
+            if closed {
+                let from = input.len() - rest.len();
+                let len = raw_end(rest, name);
+                emit(Item::Raw(name, from..from + len));
+                rest = &rest[len..];
+                rest = rest.find('>').filter(|_| !rest.is_empty()).map_or("", |i| &rest[i + 1..]);
+                emit(Item::Close(name));
+            }
         } else if let Some((ch, len)) = rest.starts_with('&').then(|| entity(rest)).flatten() {
             emit(Item::Text(ch));
             rest = &rest[len..];
         } else {
-            let ch = rest.chars().next().unwrap();
+            let Some(ch) = rest.chars().next() else { break };
             emit(Item::Text(ch));
             rest = &rest[ch.len_utf8()..];
         }
     }
+}
+
+/// How far the contents of an element go: to `</name`.
+fn raw_end(text: &str, name: &str) -> usize {
+    let mut at = 0;
+    while let Some(i) = text[at..].find("</") {
+        let after = &text[at + i + 2..];
+        let same = after.get(..name.len()).is_some_and(|s| s.eq_ignore_ascii_case(name));
+        if same && after.as_bytes().get(name.len()).is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/')) {
+            return at + i;
+        }
+        at += i + 2;
+    }
+    text.len()
 }
 
 pub fn decode_href<'a>(mut input: &str, output: &'a mut [u8]) -> Option<&'a str> {

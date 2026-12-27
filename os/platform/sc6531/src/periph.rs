@@ -200,15 +200,15 @@ impl Platform for Sc6531ePlatform {
     fn http_get(&mut self, url: &str, from: u32) -> bool {
         self.http_stop();
         if self.preview.is_none() {
-            self.load = crate::net::Load::start(url, Some(from));
+            self.load = crate::net::Load::file(url, from);
         }
         self.load.is_some()
     }
     #[cfg(feature = "https")]
-    fn http_page(&mut self, url: &str) -> bool {
+    fn http_page(&mut self, url: &str, want: sc_hal::Want) -> bool {
         self.http_stop();
         if self.preview.is_none() {
-            self.load = crate::net::Load::start(url, None);
+            self.load = crate::net::Load::page(url, want);
         }
         self.load.is_some()
     }

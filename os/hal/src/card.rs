@@ -19,7 +19,7 @@ pub const SCREENSHOTS: &str = "/Screenshots";
 pub const RECEIVED: &str = "/Received";
 
 /// The folder of an app in `DATA`, and the file it had in the root of the card.
-const APP_FILES: [(&str, &str); 4] = [("camera", "CAMERA.CFG"), ("recorder", "RECORDER.CFG"), ("radio", "RADIO.CFG"), ("gallery", "GALLERY.DAT")];
+const APP_FILES: [(&str, &str); 5] = [("browser", "BROWSER.DAT"), ("camera", "CAMERA.CFG"), ("recorder", "RECORDER.CFG"), ("radio", "RADIO.CFG"), ("gallery", "GALLERY.DAT")];
 const SAVES: &str = "saves";
 /// Longest path [`app_path`] makes.
 pub const APP_PATH: usize = 96;
@@ -106,17 +106,18 @@ const LONGEST_NAME: usize = 256;
 
 /// Make the folders of the system, if they are not there.
 pub fn folders<S: Storage + ?Sized>(st: &mut S) {
-    // the last one made
-    if st.list(PARTS, &mut |_, _| {}).is_ok() {
+    // the last one made, also on a card that a system before 0.9.5 has arranged
+    const LAST: &str = "/.losos/data/browser";
+    if st.list(LAST, &mut |_, _| {}).is_ok() {
         return;
     }
     for f in [SYSTEM, APPS, CELLULAR, DATA] {
         let _ = st.mkdir(f);
     }
-    for app in data_folders() {
+    for app in data_folders().filter(|a| !LAST.ends_with(a)) {
         let _ = Text::of(&mut [0; APP_PATH], &[DATA, "/", app]).map(|p| st.mkdir(p));
     }
-    for f in [CACHE, STORE, PARTS] {
+    for f in [CACHE, STORE, PARTS, LAST] {
         let _ = st.mkdir(f);
     }
 }
@@ -261,6 +262,7 @@ mod tests {
     fn apps_reach_their_files_and_not_the_systems() {
         for (path, want) in [
             ("/CAMERA.CFG", Some("/.losos/data/camera/CAMERA.CFG")),
+            ("/BROWSER.DAT", Some("/.losos/data/browser/BROWSER.DAT")),
             ("/gallery.dat", Some("/.losos/data/gallery/GALLERY.DAT")),
             ("/saves", Some("/.losos/data/gb")),
             ("/saves/", Some("/.losos/data/gb")),

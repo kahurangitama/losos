@@ -77,6 +77,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
             language: language::<D, K, S, P>,
             file_move: file_move::<D, K, S, P>,
             package_install: package_install::<D, K, S, P>,
+            net_picture: net_picture::<D, K, S, P>,
         }
     }
 }
@@ -686,6 +687,14 @@ extern "C" fn card_space<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *m
 }
 
 extern "C" fn net_get<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, url: *const u8, len: usize) -> i32 {
+    fetch::<D, K, S, P>(ctx, url, len, sc_hal::Want::Page)
+}
+
+extern "C" fn net_picture<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, url: *const u8, len: usize) -> i32 {
+    fetch::<D, K, S, P>(ctx, url, len, sc_hal::Want::Picture)
+}
+
+fn fetch<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, url: *const u8, len: usize, want: sc_hal::Want) -> i32 {
     use sc_abi::net;
     let s = unsafe { sys::<D, K, S, P>(ctx) };
     if s.app_perms & sc_abi::perm::INTERNET == 0 {
@@ -693,7 +702,7 @@ extern "C" fn net_get<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut 
     }
     let Ok(url) = core::str::from_utf8(bytes(url, len)) else { return net::BAD_ADDRESS };
     // the platform says no more than that there is no network
-    if s.platform.http_page(url) { 0 } else { net::OFF }
+    if s.platform.http_page(url, want) { 0 } else { net::OFF }
 }
 
 extern "C" fn net_poll<D: Display, K: Keypad, S: Storage, P: Platform>(ctx: *mut c_void, buf: *mut u8, cap: usize) -> i32 {

@@ -1,4 +1,5 @@
-//! Downloads over HTTPS. TLS 1.3 only; a server that cannot prove who it is gets nothing, and there is no way around that.
+//! Downloads over HTTPS. TLS 1.3 only; a server that cannot prove who it is gets nothing, and there is no way around that. Web pages
+//! (`page`) may also come over `http://`, where nothing is proved: whoever asks for them has to say so to the user.
 //!
 //! The caller brings the bytes to the server and back ([`Link`]), the time, the randomness and the [`Memory`], and polls.
 #![cfg_attr(not(test), no_std)]
@@ -22,7 +23,7 @@ use core::task::{Context, Poll, Waker};
 use embedded_tls::{Aes128GcmSha256, TlsConfig, TlsConnection, TlsContext};
 use pki_types::TrustAnchor;
 use head::Body;
-use sc_hal::{Http, HttpProblem as Problem};
+use sc_hal::{Http, HttpProblem as Problem, Want};
 
 /// An open connection to the server. Neither call waits: `None` = nothing now, `Some(0)` = closed.
 pub trait Link {
@@ -122,7 +123,17 @@ impl Memory {
 
 /// Host and path of an `https://` address; the port is always 443.
 pub fn parts(url: &str) -> Option<(&str, &str)> {
-    let rest = url.strip_prefix("https://")?;
+    split(url, "https://")
+}
+
+/// The same for an address of a web page: also the port, which is 80 for `http://`.
+pub fn page_parts(url: &str) -> Option<(&str, &str, u16)> {
+    let secure = parts(url).map(|(h, p)| (h, p, 443));
+    secure.or_else(|| split(url, "http://").map(|(h, p)| (h, p, 80)))
+}
+
+fn split<'a>(url: &'a str, scheme: &str) -> Option<(&'a str, &'a str)> {
+    let rest = url.strip_prefix(scheme)?;
     let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
     let fine = |s: &str| s.bytes().all(|b| b.is_ascii_graphic());
     let name = host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
@@ -151,31 +162,47 @@ impl<'a> Download<'a> {
 
     /// `over` for a web page (`Platform::http_page`).
     #[inline(never)]
-    pub fn page(memory: &'a mut Memory, link: Calls, url: &'a str, now: u64, seed: [u8; 32]) -> Result<Self, Problem> {
-        Self::page_over(memory, link, url, now, seed)
+    pub fn page(memory: &'a mut Memory, link: Calls, url: &'a str, want: Want, now: u64, seed: [u8; 32]) -> Result<Self, Problem> {
+        Self::page_over(memory, link, url, want, now, seed)
     }
 
     /// `page` over any link.
-    pub fn page_over(memory: &'a mut Memory, link: impl Link + 'a, url: &'a str, now: u64, seed: [u8; 32]) -> Result<Self, Problem> {
-        Self::start_as(&roots::ROOTS, memory, link, url, None, now, seed)
+    pub fn page_over(memory: &'a mut Memory, link: impl Link + 'a, url: &'a str, want: Want, now: u64, seed: [u8; 32]) -> Result<Self, Problem> {
+        if url.starts_with("http://") {
+            return Self::plain(memory, link, url, want);
+        }
+        Self::start_as(&roots::ROOTS, memory, link, url, Part::All(want), now, seed)
+    }
+
+    /// Without TLS. `secured` never becomes true.
+    fn plain(memory: &'a mut Memory, link: impl Link + 'a, url: &'a str, want: Want) -> Result<Self, Problem> {
+        let (host, path, _) = page_parts(url).ok_or(Problem::Address)?;
+        let Memory { pipe, place, .. } = memory;
+        *pipe.get_mut() = Pipe { data: [0; 512], at: 0, len: 0, secured: false };
+        let pipe = &*pipe;
+        let job = put(place, async move {
+            let mut link = Wire(link);
+            ask(&mut link, host, path, Part::All(want)).await?;
+            page(&mut link, &mut [0; 512], want, pipe).await
+        });
+        Ok(Self { job, pipe, end: None })
     }
 
     fn start_with(
         roots: &'a [TrustAnchor<'static>], memory: &'a mut Memory, link: impl Link + 'a, url: &'a str, from: u32, now: u64, seed: [u8; 32],
     ) -> Result<Self, Problem> {
-        Self::start_as(roots, memory, link, url, Some(from), now, seed)
+        Self::start_as(roots, memory, link, url, Part::From(from), now, seed)
     }
 
-    /// `from`: a file from there on; `None`: a web page.
     fn start_as(
-        roots: &'a [TrustAnchor<'static>], memory: &'a mut Memory, link: impl Link + 'a, url: &'a str, from: Option<u32>, now: u64, seed: [u8; 32],
+        roots: &'a [TrustAnchor<'static>], memory: &'a mut Memory, link: impl Link + 'a, url: &'a str, part: Part, now: u64, seed: [u8; 32],
     ) -> Result<Self, Problem> {
         let (host, path) = parts(url).ok_or(Problem::Address)?;
         let Memory { record, out, leaf, pipe, place } = memory;
         *pipe.get_mut() = Pipe { data: [0; 512], at: 0, len: 0, secured: false };
         let pipe = &*pipe;
         let trust = trust::Trust::new(host, now, roots, rng::Rng::new(seed), leaf);
-        let job = put(place, get(Wire(link), record, out, trust, path, from, pipe));
+        let job = put(place, get(Wire(link), record, out, trust, path, part, pipe));
         Ok(Self { job, pipe, end: None })
     }
 
@@ -224,8 +251,68 @@ fn put<'a, F: Future<Output = Result<(), Problem>> + 'a>(
     }
 }
 
+/// What of the address is asked for.
+#[derive(Clone, Copy)]
+enum Part {
+    /// A file, from this byte on.
+    From(u32),
+    /// A web page or a picture, however long.
+    All(Want),
+}
+
+/// The talk with a server, encrypted or not.
+trait Talk {
+    async fn hear(&mut self, to: &mut [u8]) -> Result<usize, ()>;
+    async fn say(&mut self, data: &[u8]) -> Result<usize, ()>;
+    async fn said(&mut self) -> Result<(), ()>;
+}
+impl<L: Link> Talk for Tls<'_, L> {
+    async fn hear(&mut self, to: &mut [u8]) -> Result<usize, ()> {
+        self.read(to).await.map_err(|_| ())
+    }
+    async fn say(&mut self, data: &[u8]) -> Result<usize, ()> {
+        self.write(data).await.map_err(|_| ())
+    }
+    async fn said(&mut self) -> Result<(), ()> {
+        self.flush().await.map_err(|_| ())
+    }
+}
+impl<L: Link> Talk for Wire<L> {
+    async fn hear(&mut self, to: &mut [u8]) -> Result<usize, ()> {
+        poll_fn(|_| ready(self.0.recv(to))).await.map_err(|_| ())
+    }
+    async fn say(&mut self, data: &[u8]) -> Result<usize, ()> {
+        match poll_fn(|_| ready(self.0.send(data))).await {
+            Ok(n) if n > 0 => Ok(n),
+            _ => Err(()),
+        }
+    }
+    async fn said(&mut self) -> Result<(), ()> {
+        Ok(())
+    }
+}
+
+/// The request.
+async fn ask(to: &mut impl Talk, host: &str, path: &str, part: Part) -> Result<(), Problem> {
+    let mut digits = [0; 10];
+    let (more, range) = match part {
+        Part::From(from) => ("\r\nRange: bytes=", head::decimal(from, &mut digits)),
+        Part::All(Want::Page) => ("\r\nUser-Agent: Mozilla/5.0 (Mobile; text) LosOS\r\nAccept: text/html, text/*;q=0.8\r\nAccept-Language: uk, en;q=0.8\r\nAccept-Encoding: identity", ""),
+        Part::All(Want::Picture) => ("\r\nUser-Agent: Mozilla/5.0 (Mobile; text) LosOS\r\nAccept: image/jpeg, image/png, image/x-icon, image/bmp\r\nAccept-Encoding: identity", ""),
+    };
+    let dash = if matches!(part, Part::From(_)) { "-" } else { "" };
+    for part in ["GET ", path, " HTTP/1.1\r\nHost: ", host, more, range, dash, "\r\nConnection: close\r\n\r\n"] {
+        let mut part = part.as_bytes();
+        while !part.is_empty() {
+            let n = to.say(part).await.map_err(|_| Problem::Network)?;
+            part = &part[n..];
+        }
+    }
+    to.said().await.map_err(|_| Problem::Network)
+}
+
 async fn get<L: Link>(
-    link: Wire<L>, record: &mut [u8], out: &mut [u8], mut trust: trust::Trust<'_>, path: &str, from: Option<u32>, pipe: &RefCell<Pipe>,
+    link: Wire<L>, record: &mut [u8], out: &mut [u8], mut trust: trust::Trust<'_>, path: &str, part: Part, pipe: &RefCell<Pipe>,
 ) -> Result<(), Problem> {
     let host = trust.host;
     let config = TlsConfig::new().with_server_name(host).enable_rsa_signatures();
@@ -240,23 +327,12 @@ async fn get<L: Link>(
     }
     pipe.borrow_mut().secured = true;
 
-    let mut digits = [0; 10];
-    let (more, range) = match from {
-        Some(from) => ("\r\nRange: bytes=", head::decimal(from, &mut digits)),
-        None => ("\r\nUser-Agent: Mozilla/5.0 (Mobile; text) LosOS\r\nAccept: text/html, text/*;q=0.8\r\nAccept-Language: uk, en;q=0.8\r\nAccept-Encoding: identity", ""),
-    };
-    let dash = if from.is_some() { "-" } else { "" };
-    for part in ["GET ", path, " HTTP/1.1\r\nHost: ", host, more, range, dash, "\r\nConnection: close\r\n\r\n"] {
-        let mut part = part.as_bytes();
-        while !part.is_empty() {
-            let n = tls.write(part).await.map_err(|_| Problem::Network)?;
-            part = &part[n..];
-        }
-    }
-    tls.flush().await.map_err(|_| Problem::Network)?;
-
+    ask(&mut tls, host, path, part).await?;
     let mut buf = [0; 512];
-    let Some(from) = from else { return page(&mut tls, &mut buf, pipe).await };
+    let from = match part {
+        Part::From(from) => from,
+        Part::All(want) => return page(&mut tls, &mut buf, want, pipe).await,
+    };
     let mut head = head::Head::new(from);
     let mut left = None;
     while left != Some(0) {
@@ -288,12 +364,14 @@ async fn hand_over(data: &[u8], pipe: &RefCell<Pipe>) {
 
 type Tls<'a, L> = TlsConnection<'a, Wire<L>, Aes128GcmSha256>;
 
-/// The answer to a request for a web page.
-async fn page<L: Link>(tls: &mut Tls<'_, L>, buf: &mut [u8; 512], pipe: &RefCell<Pipe>) -> Result<(), Problem> {
-    let mut head = head::PageHead::new();
+/// The answer to a request for a web page or a picture.
+async fn page(from: &mut impl Talk, buf: &mut [u8; 512], want: Want, pipe: &RefCell<Pipe>) -> Result<(), Problem> {
+    let mut head = head::PageHead::new(want);
     let mut body = None;
     loop {
-        let n = match tls.read(buf).await {
+        let n = match from.hear(buf).await {
+            // the end before the page was whole
+            Ok(0) if body != Some(Body::Open) => return Err(Problem::Network),
             Ok(n) => n,
             // without a length the end of the connection is the end of the page
             Err(_) if body == Some(Body::Open) => return Ok(()),

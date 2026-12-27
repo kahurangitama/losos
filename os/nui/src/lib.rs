@@ -122,6 +122,12 @@ pub fn text_width(f: Font, s: &[u8]) -> i32 {
     font::text_width(tree::FONTS[tree::sized(f as u8)], s)
 }
 
+/// [`text_width`] and the height of a line.
+pub fn line_size(f: Font, s: &[u8]) -> (i32, i32) {
+    let f = tree::FONTS[tree::sized(f as u8)];
+    (font::text_width(f, s), f.line as i32)
+}
+
 /// How many lines `s` takes when it is wrapped at `w`, and the width of the longest.
 pub fn text_block(f: Font, s: &[u8], w: i32) -> (i32, i32) {
     tree::text_block(tree::FONTS[tree::sized(f as u8)], s, w)

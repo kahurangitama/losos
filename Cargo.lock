@@ -45,35 +45,36 @@ dependencies = [
 
 [[package]]
 name = "app-books"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-sdk",
 ]
 
 [[package]]
 name = "app-browser"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
+ "sc-image",
  "sc-sdk",
 ]
 
 [[package]]
 name = "app-calculator"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-sdk",
 ]
 
 [[package]]
 name = "app-calendar"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-sdk",
 ]
 
 [[package]]
 name = "app-camera"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-3d",
  "sc-image",
@@ -82,14 +83,14 @@ dependencies = [
 
 [[package]]
 name = "app-clock"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-sdk",
 ]
 
 [[package]]
 name = "app-demo3d"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-3d",
  "sc-sdk",
@@ -97,14 +98,14 @@ dependencies = [
 
 [[package]]
 name = "app-files"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-sdk",
 ]
 
 [[package]]
 name = "app-gallery"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-image",
  "sc-sdk",
@@ -112,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "app-gb"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-abi",
  "sc-gb",
@@ -121,14 +122,14 @@ dependencies = [
 
 [[package]]
 name = "app-keys"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-sdk",
 ]
 
 [[package]]
 name = "app-kingdoms"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-sdk",
  "tiny-kingdoms",
@@ -136,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "app-music"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "miniz_oxide 0.8.9",
  "sc-sdk",
@@ -144,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "app-nes"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-nes",
  "sc-sdk",
@@ -152,11 +153,11 @@ dependencies = [
 
 [[package]]
 name = "app-paint"
-version = "0.9.4"
+version = "0.9.5"
 
 [[package]]
 name = "app-racer"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-3d",
  "sc-sdk",
@@ -164,7 +165,7 @@ dependencies = [
 
 [[package]]
 name = "app-radio"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "app-paint",
  "sc-sdk",
@@ -172,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "app-recorder"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "app-paint",
  "sc-sdk",
@@ -180,7 +181,7 @@ dependencies = [
 
 [[package]]
 name = "app-video"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-image",
  "sc-sdk",
@@ -334,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "dev-e281"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "drv-lcd-gc9307",
  "drv-lcd-st7789",
@@ -350,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "dev-e281-hook"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "drv-lcd-gc9307",
  "drv-lcd-st7789",
@@ -362,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "dev-sim"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "app-browser",
  "app-camera",
@@ -399,14 +400,14 @@ dependencies = [
 
 [[package]]
 name = "drv-lcd-gc9307"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-hal",
 ]
 
 [[package]]
 name = "drv-lcd-st7789"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-hal",
 ]
@@ -502,7 +503,7 @@ dependencies = [
 
 [[package]]
 name = "ext-wallpapers"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "losos-wallpaper",
  "sc-abi",
@@ -683,7 +684,7 @@ dependencies = [
 
 [[package]]
 name = "mkapp"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "ed25519-dalek",
  "png",
@@ -953,18 +954,18 @@ dependencies = [
 
 [[package]]
 name = "sc-3d"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-sdk",
 ]
 
 [[package]]
 name = "sc-abi"
-version = "0.9.4"
+version = "0.9.5"
 
 [[package]]
 name = "sc-appmgr"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "mkapp",
  "sc-abi",
@@ -974,22 +975,22 @@ dependencies = [
 
 [[package]]
 name = "sc-bluetooth"
-version = "0.9.4"
+version = "0.9.5"
 
 [[package]]
 name = "sc-fat"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-hal",
 ]
 
 [[package]]
 name = "sc-gb"
-version = "0.9.4"
+version = "0.9.5"
 
 [[package]]
 name = "sc-gfx"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-hal",
  "sc-nui",
@@ -997,18 +998,18 @@ dependencies = [
 
 [[package]]
 name = "sc-gsm"
-version = "0.9.4"
+version = "0.9.5"
 
 [[package]]
 name = "sc-hal"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-abi",
 ]
 
 [[package]]
 name = "sc-https"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "aes-gcm",
  "embedded-io-async",
@@ -1030,14 +1031,14 @@ dependencies = [
 
 [[package]]
 name = "sc-image"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "miniz_oxide 0.8.9",
 ]
 
 [[package]]
 name = "sc-kernel"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "mkapp",
  "sc-abi",
@@ -1049,22 +1050,22 @@ dependencies = [
 
 [[package]]
 name = "sc-lzma"
-version = "0.9.4"
+version = "0.9.5"
 
 [[package]]
 name = "sc-nes"
-version = "0.9.4"
+version = "0.9.5"
 
 [[package]]
 name = "sc-nui"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-hal",
 ]
 
 [[package]]
 name = "sc-ramboot"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "ed25519-dalek",
  "sha2",
@@ -1072,14 +1073,14 @@ dependencies = [
 
 [[package]]
 name = "sc-sdk"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-abi",
 ]
 
 [[package]]
 name = "sc-shell"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "mkapp",
  "sc-abi",
@@ -1096,7 +1097,7 @@ dependencies = [
 
 [[package]]
 name = "sc-store"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "ed25519-dalek",
  "mkapp",
@@ -1107,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "sc-usb-msc"
-version = "0.9.4"
+version = "0.9.5"
 
 [[package]]
 name = "sec1"
@@ -1205,7 +1206,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "soc-sc6531e"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sc-abi",
  "sc-bluetooth",

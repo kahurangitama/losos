@@ -264,6 +264,13 @@ pub trait Storage {
     }
 }
 
+/// What `Platform::http_page` may bring; anything else is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Want {
+    Page,
+    Picture,
+}
+
 /// What has come of a download since the last look at it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Http {
@@ -562,8 +569,9 @@ pub trait Platform {
     fn http_get(&mut self, _url: &str, _from: u32) -> bool {
         false
     }
-    /// `http_get` for a web page: of any length, also one the server does not know beforehand, and text only.
-    fn http_page(&mut self, _url: &str) -> bool {
+    /// `http_get` for a web page or a picture in one: of any length, also one the server does not know beforehand. The only one that takes
+    /// `http://` too: nobody proves then who the server is, and everybody on the way can read and change what comes.
+    fn http_page(&mut self, _url: &str, _want: Want) -> bool {
         false
     }
     /// Never waits. After `End` and `Failed` the download is over.

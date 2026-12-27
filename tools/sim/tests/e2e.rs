@@ -703,33 +703,107 @@ fn star_held_while_end_is_pressed_is_not_typed_afterwards() {
     assert!(home == after, "Home was left");
 }
 
-/// The browser with these pages of `a.test`; `keys` are pressed with the permission question on the screen. Returns the last screens.
-fn browse(tag: &str, pages: &[(&str, String)], keys: &str) -> Vec<Vec<u16>> {
-    let sd = sdcard(tag);
-    let web = sd.with_file_name("web").join("a.test");
-    fs::create_dir_all(&web).unwrap();
+/// The browser on the card `tag` with these files of `a.test`; `keys` are pressed with the permission question on the screen. Returns the
+/// last screens, which also go to `SHOTS`.
+fn browse(tag: &str, pages: &[(&str, Vec<u8>)], keys: &str) -> Vec<Vec<u16>> {
+    browse_again(sdcard(tag), tag, pages, keys)
+}
+
+fn browse_again(sd: PathBuf, tag: &str, pages: &[(&str, Vec<u8>)], keys: &str) -> Vec<Vec<u16>> {
+    let web = sim::web_of(&sd);
+    fs::create_dir_all(web.join("a.test")).unwrap();
     for (name, text) in pages {
-        fs::write(web.join(name), text).unwrap();
+        fs::write(web.join("a.test").join(name), text).unwrap();
     }
     let s = mkapp::AppSpec { permissions: sc_abi::perm::INTERNET, ..spec("com.sc6531e.browser", "Browser", None) };
     fs::write(sd.join(".losos/apps/browser.cvr"), mkapp::sim_app(&s, 9).unwrap()).unwrap();
     let script = sim::parse_script(&format!("ok,wait60,down,ok,wait60,{keys},end,end")).unwrap();
     let r = sim::run(sd, script);
     let shots = r.sh.borrow().snapshots.clone();
+    if let Ok(d) = std::env::var("SHOTS") {
+        shots.iter().enumerate().for_each(|(i, f)| sim::write_png(&PathBuf::from(&d).join(format!("{tag}{i}.png")), f));
+    }
     shots
+}
+
+/// "a.test" on the keys, in the line of the home screen.
+const A_TEST: &str = "up,ok,wait20,2,1,8,3,3,7,7,7,7,8,ok,wait1500";
+
+fn html(text: &str) -> Vec<u8> {
+    format!("<title>T</title><p>{text}</p>").into_bytes()
 }
 
 #[test]
 fn the_browser_follows_a_site_that_moved_and_needs_the_permission() {
-    // "a.test" on the keys
-    let address = "softl,wait20,2,1,8,3,3,7,7,7,7,8,ok,wait400,snap";
-    let page = |text: &str| format!("<title>T</title><p>{text}</p>");
-    let there = browse("web_there", &[("_", page("Hello")), ("_new", page("Hello"))], &format!("ok,wait60,{address}"));
-    let moved = browse("web_moved", &[("_", "MOVED /new".into()), ("_new", page("Hello"))], &format!("ok,wait60,{address}"));
-    let round = browse("web_round", &[("_", "MOVED /".into())], &format!("ok,wait60,{address}"));
-    let denied = browse("web_denied", &[("_", page("Hello"))], &format!("softr,wait60,{address}"));
-    assert!(there[0] == moved[0], "the page is shown wherever it is");
-    assert!(round[0] != there[0] && denied[0] != there[0] && denied[0] != round[0]);
+    let there = browse("web_there", &[("_", html("Hello"))], &format!("ok,wait60,{A_TEST},snap"));
+    let moved = browse("web_moved", &[("_", b"MOVED /new".to_vec()), ("_new", html("Hello"))], &format!("ok,wait60,{A_TEST},snap"));
+    let round = browse("web_round", &[("_", b"MOVED /".to_vec())], &format!("ok,wait60,{A_TEST},snap"));
+    let denied = browse("web_denied", &[("_", html("Hello"))], &format!("softr,wait60,{A_TEST},snap"));
+    let page = |f: &[u16]| f[46 * 240..290 * 240].to_vec();
+    assert!(page(&there[0]) == page(&moved[0]), "the page is shown wherever it is");
+    assert!(page(&round[0]) != page(&there[0]) && page(&denied[0]) != page(&there[0]) && page(&denied[0]) != page(&round[0]));
+}
+
+/// A BMP of one colour.
+fn picture(w: u32, h: u32, bgr: [u8; 3]) -> Vec<u8> {
+    let mut f = b"BM".to_vec();
+    f.extend([0; 8]);
+    f.extend(54u32.to_le_bytes());
+    f.extend([40, w, h].iter().flat_map(|n| n.to_le_bytes()));
+    f.extend([1, 0, 24, 0]);
+    f.extend([0; 24]);
+    let row = (w as usize * 3 + 3) & !3;
+    for _ in 0..h {
+        let mut r = bgr.repeat(w as usize);
+        r.resize(row, 0);
+        f.extend(r);
+    }
+    f
+}
+
+#[test]
+fn the_browser_shows_pictures_icons_and_keeps_favourites() {
+    let sd = sdcard("web_pics");
+    let page = html("Hello <img src=/red.bmp width=100 height=60><a href=/next>next</a>");
+    let files = [("_", page), ("_red.bmp", picture(50, 30, [0, 0, 255])), ("_favicon.ico", picture(32, 32, [0, 255, 0])), ("_next", html("Next one"))];
+    // the page, its picture; `*` keeps it; home; the page behind the link
+    let shots = browse_again(sd.clone(), "web_pics", &files, &format!("ok,wait60,{A_TEST},wait1500,snap,star,wait2500,snap,softr,wait500,snap"));
+    let has = |f: &[u16], c: u16| f.iter().filter(|&&p| p == c).count();
+    assert!(has(&shots[0], 0xf800) >= 100 * 60, "the picture in the size the page asked for");
+    assert_eq!(has(&shots[0], 0x07e0), 16 * 16, "the icon in the address bar");
+    assert!(shots[1] != shots[0], "the star");
+    assert_eq!(has(&shots[2], 0x07e0), 32 * 32, "the tile has the icon");
+    let file = fs::read(sd.join(".losos/data/browser/BROWSER.DAT")).unwrap();
+    assert!(file.windows(15).any(|w| w == b"https://a.test/"));
+    // it is there after a restart: the seventh tile
+    let shots = browse_again(sd, "web_pics", &[], "ok,wait300,snap,7,wait3000,snap,down,wait100,ok,wait3000,snap");
+    assert_eq!(has(&shots[0], 0x07e0), 32 * 32);
+    assert!(has(&shots[1], 0xf800) >= 100 * 60 && has(&shots[2], 0xf800) == 0);
+}
+
+#[test]
+fn the_browser_warns_before_a_page_without_encryption() {
+    let page = html("<a href='http://a.test/open'>open</a>");
+    let files = [("_", page), ("_open", html("Open page"))];
+    let go = format!("ok,wait60,{A_TEST},snap,down,wait50,ok,wait300,snap");
+    let shots = browse("web_bare", &files, &format!("{go},down,wait50,ok,wait1500,snap,softr,wait1500,snap,down,wait50,ok,wait1500,snap"));
+    let light = |f: &[u16]| f[100 * 240..240 * 240].iter().filter(|&&p| p > 0xf79e).count();
+    assert!(light(&shots[0]) > 20_000 && light(&shots[1]) < 2_000, "the question is no page");
+    assert!(light(&shots[2]) > 20_000, "the user opened it");
+    assert!(shots[4] == shots[2], "a site is asked about once");
+    // back leaves everything as it was, and the way with encryption is the first choice
+    let shots = browse("web_bare2", &files, &format!("{go},softr,wait1000,snap,ok,wait300,ok,wait1500,snap"));
+    assert!(shots[2][46 * 240..290 * 240] == shots[0][46 * 240..290 * 240] || light(&shots[2]) > 20_000);
+    assert!(light(&shots[3]) > 20_000 && shots[3][20 * 240..42 * 240] != shots[2][20 * 240..42 * 240]);
+}
+
+#[test]
+fn the_browser_sends_a_form() {
+    let page = html("<form action='/find'><input type=hidden name=k value='1 2'><input name=q><input type=submit value=Go></form>");
+    let found = [("_", page), ("_find?k=1%202&q=Ad", html("found"))];
+    let there = browse("web_form", &found, &format!("ok,wait60,{A_TEST},down,wait50,ok,wait100,2,wait1500,3,wait1500,ok,wait2000,snap"));
+    let not = browse("web_form2", &found[..1], &format!("ok,wait60,{A_TEST},down,wait50,ok,wait100,2,wait1500,3,wait1500,ok,wait2000,snap"));
+    assert!(there[0] != not[0], "the answer came from the address with both names");
 }
 
 #[test]

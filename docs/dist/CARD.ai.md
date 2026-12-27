@@ -19,7 +19,7 @@ canon_ref: docs/guides/CANON.all.md
 | `/.losos/apps/*.cvr` | apps and extensions | they are gone |
 | `/.losos/cellular/SMS1.BIN`, `SMS2.BIN` | messages, two copies written in turn | messages lost |
 | `/.losos/cellular/CALLS.BIN` | calls and their totals | list lost |
-| `/.losos/data/<app>/` | `camera`, `recorder`, `radio`, `gallery`: settings; `gb`, `kingdoms`: saved games | settings, games lost |
+| `/.losos/data/<app>/` | `camera`, `recorder`, `radio`, `gallery`: settings; `browser`: favourites with their icons; `gb`, `kingdoms`: saved games | settings, games lost |
 | `/.losos/cache/MENU.IDX` | the menu | made again; order from the settings, first 48 tiles |
 | `/.losos/cache/store/`, `parts/` | Caviar's lists and pictures; unfinished downloads | fetched again |
 | `/Screenshots`, `/Received`, `/DCIM`, `/Recordings` | screenshots, files by Bluetooth, camera, recorder | the user's |
@@ -27,7 +27,7 @@ canon_ref: docs/guides/CANON.all.md
 - **In the phone's memory**, with the settings: the paired Bluetooth device and the permissions of apps. Messages only while the card cannot be written.
 - **Move from older systems**: `arrange` runs at boot, on card insertion and after USB storage. It reads the root once; only if old files are there does it move them. `Storage::relocate` changes directory entries, never data. A move cut by a power loss leaves two names for one file; the next start removes the old one.
 - **Name taken** at the new place (an older system ran in between): saved games and settings: the file there stays as `old <name>`; packages: replaced; messages: read, joined and then deleted by `Messages::load`; screenshots and received files stay in the root.
-- **Apps** use the paths they always had: `app_path` leads `/saves/*`, `/CAMERA.CFG`, `/RECORDER.CFG`, `/RADIO.CFG`, `/GALLERY.DAT` into `/.losos/data`. `/.losos` is refused to them.
+- **Apps** use the paths they always had: `app_path` leads `/saves/*`, `/CAMERA.CFG`, `/RECORDER.CFG`, `/RADIO.CFG`, `/GALLERY.DAT`, `/BROWSER.DAT` into `/.losos/data`. `/.losos` is refused to them.
 
 ## Entrypoints & Refs
 

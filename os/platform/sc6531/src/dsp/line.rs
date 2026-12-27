@@ -27,6 +27,7 @@ enum State {
 struct Line {
     state: State,
     host: ([u8; HOST], usize),
+    port: u16,
     tries: u8,
     /// The server has answered.
     reached: bool,
@@ -54,7 +55,7 @@ enum Ear {
 
 const _: () = assert!(Stream::WINDOW < 12_288);
 static mut LINE: Line =
-    Line { state: State::Idle, host: ([0; HOST], 0), tries: 0, reached: false, came: Ring::new(), goes: Ring::new(), sent: 0, told: 0, given: 0, since: 0, ear: Ear::Shut };
+    Line { state: State::Idle, host: ([0; HOST], 0), port: 443, tries: 0, reached: false, came: Ring::new(), goes: Ring::new(), sent: 0, told: 0, given: 0, since: 0, ear: Ear::Shut };
 
 /// Only for the job, or with interrupts masked; no reference is kept.
 fn line() -> &'static mut Line {
@@ -94,8 +95,8 @@ pub fn step() -> u32 {
     if l[0] == 0 || l[OVER] != 0 { 0 } else { 1 + (0..OVER).rev().find(|&i| l[i] != 0).unwrap_or(0) as u32 }
 }
 
-/// Ask for a connection to `host`, port 443, instead of the one before.
-pub fn open(host: &str) -> bool {
+/// Ask for a connection to `host` instead of the one before.
+pub fn open(host: &str, port: u16) -> bool {
     if !task::running() || host.len() > HOST {
         return false;
     }
@@ -106,6 +107,7 @@ pub fn open(host: &str) -> bool {
         log()[0] = millis().max(1);
         let l = line();
         l.host.0[..host.len()].copy_from_slice(host.as_bytes());
+        l.port = port;
         (l.host.1, l.tries, l.reached, l.since, l.state) = (host.len(), 0, false, millis(), State::Wanted);
         l.came.clear();
         l.goes.clear();
@@ -154,6 +156,10 @@ pub(super) fn accept() -> Option<([u8; HOST], usize)> {
     }
     (l.state, l.tries, l.sent, l.told) = (State::Open, l.tries + 1, 0, 0);
     Some(l.host)
+}
+/// Of the server of the last order.
+pub(super) fn port() -> u16 {
+    line().port
 }
 /// The stay in the packet network was one of before.
 pub(super) fn old_stay() {

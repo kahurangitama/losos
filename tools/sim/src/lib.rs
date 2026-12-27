@@ -297,7 +297,7 @@ impl SimHttp {
 }
 
 /// Web pages for apps. With `SIM_WEB` set in the environment they come from the real sites, through the phone's own HTTPS code; otherwise from
-/// files in `web` next to the card: `web/<host>/<path, / as _>`. One that begins with `MOVED ` sends the browser on.
+/// files next to the card, see `web_of`: `<host>/<path, / as _>`. One that begins with `MOVED ` sends the browser on.
 pub enum SimPage { File(Vec<u8>, usize), Web(sc_https::Download<'static>), Failed(sc_hal::HttpProblem) }
 struct Socket(std::net::TcpStream);
 impl sc_https::Link for Socket {
@@ -308,9 +308,9 @@ fn wait(r: std::io::Result<usize>) -> Option<usize> {
     match r { Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => None, r => Some(r.unwrap_or(0)) }
 }
 impl SimPage {
-    fn get(web: &std::path::Path, url: &str) -> Self {
+    fn get(web: &std::path::Path, url: &str, want: sc_hal::Want) -> Self {
         use sc_hal::HttpProblem as Problem;
-        let Some((host, path)) = sc_https::parts(url) else { return Self::Failed(Problem::Address) };
+        let Some((host, path, port)) = sc_https::page_parts(url) else { return Self::Failed(Problem::Address) };
         if std::env::var_os("SIM_WEB").is_none() {
             return match std::fs::read(web.join(host).join(path.replace('/', "_"))) {
                 Ok(data) => Self::File(data, 0),
@@ -318,14 +318,14 @@ impl SimPage {
                 Err(_) => Self::Failed(Problem::Network),
             };
         }
-        let Ok(stream) = std::net::TcpStream::connect((host, 443)) else { return Self::Failed(Problem::Network) };
+        let Ok(stream) = std::net::TcpStream::connect((host, port)) else { return Self::Failed(Problem::Network) };
         stream.set_nonblocking(true).unwrap();
         let mut seed = [0; 32];
         std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom").unwrap(), &mut seed).unwrap();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         // a few pages in a run: they may stay
         let (memory, url) = (Box::leak(Box::new(sc_https::Memory::new())), Box::leak(url.to_owned().into_boxed_str()));
-        sc_https::Download::page_over(memory, Socket(stream), url, now, seed).map_or_else(Self::Failed, Self::Web)
+        sc_https::Download::page_over(memory, Socket(stream), url, want, now, seed).map_or_else(Self::Failed, Self::Web)
     }
     fn poll(&mut self, buf: &mut [u8]) -> sc_hal::Http {
         use sc_hal::{Http, HttpProblem as Problem};
@@ -393,8 +393,8 @@ impl Platform for SimPlatform {
             _ => { self.http = None; sc_hal::Http::Failed(sc_hal::HttpProblem::Network) }
         }
     }
-    fn http_page(&mut self, url: &str) -> bool {
-        self.page = Some(SimPage::get(&self.web, url));
+    fn http_page(&mut self, url: &str, want: sc_hal::Want) -> bool {
+        self.page = Some(SimPage::get(&self.web, url, want));
         true
     }
     fn http_stop(&mut self) { (self.http, self.page) = (None, None); }
@@ -686,13 +686,18 @@ fn start(sdcard: PathBuf, script: Vec<Step>, rings: std::ops::Range<u32>, blind:
     start_with(sdcard, script, rings, blind, offer, None, STORE, &[], false)
 }
 
+/// Where the web pages for a card lie: beside it, under its name and `-web`.
+pub fn web_of(sdcard: &std::path::Path) -> PathBuf {
+    sdcard.with_file_name(format!("{}-web", sdcard.file_name().unwrap_or_default().to_string_lossy()))
+}
+
 fn start_with(sdcard: PathBuf, script: Vec<Step>, rings: std::ops::Range<u32>, blind: bool, offer: SimOffer, ussd: Option<SimUssd>, store: sc_store::Source, bundled: &'static [&'static [u8]], locked_sim: bool) -> Sim {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let sh = new_shared(script);
     let log = Rc::new(RefCell::new(vec![]));
     let audio = Rc::new(RefCell::new(AudioState::default()));
     let arena: &'static mut [u32] = Box::leak(vec![0u32; 512 * 1024].into_boxed_slice());
-    let web = sdcard.with_file_name("web");
+    let web = web_of(&sdcard);
     let mut sys: SimSystem = sc_kernel::System::new(
         SimDisplay::new(sh.clone()), SimKeypad::new(sh.clone()), SimStorage(sdcard),
         SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone(), radio: None, radio_volume: 0, bt: SimBt::default(), mic: None, rings, blind, offer, ussd, http: None, page: None, web, locked_sim: locked_sim.then(sc_hal::dsp::Net::default) }, arena);

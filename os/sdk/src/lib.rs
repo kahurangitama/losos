@@ -467,6 +467,17 @@ impl<'a> Sys<'a> {
         usize::try_from(n).map_err(|_| n)
     }
 
+    /// Start a download of a picture (`net_get` is for pages); `http://` works too.
+    pub fn net_picture(&self, url: &str) -> Result<(), i32> {
+        if !self.has(core::mem::offset_of!(SysApi, net_picture) + core::mem::size_of::<usize>()) {
+            return Err(net::UNSUPPORTED);
+        }
+        match (self.0.net_picture)(self.0.ctx, url.as_ptr(), url.len()) {
+            0 => Ok(()),
+            e => Err(e),
+        }
+    }
+
     /// What the download waits for, `net::STEP_*`; 0 = this system does not say.
     pub fn net_step(&self) -> u32 {
         if self.has(core::mem::offset_of!(SysApi, net_step) + core::mem::size_of::<usize>()) { (self.0.net_step)(self.0.ctx) } else { 0 }

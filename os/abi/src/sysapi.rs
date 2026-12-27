@@ -245,6 +245,11 @@ pub struct SysApi {
     /// Install the package at `path`, which is moved to the other apps and extensions; an older version goes. The menu has it when the
     /// app returns. Returns the kind of the package (0 = an app) or one of `install::*`.
     pub package_install: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize) -> i32,
+
+    // ---- appended (OS 0.9.5); check `size` first. Needs the `internet` permission ----
+    /// Like `net_get`, for a picture: `net_poll` hands over the file as it is, JPEG, PNG, BMP or an icon. Since OS 0.9.5 both take
+    /// `http://` addresses too. **Nothing is encrypted or proved there**: an app must tell the user before it shows such a page.
+    pub net_picture: extern "C" fn(ctx: *mut c_void, url: *const u8, url_len: usize) -> i32,
 }
 
 /// Results of `SysApi::package_install`.
@@ -426,6 +431,11 @@ pub struct UiApi {
     // ---- appended; check `size` first ----
     /// Draw only the status bar (clock, battery) into `root`, for apps that draw their own page.
     pub status_bar: extern "C" fn(root: UiObj),
+
+    // ---- appended (OS 0.9.5); check `size` first ----
+    /// The size of `text` as one line of a label in `font`, at the text size the user chose: width in the low 16 bits, height of a line in
+    /// the high ones.
+    pub text_size: extern "C" fn(font: u32, text: *const u8, len: usize) -> u32,
 }
 
 /// Sample rates every audio backend must accept (the hardware DAC supports more).

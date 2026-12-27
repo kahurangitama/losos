@@ -1327,6 +1327,9 @@ mod tests {
     extern "C" fn file_move(_: *mut c_void, _: *const u8, _: usize, _: *const u8, _: usize) -> i32 {
         -1
     }
+    extern "C" fn net_picture(_: *mut c_void, _: *const u8, _: usize) -> i32 {
+        -1
+    }
     extern "C" fn package_install(_: *mut c_void, _: *const u8, _: usize) -> i32 {
         -1
     }
@@ -1400,6 +1403,7 @@ mod tests {
             language,
             file_move,
             package_install,
+            net_picture,
         }))
     }
 

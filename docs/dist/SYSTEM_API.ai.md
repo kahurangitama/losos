@@ -53,10 +53,12 @@ Keys: 1-4 up/down/left/right, 5 OK, 6/7 soft left/right, 8 Call, 9 End, 10 `*`, 
 | `radio_*` | - | 87500..108000 kHz, volume 0..10, starts silent |
 | `picture_load`, `film_frame` | - | Hardware JPEG, 64 KiB work; `picture_load` up to 1024x1024. `< 0` = decode it yourself |
 | `bt_send*` | `bluetooth` | `size` must equal the file size. Moves only inside `poll_event`; cancelled on exit |
-| `net_get/poll/stop/step` | `internet` | One text page over `https://`, TLS 1.3 only, moves on only in `net_poll`; codes `net::*`. `MOVED`: the bytes were the new address. `net_step`: what it waits for, `STEP_*`. The OS never switches the mobile network on; closed by the camera and at exit |
+| `net_get/poll/stop/step` | `internet` | One text page over `https://` (TLS 1.3 only) or, since OS 0.9.5, `http://`, where nothing is encrypted or proved and the app must say so; moves on only in `net_poll`; codes `net::*`. `MOVED`: the bytes were the new address. `net_step`: what it waits for, `STEP_*`. The OS never switches the mobile network on; closed by the camera and at exit |
 | `language` | - | Code of the language to speak, 4 bytes in a u32, first letter lowest; one of the package's `languages` if it lists any. OS 0.9.2 |
 | `file_move` | - | File or folder to another path, which names it too; the data is not copied, nothing is replaced. OS 0.9.4 |
 | `package_install` | - | Moves a `.cvr` to the installed ones (`CAVIAR.ai.md`); the kind, or `install::*`. OS 0.9.4 |
+| `net_picture` | `internet` | Like `net_get` for JPEG, PNG, BMP and icons (not SVG); then `net_poll`. OS 0.9.5 |
+| `UiApi::text_size` | - | Width and line height of a text at the size the user chose, `h << 16 \| w`. OS 0.9.5 |
 | all paths | - | `/saves/*` and the old settings files lead into `/.losos/data`; `/.losos` itself is refused, and names with a leading dot are not listed (`CARD.ai.md`) |
 | `input_*` | - | Layouts and T9; `input_select` changes the layout of the whole phone |
 

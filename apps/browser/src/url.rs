@@ -6,13 +6,16 @@ pub const ROOT: &str = "/www/";
 /// The page with the first links; not a file and not on the net.
 pub const HOME: &str = "home:";
 const WEB: &str = "https://";
+/// Nothing is encrypted there, and nobody proves who the server is.
+const OPEN: &str = "http://";
 const SEARCH: &str = "https://lite.duckduckgo.com/lite/?q=";
 
-/// `home:`, `/www/...` on the card (a folder ends with `/`), or `https://host/...`; and the selected row there.
+/// `home:`, `/www/...` on the card (a folder ends with `/`), or `https://host/...` or `http://host/...`.
 #[derive(Clone, Copy)]
 pub struct Address {
     bytes: [u8; MAX],
     len: usize,
+    /// How far the page is scrolled.
     pub row: usize,
 }
 
@@ -48,7 +51,35 @@ impl Address {
         Some(())
     }
     pub fn web(&self) -> bool {
+        self.secure() || self.text().starts_with(OPEN)
+    }
+    pub fn secure(&self) -> bool {
         self.text().starts_with(WEB)
+    }
+    fn scheme(&self) -> &'static str {
+        if self.secure() { WEB } else { OPEN }
+    }
+    /// The server's name.
+    pub fn host(&self) -> &str {
+        if !self.web() {
+            return "";
+        }
+        let rest = &self.text()[self.scheme().len()..];
+        &rest[..rest.find('/').unwrap_or(rest.len())]
+    }
+    /// What stands behind `https://`.
+    pub fn short(&self) -> &str {
+        if self.web() { self.text()[self.scheme().len()..].trim_end_matches('/') } else { self.text() }
+    }
+    /// `short` with the letters its `%D0%9A` stand for.
+    pub fn plain<'a>(&self, to: &'a mut [u8; MAX]) -> &'a str {
+        unescape(self.short(), to).filter(|t| !t.chars().any(char::is_control)).unwrap_or("")
+    }
+    /// The same page over the other scheme.
+    pub fn other_scheme(&self, secure: bool) -> Option<Self> {
+        let mut a = Self::new(if secure { WEB } else { OPEN })?;
+        a.append(self.text().get(self.scheme().len()..)?)?;
+        Some(a)
     }
     pub fn home(&self) -> bool {
         self.text() == HOME
@@ -63,12 +94,12 @@ fn in_address(b: u8) -> bool {
 }
 
 /// Start of an address on the net: the host in small letters. No other port, no name and password before the host.
-fn site(host: &str) -> Option<Address> {
-    let host = host.strip_suffix(":443").unwrap_or(host);
+fn site(scheme: &str, host: &str) -> Option<Address> {
+    let host = host.strip_suffix(if scheme == WEB { ":443" } else { ":80" }).unwrap_or(host);
     if host.is_empty() || host.len() > 64 || !host.contains('.') || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')) {
         return None;
     }
-    let mut a = Address::new(WEB)?;
+    let mut a = Address::new(scheme)?;
     let from = a.len;
     a.append(host)?;
     a.bytes[from..a.len].make_ascii_lowercase();
@@ -76,10 +107,10 @@ fn site(host: &str) -> Option<Address> {
 }
 
 /// `host/path?query` without the scheme.
-fn on_the_net(rest: &str) -> Option<Address> {
+fn on_the_net(scheme: &str, rest: &str) -> Option<Address> {
     let rest = rest.split('#').next()?;
     let (host, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
-    let mut a = site(host)?;
+    let mut a = site(scheme, host)?;
     if !path.starts_with('/') {
         a.append("/")?;
     }
@@ -91,18 +122,22 @@ fn after<'a>(text: &'a str, scheme: &str) -> Option<&'a str> {
     text.get(..scheme.len())?.eq_ignore_ascii_case(scheme).then(|| &text[scheme.len()..])
 }
 
+/// An address with a scheme.
+fn whole(text: &str) -> Option<Option<Address>> {
+    [WEB, OPEN].iter().find_map(|s| after(text, s).map(|rest| on_the_net(s, rest)))
+}
+
 /// What the user typed: an address, or words to look for.
 pub fn typed(text: &str) -> Option<Address> {
     let text = text.trim();
     if text.is_empty() {
         return None;
     }
-    // everybody speaks https by now, and we speak nothing else
-    if let Some(rest) = after(text, "https://").or_else(|| after(text, "http://")) {
-        return on_the_net(rest);
+    if let Some(a) = whole(text) {
+        return a;
     }
     if !text.contains(char::is_whitespace) {
-        if let Some(a) = on_the_net(text) {
+        if let Some(a) = on_the_net(WEB, text) {
             return Some(a);
         }
     }
@@ -124,6 +159,23 @@ fn unescape<'a>(text: &str, to: &'a mut [u8; MAX]) -> Option<&'a str> {
     str::from_utf8(&to[..len]).ok()
 }
 
+/// Add `name=value` of a form to an address.
+pub fn add_answer(to: &mut Address, name: &str, value: &str) -> Option<()> {
+    let first = !to.text().contains('?');
+    to.append(if first { "?" } else { "&" })?;
+    to.append_escaped(name, |b| b.is_ascii_alphanumeric())?;
+    to.append("=")?;
+    to.append_escaped(value, |b| b.is_ascii_alphanumeric())
+}
+
+/// `address` without what stands behind `?`.
+pub fn without_query(address: &Address) -> Address {
+    let mut a = *address;
+    a.len = a.text().find('?').unwrap_or(a.len);
+    a.row = 0;
+    a
+}
+
 /// The search engine's links lead over its own counter; the real address is in them.
 fn real(link: Address) -> Address {
     let direct = || {
@@ -137,8 +189,8 @@ fn real(link: Address) -> Address {
 /// Where `href`, free of entities, leads from `base`. Pages of the net cannot lead to the card.
 pub fn follow(base: &Address, href: &str) -> Option<Address> {
     let href = href.trim();
-    if let Some(rest) = after(href, "https://").or_else(|| after(href, "http://")) {
-        return on_the_net(rest).map(real);
+    if let Some(a) = whole(href) {
+        return a.map(real);
     }
     if base.home() {
         return if href == ROOT { Address::new(ROOT) } else { None };
@@ -147,7 +199,7 @@ pub fn follow(base: &Address, href: &str) -> Option<Address> {
         return on_card(base, href);
     }
     if let Some(rest) = href.strip_prefix("//") {
-        return on_the_net(rest).map(real);
+        return on_the_net(base.scheme(), rest).map(real);
     }
     let href = href.split('#').next()?;
     // `mailto:`, `javascript:` and others
@@ -155,7 +207,8 @@ pub fn follow(base: &Address, href: &str) -> Option<Address> {
         return None;
     }
     let old = base.text();
-    let path_at = WEB.len() + old[WEB.len()..].find('/')?;
+    let from = base.scheme().len();
+    let path_at = from + old[from..].find('/')?;
     let old_path = old[path_at..].split('?').next()?;
     let mut a = Address::new(&old[..path_at])?;
     if href.starts_with('?') {
@@ -246,11 +299,25 @@ mod tests {
     fn typed_addresses_and_words() {
         let t = |s| typed(s).map(|a| a.text().to_string());
         assert_eq!(t(" Example.ORG ").as_deref(), Some("https://example.org/"));
-        assert_eq!(t("http://a.b/C?d#e").as_deref(), Some("https://a.b/C?d"));
+        assert_eq!(t("http://a.b/C?d#e").as_deref(), Some("http://a.b/C?d"));
         assert_eq!(t("a.b?q=1").as_deref(), Some("https://a.b/?q=1"));
         assert_eq!(t("погода Київ").as_deref(), Some("https://lite.duckduckgo.com/lite/?q=%D0%BF%D0%BE%D0%B3%D0%BE%D0%B4%D0%B0%20%D0%9A%D0%B8%D1%97%D0%B2"));
         assert_eq!(t("nokia").as_deref(), Some("https://lite.duckduckgo.com/lite/?q=nokia"));
         assert_eq!((t(""), t("https://user@host.com/"), t("https://a.b:80/")), (None, None, None));
+        assert_eq!(t("http://a.b:80").as_deref(), Some("http://a.b/"));
+    }
+
+    #[test]
+    fn parts_and_answers() {
+        let a = Address::new("http://a.b/c?x=1").unwrap();
+        assert_eq!((a.host(), a.secure(), a.short()), ("a.b", false, "a.b/c?x=1"));
+        assert_eq!(a.other_scheme(true).unwrap().text(), "https://a.b/c?x=1");
+        assert_eq!(go("http://a.b/c", "//d.e/f").as_deref(), Some("http://d.e/f"));
+        assert_eq!(go("http://a.b/c", "g").as_deref(), Some("http://a.b/g"));
+        let mut to = without_query(&a);
+        add_answer(&mut to, "q", "чай & k").unwrap();
+        add_answer(&mut to, "go", "1").unwrap();
+        assert_eq!(to.text(), "http://a.b/c?q=%D1%87%D0%B0%D0%B9%20%26%20k&go=1");
     }
 
     #[test]
@@ -266,7 +333,7 @@ mod tests {
             ("/a%20b?c=/../d#e", "https://a.b/a%20b?c=/../d"),
             ("?y=2", "https://a.b/one/two?y=2"),
             ("//C.d/e", "https://c.d/e"),
-            ("HTTP://c.d", "https://c.d/"),
+            ("HTTP://c.d", "http://c.d/"),
             ("//duckduckgo.com/l/?uddg=https%3A%2F%2Fe.f%2Fg%3Fh%3D1&rut=5", "https://e.f/g?h=1"),
         ] {
             assert_eq!(go(base, href).as_deref(), Some(to), "{href}");

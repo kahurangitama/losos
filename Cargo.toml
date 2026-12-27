@@ -16,7 +16,7 @@ default-members = ["os/bluetooth", "os/gsm", "os/https", "os/lzma", "os/store", 
 
 [workspace.package]
 edition = "2021"
-version = "0.9.4"
+version = "0.9.5"
 
 [workspace.dependencies]
 sc-abi = { path = "os/abi" }

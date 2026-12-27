@@ -1,6 +1,6 @@
 //! HTTPS downloads over the packet network (`Platform::http_get`): `sc_https` in the main program, `dsp::line` below it.
 use crate::{dsp::line, hw::millis};
-use sc_hal::{Http, HttpProblem};
+use sc_hal::{Http, HttpProblem, Want};
 use sc_https::{Calls, Download, Memory};
 
 /// The clock on the wall: seconds since 1970, and our milliseconds then.
@@ -44,8 +44,15 @@ fn seed() -> [u8; 32] {
 
 impl Load {
     /// The caller has dropped the load before and keeps the camera closed as long as this one lives. `None` = no network.
-    /// `from`: a file from that byte on; `None`: a web page.
-    pub fn start(url: &str, from: Option<u32>) -> Option<Self> {
+    /// A file, from that byte on.
+    pub fn file(url: &str, from: u32) -> Option<Self> {
+        Self::start(url, Err(from))
+    }
+    /// A web page or a picture, also over `http://`.
+    pub fn page(url: &str, want: Want) -> Option<Self> {
+        Self::start(url, Ok(want))
+    }
+    fn start(url: &str, what: Result<Want, u32>) -> Option<Self> {
         use sc_hal::dsp::NetState;
         // SAFETY: main program only
         let Some((then, at)) = (unsafe { TIME }) else { return Some(Self(Err(HttpProblem::Date))) };
@@ -55,16 +62,17 @@ impl Load {
         let Some(room) = kept.get_mut(..url.len()) else { return Some(Self(Err(HttpProblem::Address))) };
         room.copy_from_slice(url.as_bytes());
         let url: &'static str = core::str::from_utf8(room).ok()?;
-        let Some((host, _)) = sc_https::parts(url).filter(|(h, _)| h.len() <= line::HOST) else { return Some(Self(Err(HttpProblem::Address))) };
-        if matches!(crate::dsp::service::net().state, NetState::Off | NetState::Starting | NetState::Broken) || !line::open(host) {
+        let to = if what.is_ok() { sc_https::page_parts(url) } else { sc_https::parts(url).map(|(h, p)| (h, p, 443)) };
+        let Some((host, _, port)) = to.filter(|t| t.0.len() <= line::HOST) else { return Some(Self(Err(HttpProblem::Address))) };
+        if matches!(crate::dsp::service::net().state, NetState::Off | NetState::Starting | NetState::Broken) || !line::open(host, port) {
             return None;
         }
         // SAFETY: see above; the buffer is larger and aligned to a cache line
         let memory = unsafe { Memory::at(crate::camera::spare(size_of::<Memory>())) };
         let link = Calls { recv: line::recv, send: line::send };
-        Some(Self(match from {
-            Some(from) => Download::over(memory, link, url, from, now, seed()),
-            None => Download::page(memory, link, url, now, seed()),
+        Some(Self(match what {
+            Err(from) => Download::over(memory, link, url, from, now, seed()),
+            Ok(want) => Download::page(memory, link, url, want, now, seed()),
         }))
     }
     pub fn poll(&mut self, to: &mut [u8]) -> Http {

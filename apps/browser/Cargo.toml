@@ -2,10 +2,11 @@
 name = "app-browser"
 version.workspace = true
 edition.workspace = true
-description = "Text web browser: https pages and HTML files on the card"
+description = "Web browser: pages and HTML files on the card"
 
 [dependencies]
 sc-sdk.workspace = true
+sc-image.workspace = true
 
 [features]
 device = []

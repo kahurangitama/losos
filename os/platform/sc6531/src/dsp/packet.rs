@@ -885,7 +885,7 @@ impl Session<'_> {
                 match far {
                     Some(them) => {
                         streams += 1;
-                        stream = tcp::Stream::new(us, them, (0xc000 | (id >> 2).wrapping_add(streams) & 0x3fff, 443), asked ^ (id as u32) << 16);
+                        stream = tcp::Stream::new(us, them, (0xc000 | (id >> 2).wrapping_add(streams) & 0x3fff, if load { line::port() } else { 443 }), asked ^ (id as u32) << 16);
                     }
                     None => what = 5,
                 }

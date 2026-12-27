@@ -1,5 +1,6 @@
 //! The lines before the file.
 use crate::Problem;
+use sc_hal::Want;
 
 pub fn decimal(mut n: u32, to: &mut [u8; 10]) -> &str {
     let mut at = to.len();
@@ -83,19 +84,20 @@ pub enum Body {
 /// Longest address that is followed.
 pub const PLACE: usize = 512;
 
-/// [`Head`] for a web page: any answer that has text, and where the page went if it moved.
+/// [`Head`] for a web page or a picture: any answer of the wanted kind, and where it went if it moved.
 pub struct PageHead {
     line: [u8; PLACE + 16],
     len: usize,
     status: Option<u16>,
     body: Body,
-    text: bool,
+    want: Want,
+    fits: bool,
     pub place: ([u8; PLACE], usize),
 }
 
 impl PageHead {
-    pub fn new() -> Self {
-        Self { line: [0; PLACE + 16], len: 0, status: None, body: Body::Open, text: true, place: ([0; PLACE], 0) }
+    pub fn new(want: Want) -> Self {
+        Self { line: [0; PLACE + 16], len: 0, status: None, body: Body::Open, want, fits: true, place: ([0; PLACE], 0) }
     }
 
     /// After the last line, how the page comes; `Problem::Moved` if it is at `place`.
@@ -123,7 +125,7 @@ impl PageHead {
                     self.status = None;
                     Ok(None)
                 }
-                200 if self.text => Ok(Some(self.body)),
+                200 if self.fits => Ok(Some(self.body)),
                 200 => Err(Problem::Answer(415)),
                 301 | 302 | 303 | 307 | 308 if self.place.1 > 0 => Err(Problem::Moved),
                 _ => Err(Problem::Answer(status)),
@@ -145,7 +147,11 @@ impl PageHead {
         } else if let Some(v) = value(line, "content-type") {
             let kind = v.split(';').next().unwrap_or("").trim().as_bytes();
             let has = |what: &[u8]| kind.windows(what.len()).any(|w| w.eq_ignore_ascii_case(what));
-            self.text = has(b"text/") || has(b"xml") || has(b"json");
+            self.fits = match self.want {
+                Want::Page => has(b"text/") || has(b"xml") || has(b"json"),
+                // some servers do not know what an icon is
+                Want::Picture => (has(b"image/") || has(b"octet-stream")) && !has(b"svg"),
+            };
         } else if let Some(v) = value(line, "location").filter(|v| whole && v.len() <= PLACE) {
             self.place.0[..v.len()].copy_from_slice(v.as_bytes());
             self.place.1 = v.len();
@@ -251,7 +257,7 @@ mod tests {
     }
 
     fn page(text: &str) -> (Result<Option<Body>, Problem>, String) {
-        let mut h = PageHead::new();
+        let mut h = PageHead::new(Want::Page);
         let mut r = Ok(None);
         for b in text.bytes() {
             r = h.push(b);

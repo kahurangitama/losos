@@ -2,14 +2,14 @@
   "id": "com.sc6531e.browser",
   "name": "Browser",
   "vendor": "LOSOS",
-  "version": "2.0.1",
-  "min_os": "0.9.3",
+  "version": "3.0.0",
+  "min_os": "0.9.5",
   "about": {
-    "en": "Read web pages over the mobile internet, and HTML files in /www on the SD card.",
-    "uk": "Читайте сторінки через мобільний інтернет та HTML-файли з папки /www на SD-картці."
+    "en": "Web pages with pictures, favourites and search over the mobile internet; HTML files from the card.",
+    "uk": "Сторінки з картинками, обране й пошук через мобільний інтернет; HTML-файли з картки."
   },
   "category": "internet",
-  "languages": ["en"],
+  "languages": ["en", "uk"],
   "screens": ["240x320"],
   "permissions": ["internet"],
   "shots": "shots",

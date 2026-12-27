@@ -206,3 +206,42 @@ fn record() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(got, (file(), Ok(())));
 }
+
+/// A server without encryption: says `0`, a few bytes at a time, and keeps what it was asked.
+struct Open<'a>(&'a [u8], std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+impl Link for Open<'_> {
+    fn recv(&mut self, to: &mut [u8]) -> Option<usize> {
+        let n = self.0.len().min(to.len()).min(7);
+        to[..n].copy_from_slice(&self.0[..n]);
+        self.0 = &self.0[n..];
+        Some(n)
+    }
+    fn send(&mut self, data: &[u8]) -> Option<usize> {
+        let n = data.len().min(5);
+        self.1.borrow_mut().extend_from_slice(&data[..n]);
+        Some(n)
+    }
+}
+
+#[test]
+fn pages_and_pictures_without_encryption() {
+    use sc_hal::Want;
+    let ask = |url: &str, want, says: &str| {
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+        let r = run(Download::page_over(&mut Memory::new(), Open(says.as_bytes(), asked.clone()), url, want, 0, [0; 32]).unwrap());
+        let asked = String::from_utf8(asked.take()).unwrap();
+        (r.0, r.1, asked)
+    };
+    let (page, end, asked) = ask("http://a.test/x?y", Want::Page, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nhello there");
+    assert_eq!((&page[..], end), (&b"hello there"[..], Ok(())));
+    assert!(asked.starts_with("GET /x?y HTTP/1.1\r\nHost: a.test\r\n") && asked.ends_with("Connection: close\r\n\r\n"));
+    let picture = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 3\r\n\r\nabcd";
+    assert_eq!(ask("http://a.test/i", Want::Picture, picture).0, b"abc");
+    assert_eq!(ask("http://a.test/i", Want::Page, picture).1, Err(Problem::Answer(415)));
+    assert_eq!(ask("http://a.test/i", Want::Picture, "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\n\r\n<svg>").1, Err(Problem::Answer(415)));
+    let (place, end, _) = ask("http://a.test/", Want::Page, "HTTP/1.1 301 M\r\nLocation: https://a.test/\r\n\r\n");
+    assert_eq!((&place[..], end), (&b"https://a.test/"[..], Err(Problem::Moved)));
+    assert_eq!(ask("http://a.test/", Want::Page, "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\ncut").1, Err(Problem::Network));
+    // files, that is packages of the store, never come this way
+    assert!(matches!(Download::start(&mut Memory::new(), Open(b"", Default::default()), "http://a.test/", 0, 0, [0; 32]), Err(Problem::Address)));
+}
