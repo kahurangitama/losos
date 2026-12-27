@@ -384,8 +384,8 @@ impl Shell {
         if marks {
             crate::sms::check_box(r, 6, mid2(14), group & !self.journal.marks == 0);
             name_and_count(r, 28, 1, 162, Font::Row, color, name, group.count_ones(), quiet);
-            r.icon(28, sub_y() + 2, icon, tint);
-            r.label(41, sub_y(), 150, Font::RowSub, quiet, Align::Left, how(contact.is_some(), &e).as_str()).ellipsis(14);
+            let x = sub_sign(r, 28, icon, tint);
+            r.label(x, sub_y(), 191 - x, Font::RowSub, quiet, Align::Left, how(contact.is_some(), &e).as_str()).ellipsis(14);
             time(if missed { bad() } else { quiet });
             return;
         }
@@ -404,8 +404,8 @@ impl Shell {
             return;
         }
         name_and_count(r, 36, 1, 150, Font::Row, color, name, group.count_ones(), quiet);
-        r.icon(36, sub_y() + 2, icon, tint);
-        r.label(49, sub_y(), 136, Font::RowSub, quiet, Align::Left, how(contact.is_some(), &e).as_str()).ellipsis(14);
+        let x = sub_sign(r, 36, icon, tint);
+        r.label(x, sub_y(), 185 - x, Font::RowSub, quiet, Align::Left, how(contact.is_some(), &e).as_str()).ellipsis(14);
         r.label(right - 60, sub_y(), 60, Font::Caption, quiet, Align::Right, "SIM 1");
     }
 

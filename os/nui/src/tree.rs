@@ -1100,7 +1100,8 @@ impl Tree {
                 LABEL => self.draw_label(cv, &n, &r, &vis),
                 IMAGE => gfx::image(cv, &vis, r.x0, r.y0, n.w as i32, n.h as i32, n.src),
                 ICON => gfx::icon(cv, clip, r.x0, r.y0, n.w as i32, n.h as i32, n.src),
-                MASK => gfx::mask(cv, &vis, r.x0, r.y0, n.w as i32, n.color, n.src),
+                // SAFETY: `Obj::icon_of` sets it to an icon, which is static
+                MASK if !n.src.is_null() => gfx::mask(cv, &vis, r.x0, r.y0, n.w as i32, n.color, &*(n.src as *const crate::Icon)),
                 RING => gfx::ring(cv, clip, &r, n.radius as i32, n.align as i32, &gfx::RingInk { arc: n.color, track: n.grad, disc: n.fill }),
                 _ => {}
             }

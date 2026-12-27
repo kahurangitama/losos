@@ -47,6 +47,11 @@ pub fn set_text_size(px: u8) {
     tree().larger = px.clamp(*TEXT_SIZES.start(), *TEXT_SIZES.end()) as i8 - TEXT_SIZE as i8;
 }
 
+/// The size set last.
+pub fn text_size() -> u8 {
+    (TEXT_SIZE as i8 + tree().larger) as u8
+}
+
 /// Height of a line of text in pixels, at the chosen size.
 pub fn line_height(f: Font) -> i32 {
     tree::FONTS[tree::sized(f as u8)].line as i32
@@ -328,10 +333,18 @@ impl Obj {
     }
     /// An interface icon at (`x`, `y`) in colour `rgb`.
     pub fn icon(self, x: i32, y: i32, icon: &'static Icon, rgb: u32) -> Obj {
-        let o = self.picture(MASK, icon.side as u16, icon.side as u16, icon.px);
-        o.set_pos(x, y);
-        tree().set_color(o.0, rgb);
-        o
+        self.icon_of(x, y, icon, icon.side, rgb)
+    }
+    /// The same in another size.
+    pub fn icon_of(self, x: i32, y: i32, icon: &'static Icon, side: u8, rgb: u32) -> Obj {
+        let t = tree();
+        let id = t.alloc(self.0, MASK);
+        let n = t.node(id);
+        n.set_geom(x, y, side as i32, side as i32);
+        n.set_src(icon as *const Icon as *const u8);
+        t.set_color(id, rgb);
+        t.invalidate(id);
+        Obj(id)
     }
     fn picture(self, kind: u8, w: u16, h: u16, px: &'static [u8]) -> Obj {
         let t = tree();

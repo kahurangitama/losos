@@ -169,7 +169,7 @@ impl Shell {
             let r = row(l, y, Some(ic), tr(name));
             y += row_h();
             if let Some(top) = top_layer(name) {
-                icon(r, top, 1, 1 + (row_h() - 28) / 2, ink());
+                row_icon(r, top, ink());
             }
             let mut size = Text::new();
             size.say("{} pt", &[&self.font_size]);

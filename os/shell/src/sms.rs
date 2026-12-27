@@ -452,8 +452,7 @@ impl Shell {
         };
         let mut at = x;
         if let Some((sign, color)) = sign {
-            r.icon(x, sub_y() + 2, sign, color);
-            at += 13;
+            at = sub_sign(r, x, sign, color);
         }
         if let Some((start, color)) = start {
             let wide = text_width(Font::RowSub, start.as_bytes());

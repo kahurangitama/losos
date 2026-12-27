@@ -369,6 +369,25 @@ fn keys_text(root: Obj, left: &str, ok: &str, right: &str, under: u32, on: u32) 
 /// An interface icon, see `sc_nui::icons`.
 pub type Icon = &'static sc_nui::Icon;
 
+/// The size of an icon that is `side` px beside a text of the size `text`, when that text is a list's: it grows with it.
+pub fn beside(side: u8, text: u8) -> u8 {
+    let larger = sc_nui::text_size().saturating_sub(sc_nui::TEXT_SIZE);
+    ((side as u32 * (text + larger) as u32 + text as u32 / 2) / text as u32) as u8
+}
+
+/// An icon at the start of a list row whose text is `Font::Row`: in the middle of a box 24 px wide.
+pub fn row_icon(r: Obj, i: Icon, c: u32) {
+    let side = beside(i.side, 13);
+    r.icon_of(1 + (24 - side as i32) / 2, (row_h() - 2 - side as i32) / 2, i, side, c);
+}
+
+/// A sign of 10 px before the second line of a row. Returns where the text after it begins.
+pub fn sub_sign(r: Obj, x: i32, i: Icon, c: u32) -> i32 {
+    let side = beside(i.side, 11);
+    r.icon_of(x, sub_y() + (sc_nui::line_height(Font::RowSub) - side as i32) / 2, i, side, c);
+    x + side as i32 + 3
+}
+
 /// Draw an icon in the middle of a 24x24 box at (x, y).
 pub fn icon(p: Obj, i: Icon, x: i32, y: i32, c: u32) {
     let d = (24 - i.side as i32) / 2;
@@ -408,7 +427,7 @@ pub fn row(p: Obj, y: i32, ic: Option<Icon>, name: &str) -> Obj {
     let r = p.rect(4, y + 1, 232, row_h() - 2);
     let mut x = 6;
     if let Some(ic) = ic {
-        icon(r, ic, 1, 1 + (row_h() - 28) / 2, ink2());
+        row_icon(r, ic, ink2());
         x = 28;
     }
     r.label(x, 5, 211 - x, Font::Row, ink(), Align::Left, name).ellipsis(17);
