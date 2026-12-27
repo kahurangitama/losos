@@ -1,0 +1,6 @@
+# The ember is out.
+tempo 60
+choir 52 90
+  v80 [c#3 d3 g#3]:12
+drums drums 80
+  v70 35:4 v60 35:4

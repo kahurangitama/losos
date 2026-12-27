@@ -1,0 +1,6 @@
+# A legend among the loot.
+tempo 140
+bells 14 96
+  v90 [d5 a5]:2 [f#5 d6]:2 [a5 f#6]:12
+choir 52 80
+  v80 [d4 f#4 a4]:16

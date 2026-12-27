@@ -1,0 +1,6 @@
+# Who guards the way wakes up.
+tempo 110
+brass 61 100
+  v100 [d2 a2 d3]:4 [d#2 a#2 d#3]:10
+drums drums 100
+  v100 [35 41]:4 [35 49]:10

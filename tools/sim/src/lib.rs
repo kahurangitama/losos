@@ -9,7 +9,7 @@ pub const H: u16 = 320;
 const MIN_KHZ: u32 = 87_500;
 
 /// Table of host-native apps; `.cvr` entry_offset indexes into it.
-pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_keys::app_main, tone_app, app_radio::app_main, app_files::app_main, mic_app, app_recorder::app_main, app_video::app_main, app_camera::app_main, media_app, app_browser::app_main, language_app, synth_app, app_mail::app_main];
+pub static NATIVE_APPS: &[extern "C" fn(*const SysApi) -> i32] = &[app_keys::app_main, tone_app, app_radio::app_main, app_files::app_main, mic_app, app_recorder::app_main, app_video::app_main, app_camera::app_main, media_app, app_browser::app_main, language_app, synth_app, app_mail::app_main, app_ember::app_main];
 
 /// Test app: a tune over and over with a short one over it, a second long; then the tune alone.
 extern "C" fn synth_app(api: *const SysApi) -> i32 {
@@ -158,6 +158,7 @@ pub fn parse_script(s: &str) -> Result<Vec<Step>, String> {
             "left" => Step::Key(key::LEFT),
             "right" => Step::Key(key::RIGHT),
             "ok" => Step::Key(key::OK),
+            "call" => Step::Key(key::CALL),
             "end" => Step::Key(key::END),
             "softl" => Step::Key(key::SOFT_L),
             "softr" => Step::Key(key::SOFT_R),

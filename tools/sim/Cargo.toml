@@ -25,6 +25,7 @@ app-camera = { path = "../../apps/camera" }
 app-video = { path = "../../apps/video" }
 app-browser = { path = "../../apps/browser" }
 app-mail = { path = "../../apps/mail" }
+app-ember = { path = "../../apps/ember" }
 app-files = { path = "../../apps/files" }
 png = "0.17"
 

@@ -1,0 +1,6 @@
+# The end of a descent.
+tempo 70
+horn 60 96
+  v84 d4:3 c4:1 bb3:4 a3:12
+choir 52 80
+  v70 [d3 f3 a3]:8 [c#3 e3 a3]:12

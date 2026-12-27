@@ -17,7 +17,7 @@ pub mod mesh;
 pub mod raster;
 
 pub use font::Txt;
-pub use math::{Mat, Trig, HALF, ONE, QUARTER, TURN};
+pub use math::{isqrt, Mat, Trig, HALF, ONE, QUARTER, TURN};
 pub use mesh::{Axis, Mesh, Pool};
 use mesh::MAX_MESH_V;
 use raster::{Pt, Target, MAX_H, MAX_W};
@@ -234,6 +234,16 @@ impl Engine {
         rgb(ch(0), ch(1), ch(2))
     }
 
+    /// Where a point of the world is in a picture of 240x320. `None`: behind the camera.
+    pub fn to_screen(&self, p: [i32; 3]) -> Option<(i32, i32)> {
+        let v = self.view.apply(p);
+        (v[2] >= NEAR).then(|| {
+            let p = self.project(v, 0);
+            let s = (MAX_W / self.w) as i32;
+            ((p.x >> 16) * s, (p.y >> 16) * s)
+        })
+    }
+
     /// Write text into the frame at render-pixel position (`x`, `y`); `unit` = size of a font pixel.
     pub fn text(&mut self, x: i32, y: i32, s: &str, unit: i32, col: u16) {
         font::draw(&mut self.fb, self.w, self.h, x, y, s, unit, col);
@@ -282,13 +292,23 @@ impl Engine {
 
     /// Send the finished frame to the display (straight into the frame if the app has `display.direct`).
     pub fn present(&mut self, sys: &Sys) {
+        self.present_with(sys, &mut |_, _, _| {});
+    }
+
+    /// Like `present`, with something of the screen's own size drawn over the picture: `over(y0, rows, stride)` gets the rows from `y0` on,
+    /// `stride` pixels apart, some 40 at a time. So letters stay sharp over a half-size frame.
+    pub fn present_with(&mut self, sys: &Sys, over: &mut dyn FnMut(usize, &mut [u16], usize)) {
         for y0 in (0..MAX_H).step_by(STRIP) {
             // SAFETY: the OS hands out STRIP rows of 240 pixels at the given stride; `emit` writes only those. The 2x
             // upscale reads the row above (`d - stride`), inside the same strip because strips start on even rows.
-            let ok = unsafe { sys.display_direct(0, y0 as u16, MAX_W as u16, STRIP as u16, |p, stride| self.emit(y0, STRIP, p, stride)) };
+            let ok = unsafe { sys.display_direct(0, y0 as u16, MAX_W as u16, STRIP as u16, |p, stride| {
+                self.emit(y0, STRIP, p, stride);
+                over(y0, core::slice::from_raw_parts_mut(p, stride * (STRIP - 1) + MAX_W), stride);
+            }) };
             if !ok {
                 let buf = self.strip.as_mut_ptr();
                 unsafe { self.emit(y0, STRIP, buf, MAX_W) };
+                over(y0, &mut self.strip, MAX_W);
                 sys.blit(0, y0 as u16, MAX_W as u16, STRIP as u16, &self.strip[..MAX_W * STRIP]);
             }
         }

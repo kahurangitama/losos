@@ -1,0 +1,4 @@
+# A coin.
+tempo 200
+coins 9 78
+  v66 b5:1 e6:4

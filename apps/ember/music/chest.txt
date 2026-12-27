@@ -1,0 +1,6 @@
+# A lid creaks open.
+tempo 170
+wood drums 80
+  v80 76:1 77:1
+harp 46 90
+  r:1 v76 d5:1 f#5:1 a5:1 d6:1 f#6:5

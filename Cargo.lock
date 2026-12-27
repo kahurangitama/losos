@@ -97,6 +97,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-ember"
+version = "0.9.7"
+dependencies = [
+ "sc-3d",
+ "sc-sdk",
+]
+
+[[package]]
 name = "app-files"
 version = "0.9.7"
 dependencies = [
@@ -375,6 +383,7 @@ version = "0.9.7"
 dependencies = [
  "app-browser",
  "app-camera",
+ "app-ember",
  "app-files",
  "app-keys",
  "app-mail",
