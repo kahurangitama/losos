@@ -95,7 +95,7 @@ fn wait(p: &mut DspProbe, ms: u32, done: impl Fn(Option<[u16; 5]>) -> bool) -> b
 /// Events `VOICE` since the last exchange.
 static mut ASKED: u8 = 0;
 
-/// Pass both voices on, unchanged. In the job.
+/// Pass both voices on, the far one louder if what plays it wants that. In the job.
 fn exchange() {
     // SAFETY: only the job comes here.
     let asked = unsafe { &mut *(&raw mut ASKED) };
@@ -109,7 +109,7 @@ fn exchange() {
             for i in to..to + VOICE_WORDS {
                 let v = get(i + VOICE_WORDS);
                 (low, high) = (low.min(v as i16), high.max(v as i16));
-                put(i, v);
+                put(i, if n == 1 { sc_gsm::loud::louder(v as i16, codec::boost()) as u16 } else { v });
             }
             *range = high.abs_diff(low);
             let count = VOICE_COUNTS + n * 2;

@@ -454,6 +454,14 @@ pub(super) fn exchanged(loudest: [u16; 2]) {
     let x = &mut state().exchange;
     *x = [x[0].saturating_add(1), x[1].max(loudest[0]), x[2].max(loudest[1])];
 }
+/// The largest swings of the microphone and of the far side since the last look.
+#[cfg(feature = "usb-debug")]
+pub fn swings() -> [u16; 2] {
+    masked(|| {
+        let x = &mut state().exchange;
+        [core::mem::take(&mut x[1]), core::mem::take(&mut x[2])]
+    })
+}
 pub(super) fn exchange_anew() {
     state().exchange = [0; 3];
 }

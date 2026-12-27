@@ -98,7 +98,7 @@ The datasheet puts the VBC controls at `0x8b00_0044`; stock and the phone use `0
 | `0x8200_12b0` / `0x8200_12b8` | 4, 2 / 4:0 | DAC L/R / interface on |
 | `B+0x10` | 8, 7 | DAC L/R power, before the DAC enables |
 | `B+0x14` | 10 | Pulsed before the amplifier goes on |
-| `B+0x24` | 7:4, 3:0 / 11:8 / 13:12 | Analog gain L, R / gain that stock mutes with 15 / 2-bit gain. Every write clicks, so volume is done in software. |
+| `B+0x24` | 7:4, 3:0 / 11:8 / 13:12 | Analog gain L, R: 0 loudest, 2 to 10 falling, 11 to 14 as loud as 1, 15 mute (GSM E-154) / gain that stock mutes with 15 / 2-bit gain. Every write clicks, so volume is done in software. |
 | `B+0x18` | 8:6 | 3-bit gain; the microphone PGA while recording |
 | `B+0x1c` | `0x3823` | DAC enables, output drivers |
 | `B+0x20` | 0 / 1 | Amplifier B (E281) / amplifier A |
