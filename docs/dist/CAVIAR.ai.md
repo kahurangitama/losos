@@ -25,7 +25,7 @@ canon_ref: docs/canon.ai.md
 
 - **Data packages** (flag 4): no executable, packing or relocations, all sizes 0, resources required.
 - **Code of an extension**: linked like an app with the entry `ext_main(*mut call) -> i32`; image + BSS <= 32 KiB, in memory of its own (`MEMORY` in `os/kernel/src/ext.rs`), so it stays while apps run. Called with `WallpaperCall` (`NAME`, `PAINT`). One engine: the first found.
-- Of two extensions with one id the newer counts; an extension wins over a loose file in `/lang` or `/input` with the same code.
+- Of two extensions with one id the newer counts. The folders `/lang` and `/input` of older systems are not read any more.
 
 **Header** (32 bytes)
 

@@ -99,12 +99,12 @@ store-sim:
 store-serve:
 	$(CARGO) run -q -p mkapp -- serve $(STORE)
 
-# Interface languages: every lang/*.txt becomes a pack for /lang on the card (docs/LANGUAGES.md).
+# Interface languages: every lang/*.txt becomes a pack for an extension (docs/LANGUAGES.md).
 lang:
 	mkdir -p build/lang
 	for l in $(LANGS); do $(CARGO) run -q -p mkapp -- lang lang/$$l.txt -o build/lang/$$l.lng || exit 1; done
 
-# Text entry: every lang/input/*.txt becomes a module for /input on the card. T9 needs the words from tools/fetch_words.py.
+# Text entry: every lang/input/*.txt becomes a module for an extension. T9 needs the words from tools/fetch_words.py.
 input:
 	mkdir -p build/input
 	for l in $(INPUTS); do w=lang/words/$$l.txt; [ -f $$w ] || { echo "$$w is missing (tools/fetch_words.py): no T9"; w=/dev/null; }; \

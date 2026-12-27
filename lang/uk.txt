@@ -1,4 +1,4 @@
-# Ukrainian. `make lang` turns this file into build/lang/uk.lng; copy that to /lang on the card. See docs/LANGUAGES.md.
+# Ukrainian. `make exts` turns this file into the extension build/exts/lang-uk.cvr. See docs/LANGUAGES.md.
 @code uk
 @name Українська
 
@@ -243,8 +243,6 @@ Import contacts = Імпорт контактів
 Reset settings = Скинути параметри
 Speaker = Динамік
 Language = Мова
-Put language files (.lng) in the = Покладіть файли мов (.lng)
-lang folder on the memory card = у теку lang на карті пам’яті
 Damaged language file = Файл мови пошкоджено
 Put display, sound, profiles, = Повернути екран, звук,
 theme and wallpaper back = профілі, тему та шпалери

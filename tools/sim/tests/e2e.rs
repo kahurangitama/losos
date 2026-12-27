@@ -601,8 +601,14 @@ fn the_browser_follows_a_site_that_moved_and_needs_the_permission() {
 #[test]
 fn an_app_speaks_the_language_of_the_phone_if_it_can() {
     let sd = sdcard("language");
+    let pack = |code: &str, name: &str| mkapp::lang::build(&format!("@code {code}\n@name {name}\nMenu = Меню\n")).unwrap();
+    let v = |v| sc_abi::Version::parse(v).unwrap();
+    let package = mkapp::AppSpec { kind: sc_abi::Kind::Language, tells: true, version: v("1.0.0"), min_os: v("0.9.3"), ..spec("com.test.uk", "Ukrainian", None) };
+    fs::create_dir_all(sd.join("ext")).unwrap();
+    fs::write(sd.join("ext/uk.cvr"), mkapp::data_app(&package, &pack("uk", "Ukrainian")).unwrap()).unwrap();
+    // older systems had loose files: this one would come first
     fs::create_dir_all(sd.join("lang")).unwrap();
-    fs::write(sd.join("lang/uk.lng"), mkapp::lang::build("@code uk\n@name Ukrainian\nMenu = Меню\n").unwrap()).unwrap();
+    fs::write(sd.join("lang/pl.lng"), pack("pl", "Polish")).unwrap();
     // what the packages list: English first, English second, nothing
     for (id, langs) in [("a", &["en", "uk"][..]), ("b", &["pl", "en"]), ("c", &[])] {
         let s = mkapp::AppSpec { languages: langs.iter().map(|l| l.to_string()).collect(), ..spec(&format!("com.test.{id}"), id, None) };

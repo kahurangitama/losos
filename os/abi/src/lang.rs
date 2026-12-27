@@ -1,4 +1,4 @@
-//! Language packs: `/lang/*.lng` on the card, one file per interface language (made by `mkapp lang`, see docs/LANGUAGES.md).
+//! Language packs: the data of a `Kind::Language` extension, one per interface language (made by `mkapp lang`, see docs/LANGUAGES.md).
 //!
 //! Header (44 bytes): `SLNG`, u16 version, u16 count, code (4 bytes, zero padded), the language's own name (32 bytes, zero
 //! padded). Then `count` entries sorted by hash: u32 hash of the English text, u16 offset, u16 length. Then the

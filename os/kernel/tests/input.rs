@@ -1,18 +1,35 @@
 //! Text entry with the real layouts and small dictionaries.
 use sc_abi::key::*;
 use sc_hal::{Error, Storage};
-use sc_kernel::input::{Case, Input, Used};
+use sc_kernel::{ext::installed, input::{Case, Input, Used}};
+use std::sync::Mutex;
+
+/// The list of extensions is global: hold this from looking for them until the text entry has seen them.
+static LOOKING: Mutex<()> = Mutex::new(());
+
+fn look(i: &mut Input, card: &mut Card) {
+    let _one = LOOKING.lock().unwrap_or_else(|e| e.into_inner());
+    installed().scan(card);
+    i.scan(card);
+}
+
+/// A module as Caviar installs it.
+fn package(id: &str, module: Vec<u8>) -> Vec<u8> {
+    let version = |v| sc_abi::Version::parse(v).unwrap();
+    let spec = mkapp::AppSpec { id: id.into(), name: id.into(), version: version("1.0.0"), min_os: version("0.9.3"), kind: sc_abi::Kind::Input, tells: true, ..Default::default() };
+    mkapp::data_app(&spec, &module).unwrap()
+}
 
 struct Card(Vec<(&'static str, Vec<u8>)>);
 
 impl Storage for Card {
     fn list(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32)) -> Result<(), Error> {
-        assert_eq!(dir, "/input");
+        assert_eq!(dir, "/ext", "nothing is looked for anywhere else");
         self.0.iter().for_each(|(n, d)| f(n, d.len() as u32));
         Ok(())
     }
     fn read(&mut self, path: &str, at: u32, buf: &mut [u8]) -> Result<usize, Error> {
-        let d = &self.0.iter().find(|f| path.strip_prefix("/input/") == Some(f.0)).ok_or(Error::NotFound)?.1;
+        let d = &self.0.iter().find(|f| path.strip_prefix("/ext/") == Some(f.0)).ok_or(Error::NotFound)?.1;
         let d = &d[(at as usize).min(d.len())..];
         let n = d.len().min(buf.len()).min(700); // short reads are allowed
         buf[..n].copy_from_slice(&d[..n]);
@@ -36,13 +53,11 @@ fn card() -> Card {
     }
     words.push_str("аааааг\n");
     Card(vec![
-        ("UK.INP", mkapp::input::build(uk, &words).unwrap()),
+        ("UK.CVR", package("x.uk", mkapp::input::build(uk, &words).unwrap())),
         ("NOTE.TXT", vec![1; 9]),
-        ("._en.inp", vec![1; 900]), // macOS leaves these
-        ("._uk.inp", vec![1; 900]),
-        ("._pl.inp", vec![1; 900]),
-        ("BAD.INP", vec![1; 900]),
-        ("EN.INP", mkapp::input::build(en, "good\nhome\ngone\nit's\nhello\nhelp\n").unwrap()),
+        ("._uk.cvr", vec![1; 900]), // macOS leaves these
+        ("BAD.CVR", vec![1; 900]),
+        ("EN.CVR", package("x.en", mkapp::input::build(en, "good\nhome\ngone\nit's\nhello\nhelp\n").unwrap())),
     ])
 }
 
@@ -57,7 +72,7 @@ struct Field {
 impl Field {
     fn new(cap: usize) -> Self {
         let (mut i, mut card) = (Input::new(), card());
-        i.scan(&mut card);
+        look(&mut i, &mut card);
         i.open(false);
         Field { i, card, buf: vec![0; cap], len: 0, now: 0 }
     }
@@ -155,8 +170,8 @@ fn the_choice_survives_a_missing_card() {
     let mut f = Field::new(9);
     f.select("Українська", true);
     let code = f.i.code();
-    f.i.scan(&mut Card(vec![]));
+    look(&mut f.i, &mut Card(vec![]));
     assert_eq!((f.i.name(f.i.method()), f.i.code()), (Some(("English", false)), code));
-    f.i.scan(&mut f.card);
+    look(&mut f.i, &mut f.card);
     assert_eq!(f.i.name(f.i.method()), Some(("Українська", true)));
 }

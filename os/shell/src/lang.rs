@@ -1,11 +1,10 @@
-//! The interface language. English is built in (the texts in the source are the keys); every other language is a pack: an extension, or
-//! a file in `/lang` on the card. Only the chosen pack is in memory, and a text it lacks stays English.
+//! The interface language. English is built in (the texts in the source are the keys); every other language is a pack, an extension
+//! on the card. Only the chosen pack is in memory, and a text it lacks stays English.
 use core::ptr::{addr_of, addr_of_mut};
 use sc_abi::{lang_header, Kind, LangPack, LANG_HEADER, LANG_MAX, LANG_NAME};
 use sc_hal::Storage;
 use sc_kernel::ext::{installed, Place};
 
-const DIR: &str = "/lang";
 /// Packs that are listed, besides English.
 pub const MAX: usize = 8;
 pub type Code = [u8; 4];
@@ -83,21 +82,8 @@ impl Languages {
 
     pub fn scan<S: Storage>(&mut self, st: &mut S) {
         self.len = 0;
-        let mut files = [None; MAX];
-        let mut n = 0;
-        // an extension comes before a file with the same code
-        for e in installed().of(Kind::Language).take(MAX) {
-            files[n] = Some(e.place);
-            n += 1;
-        }
-        let _ = st.list(DIR, &mut |name, size| {
-            let b = name.as_bytes();
-            if n < MAX && b.len() > 4 && b[b.len() - 4..].eq_ignore_ascii_case(b".lng") && size as usize <= LANG_MAX {
-                files[n] = Place::new(DIR, name, 0, size);
-                n += 1;
-            }
-        });
-        for place in files.into_iter().flatten().filter(|p| p.size as usize <= LANG_MAX) {
+        for e in installed().of(Kind::Language).filter(|e| e.place.size as usize <= LANG_MAX).take(MAX) {
+            let place = e.place;
             let mut head = [0u8; LANG_HEADER];
             if place.fill(st, 0, &mut head).is_err() {
                 continue;

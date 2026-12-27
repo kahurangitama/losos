@@ -202,7 +202,11 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
+
+    /// The theme and its colour are global: a test that reads settings holds this.
+    static THEMED: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn alarm_in_rtc_time() {
@@ -223,6 +227,7 @@ mod tests {
 
     #[test]
     fn round_trip() {
+        let _themed = THEMED.lock();
         let mut a = Shell::new();
         a.brightness = 3;
         a.volumes = [5, 2, 1];
@@ -283,6 +288,7 @@ mod tests {
 
     #[test]
     fn version_1_saves_keep_their_order() {
+        let _themed = THEMED.lock();
         let mut a = Shell::new();
         a.encode_settings(&mut [0; ENCODED_MAX]);
         // version 1: 24-byte header (no path), then the nine-entry order and the alarm
@@ -309,6 +315,7 @@ mod tests {
 
     #[test]
     fn garbage_is_clamped_or_ignored() {
+        let _themed = THEMED.lock();
         let mut s = Shell::new();
         s.decode_settings(&[9; 10]);
         assert_eq!(s.brightness, 8);

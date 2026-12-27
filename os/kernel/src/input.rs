@@ -1,14 +1,12 @@
 //! Text entry for every text field, in the shell and in apps: several presses per letter, or T9.
 //!
-//! English by several presses is built in. Everything else comes from modules (`sc_abi::input`): extensions, or files in `/input` on
-//! the card.
+//! English by several presses is built in. Everything else comes from modules (`sc_abi::input`), extensions on the card.
 //! Only the header of the chosen module is in memory; the words are read from the card at each key press.
 use core::ptr::addr_of_mut;
 use crate::ext::{installed, Place};
 use sc_abi::{key, text_entry, InputHeader, Kind, INPUT_HEADER, INPUT_NAME, INPUT_WORD};
 use sc_hal::{Error, Storage};
 
-const DIR: &str = "/input/";
 /// Modules that are listed.
 const MAX: usize = 8;
 /// How long a letter stays open for another press of the same key.
@@ -176,21 +174,8 @@ impl Input {
     pub fn scan<S: Storage>(&mut self, st: &mut S) {
         self.accept();
         self.len = 0;
-        let mut files = [None; MAX];
-        let mut n = 0;
-        // an extension comes before a file with the same code
         for e in installed().of(Kind::Input).take(MAX) {
-            files[n] = Some(e.place);
-            n += 1;
-        }
-        let _ = st.list(&DIR[..DIR.len() - 1], &mut |name, size| {
-            let b = name.as_bytes();
-            if n < MAX && !name.starts_with('.') && b.len() > 4 && b[b.len() - 4..].eq_ignore_ascii_case(b".inp") {
-                files[n] = Place::new(DIR, name, 0, size);
-                n += 1;
-            }
-        });
-        for place in files.into_iter().flatten() {
+            let place = e.place;
             let Some(h) = Self::header(st, &place) else { continue };
             if self.list[..self.len].iter().any(|m| m.code == h.code()) || h.code()[3] & T9 != 0 {
                 continue;

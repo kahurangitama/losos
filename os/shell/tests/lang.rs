@@ -7,12 +7,12 @@ struct Card(Vec<(&'static str, Vec<u8>)>);
 
 impl Storage for Card {
     fn list(&mut self, dir: &str, f: &mut dyn FnMut(&str, u32)) -> Result<(), Error> {
-        assert_eq!(dir, "/lang");
+        assert_eq!(dir, "/ext", "nothing is looked for anywhere else");
         self.0.iter().for_each(|(n, d)| f(n, d.len() as u32));
         Ok(())
     }
     fn read(&mut self, path: &str, offset: u32, buf: &mut [u8]) -> Result<usize, Error> {
-        let (_, d) = self.0.iter().find(|(n, _)| path == format!("/lang/{n}")).ok_or(Error::NotFound)?;
+        let (_, d) = self.0.iter().find(|(n, _)| path == format!("/ext/{n}")).ok_or(Error::NotFound)?;
         let d = &d[(offset as usize).min(d.len())..];
         let n = d.len().min(buf.len()).min(700);
         buf[..n].copy_from_slice(&d[..n]);
@@ -37,8 +37,17 @@ fn language_packs() {
     let mut broken = pack.clone();
     broken[8..10].copy_from_slice(b"xx");
     broken.truncate(3000);
-    let mut card = Card(vec![("UK.LNG", pack.clone()), ("COPY.LNG", pack), ("XX.LNG", broken), ("NOTES.TXT", vec![1; 100])]);
+    let version = |v| sc_abi::Version::parse(v).unwrap();
+    let spec = |id: &str| mkapp::AppSpec { id: id.into(), name: id.into(), version: version("1.0.0"), min_os: version("0.9.3"), kind: sc_abi::Kind::Language, tells: true, ..Default::default() };
+    let whole = mkapp::data_app(&spec("x.uk"), &pack).unwrap();
+    // as if it had been damaged on the card: the length stays, another code and nonsense for texts
+    let mut bad = mkapp::data_app(&spec("x.xx"), &pack).unwrap();
+    let at = bad.len() - pack.len();
+    bad[at..at + broken.len()].copy_from_slice(&broken);
+    bad[at + 44..at + 3000].fill(0xff);
+    let mut card = Card(vec![("UK.CVR", whole), ("COPY.CVR", mkapp::data_app(&spec("x.copy"), &pack).unwrap()), ("XX.CVR", bad), ("UK.LNG", pack), ("NOTES.TXT", vec![1; 100])]);
     let mut l = Languages::new();
+    sc_kernel::ext::installed().scan(&mut card);
     l.scan(&mut card);
     assert_eq!((l.count(), l.name(0), l.name(1), l.code(1)), (3, "English", "Українська", *b"uk\0\0"));
     assert_eq!(tr("Menu"), "Menu");
@@ -48,6 +57,7 @@ fn language_packs() {
     assert!(!l.load(&mut card, l.code(2)) && tr("Menu") == "Menu");
     assert!(l.load(&mut card, *b"uk\0\0"));
     card.0.clear();
+    sc_kernel::ext::installed().scan(&mut card);
     l.scan(&mut card);
     assert!(!l.load(&mut card, *b"uk\0\0") && tr("Menu") == "Menu" && l.load(&mut card, ENGLISH));
 
