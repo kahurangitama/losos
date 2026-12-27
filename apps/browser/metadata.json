@@ -2,7 +2,7 @@
   "id": "com.sc6531e.browser",
   "name": "Browser",
   "vendor": "LOSOS",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "min_os": "0.9.5",
   "about": {
     "en": "Web pages with pictures, favourites and search over the mobile internet; HTML files from the card.",

@@ -23,15 +23,15 @@ use url::{Address, HOME};
 use view::{ask, choose, Screen, VIEW};
 
 /// Raw page; what is longer is cut off.
-const SOURCE: usize = 384 * 1024;
+const SOURCE: usize = 256 * 1024;
 const HISTORY: usize = 16;
 /// A site that sends us on more often than this never lets us in.
 const MOVES: u8 = 6;
 /// Largest picture file.
-const FETCH: usize = 160 * 1024;
+const FETCH: usize = 128 * 1024;
 const _: () = assert!(FILE <= FETCH);
 /// Pictures in memory; those far from the screen give their place away.
-const SLOTS: usize = 6;
+const SLOTS: usize = 4;
 const PIXELS: usize = (WIDEST * TALLEST) as usize;
 const NOBODY: u16 = u16::MAX;
 /// Fields with something typed in.
@@ -1031,6 +1031,8 @@ impl App<'_> {
     }
 }
 
+/// A system that is tried from RAM has only 1.4 MB for an app, and 90 KB of that are the code.
+const _: () = assert!(size_of::<Browser>() <= 1_290_000);
 /// Not in the file of the app but in memory that the system clears: it is large.
 static mut BROWSER: MaybeUninit<Browser> = MaybeUninit::zeroed();
 

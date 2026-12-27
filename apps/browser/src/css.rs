@@ -2,7 +2,7 @@
 //! element by itself count (`p`, `.name`, `#name`, `p.name`); those that depend on others around it are left out.
 use crate::html::Attrs;
 
-const RULES: usize = 900;
+const RULES: usize = 600;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Decl {

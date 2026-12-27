@@ -10,10 +10,10 @@ pub const RIGHT: i32 = 231;
 pub const TALLEST: i32 = 200;
 pub const WIDEST: i32 = RIGHT - LEFT;
 
-const RUNS: usize = 9000;
-const SHAPES: usize = 1600;
+const RUNS: usize = 7000;
+const SHAPES: usize = 1200;
 const ACTS: usize = 1500;
-const LETTERS: usize = 256 * 1024;
+const LETTERS: usize = 160 * 1024;
 const DEEP: usize = 96;
 pub const PICTURES: usize = 200;
 pub const FIELDS: usize = 64;
