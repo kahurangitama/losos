@@ -354,6 +354,7 @@ Use the microphone = Записувати з мікрофона
 
 # Tests
 SD card speed = Швидкість SD
+Flash speed = Швидкість флешки
 Colour depth = Кольори
 Display speed = Швидкість LCD
 Idle and sleep = Простій і сон

@@ -11,6 +11,10 @@ import time
 ROM = (0x1782, 0x4d00)
 SIZE = 4 << 20
 HOOK = 0x90c14
+# The vendor's reset handler: its first instruction (`ldr ip, [pc, #-352]`) becomes a jump into our image when that brings its own
+# start, as all but the bring-up do. Same sector as HOOK.
+RESET = 0x90b34
+RESET_WORD = bytes.fromhex("60c11fe5")
 START = 0x100000
 END = 0x300000
 BLOCK = 4096
@@ -54,6 +58,19 @@ def clean_hook(stock, live):
     return live[:GAP[0]] + stock[GAP[0]:GAP[1]] + live[GAP[1]:]
 
 
+def own_start(word, end):
+    """Whether `word` at RESET is a jump into the firmware (START..end)."""
+    insn, = struct.unpack("<I", word)
+    return insn >> 24 == 0xea and START <= RESET + 8 + (insn & 0xffffff) * 4 < end
+
+
+def clean_start(stock, live):
+    """Undo the jump to our own start, so the boot region matches the stock dump again."""
+    if live[RESET:RESET+4] == stock[RESET:RESET+4] or not own_start(live[RESET:RESET+4], END):
+        return live
+    return live[:RESET] + stock[RESET:RESET+4] + live[RESET+4:]
+
+
 def compose_hook(stock, live, hooked):
     """Stock firmware plus a hook: `hooked` (mkapp output from the same stock dump) below TAIL, the handset above."""
     if not (len(stock) == len(live) == len(hooked) == SIZE):
@@ -66,7 +83,7 @@ def compose_hook(stock, live, hooked):
                     raise ValueError(f"hook image differs from stock at {i:#x}, outside the detour and the gap")
     if hooked[ADI_WRITE:ADI_WRITE+4] != ADI_DETOUR:
         raise ValueError("hook image has no ADI detour")
-    live = clean_hook(stock, live)
+    live = clean_start(stock, clean_hook(stock, live))
     jump = struct.pack("<I", 0xea000000 | ((START-HOOK-8)//4))
     if (live[:HOOK] != stock[:HOOK] or live[HOOK+4:START] != stock[HOOK+4:START]
             or live[HOOK:HOOK+4] not in (stock[HOOK:HOOK+4], jump)):
@@ -77,14 +94,18 @@ def compose_hook(stock, live, hooked):
 def compose(stock, live, template, fw):
     if not (len(stock) == len(live) == len(template) == SIZE and 0 < len(fw) <= END-START):
         raise ValueError("invalid E281 image length")
-    live = clean_hook(stock, live)
+    live = clean_start(stock, clean_hook(stock, live))
     if stock[HOOK:HOOK+4] != bytes.fromhex("52befdea"):
         raise ValueError("wrong stock hook")
+    start = template[RESET:RESET+4]
+    if start != stock[RESET:RESET+4] and not (stock[RESET:RESET+4] == RESET_WORD and own_start(start, START+len(fw))):
+        raise ValueError("the image's own start is not a jump into the firmware")
     jump = struct.pack("<I", 0xea000000 | ((START-HOOK-8)//4))
 
     def patch(data):
         result = bytearray(data)
         result[HOOK:HOOK+4] = jump
+        result[RESET:RESET+4] = start
         result[START:START+len(fw)] = fw
         return bytes(result)
 

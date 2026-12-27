@@ -115,6 +115,7 @@ fw: vendor/ergo/e281/src/pinmap.rs bundled
 	arm-none-eabi-objcopy -O binary build/target/$(TARGET)/release/e281 build/e281.bin
 	arm-none-eabi-objcopy -O binary build/target/$(TARGET)/release/bringup build/bringup.bin
 	arm-none-eabi-size build/target/$(TARGET)/release/e281 build/target/$(TARGET)/release/bringup
+	python3 -B tools/ramgaps.py build/target/$(TARGET)/release/e281
 
 # Debug artifact: separate target dir so the release build is never contaminated by the feature.
 DEBUG_DIR = build/target/debug-console

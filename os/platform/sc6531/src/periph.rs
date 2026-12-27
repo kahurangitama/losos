@@ -72,6 +72,7 @@ impl Platform for Sc6531ePlatform {
         true
     }
     fn watchdog_feed(&mut self) {
+        crate::cpu::mark(5);
         if crate::watchdog::enabled() {
             crate::watchdog::feed();
         }
@@ -266,7 +267,7 @@ impl Platform for Sc6531ePlatform {
         self.camera_close();
         crate::camera::probe(stage, step)
     }
-    #[cfg(not(feature = "ram-trial"))]
+    #[cfg(feature = "watchdog")]
     fn set_watchdog(&mut self, on: bool) -> bool {
         crate::watchdog::set_enabled(on)
     }
@@ -288,6 +289,9 @@ impl Platform for Sc6531ePlatform {
     #[cfg(not(feature = "ram-trial"))]
     fn probe_flash(&mut self) -> Option<sc_hal::FlashProbe> {
         Some(crate::nor::probe())
+    }
+    fn flash_speed(&mut self, index: usize) -> Option<sc_hal::FlashSpeed> {
+        crate::nor::speed::measure(index)
     }
     fn rtc_seconds(&self) -> Option<u32> {
         crate::power::rtc_seconds()

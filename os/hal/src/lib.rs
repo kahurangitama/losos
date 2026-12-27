@@ -409,6 +409,10 @@ pub trait Platform {
     fn probe_flash(&mut self) -> Option<FlashProbe> {
         None
     }
+    /// Measure mode `index` of reading the flash, fastest first; `None` past the last one. The mode in use stays.
+    fn flash_speed(&mut self, _index: usize) -> Option<FlashSpeed> {
+        None
+    }
     /// Live tuning of the audio output chain, for the Audio test page: number of knobs.
     fn audio_tune_count(&self) -> usize {
         0
@@ -858,6 +862,25 @@ pub enum BtPair {
     Confirm(u32),
     Paired,
     Failed(u8),
+}
+
+/// One way to read the flash the firmware is in, see [`Platform::flash_speed`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct FlashSpeed {
+    pub name: &'static str,
+    pub kib_s: u32,
+    pub state: FlashState,
+    /// The one in use.
+    pub active: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FlashState {
+    /// The chip or its settings do not allow it.
+    Unsupported,
+    /// It read something else than the plain mode.
+    Wrong,
+    Good,
 }
 
 /// What [`Platform::probe_flash`] found.

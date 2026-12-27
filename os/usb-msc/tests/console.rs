@@ -88,8 +88,13 @@ const BOOT_PADS: [usize; 11] = [
     0x8c00019c, 0x8c0001a0, 0x8c0001b4, 0x8c0001b8, 0x8c0001bc,
 ];
 
+/// Some of what the start sets up.
+const START: [usize; 8] = [
+    0x20000000, 0x20000038, 0x200000a0, 0x20500168, 0x20a0001c, 0x20a00040, 0x20a00070, 0x8d200030,
+];
+
 fn rd(addr: usize) -> u32 {
-    if BOOT_PADS.contains(&addr) {
+    if BOOT_PADS.contains(&addr) || START.contains(&addr) {
         return addr as u32;
     }
     if addr == 0x20500080 {
@@ -258,7 +263,7 @@ fn hwrst_rtc_write_needs_magic() {
 #[test]
 fn boot_pad_samples_are_limited_to_reviewed_words() {
     let mut console = debug::Console::default();
-    for addr in BOOT_PADS {
+    for addr in BOOT_PADS.into_iter().chain(START) {
         request(3, addr as u32);
         console.poll(&[], 0, 0);
         assert_eq!(reply()[5], 0);

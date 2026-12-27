@@ -34,7 +34,7 @@ canon_ref: docs/canon.ai.md
 
 - Register groups: `clock pads bootpads reset usb ui dcam`. `reg:<name or addr>:<expected>` compares the full word and stops on a mismatch.
 - Writes: op 6; in `ram-trial` also ops 11 + 12, FM registers only. There is no arbitrary write.
-- **NOR image**, 4 MiB: live handset dump + ARM branch at `0x90c14` + firmware in `0x100000..0x300000`. Everything else comes from the live dump.
+- **NOR image**, 4 MiB: live handset dump + ARM branches at `0x90b34` (our start) and `0x90c14` + firmware in `0x100000..0x300000`. Everything else comes from the live dump.
 
 ## Entrypoints & Refs
 

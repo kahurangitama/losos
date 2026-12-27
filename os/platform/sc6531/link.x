@@ -3,6 +3,8 @@
    ROM may equal RAM when the bootloader loads the whole image into RAM. */
 INCLUDE memory.x
 ENTRY(_start)
+_enter = __main;
+_boot = 0; /* the PSRAM is up already */
 
 SECTIONS
 {

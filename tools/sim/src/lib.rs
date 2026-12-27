@@ -613,7 +613,7 @@ fn start_with(sdcard: PathBuf, script: Vec<Step>, rings: std::ops::Range<u32>, b
     let sh = new_shared(script);
     let log = Rc::new(RefCell::new(vec![]));
     let audio = Rc::new(RefCell::new(AudioState::default()));
-    let arena: &'static mut [u32] = Box::leak(vec![0u32; 256 * 1024].into_boxed_slice());
+    let arena: &'static mut [u32] = Box::leak(vec![0u32; 512 * 1024].into_boxed_slice());
     let mut sys: SimSystem = sc_kernel::System::new(
         SimDisplay::new(sh.clone()), SimKeypad::new(sh.clone()), SimStorage(sdcard),
         SimPlatform { sh: sh.clone(), now: 0, log: log.clone(), audio: audio.clone(), radio: None, radio_volume: 0, bt: SimBt::default(), mic: None, rings, blind, offer, ussd, http: None, locked_sim: locked_sim.then(sc_hal::dsp::Net::default) }, arena);

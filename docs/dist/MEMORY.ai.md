@@ -14,27 +14,26 @@ canon_ref: docs/guides/CANON.all.md
 
 ## Contracts
 
-**PSRAM**, 4 MiB
+**PSRAM**, 4 MiB, packed: everything that stays lies side by side, the rest is one arena sized by the linker. `python3 tools/ramgaps.py <elf>` prints the real figures and fails above 1 KiB of gaps; `make fw` runs it.
 
 | Range | Use |
 |---|---|
-| `0x04000000..0x04100000` | Vendor scatter-load area, never touched |
-| `0x04100000..0x04300000` | `.bss`, `.data`, app arena 1 MiB, stack 64 KiB at the top |
-| `0x04300000..0x04400000` | The running copy of the firmware's first megabyte |
+| `0x04000000..0x04020000` | Main stack, 128 KiB. Below it the MMU maps nothing: an overflow is a data abort at `0x03ff....` |
+| `0x04020000..` | `.bss` (1,034,956), `.data` (6,832), `.low`: hot code that did not fit `.high` (about 314 KB) |
+| `..0x04374000` | App arena, about 2,130,000 bytes |
+| `0x04374000..0x043b0000` | Bluetooth controller; address fixed by its image |
+| `0x043b0000..0x04400000` | `.high`: hot code and constants |
 
-**Image**: file offset 0 = NOR `0x100000`; runs at the same virtual addresses, mapped to PSRAM.
+**Image**: file offset 0 = NOR `0x100000`, 1.44 MB, ends below `0x300000`.
 
-| Region | NOR address | Size | Used | Content |
-|---|---|---|---|---|
-| `CODE` | `0x100000` | 475,136 | 467,236 | Filled first |
-| `WINDOW` | `0x174000` | 245,760 | 206,536 | Bluetooth controller only |
-| `ROM` | `0x1b0000` | 258,048 | 248,144 | What did not fit `CODE`, load image of `.data`. **9,904 bytes free: the limit for new fast code** |
-| `BEHIND` | RAM `0x043ef000` | 69,632 | 65,612 | Bluetooth file buffer |
-| `COLD` | `0x200000` | 1 MiB | 518,796 | Runs in place from NOR: screens of the shell, tests, HTTPS, store, app list, bundled apps, 48 px built-in icons |
+| Section | Runs at | Content |
+|---|---|---|
+| `.boot` | in place, `0x100000` | `_start`, `sc_enter_mapped`, `sc_launch`, `boot.rs` |
+| `.cold` (`cold.x`) | in place | shell screens, tests, HTTPS, store, bundled apps, DSP patch, Bluetooth blob A |
+| `.bt_image` | copied to the window at Bluetooth start | blob B |
+| `.high`, `.low` | copied at boot; VA = PA - `0x03f00000` / PA - `0x03b00000` | hot code |
 
-- Whole file: 1,451,996 bytes. The tools accept `0x100000..0x300000`.
-- RAM: `.bss` 976,016, `.data` 6,812, arena 1,048,576. **192 bytes spare** above the 64 KiB stack.
-- Without `build/bt` and `build/dsp/patch.bin` the linker drops Bluetooth and most modem code (canon `build.local_blobs`). Such a build shows 232,864 bytes free in `ROM` and 60,352 in RAM: do not plan with those numbers.
+- The RAM trial (`trial.x` + `layout.x`) and the bring-up binary (`memory.x` + `layout.x`) keep the older layout: arena 896 KiB / 1 MiB, stack 64 KiB.
 
 **Largest static buffers**, bytes
 
@@ -53,26 +52,37 @@ canon_ref: docs/guides/CANON.all.md
 | 2 x 18,948 | `CONTACTS`, `IMPORTED` | the second only during import |
 | 16,384 | `cpu::TTB` | 16 KiB aligned, placed first |
 
-**Caches** (ARM926EJ-S, 8 KiB I + 8 KiB D, 4-way, 32-byte lines): flash megabytes 0-3 write-through, PSRAM write-back, everything else uncached. `NOR_ALIAS` `0x00600000` shows the first firmware megabyte of NOR uncached while the copy is mapped.
+**Caches** (ARM926EJ-S, 8 KiB I + 8 KiB D, 4-way, 32-byte lines): flash megabytes 0-3 write-through, PSRAM and its views at `0x00400000..0x00800000` write-back, everything else uncached. The cache is indexed by virtual address: read hot code only where it is linked.
+
+**Flash reads**, `nor/speed.rs`: at start the driver takes the first mode that the chip reports and that reads the same data as the ROM's.
+
+| Mode | E281, measured on the phone |
+|---|---|
+| QPI, fast clock | 24.4 MiB/s; not while the watchdog runs |
+| Quad (`0xEB`, command on one line), fast clock | 23.3 MiB/s |
+| QPI / Quad, slow clock | 7.2 / 6.7 MiB/s |
+| One line (`0x03`), what the ROM leaves | 2.0 MiB/s |
+
+DTR: not in chips with id `ef4016`. Page "Flash speed" of the tests and `tools/e281 run flash` measure all modes.
 
 ## Entrypoints & Refs
 
-- regions, `.cold` list -> `vendor/ergo/e281/memory.x`; trial image -> `trial.x`; division of the megabyte -> `layout.x`; `.bss`, arena, stack assert -> `os/platform/sc6531/link.x`
-- copy and remap -> `os/platform/sc6531/src/cpu.rs` (`enable_caches`, `set_ram_exec`), called by `vendor/ergo/e281/src/main.rs` (`ram_exec`)
+- layout -> `vendor/ergo/e281/map.x`, `.cold` list -> `cold.x`; trial image -> `trial.x`, `layout.x`, `os/platform/sc6531/link.x`
+- copy, MMU table -> `os/platform/sc6531/src/cpu.rs` (`sc_enter_mapped`); trial and hooks -> `enable_caches`, `set_ram_exec`
 - `memcpy`, `memset`, `memcmp`, division in ARM assembly -> `os/platform/sc6531/src/mem.rs`; check with feature `selftest`
 - CPU line of the UI benchmark -> `os/shell/src/cpuinfo.rs`
 
 ## Hard Constraints
 
 - Nothing in `.cold` may run while NOR is being written: the flash is not memory-mapped then.
-- Nothing of the firmware may live in `WINDOW` once Bluetooth runs.
-- A copy that does not read back equal leaves the firmware in flash ("copy failed"); benchmark numbers are then not comparable.
+- `.boot` may call and read nothing outside itself (`ramgaps.py` checks): the rest is not copied yet.
+- A copy that does not read back equal is made again, without end: a dark screen then means bad PSRAM.
 - Every assembly symbol called from Thumb needs `.type %function`, or the call lands in ARM code in Thumb state.
 - DMA: clean before the device reads; clean and invalidate before and after it writes, 32-byte aligned.
 - RAM trial images must fit 1 MiB as a whole, have no `COLD` and an 896 KiB arena.
 
 ## Open Hypotheses
 
-- `soc:sc6531e` The vendor megabyte may be free after takeover (+1 MiB). Check: a canary buffer there through a day of use.
-- Stack peak is not measured for the current UI (about 49 KiB with LVGL). Check: paint the stack, read the high-water mark.
+- `soc:sc6531e` The first PSRAM megabyte is used now; that neither DSP nor DMA of the vendor's set-up writes there is proven only in the emulator. Check: a day of use on the phone.
+- Stack: 64,224 bytes at most in the emulator (new message), about 84,000 by the call graph (`pairing::begin`). Not measured on the phone.
 - `IMPORTED` could share a buffer; `WALLPAPER` could live in the idle arena. Saves 19 KB and 150 KB. Check: import, and wallpaper after an app exits.

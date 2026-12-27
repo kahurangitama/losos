@@ -43,7 +43,7 @@ canon_ref: docs/canon.ai.md
 - **Permissions** `[UPDATED_FROM_CODE]`: 0 `display.direct`, 1 `camera`, 2 `bluetooth`, 3 `microphone`. An unknown bit makes the package invalid. Effective = requested & granted; a call without its permission fails, the app still starts.
 - **Entry**: `int app_main(const SysApi *api, const char *launch_uri)`; URI is `""` from the menu, cut at 256 bytes. Exit = return.
 - **`SysApi`**: `abi_version, size, ctx, fns...`; append-only, `ctx` is the first argument. Check `size` before a later entry.
-- **Arena** `[UPDATED_FROM_CODE]`: code, data, BSS from its start. The free tail may hold the second frame buffer. No separate heap or stack: the app runs on the caller's stack. `soc:sc6531e`: arena 1 MiB, 896 KiB in a trial image; stack 64 KiB.
+- **Arena** `[UPDATED_FROM_CODE]`: code, data, BSS from its start. The free tail may hold the second frame buffer. No separate heap or stack: the app runs on the caller's stack. `soc:sc6531e`: arena 2 MiB, stack 128 KiB; in a trial image 896 KiB and 64 KiB.
 - **Index** `/apps/MENU.IDX`: 32-byte head (`MIX1`) + 160 bytes per app, menu order; 36 tiles in memory. Rebuilt when `/apps` or the firmware changes.
 - **Duplicate ids** `[UPDATED_FROM_CODE]`: newest version, then the firmware copy, then the smallest file name.
 
@@ -62,7 +62,7 @@ canon_ref: docs/canon.ai.md
 ## Hard Constraints
 
 - Validate header, metadata, layout and `code+data+bss <= arena` before writing to the arena.
-- Packed bytes (at the arena end) and the body (at its start) must fit together, both on 32-byte boundaries. The packer checks this against 1 MiB, not against the smaller trial arena.
+- Packed bytes (at the arena end) and the body (at its start) must fit together, both on 32-byte boundaries. The packer checks this, and image + BSS, against 2 MiB, not against the smaller trial arena. OS before 0.9.0 has 1 MiB and answers `TooBig`: a larger app needs `"min_os": "0.9.0"`.
 - A hardware error, wrong length or wrong CRC falls back to software; a second failure is `LoadError::Damaged`.
 - Clean the D-cache and invalidate the I-cache over the image before the jump. `soc:sc6531e`
 - LZMA block: source, destination and output room on 32-byte boundaries, first byte `0x5a`; clean the source and flush the destination first; reset the block after a failure. `soc:sc6531e`

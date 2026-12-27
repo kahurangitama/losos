@@ -7,7 +7,7 @@ use core::mem::MaybeUninit;
 use sc_nes::{pad, Nes, RomError, SCREEN_H, SCREEN_W};
 use sc_sdk::*;
 
-/// Largest ROM we can hold (the app arena is 1 MiB: image + bss).
+/// Largest ROM we can hold.
 const ROM_MAX: usize = 640 * 1024;
 const MAX_ROMS: usize = 64;
 const NAME_MAX: usize = 16;

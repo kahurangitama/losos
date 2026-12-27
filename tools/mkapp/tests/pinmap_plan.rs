@@ -56,3 +56,28 @@ fn flash_hook_is_a_direct_branch_after_hardware_init() {
     stock[HOOK] = 0;
     assert!(patch(&stock, &[0], 0x100000).is_err());
 }
+
+#[test]
+fn own_start_replaces_the_reset_handler_only() {
+    use mkapp::flash::{patch, HOOK, RESET};
+    let mut stock = vec![0xffu8; 4 << 20];
+    stock[HOOK..HOOK + 4].copy_from_slice(&[0x52, 0xbe, 0xfd, 0xea]);
+    stock[RESET..RESET + 4].copy_from_slice(&[0x60, 0xc1, 0x1f, 0xe5]); // ldr ip, [pc, #-352]
+    let fw = |boot: u32| {
+        let mut fw = [0u8; 0x40];
+        fw[0x24..0x28].copy_from_slice(b"BOOT");
+        fw[0x28..0x2c].copy_from_slice(&boot.to_le_bytes());
+        fw
+    };
+    let (vendor, own) = (patch(&stock, &fw(0), 0x100000).unwrap(), patch(&stock, &fw(0x100030), 0x100000).unwrap());
+    assert_eq!(vendor[RESET..RESET + 4], stock[RESET..RESET + 4]);
+    let insn = u32::from_le_bytes(own[RESET..RESET + 4].try_into().unwrap());
+    assert_eq!(insn >> 24, 0xea);
+    assert_eq!(RESET + 8 + (insn as usize & 0xff_ffff) * 4, 0x100030);
+    assert!((0..own.len()).all(|i| own[i] == vendor[i] || (RESET..RESET + 4).contains(&i) || (0x100028..0x10002c).contains(&i)));
+    for bad in [0xffffc, 0x100032, 0x100040] {
+        assert!(patch(&stock, &fw(bad), 0x100000).is_err(), "{bad:#x}");
+    }
+    stock[RESET] = 0;
+    assert!(patch(&stock, &fw(0x100030), 0x100000).is_err());
+}

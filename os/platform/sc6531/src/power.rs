@@ -384,6 +384,20 @@ pub fn battery_registers() -> [u16; 4] {
     [MODULE_EN, CLOCK_EN, ADC, ADC_INT_RAW].map(|r| adi_read(r) as u16)
 }
 
+/// Whether power comes in over the USB cable, now or within `ms`: right after a reset the detector may need a moment.
+#[cfg(feature = "ram-resident")]
+pub fn cable_within(ms: u32) -> bool {
+    let t = crate::hw::millis();
+    loop {
+        if adi_read(CHARGER_STATUS) & CHARGER_PRESENT != 0 {
+            return true;
+        }
+        if crate::hw::millis().wrapping_sub(t) >= ms {
+            return false;
+        }
+    }
+}
+
 pub fn battery() -> Option<Battery> {
     #[cfg(feature = "adc-capture")]
     capture_once();

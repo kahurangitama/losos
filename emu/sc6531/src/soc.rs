@@ -96,7 +96,8 @@ impl Soc {
         f.resize(FLASH_SIZE, 0xff);
         Soc {
             flash: f,
-            psram: vec![0; PSRAM_SIZE],
+            // byte 1: the PSRAM chip's id, which a start reads before there is any RAM (os/platform/sc6531/src/boot.rs); the E281 has 6
+            psram: { let mut m = vec![0; PSRAM_SIZE]; m[1] = 6; m },
             iram: vec![0; IRAM_SIZE],
             shared: vec![0; SHARED_SIZE],
             // chip ID registers (SC6531E = 0x65620001 (ver 0xa0002)): 0x8b00035c/360/364

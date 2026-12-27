@@ -14,8 +14,8 @@ canon_ref: docs/guides/CANON.all.md
 
 ## Contracts
 
-- **Changed in the stock dump**: the branch at `0x90c14` (canon `boot.nor_hook`) and our image from `0x100000`. The stock software is gone until its image is written back.
-- `mkapp flash` refuses a dump that is not 4 MiB or whose word at `0x90c14` is not `b 0x564`. The vendor `ps` has already set 208 MHz, PSRAM and pins.
+- **Changed in the stock dump**: the first word of the reset handler `0x90b34`, a branch to `sc_boot_entry` (`os/platform/sc6531/src/boot.rs`), the branch at `0x90c14` (canon `boot.nor_hook`) and our image from `0x100000`. `bringup` leaves `0x90b34` alone. The stock software is gone until its image is written back.
+- `mkapp flash` refuses a dump that is not 4 MiB or whose word at `0x90c14` is not `b 0x564`. It takes the start address from the image itself ("BOOT" at offset `0x24`); 0 (`bringup`, hooks) means that the vendor `ps` sets 208 MHz, PSRAM and pins first.
 - **Panel gate**: id `0x009307` (GC9307) or `0x858552` (ST7789). Any other id gets no init sequence.
 
 **`bringup` image**: backlight codes

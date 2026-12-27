@@ -68,6 +68,8 @@ static mut STARTED: bool = false;
 static mut LAST_FEED_MS: u32 = 0;
 
 fn load() {
+    #[cfg(not(any(feature = "adcfind", feature = "camhook")))]
+    crate::nor::speed::before_reset();
     adi_write(LOCK, UNLOCK);
     // datasheet 5.13.6: LOAD_HIGH first, then LOAD_LOW; the write of LOAD_LOW is what loads the counter. (Low first loads the
     // old high half, the reset value 0xFFFF: a counter of about 36 hours.)

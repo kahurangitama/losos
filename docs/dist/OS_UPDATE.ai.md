@@ -18,7 +18,7 @@ NOR today, 4 MiB:
 
 | Range | Owner |
 |---|---|
-| `0x000000..0x100000` | Vendor boot, with our branch at `0x90c14` |
+| `0x000000..0x100000` | Vendor boot, not run any more except the vector at 0; our branches at `0x90b34` and `0x90c14` |
 | `0x100000..0x300000` | Our image, about 1,452,000 bytes on 2026-12-25 |
 | `0x300000..0x390000` | Stock resources, readers not audited |
 | `0x390000..0x3a0000` | OS records (settings, contacts, messages), the only range the OS writes |

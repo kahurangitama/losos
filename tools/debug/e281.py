@@ -28,6 +28,12 @@ GROUPS = {
                  "0x8c00013c", "0x8c000148", "0x8c00019c", "0x8c0001a0",
                  "0x8c0001b4", "0x8c0001b8", "0x8c0001bc"),
     "reset": tuple(hex(a) for a in range(0x82001568, 0x82001580, 4)),
+    "psram": ("0x20500168", "0x20000000", "0x20000004", "0x20000008", *(hex(a) for a in range(0x20000020, 0x2000003c, 4)),
+              "0x20000050", "0x20000054", "0x2000005c", "0x20000080", "0x20000084", "0x20000088", "0x2000008c",
+              "0x20000094", "0x200000a0"),
+    "sfc": ("0x20a00000", "0x20a00014", "0x20a00018", "0x20a0001c", "0x20a00020", "0x20a00028", "0x20a00040",
+            "0x20a00070", "0x20a00200"),
+    "start": ("clock", "0x8d20002c", "0x8d200030", "0x8b0001a0"),
     "usb": ("0x90000000", "usb", "0x90000054"),
     "ui": ("lcd", "0x20d00000", "keypad", "0x87000008"),
     "dcam": ("dcam", "0x20200004", "0x2020000c", "irq", "0x20200064"),
@@ -219,6 +225,27 @@ class Console:
                 path.write_text(json.dumps(snap, indent=1))
                 print(path, len(snap), "words")
                 row["file"] = path.name
+            elif op == "boot":
+                # Milliseconds since the reset at points of the start (opcode 20).
+                names = "before the copy", "main", "splash on", "card tried", "shell called", "shell runs"
+                row["ms"] = dict(zip(names, struct.unpack_from("<6I", self.request(20))))
+                print(*(f"{k}: {v} ms" for k, v in row["ms"].items()), sep="\n")
+            elif op == "flash":
+                # Every way to read the flash (opcode 19), fastest first; nothing is written. flash:qpi (RAM trial) stays in QPI, for a
+                # look at what a reset makes of it.
+                if args:
+                    row["qpi"] = self.request(19, 0xfe)[0]
+                    print("stays in QPI:", row["qpi"])
+                else:
+                    ident, status = struct.unpack_from("<II", self.request(19, 0xff))
+                    row.update(id=f"{ident:06x}", status=[status >> n & 255 for n in (0, 8, 16)], modes=[])
+                    print(f"id {ident:06x}, status registers", *(f"{v:02x}" for v in row["status"]), "QE", status >> 9 & 1)
+                    for j in range(5):
+                        rep = self.request(19, j)
+                        speed, state, active = struct.unpack_from("<IBB", rep)
+                        name = rep[8:40].rstrip(b"\0").decode("ascii")
+                        row["modes"].append([name, speed, state, active])
+                        print(f"{name:>18}: {speed:6} KiB/s", ("cannot", "WRONG DATA", "ok")[state], "<- in use" if active else "")
             elif op == "btlast":
                 # The driver's last start or search: 0x10 = started, 0x11..0x13 = searched, 0xe0.. = error, then its details.
                 row["last"] = [f"{struct.unpack_from('<I', self.request(10, j))[0]:x}" for j in range(1929, 1933)]
@@ -276,7 +303,7 @@ def validate(steps):
         op, *a = step.split(":")
         if op == "regs" and len(a) == 1 and a[0] in GROUPS:
             continue
-        if op in ("shot", "snap", "msclog", "btlast") and not a:
+        if op in ("shot", "snap", "msclog", "btlast", "flash", "boot") and not a or op == "flash" and a == ["qpi"]:
             continue
         if op == "key" and len(a) in (1, 2) and a[0] in KEYS and (len(a) == 1 or 20 <= int(a[1]) <= 5000):
             continue

@@ -3,14 +3,11 @@ use super::*;
 use sc_ramboot::{Action, Receiver, BASE, CAPACITY};
 
 /// # Safety
-/// Call once from the resident NOR image, IRQ/FIQ masked, after stock
-/// PSRAM setup but before enabling MMU, DMA or allocating the shadow area.
-pub unsafe fn ram_boot() {
-    if crate::cpu::control_register() & 5 != 0 {
-        return;
-    }
-    let dst = BASE as *mut u8;
-    // The top MiB is reserved by memory.x. No live stack or static overlaps.
+/// Call once from the resident NOR image, IRQ/FIQ masked, before any DMA and before anything else uses `arena`: the image is received
+/// there and copied to where it runs, over this firmware, only when it is accepted.
+pub unsafe fn ram_boot(arena: &'static mut [u32]) {
+    let dst = arena.as_mut_ptr() as *mut u8;
+    assert!(arena.len() * 4 >= CAPACITY);
     core::ptr::write_bytes(dst, 0, CAPACITY);
     let buf = core::slice::from_raw_parts_mut(dst, CAPACITY);
     let mut usb = debug::Console::default();
@@ -55,8 +52,6 @@ pub unsafe fn ram_boot() {
     w(ENDP_RST, 0);
     delay_ms(150);
     if let Some(len) = boot {
-        crate::cpu::sync_code(dst, len);
-        // The new ARM _start replaces this stack, .data and .bss. Never return.
-        core::arch::asm!("bx {target}", target = in(reg) BASE, options(noreturn));
+        crate::cpu::launch(core::slice::from_raw_parts(dst, len), BASE);
     }
 }

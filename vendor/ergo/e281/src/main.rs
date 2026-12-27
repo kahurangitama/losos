@@ -42,9 +42,6 @@ const FB_W: usize = 240;
 const FB_H: usize = 320;
 static mut FRAMEBUF: [u16; FB_W * FB_H] = [0; FB_W * FB_H];
 
-/// How long the boot splash stays up at least, in milliseconds.
-const SPLASH_MS: u32 = 1500;
-
 /// Last-resort status indicator before the screen works: blink the backlight `n` times, forever.
 fn blink_forever(n: u32) -> ! {
     loop {
@@ -128,21 +125,24 @@ fn set_lights(percent: u32) {
 
 #[no_mangle]
 pub extern "C" fn __main() -> ! {
-    // Early NOR-only receive window, before enabling the MMU or using SHADOW.
+    // Early receive window, while nothing uses the arena yet and no device runs. Five seconds, so only with a cable.
     #[cfg(feature = "ram-resident")]
-    unsafe { soc::usb::ram_boot() };
+    if soc::power::cable_within(100) {
+        // SAFETY: called once, see there.
+        unsafe { soc::usb::ram_boot(soc::arena()) }
+    }
     #[cfg(feature = "ram-trial")]
     if !soc::watchdog::set_enabled(true) {
         // The resident already armed the hardware timer. Never run unguarded.
         loop { core::hint::spin_loop(); }
     }
-    // MMU + data cache: the NES app and everything else is several times faster with cached RAM.
-    #[cfg(not(feature = "no-dcache"))]
+    // Otherwise `sc_enter_mapped` has switched on the MMU and the caches.
+    #[cfg(feature = "ram-trial")]
     unsafe {
         soc::cpu::enable_caches()
     };
-    ram_exec(true);
-    // SAFETY: linker symbols (layout.x); free RAM behind the firmware's copy, used by nothing yet.
+    soc::cpu::mark(1);
+    // SAFETY: linker symbols; in a RAM trial the memory outside .bss (layout.x), used by nothing yet, otherwise empty.
     unsafe {
         unsafe extern "C" {
             static mut _sbehind: u32;
@@ -152,10 +152,10 @@ pub extern "C" fn __main() -> ! {
         core::ptr::write_bytes(start as *mut u8, 0, &raw const _ebehind as usize - start as usize);
     }
     // SAFETY: called once, right after the MMU came up; everything is still masked.
-    #[cfg(not(feature = "no-dcache"))]
     unsafe {
         soc::irq::init(crash_screen)
     };
+    soc::fast_flash();
     hw::apply_pinmap(&pinmap::PINMAP);
     // the power bank's converter stays off until asked for, also after a reset that caught it on
     soc::board::gpio_out(soc::board::POWER_BANK_GPIO, false);
@@ -171,12 +171,12 @@ pub extern "C" fn __main() -> ! {
     let fb: &'static mut [u16] = unsafe { &mut *core::ptr::addr_of_mut!(FRAMEBUF) };
     let mut lcd = LcdcDisplay::new(&lcm, fb, FB_W as u16, FB_H as u16);
     // Boot splash: drawn before the backlight comes on, so no half-drawn frame is ever seen. It stays up while the card is
-    // mounted and the shell starts, and for at least SPLASH_MS in all.
+    // mounted and the shell starts.
     sc_gfx::splash::show(&mut lcd, env!("OS_VERSION"));
     lcd.flush();
     lcd.wait_idle();
-    let splash_at = hw::millis();
     set_lights(100);
+    soc::cpu::mark(2);
 
     let keys = SprdKeypad::new(&KEYMAP, ROW_MASK, COL_MASK, END);
 
@@ -187,19 +187,18 @@ pub extern "C" fn __main() -> ! {
     // SAFETY: flash is identity-mapped and nothing writes to it while we run.
     let store = unsafe { core::slice::from_raw_parts(sc_fat::sprd::E281_OFFSET as *const u8, sc_fat::sprd::E281_LEN) };
     let storage = Mounted::new(storage, "Phone memory", NvDisk::new(store).and_then(|d| Fat::new(d).ok()));
+    soc::cpu::mark(3);
     // SAFETY: called once.
     let arena = unsafe { soc::arena() };
     let mut sys = System::new(lcd, keys, storage, Sc6531ePlatform::default(), arena);
-    while hw::millis().wrapping_sub(splash_at) < SPLASH_MS {
-        hw::delay_ms(10);
-    }
     #[cfg(feature = "selftest")]
     if !soc::mem::self_test() {
         loop {} // the memory routines are wrong: the benchmark screen never comes up
     }
     // Stays off if no wake-up timer passes the probe.
     soc::sleep::set_enabled(true);
-    sc_shell::run(&mut sys, sc_shell::Hooks { backlight: set_lights, ram_exec, cpu_info, version: env!("OS_VERSION"), bundled: BUNDLED,
+    soc::cpu::mark(4);
+    sc_shell::run(&mut sys, sc_shell::Hooks { backlight: set_lights, ram_exec: |_| true, cpu_info, version: env!("OS_VERSION"), bundled: BUNDLED,
         #[cfg(feature = "store")]
         store: sc_store::Source { url: "https://kahurangitama.github.io/caviar/", keys: &sc_store::KEYS },
     })
@@ -207,28 +206,6 @@ pub extern "C" fn __main() -> ! {
 
 // `BUNDLED`: the packages of the apps that are in the firmware itself. They stay in the flash, read only to start them.
 include!(concat!(env!("OUT_DIR"), "/bundled.rs"));
-
-/// Run the firmware from a copy in PSRAM (`on`) or in place from SPI flash, which is an order of magnitude slower.
-#[cfg(feature = "ram-trial")]
-fn ram_exec(_: bool) -> bool { true }
-
-#[cfg(not(feature = "ram-trial"))]
-fn ram_exec(on: bool) -> bool {
-    extern "C" {
-        static _sdata: u8;
-        static _edata: u8;
-        static _sidata: u8;
-    }
-    const ROM: usize = 0x0010_0000;
-    // the last megabyte of PSRAM, which build.rs keeps out of the linker's RAM region for this build
-    const SHADOW: usize = 0x0430_0000;
-    // SAFETY: caches were enabled at the top of `__main`; SHADOW is reserved as described.
-    unsafe {
-        let data = core::ptr::addr_of!(_edata) as usize - core::ptr::addr_of!(_sdata) as usize;
-        let len = core::ptr::addr_of!(_sidata) as usize + data - ROM;
-        soc::cpu::set_ram_exec(on && !cfg!(feature = "no-dcache"), ROM, len, SHADOW)
-    }
-}
 
 fn cpu_info() -> [u32; 3] {
     [hw::rd(0x8b00_004c), soc::cpu::control_register(), soc::cpu::cache_type()]

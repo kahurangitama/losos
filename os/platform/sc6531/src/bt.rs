@@ -5,9 +5,10 @@
 use crate::hw::{clr, delay_ms, millis, rd, wr};
 
 /// The controller's code, cut from the phone's own stock firmware (tools/bt_extract.py). All zeros when not extracted.
+#[link_section = ".rodata.once"]
 static IMAGE_A: [u8; 0x37d4] = *include_bytes!(concat!(env!("OUT_DIR"), "/blob_a.bin"));
-/// Linked at the controller's window (vendor/ergo/e281/layout.x): in the running firmware it already is where the
-/// controller executes it. The processor never uses this address itself, see `fresh`.
+/// Stays in the flash; `fresh` copies it to the controller's window, which the layout keeps free (vendor/ergo/e281/map.x). In a RAM
+/// trial it is linked at the window itself (layout.x).
 #[link_section = ".bt_image"]
 static IMAGE_B: [u8; IMAGE_B_LEN] = *include_bytes!(concat!(env!("OUT_DIR"), "/blob_b.bin"));
 const IMAGE_B_LEN: usize = 0x326c8;
@@ -38,10 +39,10 @@ fn copy(dst: usize, src: &[u8]) {
     }
 }
 
-/// Where the flash holds byte `at` of blob B. The firmware's own megabyte shows the copy in RAM, so it is read past that.
+/// Where the flash holds byte `at` of blob B.
 #[cfg(not(feature = "ram-trial"))]
 fn stored(at: usize) -> usize {
-    core::ptr::addr_of!(IMAGE_B) as usize - 0x0010_0000 + crate::cpu::NOR_ALIAS + at
+    core::ptr::addr_of!(IMAGE_B) as usize + at
 }
 
 /// Put a part of blob B back to what it was before the controller ran. Result: its last word.
@@ -413,9 +414,9 @@ fn start_step() -> [u32; 4] {
             }
         }
         3 => {
-            // The layout keeps the firmware out of the window: blob B has to be linked exactly there.
+            // The layout keeps the firmware out of the window; blob B is in the flash, or in the window in a RAM trial.
             info = core::ptr::addr_of!(IMAGE_B) as u32;
-            if info as usize % 0x10_0000 != WIN_BASE % 0x10_0000 {
+            if info >= 0x40_0000 && info as usize != WIN_BASE {
                 return fail(0xe0, info);
             }
         }

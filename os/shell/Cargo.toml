@@ -24,6 +24,8 @@ mkapp = { path = "../../tools/mkapp" }
 # The page that compares the LZMA unpacker with software (docs/LZMA_HW.md)
 lzma-test = ["dep:sc-lzma"]
 sleep-test = []
+# The hardware watchdog among the tests
+watchdog = []
 # Caviar, the app store (docs/dist/STORE.ai.md). Not in the release until there is HTTPS
 store = ["dep:sc-store", "dep:sc-lzma"]
 # Emulator measurements: run the UI benchmark by itself a few seconds after boot (see tools/os_bench.sh)

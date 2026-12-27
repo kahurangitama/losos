@@ -2,7 +2,7 @@
 //!
 //! The serial-flash controller sequences are those of the hardware-proven fpdoom project (`sfc.c`, Unlicense). While a
 //! command is running the flash is not memory-mapped, so this only works when the firmware executes from its copy in
-//! RAM (`cpu::set_ram_exec`); it refuses otherwise. Interrupts are masked for the whole session, so nothing else can run meanwhile.
+//! RAM (`in_ram`); it refuses otherwise. Interrupts are masked for the whole session, so nothing else can run meanwhile.
 //!
 //! Everything else on the chip (bootloader, this firmware, calibration, the stock user disk) must never change, so:
 //! * erase and program take offsets into [`REGION`] and reject anything outside it;
@@ -14,14 +14,28 @@ use crate::hw::{millis, rd, set, wr};
 use sc_hal::records::{Nor, SECTOR, SIZE};
 use sc_hal::{Error, FlashProbe};
 
+#[cfg(not(any(feature = "adcfind", feature = "camhook")))]
+pub mod speed;
+#[cfg(not(any(feature = "adcfind", feature = "camhook")))]
+mod early;
+
 /// Flash offset of the records. Inside the stock resource area, which nothing reads once this OS has replaced the
 /// stock firmware; below the calibration data at 0x3a8000 and the stock user disk.
 pub const REGION: usize = 0x39_0000;
 const _: () = assert!(REGION % SECTOR == 0 && REGION + SIZE <= 0x3a_0000);
 
-/// The megabyte of flash this code runs from, remapped to RAM. The `adcfind` hook lives in the fourth.
-const ROM: usize = if cfg!(any(feature = "adcfind", feature = "camhook")) { 0x0030_0000 } else { 0x0010_0000 };
-const SHADOW: usize = 0x0430_0000;
+/// Whether this code can go on while the flash cannot be read.
+fn in_ram() -> bool {
+    // all of a RAM trial lies in the PSRAM; it never writes to the flash (`Records`)
+    if cfg!(feature = "ram-trial") {
+        return true;
+    }
+    // the hooks run from a copy of the fourth megabyte, shown at its own address
+    #[cfg(any(feature = "adcfind", feature = "camhook"))]
+    return cpu::runs_from(0x0030_0000, 0x0430_0000);
+    #[cfg(not(any(feature = "adcfind", feature = "camhook")))]
+    cpu::in_ram(run as *const () as usize)
+}
 
 const SFC: usize = 0x20a0_0000;
 const CMD_SET: usize = SFC;
@@ -33,6 +47,7 @@ const CMD: usize = SFC + 0x40;
 const TYPE: usize = SFC + 0x70;
 /// The stock firmware zeroes this before every command and leaves it at 0.
 const AUX: usize = SFC + 0x20;
+const CLOCK: usize = SFC + 0x1c;
 const IEN: usize = SFC + 0x204;
 
 const WIP: u8 = 1;
@@ -139,13 +154,14 @@ fn session(f: impl FnOnce() -> Result<()>) -> (u32, u8, Result<()>) {
 }
 
 fn session_masked(f: impl FnOnce() -> Result<()>) -> (u32, u8, Result<()>) {
-    if !cpu::runs_from(ROM, SHADOW) {
+    if !in_ram() {
         return (0, 0, Err("not running from RAM"));
     }
     let expect = SAMPLES.map(mapped);
     let saved_cmd_set = rd(CMD_SET);
     let saved_ien = rd(IEN);
     let saved_aux = rd(AUX);
+    let saved_clock = rd(CLOCK);
     let mut saved_cmd = [0; 12];
     let mut saved_type = [0; 3];
     for (i, v) in saved_cmd.iter_mut().enumerate() {
@@ -156,6 +172,8 @@ fn session_masked(f: impl FnOnce() -> Result<()>) -> (u32, u8, Result<()>) {
     }
 
     set(IEN, 3);
+    #[cfg(not(any(feature = "adcfind", feature = "camhook")))]
+    speed::pause();
     let (mut id, mut status) = (0, 0);
     let mut result = (|| {
         id = read_id()?;
@@ -175,6 +193,8 @@ fn session_masked(f: impl FnOnce() -> Result<()>) -> (u32, u8, Result<()>) {
     if let Err(e) = wait_idle(3000) {
         result = result.and(Err(e));
     }
+    #[cfg(not(any(feature = "adcfind", feature = "camhook")))]
+    speed::resume();
 
     wr(TBUF_CLR, 1);
     for (i, v) in saved_cmd.iter().enumerate() {
@@ -184,12 +204,17 @@ fn session_masked(f: impl FnOnce() -> Result<()>) -> (u32, u8, Result<()>) {
         wr(TYPE + i * 4, *v);
     }
     wr(AUX, saved_aux);
+    wr(CLOCK, saved_clock);
     wr(CMD_SET, saved_cmd_set);
     wr(INT_CLR, 1);
     wr(IEN, saved_ien);
     cpu::invalidate_caches();
-    if result.is_ok() && SAMPLES.map(mapped) != expect {
-        result = Err("mapping not restored");
+    if SAMPLES.map(mapped) != expect {
+        #[cfg(not(any(feature = "adcfind", feature = "camhook")))]
+        speed::give_up();
+        if SAMPLES.map(mapped) != expect {
+            result = result.and(Err("mapping not restored"));
+        }
     }
     (id, status, result)
 }
@@ -221,7 +246,7 @@ pub fn save_capture(data: &[u8]) -> bool {
 /// vendor.
 #[cfg(any(feature = "adcfind", feature = "camhook"))]
 pub fn leave_qpi() {
-    if !cpu::runs_from(ROM, SHADOW) {
+    if !in_ram() {
         return;
     }
     set(IEN, 3);
@@ -317,7 +342,7 @@ impl Nor for Records {
     }
 
     fn erase(&mut self, offset: usize) -> core::result::Result<(), Error> {
-        if offset % SECTOR != 0 || offset >= SIZE {
+        if cfg!(feature = "ram-trial") || offset % SECTOR != 0 || offset >= SIZE {
             return Err(Error::Unsupported);
         }
         let (_, _, result) = session(|| {
@@ -331,7 +356,7 @@ impl Nor for Records {
     }
 
     fn program(&mut self, offset: usize, data: &[u8]) -> core::result::Result<(), Error> {
-        if offset > SIZE || data.len() > SIZE - offset {
+        if cfg!(feature = "ram-trial") || offset > SIZE || data.len() > SIZE - offset {
             return Err(Error::Unsupported);
         }
         if data.is_empty() {

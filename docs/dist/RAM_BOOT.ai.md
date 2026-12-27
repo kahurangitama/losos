@@ -19,10 +19,10 @@ canon_ref: docs/canon.ai.md
 | | resident (role 1) | trial (role 2) |
 |---|---|---|
 | Cargo feature | `ram-resident` | `ram-trial` |
-| Linker script | `memory.x` | `trial.x` |
+| Linker script | `map.x` | `trial.x` |
 | Entry | `0x00100000` (NOR) | `0x04300000` (PSRAM) |
 | Max size | 2 MiB (`0x100000..0x300000`) | 1 MiB (`0x04300000..0x04400000`) |
-| App arena | 1 MiB | 896 KiB |
+| App arena | 2 MiB | 896 KiB |
 | `save_record` | writes NOR | `Err(Unsupported)` |
 
 **Transport**: OUT `0x02`, IN `0x83`, 64-byte little-endian frames: `"RAM1"`, `u32` op, 56-byte body. Each ACK is 64 bytes: the first 8 bytes echoed, status at byte 8.
@@ -54,7 +54,7 @@ canon_ref: docs/canon.ai.md
 
 ## Hard Constraints
 
-- `ram_boot` runs once, before MMU, D-cache, DMA and any use of `0x04300000..0x04400000`; it returns at once if MMU or D-cache is on.
+- `ram_boot` runs once, before any DMA and any other use of the arena: it receives there. `sc_launch` (in NOR) switches MMU and D-cache off and copies the image to `0x04300000`, over the running firmware.
 - One bad frame closes the window. The resident then boots normally; retry needs a new reset.
 - The jump needs, in order: signature, entry word, running watchdog (20 s), ACK sent, USB disconnected, `sync_code`. The trial re-arms the watchdog first and never runs without it.
 - The two features are mutually exclusive (`build.rs` asserts).

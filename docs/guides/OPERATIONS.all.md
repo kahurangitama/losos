@@ -102,9 +102,9 @@
 | Команда | Посилання | Опис | Нотатки |
 |---|---|---|---|
 | `ls build/bt/blob_a.bin build/bt/blob_b.bin build/dsp/patch.bin` | `os/platform/sc6531/build.rs` | Перевіряє, чи є локальні блоби | **Перед кожним випуском**; канон: `build.local_blobs` |
-| `arm-none-eabi-size -A build/target/thumbv5te-none-eabi/release/e281` | `vendor/ergo/e281/memory.x`, `vendor/ergo/e281/layout.x` | Показує заповнення секцій | Після `make fw`; без секції `.bt_image` у збірці немає Bluetooth |
+| `arm-none-eabi-size -A build/target/thumbv5te-none-eabi/release/e281` | `vendor/ergo/e281/map.x` | Показує заповнення секцій | Після `make fw`; без секції `.bt_image` у збірці немає Bluetooth |
 | `arm-none-eabi-nm -S --size-sort -C build/target/thumbv5te-none-eabi/release/e281 \| grep -i ' [bd] ' \| tail -30` | `os/platform/sc6531/link.x` | Показує найбільші статичні буфери | |
-| `arm-none-eabi-nm build/target/thumbv5te-none-eabi/release/e281 \| grep -e _arena_end -e _stack_top` | `os/platform/sc6531/link.x` | Запас RAM = різниця мінус 64 КіБ стека | |
+| `python3 -B tools/ramgaps.py build/target/thumbv5te-none-eabi/release/e281` | `vendor/ergo/e281/map.x` | Карта RAM цієї збірки, розмір арени й дірки | Код 1, якщо дірок понад 1 КіБ |
 | `SELFTEST=1 tools/os_bench.sh check` | `os/platform/sc6531/src/mem.rs` | Звіряє `memcpy`, `memset`, `memcmp` на асемблері з простими циклами | Не для вимірювання часу |
 
 ## Native UI

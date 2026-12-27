@@ -128,7 +128,7 @@ mid-instruction memory timing (Blargg `mem_timing` fails), no save states or pau
 | **Memory** | 4 MB PSRAM, 4 MB NOR flash |
 | **Screen** | 240x320 RGB565, one 150 KB framebuffer |
 | **Code** | Rust `no_std`, no heap; ARM assembly for the hot memory routines, boot and interrupts |
-| **Apps** | position-independent ELF packed as `.cvr`, one at a time in a 1 MiB arena |
+| **Apps** | position-independent ELF packed as `.cvr`, one at a time in a 2 MiB arena |
 | **Protocols** | GSM and Bluetooth code without hardware access, tested on the host |
 | **Tests without a phone** | host tests, simulator, emulator |
 
@@ -152,8 +152,8 @@ make plan         # which flash sectors change vs your stock dump (flashes nothi
 
 What `make emu` builds: `build/e281.bin` (the OS, about 1 MB with fonts and icons), `build/apps/*.cvr`, `build/sd.img`
 (FAT32 with `/apps`), and `build/flash_e281.bin` = your stock dump with our firmware at flash
-0x100000 and the vendor's final `b 0x564` at 0x90c14 (C runtime/RTOS start) redirected to it. The
-vendor `ps` still does its hardware init first (clock, PSRAM controller, ADI); then our OS takes over. **This overwrites the
+0x100000 and the vendor's reset handler at 0x90b34 redirected to it. Our own start (`os/platform/sc6531/src/boot.rs`) sets up the
+clocks and the PSRAM controller; none of the vendor's start runs. **This overwrites the
 vendor user code in the image** (the original is untouched on disk). Do not flash it to a
 phone without a verified backup/recovery path.
 
@@ -188,7 +188,7 @@ build/       everything generated (git-ignored): target/ (cargo), images, apps, 
 <details>
 <summary><b>Memory model</b></summary>
 
-No allocator. One fixed app arena (1 MiB, set in the device's `memory.x`), one foreground
+No allocator. One fixed app arena (about 2 MiB on the E281: what `map.x` leaves over), one foreground
 app, one RGB565 framebuffer (150 KB, in RAM) presented by the LCDC on `Display::flush()`. Apps are `-pie` ELF → flat image + `R_ARM_RELATIVE` table, relocated into the
 arena at load, then the CP15 I/D caches are synced.
 
