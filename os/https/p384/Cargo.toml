@@ -1,0 +1,23 @@
+[package]
+name = "p384"
+version = "0.13.1"
+description = "RustCrypto's p384 0.13.1 with arithmetic that fits the instruction cache of a phone (src/arithmetic/mont.rs); ECDSA only"
+license = "Apache-2.0 OR MIT"
+edition = "2021"
+publish = false
+
+[dependencies]
+elliptic-curve = { version = "0.13", default-features = false, features = ["hazmat", "sec1", "arithmetic", "digest"] }
+primeorder = { version = "0.13", default-features = false }
+ecdsa-core = { version = "0.16", package = "ecdsa", default-features = false, features = ["der", "digest", "hazmat", "signing", "verifying"] }
+sha2 = { version = "0.10", default-features = false }
+
+[features]
+default = ["ecdsa"]
+arithmetic = []
+ecdsa = ["arithmetic"]
+sha384 = []
+
+[lints.rust]
+unexpected_cfgs = "allow"
+missing_docs = "allow"

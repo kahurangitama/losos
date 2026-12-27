@@ -277,6 +277,16 @@ impl Console {
                 Some(v) => reply[8..12].copy_from_slice(&v.to_le_bytes()),
                 None => reply[5] = 1,
             },
+            // Connection `arg` of the last four, see `dsp::line::Log`.
+            #[cfg(all(feature = "usb-debug", feature = "https"))]
+            21 => match crate::net::logs().get(arg as usize) {
+                Some(log) => {
+                    for (out, v) in reply[8..52].chunks_exact_mut(4).zip(log) {
+                        out.copy_from_slice(&v.to_le_bytes());
+                    }
+                }
+                None => reply[5] = 1,
+            },
             // When the start got where, see `cpu::marks`.
             #[cfg(feature = "usb-debug")]
             20 => {

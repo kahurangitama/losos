@@ -452,6 +452,11 @@ impl<'a> Sys<'a> {
         usize::try_from(n).map_err(|_| n)
     }
 
+    /// What the download waits for, `net::STEP_*`; 0 = this system does not say.
+    pub fn net_step(&self) -> u32 {
+        if self.has(core::mem::offset_of!(SysApi, net_step) + core::mem::size_of::<usize>()) { (self.0.net_step)(self.0.ctx) } else { 0 }
+    }
+
     pub fn net_stop(&self) {
         if self.has_net() {
             (self.0.net_stop)(self.0.ctx)

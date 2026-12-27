@@ -68,14 +68,33 @@ impl Load {
         }))
     }
     pub fn poll(&mut self, to: &mut [u8]) -> Http {
-        match &mut self.0 {
-            Ok(d) => d.poll(to),
-            Err(p) => Http::Failed(*p),
+        let Ok(d) = &mut self.0 else { return Http::Failed(self.0.as_ref().err().copied().unwrap_or(HttpProblem::Network)) };
+        let began = millis();
+        let r = d.poll(to);
+        line::worked(millis().wrapping_sub(began));
+        if d.secured() {
+            line::mark(6);
         }
+        match r {
+            Http::Waiting => {}
+            Http::Data(_) => line::mark(7),
+            Http::End | Http::Failed(_) => line::mark(line::OVER),
+        }
+        r
     }
 }
+/// Where the download is, see `Platform::http_step`.
+pub fn step() -> u32 {
+    line::step()
+}
+#[cfg(feature = "usb-debug")]
+pub fn logs() -> [line::Log; 4] {
+    line::logs()
+}
+
 impl Drop for Load {
     fn drop(&mut self) {
+        line::mark(line::OVER);
         line::close();
     }
 }

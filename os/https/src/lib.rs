@@ -77,6 +77,8 @@ struct Pipe {
     data: [u8; 512],
     at: usize,
     len: usize,
+    /// The server has proved who it is, and nobody else can read along.
+    secured: bool,
 }
 
 /// Room for the state of one download, on every machine we run on.
@@ -99,7 +101,7 @@ impl Memory {
             record: [0; RECORD],
             out: [0; 1024],
             leaf: [0; trust::LEAF],
-            pipe: RefCell::new(Pipe { data: [0; 512], at: 0, len: 0 }),
+            pipe: RefCell::new(Pipe { data: [0; 512], at: 0, len: 0, secured: false }),
             place: [MaybeUninit::uninit(); PLACE],
         }
     }
@@ -112,7 +114,7 @@ impl Memory {
         // SAFETY: promised by the caller; all fields are plain numbers, for which 0 is valid, and an unborrowed `RefCell`
         unsafe {
             m.write_bytes(0, 1);
-            (&raw mut (*m).pipe).write(RefCell::new(Pipe { data: [0; 512], at: 0, len: 0 }));
+            (&raw mut (*m).pipe).write(RefCell::new(Pipe { data: [0; 512], at: 0, len: 0, secured: false }));
             &mut *m
         }
     }
@@ -170,11 +172,15 @@ impl<'a> Download<'a> {
     ) -> Result<Self, Problem> {
         let (host, path) = parts(url).ok_or(Problem::Address)?;
         let Memory { record, out, leaf, pipe, place } = memory;
-        *pipe.get_mut() = Pipe { data: [0; 512], at: 0, len: 0 };
+        *pipe.get_mut() = Pipe { data: [0; 512], at: 0, len: 0, secured: false };
         let pipe = &*pipe;
         let trust = trust::Trust::new(host, now, roots, rng::Rng::new(seed), leaf);
         let job = put(place, get(Wire(link), record, out, trust, path, from, pipe));
         Ok(Self { job, pipe, end: None })
+    }
+
+    pub fn secured(&self) -> bool {
+        self.pipe.borrow().secured
     }
 
     /// Goes on as far as it can without waiting. The secret arithmetic at the beginning is not divided: some calls take long.
@@ -232,6 +238,7 @@ async fn get<L: Link>(
     if !trust.proved {
         return Err(Problem::Untrusted);
     }
+    pipe.borrow_mut().secured = true;
 
     let mut digits = [0; 10];
     let (more, range) = match from {

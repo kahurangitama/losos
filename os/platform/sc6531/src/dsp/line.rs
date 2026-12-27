@@ -58,12 +58,47 @@ fn line() -> &'static mut Line {
 
 // ---- the main program
 
+/// When the last connections got where, in milliseconds since the start, the newest last: 0 asked for, 1 the job began, 2 in the packet
+/// network, 3 the way into the internet open, 4 the server's address known, 5 connected, 6 encrypted, 7 the first of the file, 8 over;
+/// then how long our own arithmetic took, and whether the stay in the packet network was an old one.
+pub type Log = [u32; 11];
+pub const OVER: usize = 8;
+static mut LOGS: [Log; 4] = [[0; 11]; 4];
+
+pub fn logs() -> [Log; 4] {
+    // SAFETY: plain words
+    unsafe { LOGS }
+}
+fn log() -> &'static mut Log {
+    // SAFETY: plain words, each written by one side; no reference is kept
+    unsafe { &mut (*(&raw mut LOGS))[3] }
+}
+/// The newest connection got to `step`.
+pub fn mark(step: usize) {
+    let l = log();
+    if l[0] != 0 && l[step] == 0 && l[OVER] == 0 {
+        l[step] = millis();
+    }
+}
+pub fn worked(ms: u32) {
+    log()[9] += ms;
+}
+/// The last step of the newest connection, from 1; 0 = none is on its way.
+pub fn step() -> u32 {
+    let l = log();
+    if l[0] == 0 || l[OVER] != 0 { 0 } else { 1 + (0..OVER).rev().find(|&i| l[i] != 0).unwrap_or(0) as u32 }
+}
+
 /// Ask for a connection to `host`, port 443, instead of the one before.
 pub fn open(host: &str) -> bool {
     if !task::running() || host.len() > HOST {
         return false;
     }
     masked(|| {
+        // SAFETY: interrupts are masked
+        unsafe { (*(&raw mut LOGS)).rotate_left(1) };
+        *log() = [0; 11];
+        log()[0] = millis().max(1);
         let l = line();
         l.host.0[..host.len()].copy_from_slice(host.as_bytes());
         (l.host.1, l.tries, l.reached, l.since, l.state) = (host.len(), 0, false, millis(), State::Wanted);
@@ -113,6 +148,17 @@ pub(super) fn accept() -> Option<([u8; HOST], usize)> {
     }
     (l.state, l.tries, l.sent, l.told) = (State::Open, l.tries + 1, 0, 0);
     Some(l.host)
+}
+/// The stay in the packet network was one of before.
+pub(super) fn old_stay() {
+    log()[10] = 1;
+}
+/// The network has forgotten us: once more from the beginning. That was not the server's fault and does not count.
+pub(super) fn once_more() {
+    let l = line();
+    if l.state == State::Open {
+        (l.state, l.tries) = (State::Wanted, l.tries.saturating_sub(1));
+    }
 }
 /// The main program does not want the connection any more, or already another one.
 pub(super) fn left() -> bool {
@@ -167,6 +213,7 @@ pub(super) fn take(s: &mut Stream, packet: &[u8]) -> Option<bool> {
     l.since = millis();
     if s.connected() {
         (l.reached, l.ear) = (true, Ear::Stream);
+        mark(5);
     }
     // also about what came before its turn: the server learns of the gap
     Some(!before || !c.new.is_empty() || c.later.is_some() || s.over())

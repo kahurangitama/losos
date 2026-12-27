@@ -46,6 +46,7 @@ rustflags = ["-C", "target-feature=-thumb-mode"]
 [profile.release.package.p256]
 rustflags = ["-C", "target-feature=-thumb-mode"]
 [profile.release.package.p384]
+opt-level = 3
 rustflags = ["-C", "target-feature=-thumb-mode"]
 [profile.release.package.primeorder]
 rustflags = ["-C", "target-feature=-thumb-mode"]

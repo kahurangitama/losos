@@ -228,6 +228,10 @@ pub struct SysApi {
     pub net_poll: extern "C" fn(ctx: *mut c_void, buf: *mut u8, cap: usize) -> i32,
     /// Drop the download (the OS also does it when the app returns).
     pub net_stop: extern "C" fn(ctx: *mut c_void),
+
+    // ---- appended; check `size` first. Needs the `internet` permission ----
+    /// What the download waits for, to tell the user: 0 = not known, else `net::STEP_*`.
+    pub net_step: extern "C" fn(ctx: *mut c_void) -> u32,
 }
 
 /// Results of `SysApi::net_get` and `net_poll`.
@@ -249,6 +253,22 @@ pub mod net {
     pub const UNSUPPORTED: i32 = -9;
     /// Minus the answer of the server: `ANSWER - 404`; 0 = one that makes no sense, 415 = not a text.
     pub const ANSWER: i32 = -1000;
+
+    /// Until the phone turns to it.
+    pub const STEP_ASKED: u32 = 1;
+    /// Getting into the packet network.
+    pub const STEP_NETWORK: u32 = 2;
+    /// Opening the way into the internet.
+    pub const STEP_WAY: u32 = 3;
+    /// Asking for the address of the server.
+    pub const STEP_NAME: u32 = 4;
+    pub const STEP_CONNECT: u32 = 5;
+    /// Checking the server and agreeing on keys.
+    pub const STEP_SECURE: u32 = 6;
+    /// For the first of the page.
+    pub const STEP_ANSWER: u32 = 7;
+    /// The page is coming.
+    pub const STEP_DATA: u32 = 8;
 }
 
 /// Text entry: `SysApi::input_*`.

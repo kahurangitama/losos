@@ -54,4 +54,5 @@ canon_ref: docs/canon.ai.md
 
 - Resume after a break over GPRS on the phone: break an install midway, reopen, compare the installed file. `soc:sc6531e`
 - A freshly installed app gets its tile on the phone (`os/fat` rename fix): install, then open the menu. `soc:sc6531e`
-- TLS speed with the code running from flash: time a handshake in the `make fw` build. 310 ms was measured with the code in PSRAM. `soc:sc6531e`
+- Time to connect: `tools/e281 run net` prints when the last four connections got where, and our own work. Emulator with a model of the instruction cache: RSA chains 0.3 s, each P-384 signature 0.3 s more (13 s with the unrolled arithmetic of the original crate, see `os/https/p384`). Not measured on the phone. `soc:sc6531e`
+- A connection reuses the stay in the packet network for 45 min (`KEPT` in `dsp/packet.rs`). Check that the network still knows it: `net` says "kept stay", and `way open` follows within seconds. `soc:sc6531e`

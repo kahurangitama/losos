@@ -1321,6 +1321,9 @@ mod tests {
         sc_abi::net::BROKEN
     }
     extern "C" fn net_stop(_: *mut c_void) {}
+    extern "C" fn net_step(_: *mut c_void) -> u32 {
+        0
+    }
     extern "C" fn camera_film(_: *mut c_void, _: *mut u16, _: u16, _: u16, _: u32, _: *mut u8, _: usize) -> i32 {
         -1
     }
@@ -1384,6 +1387,7 @@ mod tests {
             net_get,
             net_poll,
             net_stop,
+            net_step,
         }))
     }
 

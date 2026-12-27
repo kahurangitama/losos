@@ -222,6 +222,10 @@ impl Platform for Sc6531ePlatform {
         r
     }
     #[cfg(feature = "https")]
+    fn http_step(&self) -> u32 {
+        if self.load.is_some() { crate::net::step() } else { 0 }
+    }
+    #[cfg(feature = "https")]
     fn http_stop(&mut self) {
         self.load = None;
     }

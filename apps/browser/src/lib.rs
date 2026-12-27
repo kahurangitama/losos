@@ -88,11 +88,13 @@ struct Browser {
     depth: usize,
     moves: u8,
     status: Status,
+    /// What the download waits for, `net::STEP_*`.
+    step: u32,
 }
 
 impl Browser {
     const fn new() -> Self {
-        Self { source: [0; SOURCE], len: 0, page: Page::new(), here: Address::EMPTY, past: [Address::EMPTY; HISTORY], depth: 0, moves: 0, status: Status::None }
+        Self { source: [0; SOURCE], len: 0, page: Page::new(), here: Address::EMPTY, past: [Address::EMPTY; HISTORY], depth: 0, moves: 0, status: Status::None, step: 0 }
     }
 
     fn text(&self) -> &str {
@@ -306,7 +308,15 @@ impl Browser {
         }
         let line = match self.status {
             Status::None => Line::new(format_args!("")),
-            Status::Loading if self.len == 0 => Line::new(format_args!("Connecting...")),
+            Status::Loading if self.len == 0 => Line::new(format_args!("{}...", match self.step {
+                net::STEP_ASKED | net::STEP_NETWORK => "Entering the mobile internet",
+                net::STEP_WAY => "Opening a connection",
+                net::STEP_NAME => "Looking for the site",
+                net::STEP_CONNECT => "Calling the site",
+                net::STEP_SECURE => "Checking the site",
+                net::STEP_ANSWER => "Waiting for the page",
+                _ => "Connecting",
+            })),
             Status::Loading => Line::new(format_args!("Loading, {} KB", self.len / 1024 + 1)),
             Status::Part => Line::new(format_args!("Only a part of the page")),
             Status::NotALink => Line::new(format_args!("This link cannot be opened")),
@@ -391,7 +401,9 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
     loop {
         b.here.row = b.here.row.min(b.page.rows().len().saturating_sub(1));
         let loading = b.status == Status::Loading;
-        if !loading || b.len / 4096 != drawn {
+        let step = if loading { sys.net_step() } else { 0 };
+        if !loading || b.len / 4096 != drawn || b.step != step {
+            b.step = step;
             b.draw(ui);
             drawn = if loading { b.len / 4096 } else { usize::MAX };
         }

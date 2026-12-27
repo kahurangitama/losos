@@ -550,6 +550,10 @@ pub trait Platform {
         Http::Failed(HttpProblem::Network)
     }
     fn http_stop(&mut self) {}
+    /// What a download waits for: 0 = not known, else one of `sc_abi::net::STEP_*`.
+    fn http_step(&self) -> u32 {
+        0
+    }
     /// What the clock on the wall says, in seconds since 1970: certificates are only good for some time.
     fn tell_time(&mut self, _seconds: u64) {}
     /// Send a code (USSD) to the network, or the answer to its menu; `gsm_net().ussd` tells how it goes. **Codes may cost money or
