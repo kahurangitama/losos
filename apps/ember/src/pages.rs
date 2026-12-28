@@ -45,8 +45,8 @@ impl Default for End {
     }
 }
 
-/// In the byte of the sound setting: the full picture instead of the fast one.
-pub const SHARP: u8 = 4;
+/// In the byte of the sound setting: a picture of half the size. (4 was "sharp" in 1.0, when the small one was the usual.)
+pub const QUICK: u8 = 8;
 
 pub fn rarity(r: u8) -> u16 {
     let c = view::RARITY[r as usize & 3];
@@ -289,8 +289,8 @@ impl App {
                         0 => self.page = Page::Run,
                         1 => self.turn_sound(),
                         2 => {
-                            self.home.sound ^= SHARP;
-                            e.set_size(self.home.sound & SHARP == 0);
+                            self.home.sound ^= QUICK;
+                            e.set_size(self.home.sound & QUICK != 0);
                         }
                         _ => {
                             self.home.store(&self.sys);
@@ -308,7 +308,7 @@ impl App {
     }
 
     fn turn_sound(&mut self) {
-        self.home.sound = self.home.sound & SHARP | ((self.home.sound & 3) + 1) % 3;
+        self.home.sound = self.home.sound & QUICK | ((self.home.sound & 3) + 1) % 3;
     }
 
     fn home_key(&mut self, k: u16) {
@@ -582,7 +582,7 @@ impl App {
                 p.board(20, 90, 200, 142);
                 p.centre(120, 96, MIDDLE, INK, tr(["Pause", "Пауза"]));
                 let sound = [["Sound: all", "Звук: усе"], ["Sound: effects", "Звук: лише ефекти"], ["Sound: off", "Звук: вимкнено"]][(self.home.sound & 3) as usize % 3];
-                let picture = if self.home.sound & SHARP != 0 { ["Picture: sharp", "Картинка: чітка"] } else { ["Picture: fast", "Картинка: швидка"] };
+                let picture = if self.home.sound & QUICK == 0 { ["Picture: best", "Картинка: найкраща"] } else { ["Picture: fast", "Картинка: швидка"] };
                 for (i, t) in [["Go on", "Продовжити"], sound, picture, ["To the title", "На початок"]].iter().enumerate() {
                     row(p, 24, 120 + i as i32 * 20, 192, i == self.sel, tr(*t), None);
                 }

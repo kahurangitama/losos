@@ -2,7 +2,7 @@
   "id": "com.sc6531e.ember",
   "name": "Emberdeep",
   "vendor": "LOSOS",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "min_os": "0.9.3",
   "about": {
     "en": "A 3D dungeon crawler: endless dungeons, warrior or mage, monsters, loot and one ember between you and the dark.",

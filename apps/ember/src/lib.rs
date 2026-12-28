@@ -4,6 +4,7 @@
 //! `map` makes the floors, `item` the loot, `game` has the rules, `view` shows them in 3D, `pen` and `pages` draw what is read.
 #![cfg_attr(not(test), no_std)]
 
+mod art;
 mod game;
 mod item;
 mod map;
@@ -49,10 +50,9 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
     e.init();
     slot.game.trig();
     slot.models.build(e);
-    e.set_size(true);
     let mut app = App::new(sys);
-    e.set_size(app.home.sound & pages::SHARP == 0);
-    app.run(e, &mut slot.game, &slot.models);
+    e.set_size(app.home.sound & pages::QUICK != 0);
+    app.run(e, &mut slot.game, &mut slot.models);
     0
 }
 
@@ -96,7 +96,7 @@ impl App {
         }
     }
 
-    fn run(&mut self, e: &mut Engine, g: &mut Game, m: &view::Models) {
+    fn run(&mut self, e: &mut Engine, g: &mut Game, m: &mut view::Models) {
         let mut last = self.sys.millis();
         let (mut frames, mut since) = (0, last);
         while !self.quit {
@@ -212,7 +212,7 @@ impl App {
         if self.sys.system_volume(0) == Some(0) { s.quiet() } else { let _ = s.pump(); }
     }
 
-    fn show(&mut self, e: &mut Engine, g: &mut Game, m: &view::Models) {
+    fn show(&mut self, e: &mut Engine, g: &mut Game, m: &mut view::Models) {
         let below = self.page.is_below();
         let mut numbers = [(0, 0, 0, 0); 14];
         let mut n = 0;

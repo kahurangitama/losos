@@ -24,13 +24,14 @@ One ember is light, clock and magic: it dies in 150 s, skills cost it, kills, br
 ## Contracts
 
 - `game.rs` goes in ticks of 25 ms and knows no screen; the same seed, floor and omen make the same floor. Loot also depends on what is done.
-- Half-size frame by default, sharp one in the pause menu; text through `Engine::present_with`. At most 40 pictures a second.
+- Full-size frame by default, half-size ("fast") in the pause menu; text through `Engine::present_with`. At most 40 pictures a second.
 - A cell is drawn as bright as it is near: nothing beyond the ember is drawn, so a dark floor is also a fast one.
+- Stones, surfaces and models are made by `build.rs` from `art/stone.rs` and `art/shape.rs`; `view.rs` lights the corners of half cells, with sight lines for shadows.
 - Saves `/saves/EMBER.SAV` and `.BAK` (the system keeps them in `/.losos/data/gb/`), with a checksum. A descent is kept as it was at the top of its floor.
 - Letters: the atlas of `apps/kingdoms/core/assets`.
 
 ## Verified
 
 - Host: 900 floors in one piece; a bot plays 80 descents: half of them end before floor 9 (warrior) and 5 (mage), some reach 16. `tools/sim/tests/ember.rs`.
-- Emulator: 36-42 pictures a second without the limit, with music.
+- Emulator, 1.1.0, full size: 14-16 pictures a second without the limit, in a quiet room; a crowded fight was not measured. (1.0.0, half size: 36-42.)
 - `[PENDING]` The phone: speed, keys held together, how hard it is for a person.

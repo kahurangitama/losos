@@ -12,6 +12,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod font;
+pub mod lit;
 pub mod math;
 pub mod mesh;
 pub mod raster;
@@ -68,6 +69,7 @@ pub struct Engine {
     pub fog_near: i32,
     pub fog_far: i32,
     strip: [u16; MAX_W * STRIP],
+    desk: lit::Desk,
 }
 
 impl Engine {
@@ -341,7 +343,7 @@ pub unsafe fn engine_in(slot: *mut EngineSlot) -> &'static mut Engine {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub fn engine() -> Box<Engine> {
