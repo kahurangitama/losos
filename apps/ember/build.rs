@@ -41,9 +41,7 @@ fn art(out: &std::path::Path) {
     code.push_str("];\n");
     (0..stone::DETAILS).for_each(|n| details.extend(stone::detail(n).iter().map(|d| *d as u8)));
     for m in shape::all() {
-        write!(code, "pub static {}: Solid = Solid {{ slots: {:?}, rad: {}, verts: &[", m.name, m.slots, m.rad).unwrap();
-        m.verts.iter().for_each(|(p, n, uv)| write!(code, "Vert{{p:{p:?},n:{n:?},uv:{uv:?}}},").unwrap());
-        writeln!(code, "], tris: &{:?} }};", m.tris).unwrap();
+        code.push_str(&m.code());
     }
     writeln!(code, "const STONES: usize = {};\nconst DETAILS: usize = {};", stones.len() / 2, stone::DETAILS).unwrap();
     std::fs::write(out.join("art.rs"), code).unwrap();

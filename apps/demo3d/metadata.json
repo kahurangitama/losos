@@ -1,12 +1,12 @@
 {
   "id": "com.sc6531e.demo3d",
-  "name": "3D Demo",
+  "name": "3D Benchmark",
   "vendor": "LOSOS",
-  "version": "1.0.1",
+  "version": "2.0.0",
   "min_os": "0.9.3",
   "about": {
-    "en": "Shows what the 3D engine can do.",
-    "uk": "Показує можливості 3D-рушія."
+    "en": "Measures the 3D engine: speed tests and seven scenes that grow until 30 pictures a second are just held.",
+    "uk": "Міряє 3D-рушій: тести швидкості й сім сцен, що ростуть, доки тримаються 30 кадрів за секунду."
   },
   "category": "other",
   "languages": ["en"],

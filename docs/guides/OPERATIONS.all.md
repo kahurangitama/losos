@@ -64,7 +64,7 @@
 | `cargo test -p sc-3d` | `os/engine3d/src/lib.rs`, `os/engine3d/src/mesh.rs`, `os/engine3d/src/raster.rs` | Перевіряє математику, моделі, растеризатор, відсікання, туман і написи | Після будь-яких змін у рушії |
 | `cargo test -p app-racer -p app-demo3d` | `apps/racer/src/game.rs`, `apps/demo3d/src/lib.rs` | Перевіряє застосунки, які малюють рушієм | Після змін у рушії |
 | `RACER_PPM=/tmp/r.ppm RACER_FRAMES=700 RACER_FULL=1 cargo test -p app-racer dump_frame` | `apps/racer/src/game.rs` | Зберігає кадр гри як картинку | Без `RACER_FULL` - половинний розмір |
-| `DEMO3D_PPM=/tmp/d.ppm DEMO3D_T=4000 cargo test -p app-demo3d dump_frame` | `apps/demo3d/src/lib.rs` | Зберігає кадр тестової сцени як картинку | `DEMO3D_T` - час сцени в мілісекундах |
+| `BENCH_SHOTS=/tmp/b cargo test --release -p app-demo3d scenes_grow` | `apps/demo3d/src/lib.rs` | Зберігає кадри семи сцен бенчмарка | Тека має існувати; назва кадру: розмір і сцена, навантаження, час |
 | `make apps APPS= FAST_APPS="racer demo3d"` | `Makefile`, `tools/mkapp` | Збирає 3D-застосунки й показує `RAM for image` | Порівняти з ареною; канон: `engine3d.app_ram` |
 | `rg -n -e 'const MAX' -e 'const NEAR' -e 'const STRIP' os/engine3d/src` | `os/engine3d/src/mesh.rs`, `os/engine3d/src/raster.rs` | Показує межі сховища, моделі та кадру | Звіряти з `docs/dist/3D.ai.md` |
 | `rg -n -F -e '.scaled(' os apps -g '*.rs'` | `os/engine3d/src/math.rs` | Шукає масштабовані матриці | Порожній результат - норма: `draw` їх не підтримує |

@@ -1,12 +1,16 @@
 //! Textures and light for each pixel, made for a core without FPU and with 8 KiB of data cache.
 //!
 //! Two kinds of surface:
-//! - **relief** (`strip`, `relief`): floors and walls. A texel holds a colour and the slope of the stone there; the light of the corners is
+//! - **relief** (`strip`, `relief`, `surface`): floors and walls. A texel holds a colour and the slope of the stone there; the light of the corners is
 //!   bent by that slope at every pixel, so the relief turns with a lamp that moves. Colours go through a `Tones` table, one row a level of light.
 //! - **solid** (`solid`, `cast`): rounded models with a normal at each corner, a detail texture and a `Ramp` for each of their four colours.
 //!
-//! `strip` takes the order of drawing on itself (far to near); solids use the depth buffer. `glow` and `flare` add light to the picture.
+//! `strip` and `relief` are the fast ones: the caller draws from far to near, and `strip` wants a camera that is not turned. `surface` is for any
+//! camera and any order: right in perspective, cut at the edges of the view, with the depth buffer. Solids use the depth buffer too.
+//! `glow` and `flare` add light to the picture.
 use crate::math::{isqrt, Mat};
+use crate::raster::Divisor;
+use crate::span::{self, Run};
 use crate::{Engine, NEAR};
 use sc_sdk::rgb;
 
@@ -80,15 +84,6 @@ fn between(a: u16, b: u16) -> u16 {
     (a & b) + (((a ^ b) & 0xf7de) >> 1)
 }
 
-/// `a + b`, each colour stops at its most.
-#[inline(always)]
-fn add(a: u32, b: u32) -> u32 {
-    let low = (a ^ b) & 0x0821;
-    let sum = a + b - low;
-    let carry = sum & 0x1_0820;
-    (sum - carry) | (carry - (carry >> 5))
-}
-
 // ---- textures and models
 
 /// Texel: bits 1..6 colour, 6..11 slope along u, 11..16 slope along v (signed; bit 0 is free). Sides are powers of two, u at most 128.
@@ -111,7 +106,8 @@ pub struct Vert {
     pub n: [i8; 3],
     pub uv: [u8; 2],
 }
-/// A closed model. Corners of a triangle go so that `(b - a) x (c - a)` points outwards.
+/// A closed model. Corners of a triangle go so that `(b - a) x (c - a)` points outwards. Corners at the same place are best one after the
+/// other: the place is worked out only for the first of them.
 pub struct Solid {
     pub verts: &'static [Vert],
     pub tris: &'static [[u16; 3]],
@@ -119,7 +115,13 @@ pub struct Solid {
     pub slots: [u16; 3],
     /// Around the origin, Q16.
     pub rad: i32,
+    /// The same with fewer triangles, taken as soon as its `off` is hardly seen (`SEEN`). It may have a simpler one in turn.
+    pub less: Option<&'static Solid>,
+    /// How far the surface of this one is from that of the full model, Q16. 0 for the full model.
+    pub off: i32,
 }
+/// So many pixels of the picture a simpler solid may be off, in 1/256.
+const SEEN: i64 = 300;
 
 /// Light on a solid: from where (world, Q16) and how much, in levels of a `Ramp` (96 = full).
 #[derive(Clone, Copy, Default)]
@@ -168,6 +170,20 @@ pub struct Corner {
     pub light: Lum,
 }
 
+/// A corner before the eye, for the cutting. `w` is the v of the texture.
+#[derive(Clone, Copy, Default)]
+struct Point {
+    v: [i32; 3],
+    u: i32,
+    w: i32,
+    l: i32,
+}
+/// How far from the edge a corner may be on the screen, 1/16 pixel.
+const LIMIT: i32 = 900 << 4;
+
+/// Up to this width and height a triangle of a model is a tiny one, 1/16 pixel. The sides of one must fit into 16 bits: 2 * TINY^2 < 32768.
+const TINY: i32 = 6 << 4;
+
 /// Most columns of a strip.
 pub const COLUMNS: usize = 48;
 /// Most corners of a solid.
@@ -187,6 +203,8 @@ pub struct Spot {
 impl Spot {
     const NONE: Spot = Spot { x: 0, y: 0, d: 0, u: 0, v: 0, l: 0 };
 }
+/// `Spot::l` of a corner that no light was worked out for.
+const DARK: i32 = i32::MIN;
 
 /// Work space of one draw.
 pub struct Desk {
@@ -208,6 +226,8 @@ mod mode {
     pub const RELIEF: u8 = 3;
     /// Adds light; tests depth.
     pub const GLOW: u8 = 4;
+    /// Relief that tests depth, right in perspective.
+    pub const FACE: u8 = 5;
 }
 
 /// What a filler reads: only the parts its mode needs are set.
@@ -245,7 +265,7 @@ impl Engine {
         let edge = |p: [i32; 3]| {
             let inv = (1i64 << 40) / p[2] as i64;
             let to = |v: i32| (v as i64 * inv >> 24) * f;
-            (((self.w as i64 / 2) << 16) + to(p[0]), to(step), ((self.h as i64 / 2) << 16) - to(p[1]), inv << 2)
+            (((self.w as i64 / 2) << 16) + to(p[0]), to(step), ((self.h as i64 / 2) << 16) - (p[1] as i64 * inv >> 24) * self.tall as i64, inv << 2)
         };
         let (ta, tb) = (edge(a), edge(b));
         let high = tb.2 - ta.2;
@@ -314,7 +334,8 @@ impl Engine {
                     if solid {
                         core::slice::from_raw_parts_mut(zr.add(x0 as usize), n).fill(depth);
                     }
-                    span(fr.add(x0 as usize), n, texture, tones, u, du as u32, at(0) << 4, s[0], along, turn);
+                    let to = fr.add(x0 as usize);
+                    span::floor(&Run { at: to, end: to.add(n), d: 0, dd: 0, uv: u, duv: du as u32, l: at(0) << 4, dl: s[0], tex: texture.as_ptr().cast(), tones: tones.0.as_ptr(), along, turn });
                 }
             }
             xa += dx;
@@ -331,7 +352,11 @@ impl Engine {
     }
 
     /// Two triangles for the square a-b-c-d of a relief surface that does not lie along the rows of the screen. Not tested, but writes its depth.
+    /// `tex` is 128 wide.
     pub fn relief(&mut self, c: &[Corner; 4], tex: &Relief, tones: &Tones) {
+        if tex.wide != 7 || !(5..=7).contains(&tex.high) {
+            return;
+        }
         let mut s = [Spot::NONE; 4];
         for (s, c) in s.iter_mut().zip(c) {
             let v = self.view.apply(c.p);
@@ -350,14 +375,113 @@ impl Engine {
         }
     }
 
+    /// A flat square a-b-c-d with a relief texture for any camera, in any order, right in perspective; seen from the side where a-b-c-d turns with
+    /// the clock. Costs more than `strip` and `relief`. `tex` is 128 wide. u and v of the corners at most 350 texels from each other.
+    pub fn surface(&mut self, c: &[Corner; 4], tex: &Relief, tones: &Tones) {
+        if tex.wide != 7 || !(5..=7).contains(&tex.high) {
+            return;
+        }
+        let v = c.map(|c| self.view.apply(c.p));
+        // the sides of the view, and which way it looks
+        let out = |f: &dyn Fn(&[i32; 3]) -> bool| v.iter().all(f);
+        let beside = |i: usize, side: usize, focal: i32, sign: i64| out(&|p| sign * p[i] as i64 * focal as i64 > p[2].max(0) as i64 * (side as i64 / 2));
+        if out(&|p| p[2] < NEAR) || [1, -1].iter().any(|&s| beside(0, self.w, self.focal, s) || beside(1, self.h, self.tall, s)) {
+            return;
+        }
+        let [a, b, d] = [v[0], v[1], v[3]].map(|p| p.map(|c| c as i64 >> 4));
+        let (e, f) = ([0, 1, 2].map(|i| b[i] - a[i]), [0, 1, 2].map(|i| d[i] - a[i]));
+        let n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]].map(|c| c >> 16);
+        if n[0] * a[0] + n[1] * a[1] + n[2] * a[2] >= 0 {
+            return;
+        }
+        // whole textures off, so that the numbers stay small
+        let off = |t: i32| (t >> 23) << 23;
+        let (u0, v0) = (off(c.iter().map(|c| c.u).min().unwrap()), off(c.iter().map(|c| c.v).min().unwrap()));
+        let points: [Point; 4] = core::array::from_fn(|i| Point { v: v[i], u: (c[i].u - u0) >> 12, w: (c[i].v - v0) >> 12, l: c[i].light.l.clamp(0, 63 * LEVEL) >> 2 });
+        let mean = |f: fn(&Lum) -> i32| (c.iter().map(|c| f(&c.light)).sum::<i32>() / 4).clamp(-1100, 1100);
+        let ink = Ink { detail: &[], ramp: &tones.0, relief: *tex, along: pack(mean(|l| l.u), mean(|l| l.v)) };
+        self.pieces(&points, |e, p| {
+            // u/z and v/z go evenly over the screen; 1/16 texel
+            let p = p.map(|s| Spot { u: s.u * (s.d >> 9), v: s.v * (s.d >> 9), ..s });
+            e.drawn += e.fill::<{ mode::FACE }>(&if area(&p) > 0 { p } else { [p[0], p[2], p[1]] }, &ink) as u32;
+        });
+    }
+
+    /// Cut a flat piece at the near plane, and at the sides where it goes far beyond the screen; `f` gets the triangles of what is left.
+    fn pieces(&mut self, c: &[Point], mut f: impl FnMut(&mut Self, &[Spot; 3])) {
+        const MOST_CORNERS: usize = 9;
+        let mut now = [Point::default(); MOST_CORNERS];
+        let mut n = c.len();
+        now[..n].copy_from_slice(c);
+        for side in 0..5 {
+            // how far inside, Q16 units
+            let inside = |p: &Point| match side {
+                0 => p.v[2] - NEAR,
+                // four times as wide as far: on every size less than `LIMIT`
+                1 => p.v[2] * 4 - p.v[0],
+                2 => p.v[2] * 4 + p.v[0],
+                3 => p.v[2] * 4 - p.v[1],
+                _ => p.v[2] * 4 + p.v[1],
+            };
+            if now[..n].iter().all(|p| inside(p) >= 0) {
+                continue;
+            }
+            let (from, k) = (now, n);
+            n = 0;
+            for i in 0..k {
+                let (a, b) = (from[i], from[(i + 1) % k]);
+                let (da, db) = (inside(&a), inside(&b));
+                if da >= 0 && n < MOST_CORNERS {
+                    now[n] = a;
+                    n += 1;
+                }
+                if (da >= 0) != (db >= 0) && n < MOST_CORNERS {
+                    let t = ((da as i64) << 16) / (da as i64 - db as i64);
+                    let mid = |a: i32, b: i32| a + (((b as i64 - a as i64) * t) >> 16) as i32;
+                    now[n] = Point { v: [0, 1, 2].map(|i| mid(a.v[i], b.v[i])), u: mid(a.u, b.u), w: mid(a.w, b.w), l: mid(a.l, b.l) };
+                    if side == 0 {
+                        now[n].v[2] = NEAR;
+                    }
+                    n += 1;
+                }
+            }
+        }
+        if n < 3 {
+            return;
+        }
+        let mut s = [Spot::NONE; MOST_CORNERS];
+        for (s, p) in s.iter_mut().zip(&now[..n]) {
+            *s = Spot { u: p.u, v: p.w, l: p.l, ..self.spot(p.v) };
+        }
+        for i in 1..n - 1 {
+            f(self, &[s[0], s[i], s[i + 1]]);
+        }
+    }
+
+    /// Is a ball of the world behind what is drawn already? It asks every fourth pixel, so a thing seen only through a finer gap counts as
+    /// hidden. For models of many corners, after the walls or the nearer models.
+    pub fn hidden(&self, at: [i32; 3], rad: i32) -> bool {
+        let c = self.view.apply(at);
+        let z = c[2] - rad;
+        if z < NEAR {
+            return false;
+        }
+        let near = (inverse(z as u32 >> 3) >> 4) as u16; // as the depth buffer has it
+        let k = inverse(z as u32 >> 3) as i64;
+        let to = |v: i32, focal: i32| ((v as i64 * k * focal as i64) >> 34) as i32;
+        let (x, y, rx, ry) = (self.w as i32 / 2 + to(c[0], self.focal), self.h as i32 / 2 - to(c[1], self.tall), to(rad, self.focal) + 1, to(rad, self.tall) + 1);
+        let (x0, x1) = ((x - rx).max(0), (x + rx + 1).min(self.w as i32));
+        let (y0, y1) = ((y - ry).max(0), (y + ry + 1).min(self.h as i32));
+        x0 < x1 && (y0..y1).step_by(4).all(|y| (x0..x1).step_by(4).all(|x| self.z[y as usize * self.w + x as usize] > near))
+    }
+
     #[inline(always)]
     fn spot(&self, v: [i32; 3]) -> Spot {
-        let r = inverse(v[2] as u32 >> 3); // 2^34 / z
-        let k = r as i64 * self.focal as i64;
-        let lim = 900 << 4; // so that an area fits into 32 bits
+        let r = inverse(v[2] as u32 >> 3); // 2^34 / z, at most 2^19: times a focal length it fits
+        let lim = LIMIT as i64; // so that an area fits into 32 bits
         Spot {
-            x: ((self.w as i32) << 3) + ((v[0] as i64 * k) >> 30).clamp(-lim, lim) as i32,
-            y: ((self.h as i32) << 3) - ((v[1] as i64 * k) >> 30).clamp(-lim, lim) as i32,
+            x: ((self.w as i32) << 3) + ((v[0] as i64 * (r as i32 * self.focal) as i64) >> 30).clamp(-lim, lim) as i32,
+            y: ((self.h as i32) << 3) - ((v[1] as i64 * (r as i32 * self.tall) as i64) >> 30).clamp(-lim, lim) as i32,
             d: (r << 8) as i32,
             ..Spot::NONE
         }
@@ -365,13 +489,19 @@ impl Engine {
 
     /// Is a ball of the world on the screen?
     fn sees(&self, c: [i32; 3], rad: i32) -> bool {
-        let half = |side: i32, at: i32| (at.abs() as i64 - rad as i64 * 5 / 4) * self.focal as i64 <= c[2] as i64 * (side as i64 / 2);
-        c[2] - rad > NEAR && half(self.w as i32, c[0]) && half(self.h as i32, c[1])
+        // near the eye the depth of its nearer half counts too
+        let half = |side: usize, focal: i32, at: i32| (at.abs() as i64 - rad as i64 * 5 / 4) * focal as i64 <= (c[2].max(0) + rad / 2) as i64 * (side as i64 / 2);
+        c[2] + rad > NEAR && half(self.w, self.focal, c[0]) && half(self.h, self.tall, c[1])
     }
 
     /// Draw a solid. `m` may be stretched; its light is then only about right.
     pub fn solid(&mut self, s: &Solid, m: &Mat, p: &Paint) {
-        if s.verts.len() > MOST || !self.sees(self.view.apply(m.t), s.rad) {
+        let at = self.view.apply(m.t);
+        if !self.sees(at, s.rad) {
+            return;
+        }
+        let s = self.fitting(s, m, at);
+        if s.verts.len() > MOST {
             return;
         }
         let vm = self.view.mul(m);
@@ -383,14 +513,17 @@ impl Engine {
                 *o = unit(m.apply_t(unit([0, 1, 2].map(|i| l.at[i] - m.t[i])))).map(|c| c * l.power >> 6);
             }
         }
+        let p_ghost = p.ghost;
         let eye = unit([0, 1, 2].map(|i| self.cam[i] - m.t[i]));
         let lamp = unit([0, 1, 2].map(|i| p.lamps[0].at[i] - m.t[i]));
         let half = unit(m.apply_t([0, 1, 2].map(|i| eye[i] + lamp[i]))).map(|c| c >> 7);
         let eye = unit(m.apply_t(eye)).map(|c| c >> 7);
         let gloss = if p.lamps[0].power > 0 { p.gloss } else { 0 };
-        for (v, i) in s.verts.iter().zip(0..MOST) {
-            let q = turned(&vm, v.p);
-            let mut o = self.spot(q);
+        // may a corner be behind the near plane, or so far aside that its place is not right?
+        let whole = at[2] - s.rad >= NEAR && (at[0].abs().max(at[1].abs()) + s.rad) / 4 < at[2] - s.rad;
+        self.places(s, |_, p| turned(&vm, p));
+        // the light of a corner is worked out when the first triangle that faces the eye asks for it
+        let shade = |v: &Vert| -> i32 {
             let n = v.n.map(|c| c as i32);
             let dot = |l: &[i32; 3]| n[0] * l[0] + n[1] * l[1] + n[2] * l[2];
             let mut l = (p.ambient << 8) + (dot(&lamps[0]).max(0) >> 7) + (dot(&lamps[1]).max(0) >> 7);
@@ -404,45 +537,97 @@ impl Engine {
                 let e = e * e >> 7;
                 l += (e * e >> 6) * gloss;
             }
-            (o.u, o.v, o.l) = ((v.uv[0] as i32) << 8, (v.uv[1] as i32) << 8, l.min(112 << 8));
-            self.desk.spots[i] = o;
-        }
+            l.min(112 << 8)
+        };
         let mut from = 0;
         for slot in 0..4 {
             let to = if slot < 3 { s.slots[slot] as usize } else { s.tris.len() };
             let ink = Ink { detail: p.detail, ramp: &p.ramps[slot].0, relief: NO_RELIEF, along: 0 };
             for t in &s.tris[from..to] {
-                let p3 = t.map(|i| self.desk.spots[i as usize]);
-                if area(&p3) > 0 {
-                    self.drawn += if p.ghost { self.fill::<{ mode::GHOST }>(&p3, &ink) } else { self.fill::<{ mode::SOLID }>(&p3, &ink) } as u32;
+                let t = t.map(|i| i as usize);
+                let [a, b, c] = t.map(|i| &self.desk.spots[i]);
+                let cut = !whole && [a, b, c].iter().any(|p| p.d == 0 || p.x.abs() >= LIMIT || p.y.abs() >= LIMIT);
+                if !cut && (b.x - a.x) * (c.y - a.y) <= (c.x - a.x) * (b.y - a.y) {
+                    continue;
+                }
+                for i in t {
+                    let (o, v) = (&mut self.desk.spots[i], &s.verts[i]);
+                    if o.l == DARK {
+                        (o.u, o.v, o.l) = ((v.uv[0] as i32) << 8, (v.uv[1] as i32) << 8, shade(v));
+                    }
+                }
+                let p3 = t.map(|i| self.desk.spots[i]);
+                if cut {
+                    let c = [0, 1, 2].map(|i| Point { v: turned(&vm, s.verts[t[i]].p), u: p3[i].u, w: p3[i].v, l: p3[i].l });
+                    self.pieces(&c, |e, p| if area(p) > 0 { e.drawn += if p_ghost { e.fill::<{ mode::GHOST }>(p, &ink) } else { e.fill::<{ mode::SOLID }>(p, &ink) } as u32 });
+                } else {
+                    self.drawn += if p_ghost { self.fill::<{ mode::GHOST }>(&p3, &ink) } else { self.solid_tri(&p3, &ink) } as u32;
                 }
             }
             from = to;
         }
     }
 
+    /// The simplest of a solid that is still good enough at `at` before the eye.
+    fn fitting<'a>(&self, mut s: &'a Solid, m: &Mat, at: [i32; 3]) -> &'a Solid {
+        if s.less.is_none() || at[2] < NEAR {
+            return s;
+        }
+        let stretch = (0..3).map(|i| m.r[i][0] * m.r[i][0]).sum::<i32>() as i64 >> 14; // squared, Q14
+        let unit = inverse(at[2] as u32 >> 3) as i64 * self.focal as i64; // pixels for 1/65536 of a unit, 34 bits behind the point
+        while let Some(less) = s.less {
+            let off = less.off as i64 * unit >> 26;
+            if off * off * stretch > SEEN * SEEN << 14 {
+                break;
+            }
+            s = less;
+        }
+        s
+    }
+
+    /// Where the corners of a solid are on the screen; `before` puts one before the eye. Not lit yet: `l` is `DARK`.
+    #[inline(always)]
+    fn places(&mut self, s: &Solid, before: impl Fn(&Self, [i16; 3]) -> [i32; 3]) {
+        let mut last = [i16::MIN; 3];
+        let mut o = Spot::NONE;
+        for (v, i) in s.verts.iter().zip(0..MOST) {
+            if v.p != last {
+                last = v.p;
+                let q = before(self, v.p);
+                o = if q[2] >= NEAR { self.spot(q) } else { Spot::NONE };
+                o.l = DARK;
+            }
+            self.desk.spots[i] = o;
+        }
+    }
+
     /// The shadow of a solid on the ground (y = 0), away from `lamp`. Between the ground and all that stands on it: a pixel is darkened only
     /// once, as long as nothing with a depth is drawn there.
     pub fn cast(&mut self, s: &Solid, m: &Mat, lamp: [i32; 3]) {
-        if s.verts.len() > MOST || !self.sees(self.view.apply([m.t[0], 0, m.t[2]]), s.rad * 3) {
+        let at = self.view.apply([m.t[0], 0, m.t[2]]);
+        if !self.sees(at, s.rad * 3) {
             return;
         }
-        for (v, i) in s.verts.iter().zip(0..MOST) {
-            let q = turned(m, v.p);
-            let y = q[1].clamp(0, lamp[1] * 3 / 4);
-            let k = (lamp[1] as i64 * 4096 / (lamp[1] - y) as i64) as i32; // Q12
+        let s = self.fitting(s, m, at);
+        if s.verts.len() > MOST || lamp[1] < 4096 {
+            return;
+        }
+        self.places(s, |e, p| {
+            let q = turned(m, p);
+            let y = q[1].clamp(0, lamp[1] / 4 * 3);
+            let k = ((lamp[1] as u64 * far_inverse((lamp[1] - y) as u32) as u64) >> 28) as i32; // Q12
             let on = |i: usize| lamp[i] + (((q[i] - lamp[i]) as i64 * k as i64) >> 12) as i32;
-            let q = self.view.apply([on(0), 0, on(2)]);
-            if q[2] < NEAR {
-                return;
-            }
-            self.desk.spots[i] = self.spot(q);
+            e.view.apply([on(0), 0, on(2)])
+        });
+        if self.desk.spots[..s.verts.len()].iter().any(|o| o.d == 0) {
+            return;
         }
         let ink = Ink { detail: &[], ramp: &[], relief: NO_RELIEF, along: 0 };
         for t in s.tris {
-            let p3 = t.map(|i| self.desk.spots[i as usize]);
             // the light comes from above, so its near sides are those that the eye above sees too
-            if area(&p3) > 0 {
+            let [a, b, c] = t.map(|i| &self.desk.spots[i as usize]);
+            if (b.x - a.x) * (c.y - a.y) > (c.x - a.x) * (b.y - a.y) {
+                let p3 = [*a, *b, *c];
                 self.fill::<{ mode::SHADOW }>(&p3, &ink);
             }
         }
@@ -497,8 +682,8 @@ impl Engine {
         }
         let c = self.spot(v);
         let k = c.d as i64 >> 8;
-        let px = |w: i32| ((w as i64 * k * self.focal as i64) >> 30) as i32;
-        let (w, h, up) = (px(size[0]), px(size[1]), px(up));
+        let px = |w: i32, focal: i32| ((w as i64 * k * focal as i64) >> 30) as i32;
+        let (w, h, up) = (px(size[0], self.focal), px(size[1], self.tall), px(up, self.tall));
         let near = c.d + (c.d >> 5);
         let one = |x: i32, y: i32, u: i32, v: i32| Spot { x: c.x + x, y: c.y - up + y, d: near, u: u << 8, v: v << 8, l: dim << 8 };
         let [u0, v0, u1, v1] = part;
@@ -514,8 +699,72 @@ impl Engine {
         }
     }
 
+    /// A triangle of a model whose `area` is positive. Most of them are a few pixels large: those get one texel for all (at half its strength,
+    /// as its neighbours would even it out), and instead of rows
+    /// with a beginning and an end each pixel around them is asked whether it lies inside.
+    #[inline(always)]
+    fn solid_tri(&mut self, p: &[Spot; 3], ink: &Ink) -> bool {
+        let [a, b, c] = p;
+        let (x0, x1) = (a.x.min(b.x).min(c.x), a.x.max(b.x).max(c.x));
+        let (y0, y1) = (a.y.min(b.y).min(c.y), a.y.max(b.y).max(c.y));
+        if x1 - x0 > TINY || y1 - y0 > TINY {
+            return self.fill::<{ mode::SOLID }>(p, ink);
+        }
+        let mid = |v: i32| (v + 7) >> 4; // the first pixel whose middle is at or behind v
+        let (l, r) = (mid(x0).max(0), mid(x1).min(self.w as i32));
+        let (t, u) = (mid(y0).max(0), mid(y1).min(self.h as i32));
+        if l >= r || t >= u {
+            return false;
+        }
+        let (px, py) = ((l << 4) + 8, (t << 4) + 8);
+        // how far inside of a side; one that goes down is a right one, and what lies exactly on it is outside, as on a lower one
+        let side = |a: &Spot, b: &Spot| {
+            let (x, y) = (b.x - a.x, b.y - a.y);
+            let out = (y > 0 || y == 0 && x < 0) as i32;
+            (x * (py - a.y) - y * (px - a.x) - out, -y << 4, x << 4)
+        };
+        let (ab, bc, ca) = (side(a, b), side(b, c), side(c, a));
+        let (abx, aby, acx, acy) = (b.x - a.x, b.y - a.y, c.x - a.x, c.y - a.y);
+        let part = inverse((abx * acy - acx * aby) as u32) as i64; // 2^31 / area
+        // a pixel to the right and one down, both 16 / area of these; `up` + 4 bits are lost before
+        let slopes = |b: i32, c: i32, up: u32| ((((b * acy - c * aby) as i64 * part) >> (27 - up)) as i32, (((c * abx - b * acx) as i64 * part) >> (27 - up)) as i32);
+        let (dx, dy) = slopes((b.d - a.d) >> 5, (c.d - a.d) >> 5, 5);
+        let (lx, ly) = slopes(b.l - a.l, c.l - a.l, 0);
+        let start = |v: i32, x: i32, y: i32| v.wrapping_add(((x as i64 * (px - a.x) as i64 + y as i64 * (py - a.y) as i64) >> 4) as i32);
+        let third = |a: i32, b: i32, c: i32| ((a + b + c) * 85) as u32 >> 16; // to whole texels
+        let texel = ink.detail[((third(a.v, b.v, c.v) & 63) << 6 | third(a.u, b.u, c.u) & 63) as usize] as i32;
+        let wide = r - l;
+        // two sides in one word: when the lower half is negative the upper one is off by one, but then the pixel is outside anyway
+        let two = |a: i32, b: i32| a.wrapping_add(b << 16);
+        let first = (t * self.w as i32 + l) as usize;
+        // SAFETY: rows t..u and columns l..r lie on the screen; the depth lies behind the picture (`span::DEPTH`); a `Ramp` has 256 entries.
+        unsafe {
+            span::tiny(&span::Tiny {
+                at: self.fb.as_mut_ptr().add(first),
+                wide: wide * 2,
+                d: start(a.d, dx, dy),
+                dd: dx,
+                ab: two(ab.0, bc.0),
+                abx: two(ab.1, bc.1),
+                c: ca.0,
+                cx: ca.1,
+                l: start(a.l, lx, ly) + (texel << 7),
+                dl: lx,
+                ramp: ink.ramp.as_ptr(),
+                rows: u - t,
+                down: (self.w as i32 - wide) * 2,
+                d_down: dy.wrapping_sub(dx.wrapping_mul(wide)),
+                ab_down: two(ab.2, bc.2).wrapping_sub(two(ab.1, bc.1).wrapping_mul(wide)),
+                c_down: ca.2 - ca.1 * wide,
+                l_down: ly.wrapping_sub(lx.wrapping_mul(wide)),
+            })
+        };
+        true
+    }
+
     /// Fill a triangle whose `area` is positive. All values go evenly over it: enough for triangles that are small or far.
     fn fill<const MODE: u8>(&mut self, p: &[Spot; 3], ink: &Ink) -> bool {
+        const { assert!(MODE <= mode::FACE) };
         let (w, h) = (self.w as i32, self.h as i32);
         let [a, b, c] = p;
         let rows = |y: i32| (y + 7) >> 4; // the first row whose middle is at or below y
@@ -536,9 +785,15 @@ impl Engine {
             if area < 1 << 16 { ((n as i64 * part as i64) >> 11) as i32 } else { (((n as i64) << 20) / area as i64) as i32 }
         };
         let flat = MODE == mode::SHADOW;
-        let (bx, by, cx, cy) = if flat { (0, 0, 0, 0) } else { (share(acy), share(-acx), share(-aby), share(abx)) };
+        let face = MODE == mode::FACE;
+        let (bx, by, cx, cy) = if flat || face { (0, 0, 0, 0) } else { (share(acy), share(-acx), share(-aby), share(abx)) };
+        // u/z and 1/z are divided by each other later, so they have to be exact
+        let by_area = if face { Some(Divisor::new(area as i64)) } else { None };
         let slopes = |a: i32, b: i32, c: i32| {
             let (b, c) = ((b - a) as i64, (c - a) as i64);
+            if let Some(d) = &by_area {
+                return (d.of((b * acy as i64 - c * aby as i64) << 4) as i32, d.of((c * abx as i64 - b * acx as i64) << 4) as i32);
+            }
             (((b * bx as i64 + c * cx as i64) >> 16) as i32, ((b * by as i64 + c * cy as i64) >> 16) as i32)
         };
         let (dx, dy) = if flat { (0, 0) } else { slopes(a.d, b.d, c.d) };
@@ -586,6 +841,18 @@ impl Engine {
         }
         let (mut il, mut ir) = (0, 0);
         let (r0, r1) = (rows(top).max(0), rows(bottom).min(h));
+        // depth, u, v and light at the middle of the pixel 0 of a row; a pixel to the right; a row down
+        let (way, down) = ([dx, ux, vx, lx], [dy, uy, vy, ly]);
+        let (ox, oy) = (8 - a.x, (r0 << 4) + 8 - a.y);
+        let first = [a.d, a.u, a.v, a.l];
+        let mut row: [i32; 4] = core::array::from_fn(|i| if flat { 0 } else { first[i].wrapping_add(((way[i] as i64 * ox as i64 + down[i] as i64 * oy as i64) >> 4) as i32) });
+        // what is the same in all rows
+        let mut run = match MODE {
+            mode::RELIEF | mode::FACE => Run { duv: span::wide_step(ux, vx), dl: lx << 6, tex: ink.relief.px.as_ptr().cast(), ..Run::NONE },
+            mode::GLOW => Run { duv: span::small_step(ux, vx), l: a.l >> 8, tex: ink.detail.as_ptr().cast(), ..Run::NONE },
+            _ => Run { duv: span::small_step(ux, vx), dl: lx, tex: ink.detail.as_ptr().cast(), ..Run::NONE },
+        };
+        (run.dd, run.tones, run.along) = (dx, ink.ramp.as_ptr(), ink.along);
         for r in r0..r1 {
             while il + 1 < nl && r >= spans[il].1 {
                 il += 1;
@@ -599,25 +866,39 @@ impl Engine {
             let x0 = ((xl + 0x7fff) >> 16).max(0);
             let x1 = ((xr + 0x7fff) >> 16).min(w);
             if x0 >= x1 {
+                (0..4).for_each(|i| row[i] = row[i].wrapping_add(down[i]));
                 continue;
             }
-            // from corner a to the middle of the first pixel, 1/16
-            let (ox, oy) = ((x0 << 4) + 8 - a.x, (r << 4) + 8 - a.y);
-            let at = |a: i32, x: i32, y: i32| a + (((x as i64 * ox as i64) + (y as i64 * oy as i64)) >> 4) as i32;
             let base = (r * w) as usize;
-            // SAFETY: `0 <= r < h` and `0 <= x0 < x1 <= w`: the row lies inside both buffers, and they do not overlap.
+            // the numbers wrap around, but what comes out fits again
+            let to = |i: usize| row[i].wrapping_add(way[i].wrapping_mul(x0));
+            // SAFETY: `0 <= r < h` and `0 <= x0 < x1 <= w`: the row lies inside both buffers, which lie one behind the other (`span::DEPTH`).
+            // `ink` has what `MODE` reads.
             unsafe {
                 let fb = self.fb.as_mut_ptr().add(base + x0 as usize);
-                let z = self.z.as_mut_ptr().add(base + x0 as usize);
                 let n = (x1 - x0) as usize;
-                let go = Go { d: at(a.d, dx, dy), u: at(a.u, ux, uy), v: at(a.v, vx, vy), l: at(a.l, lx, ly), dx, ux, vx, lx };
+                (run.at, run.end, run.d) = (fb, fb.add(n), to(0));
                 match MODE {
-                    mode::SOLID | mode::GHOST => solid_span::<{ mode::GHOST }, MODE>(fb, z, n, go, ink),
-                    mode::SHADOW => shadow_span(fb, z, n),
-                    mode::RELIEF => relief_span(fb, z, n, go, ink),
-                    _ => glow_span(fb, z, n, go, ink),
+                    mode::SOLID | mode::GHOST => {
+                        (run.uv, run.l) = (span::small(to(1), to(2)), to(3));
+                        solid_span::<MODE>(&run);
+                    }
+                    mode::SHADOW => shadow_span(fb, self.z.as_mut_ptr().add(base + x0 as usize), n),
+                    mode::RELIEF => {
+                        (run.uv, run.l) = (span::wide(to(1), to(2)), to(3) << 6);
+                        span::wall(&run, ink.relief.high, false);
+                    }
+                    mode::FACE => {
+                        run.l = to(3) << 6;
+                        face_span(&mut run, n as i32, [to(1), ux, to(2), vx], ink.relief.high);
+                    }
+                    _ => {
+                        run.uv = span::small(to(1), to(2));
+                        span::glow(&run);
+                    }
                 }
             }
+            (0..4).for_each(|i| row[i] = row[i].wrapping_add(down[i]));
         }
         true
     }
@@ -642,26 +923,30 @@ static PART: [i32; 1024] = {
     }
     t
 };
+/// 2^62 / `m`, right to a millionth, for `m` from 2^30 on.
+#[inline(always)]
+pub(crate) fn full_inverse(m: u32) -> u64 {
+    let s = m.leading_zeros();
+    let m = m << s;
+    let g = GUESS[(m >> 22 & 511) as usize];
+    let e = ((m as u64 * g as u64) >> 32) as u32;
+    ((g as u64 * ((1u32 << 31) - e) as u64) >> 30) << s
+}
+/// 2^40 / `d` for `d` from 2^10 to 2^31.
+#[inline(always)]
+pub(crate) fn far_inverse(d: u32) -> u32 {
+    let s = d.leading_zeros();
+    (full_inverse(d << s) >> (22 - s)) as u32
+}
 /// 2^31 / `d`, right to a millionth. `d` > 0.
 #[inline(always)]
-fn inverse(d: u32) -> u32 {
+pub(crate) fn inverse(d: u32) -> u32 {
     let s = d.leading_zeros();
     let m = d << s;
     let g = GUESS[(m >> 22 & 511) as usize];
     let e = ((m as u64 * g as u64) >> 32) as u32; // 2^30 if it were right
     let g = ((g as u64 * ((1u32 << 31) - e) as u64) >> 30) as u32;
     g >> (31 - s)
-}
-
-struct Go {
-    d: i32,
-    u: i32,
-    v: i32,
-    l: i32,
-    dx: i32,
-    ux: i32,
-    vx: i32,
-    lx: i32,
 }
 
 #[inline(always)]
@@ -693,70 +978,37 @@ pub fn unit(v: [i32; 3]) -> [i32; 3] {
     v.map(|c| ((c as i64 * k as i64) >> 14) as i32)
 }
 
-/// Colour of a relief texel in the light: `l` in 1/16 `LEVEL`.
+/// # Safety
+/// As `span::solid`.
 #[inline(always)]
-unsafe fn relief_pixel(t: i32, l: i32, along: i32, tones: *const u16) -> u16 {
-    let bump = (t << 21 >> 27) * (along as i16 as i32) + (t >> 11) * (along >> 16);
-    let at = (((l >> 4) + bump) >> 5) & (0x7f << 5) | (t >> 1) & 31;
-    // SAFETY (caller): `tones` has 128 x 32 entries and the index is masked to that.
-    *tones.add(at as usize)
+unsafe fn solid_span<const MODE: u8>(r: &Run) {
+    if MODE == mode::GHOST { span::solid::<true>(r) } else { span::solid::<false>(r) }
 }
 
+/// A row that is right in perspective: `q` is u/z and v/z with their steps (`face_spot`). Every 16 pixels the place on the texture is worked out,
+/// between them it goes evenly.
+///
 /// # Safety
-/// `fb` is good for `n` pixels.
+/// As `span::wall`; `r` is `n` pixels long.
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
-unsafe fn span(fb: *mut u16, n: usize, tex: &[u16; 128], tones: &Tones, mut u: u32, du: u32, mut l: i32, dl: i32, mut along: i32, turn: i32) {
-    let tones = tones.0.as_ptr();
-    let end = fb.add(n);
-    let mut p = fb;
-    while p < end {
-        // the index has 7 bits, the row 128 texels
-        let t = *tex.as_ptr().add((u >> 25) as usize) as i16 as i32;
-        *p = relief_pixel(t, l, along, tones);
-        p = p.add(1);
-        u = u.wrapping_add(du);
-        l = l.wrapping_add(dl);
-        along = along.wrapping_add(turn);
-    }
-}
-
-/// # Safety
-/// `fb` and `z` are good for `n` pixels.
-#[inline(always)]
-unsafe fn relief_span(fb: *mut u16, z: *mut u16, n: usize, go: Go, ink: &Ink) {
-    let Go { mut d, mut u, mut v, mut l, .. } = go;
-    let (wide, high) = ((1i32 << ink.relief.wide) - 1, (1i32 << ink.relief.high) - 1);
-    for i in 0..n {
-        let at = (((v >> 8) & high) << ink.relief.wide) | ((u >> 8) & wide);
-        let t = ink.relief.px[at as usize] as i16 as i32;
-        *fb.add(i) = relief_pixel(t, l << 6, ink.along, ink.ramp.as_ptr());
-        *z.add(i) = (d >> 12) as u16;
-        d = d.wrapping_add(go.dx);
-        u = u.wrapping_add(go.ux);
-        v = v.wrapping_add(go.vx);
-        l = l.wrapping_add(go.lx);
-    }
-}
-
-/// # Safety
-/// `fb` and `z` are good for `n` pixels; `ink` has a detail of 4096 and a ramp of 256.
-#[inline(always)]
-unsafe fn solid_span<const GHOST: u8, const MODE: u8>(fb: *mut u16, z: *mut u16, n: usize, go: Go, ink: &Ink) {
-    let Go { mut d, mut u, mut v, mut l, .. } = go;
-    let (detail, ramp) = (ink.detail.as_ptr(), ink.ramp.as_ptr());
-    for i in 0..n {
-        let depth = d >> 12;
-        if depth > *z.add(i) as i32 {
-            *z.add(i) = depth as u16;
-            let t = *detail.add((((v >> 2) & 0xfc0) | ((u >> 8) & 63)) as usize) as i32;
-            let c = *ramp.add((((l >> 8) + t) & 255) as usize);
-            *fb.add(i) = if MODE == GHOST { between(*fb.add(i), c) } else { c };
-        }
-        d = d.wrapping_add(go.dx);
-        u = u.wrapping_add(go.ux);
-        v = v.wrapping_add(go.vx);
-        l = l.wrapping_add(go.lx);
+unsafe fn face_span(r: &mut Run, n: i32, [mut u, ux, mut v, vx]: [i32; 4], high: u32) {
+    let place = |d: i32, u: i32, v: i32| {
+        let part = inverse((d >> 9).max(1) as u32) as i64; // 2^31 / (d >> 9)
+        (((u as i64 * part) >> 27) as i32, ((v as i64 * part) >> 27) as i32)
+    };
+    let mut left = n;
+    let mut from = place(r.d, u, v);
+    while left > 0 {
+        let n = left.min(16);
+        let go = |a: i32, step: i32| a.wrapping_add(step.wrapping_mul(n));
+        let next = (go(r.d, r.dd), go(u, ux), go(v, vx));
+        // behind the last pixel the surface may end: then the last pixel itself is the goal
+        let (goal, steps) = if left > 16 { (place(next.0, next.1, next.2), 16) } else { (place(next.0 - r.dd, next.1 - ux, next.2 - vx), (n - 1).max(1)) };
+        let step = |a: i32, b: i32| if steps == 16 { (b - a) >> 4 } else { ((b - a) as i64 * PART[steps as usize] as i64 >> 26) as i32 };
+        r.end = r.at.add(n as usize);
+        (r.uv, r.duv) = (span::wide(from.0, from.1), span::wide_step(step(from.0, goal.0), step(from.1, goal.1)));
+        span::wall(r, high, true);
+        (r.d, u, v, r.l, r.at, left, from) = (next.0, next.1, next.2, go(r.l, r.dl), r.end, left - n, goal);
     }
 }
 
@@ -771,24 +1023,6 @@ unsafe fn shadow_span(fb: *mut u16, z: *mut u16, n: usize) {
             // three eighths are left
             *fb.add(i) = ((c >> 2) & 0x39e7) + ((c >> 3) & 0x18e3);
         }
-    }
-}
-
-/// # Safety
-/// `fb` and `z` are good for `n` pixels; `ink` has a detail of 4096 and a ramp of 256.
-#[inline(always)]
-unsafe fn glow_span(fb: *mut u16, z: *mut u16, n: usize, go: Go, ink: &Ink) {
-    let Go { mut d, mut u, mut v, l, .. } = go;
-    let (detail, ramp) = (ink.detail.as_ptr(), ink.ramp.as_ptr());
-    let dim = l >> 8;
-    for i in 0..n {
-        let t = *detail.add((((v >> 2) & 0xfc0) | ((u >> 8) & 63)) as usize) as i32 + dim;
-        if t > 0 && d >> 12 >= *z.add(i) as i32 {
-            *fb.add(i) = add(*fb.add(i) as u32, *ramp.add((t & 127) as usize) as u32) as u16;
-        }
-        d = d.wrapping_add(go.dx);
-        u = u.wrapping_add(go.ux);
-        v = v.wrapping_add(go.vx);
     }
 }
 
@@ -811,6 +1045,154 @@ mod tests {
             let (a, b) = (inverse(d) as i64, (1i64 << 31) / d as i64);
             assert!((a - b).abs() <= 1 + b / 500_000, "{d}: {a} {b}");
         }
+    }
+
+    /// Texel (x, y) has the colour x / 8 + y / 8 * 4: so a pixel tells its place.
+    fn board() -> (Vec<u16>, Box<Tones>) {
+        let px = (0..128 * 32).map(|i| ((i % 128 / 8 % 8 + i / 128 / 8 * 8) << 1) as u16).collect();
+        (px, Box::new(Tones(core::array::from_fn(|i| (i % COLOURS + 1) as u16))))
+    }
+
+    #[test]
+    fn a_surface_is_right_in_perspective_from_everywhere() {
+        let (px, tones) = board();
+        let tex = Relief { px: &px, wide: 7, high: 5 };
+        let light = Lum { l: 40 * LEVEL, u: 0, v: 0 };
+        // a floor of 12 x 12 units, 16 texels a unit, partly behind the eye
+        let c = |x: i32, z: i32| Corner { p: [x << 16, 0, z << 16], u: x * 16 << 16, v: z * 16 << 16, light };
+        for size in [crate::Size::Full, crate::Size::Rows, crate::Size::Half] {
+            let mut e = engine();
+            e.set_scale(size);
+            for (yaw, pitch) in [(0, -200), (300, -300), (1111, -500), (2700, -150), (3500, -900)] {
+                let cam = Camera { pos: [70_000, 90_000, -50_000], yaw, pitch };
+                e.begin_frame(&cam);
+                e.surface(&[c(-6, 6), c(6, 6), c(6, -6), c(-6, -6)], &tex, &tones);
+                assert!(e.drawn > 0);
+                let view = e.view;
+                let (mut all, mut wrong) = (0, 0);
+                for y in 0..e.h {
+                    for x in 0..e.w {
+                        // the ray through the pixel, down to the floor
+                        let ray = [((x as f64 + 0.5) - e.w as f64 / 2.0) / e.focal as f64, (e.h as f64 / 2.0 - (y as f64 + 0.5)) / e.tall as f64, 1.0];
+                        let turn = |i: usize| (0..3).map(|k| view.r[k][i] as f64 / 16384.0 * ray[k]).sum::<f64>();
+                        let t = cam.pos[1] as f64 / 65536.0 / -turn(1);
+                        let (wx, wz) = (cam.pos[0] as f64 / 65536.0 + turn(0) * t, cam.pos[2] as f64 / 65536.0 + turn(2) * t);
+                        let drawn = e.z[y * e.w + x] != 0;
+                        let inside = t > 0.0 && t > 0.51 && wx.abs() < 5.95 && wz.abs() < 5.95;
+                        if !inside {
+                            assert!(!drawn || t > 0.0 && t > 0.49 && wx.abs() < 6.05 && wz.abs() < 6.05, "{size:?} {yaw} {x} {y}: {t} {wx} {wz}");
+                            continue;
+                        }
+                        assert!(drawn, "{size:?} {yaw} {x} {y}: a hole");
+                        all += 1;
+                        // half a texel is forgiven
+                        let near = [(0.0, 0.0), (0.5, 0.5), (-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5)].iter().any(|(a, b)| {
+                            ((wx * 16.0 + a).floor() as i32 & 127) / 8 % 8 + ((wz * 16.0 + b).floor() as i32 & 31) / 8 * 8 + 1 == e.fb[y * e.w + x] as i32
+                        });
+                        wrong += !near as i32;
+                    }
+                }
+                assert!(all > 1000 && wrong * 100 < all, "{size:?} {yaw}: {wrong} of {all}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_surface_has_one_side_and_minds_the_depth() {
+        let (px, tones) = board();
+        let tex = Relief { px: &px, wide: 7, high: 5 };
+        let c = |x: i32, y: i32, z: i32| Corner { p: [x << 16, y << 16, z << 16], u: x << 20, v: y << 20, light: Lum { l: 40 * LEVEL, ..Lum::default() } };
+        let square = |z: i32, w: i32| [c(-w, w, z), c(w, w, z), c(w, -w, z), c(-w, -w, z)];
+        let mut e = engine();
+        e.begin_frame(&Camera { pos: [0; 3], yaw: 0, pitch: 0 });
+        let mut back = square(4, 1);
+        back.reverse();
+        e.surface(&back, &tex, &tones);
+        assert_eq!(e.drawn, 0);
+        e.surface(&square(3, 1), &tex, &tones);
+        let (fb, z) = (e.fb, e.z);
+        e.surface(&square(5, 1), &tex, &tones);
+        assert!(fb == e.fb && z == e.z, "the farther one is hidden");
+        assert!(e.hidden([0, 0, 6 << 16], 20_000) && !e.hidden([0, 0, 2 << 16], 20_000) && !e.hidden([2 << 16, 0, 6 << 16], 60_000));
+    }
+
+    static PLATE: Solid = {
+        const fn v(x: i16, z: i16) -> Vert {
+            Vert { p: [x, 0, z], n: [0, 127, 0], uv: [0, 0] }
+        }
+        Solid { verts: &[v(-8192, 8192), v(8192, 8192), v(8192, -8192), v(-8192, -8192)], tris: &[[0, 1, 2], [0, 2, 3]], slots: [2, 2, 2], rad: 190_000, less: None, off: 0 }
+    };
+
+    #[test]
+    fn a_solid_goes_on_behind_the_eye() {
+        let mut e = engine();
+        let mut ramp = Ramp::ZERO;
+        ramp.fill([200, 200, 200], &Mood { cold: [256; 3], warm: [256; 3] });
+        let paint = Paint { ramps: [&ramp; 4], detail: &[0; 4096], ambient: 90, lamps: [Lamp::default(); 2], rim: 0, gloss: 0, ghost: false };
+        for yaw in (0..4096).step_by(333) {
+            // the eye stands on the plate
+            e.begin_frame(&Camera { pos: [0, 70_000, 0], yaw, pitch: -400 });
+            e.solid(&PLATE, &Mat::IDENT, &paint);
+            let below = &e.z[240 * 260..240 * 320];
+            assert!(below.iter().all(|z| *z != 0), "{yaw}: holes at the feet");
+        }
+    }
+
+    fn plain() -> Box<Ramp> {
+        let mut ramp = Box::new(Ramp::ZERO);
+        ramp.fill([200, 200, 200], &Mood { cold: [256; 3], warm: [256; 3] });
+        ramp
+    }
+
+    #[test]
+    fn tiny_triangles_cover_what_large_ones_would() {
+        // the same net of triangles once with the loop for tiny ones and once row by row: no holes, nothing twice
+        let ramp = plain();
+        let mut e = engine();
+        let ink = Ink { detail: &[0; 4096], ramp: &ramp.0, relief: NO_RELIEF, along: 0 };
+        let mut n = 7u32;
+        let mut dice = |m: i32| {
+            n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (n >> 16) as i32 % m
+        };
+        for _ in 0..3000 {
+            let (x, y) = (dice(245 << 4) - 40, dice(325 << 4) - 40);
+            let mut corner = || Spot { x: x + dice(TINY + 1), y: y + dice(TINY + 1), d: 40_000_000 + dice(4_000_000), u: 0, v: 0, l: 30 << 8 };
+            let p = [corner(), corner(), corner()];
+            let p = if area(&p) > 0 { p } else { [p[0], p[2], p[1]] };
+            if area(&p) <= 0 {
+                continue;
+            }
+            let mut sets = [vec![], vec![]];
+            for (k, set) in sets.iter_mut().enumerate() {
+                let z = &mut e.z;
+                z.fill(0);
+                if k == 0 { e.solid_tri(&p, &ink); } else { e.fill::<{ mode::SOLID }>(&p, &ink); }
+                *set = (0..e.z.len()).filter(|i| e.z[*i] != 0).map(|i| (i, e.z[i] as i32)).collect::<Vec<_>>();
+            }
+            let places = |s: &Vec<(usize, i32)>| s.iter().map(|p| p.0).collect::<Vec<_>>();
+            assert_eq!(places(&sets[0]), places(&sets[1]), "{:?}", p.map(|p| (p.x, p.y)));
+            // slivers have no slope that could be told exactly
+            if area(&p) > 400 {
+                assert!(sets[0].iter().zip(&sets[1]).all(|(a, b)| (a.1 - b.1).abs() <= 16), "{sets:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_far_solid_is_a_simpler_one() {
+        static POINT: Solid = Solid { verts: &[], tris: &[], slots: [0; 3], rad: 90_000, less: None, off: 4000 };
+        static MANY: Solid = Solid { verts: &[], tris: &[[0; 3]; 200], slots: [0; 3], rad: 90_000, less: Some(&POINT), off: 0 };
+        let mut e = engine();
+        e.begin_frame(&Camera { pos: [0; 3], yaw: 0, pitch: 0 });
+        let simple = |e: &Engine, m: &Mat, z: i32| core::ptr::eq(e.fitting(&MANY, m, [0, 0, z << 16]), &POINT);
+        let first = |e: &Engine, m: &Mat| (1..200).find(|z| simple(e, m, *z)).unwrap();
+        let far = first(&e, &Mat::IDENT);
+        assert!(far > 4 && (far..200).all(|z| simple(&e, &Mat::IDENT, z)), "{far}");
+        let large = Mat { r: Mat::IDENT.r.map(|r| r.map(|c| c * 2)), t: [0; 3] };
+        assert!((first(&e, &large) - 2 * far).abs() <= 2, "twice as large, twice as far");
+        e.set_scale(crate::Size::Half);
+        assert!((first(&e, &Mat::IDENT) * 2 - far).abs() <= 2, "half as many pixels");
     }
 
     #[test]

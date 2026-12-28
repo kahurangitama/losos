@@ -1,6 +1,8 @@
 //! Z-buffered flat-colour triangle rasteriser. Screen coordinates are Q16 pixels, depth is 1/z in Q12 (bigger = nearer),
 //! interpolated linearly across the triangle (exact in screen space for 1/z).
 
+use crate::span::{self, Run};
+
 pub const MAX_W: usize = 240;
 pub const MAX_H: usize = 320;
 
@@ -16,6 +18,34 @@ pub struct Target<'a> {
     pub h: usize,
     pub fb: &'a mut [u16],
     pub z: &'a mut [u16],
+}
+
+/// Divides by the same number again and again, right to a millionth: the core has no division.
+pub(crate) struct Divisor {
+    /// 2^31 / (the number >> `down`), and its sign.
+    part: i64,
+    down: i32,
+}
+impl Divisor {
+    #[inline(always)]
+    pub fn new(n: i64) -> Divisor {
+        let m = n.unsigned_abs();
+        let down = (33 - m.leading_zeros() as i32).max(0);
+        // a small number is made larger: then its inverse has all its digits
+        let up = (m.leading_zeros() as i32 - 33).max(0);
+        // 2^30 <= v < 2^31, so 2^62 / v fits into 32 bits
+        let v = (m >> down << up) as u32;
+        let part = crate::lit::full_inverse(v) as i64;
+        Divisor { part: if n < 0 { -part } else { part }, down: down - up }
+    }
+    #[inline(always)]
+    pub fn of(&self, a: i64) -> i64 {
+        // a / n = a * part / 2^(62 + down)
+        let k = (33 - a.unsigned_abs().leading_zeros() as i32).max(0);
+        let s = 62 + self.down - k;
+        let v = (a >> k) * self.part;
+        if s >= 64 { 0 } else if s >= 0 { v >> s } else { v.saturating_mul(1 << (-s).min(62)) }
+    }
 }
 
 #[inline]
@@ -41,8 +71,9 @@ pub fn tri(t: &mut Target, p: [Pt; 3], col: u16) -> bool {
     }
     // plane of 1/z: d(x, y) = a.d + ddx (x - a.x) + ddy (y - a.y), per pixel
     let (dbd, dcd) = ((b.d - a.d) as i64, (c.d - a.d) as i64);
-    let ddx = ((dbd * acy - dcd * aby) / area).clamp(-(1 << 30), 1 << 30);
-    let ddy = ((dcd * abx - dbd * acx) / area).clamp(-(1 << 30), 1 << 30);
+    let by = Divisor::new(area);
+    let ddx = by.of(dbd * acy - dcd * aby).clamp(-(1 << 30), 1 << 30);
+    let ddy = by.of(dcd * abx - dbd * acx).clamp(-(1 << 30), 1 << 30);
 
     let mut v = [a, b, c];
     if v[0].y > v[1].y {
@@ -58,7 +89,7 @@ pub fn tri(t: &mut Target, p: [Pt; 3], col: u16) -> bool {
     if bot.y <= top.y {
         return false;
     }
-    let slope = |p: Pt, q: Pt| (((q.x as i64) - (p.x as i64)) << 16) / ((q.y as i64) - (p.y as i64));
+    let slope = |p: Pt, q: Pt| Divisor::new(q.y as i64 - p.y as i64).of((q.x as i64 - p.x as i64) << 16);
     let sl_long = slope(top, bot);
     for (p, q) in [(top, mid), (mid, bot)] {
         if q.y <= p.y {
@@ -81,19 +112,12 @@ pub fn tri(t: &mut Target, p: [Pt; 3], col: u16) -> bool {
                 let yr = ((r as i64) << 16) + 0x8000;
                 let xr = ((x0 as i64) << 16) + 0x8000;
                 let d0 = a.d as i64 + ((ddx * (xr - a.x as i64) + ddy * (yr - a.y as i64)) >> 16);
-                let mut d = d0 as i32;
                 let base = r as usize * t.w;
-                let zr = &mut t.z[base + x0 as usize..base + x1 as usize];
-                let fr = &mut t.fb[base + x0 as usize..base + x1 as usize];
-                let step = ddx as i32;
-                for (zp, fp) in zr.iter_mut().zip(fr.iter_mut()) {
-                    let v = d >> 12;
-                    if v > *zp as i32 {
-                        *zp = v as u16;
-                        *fp = col;
-                    }
-                    d = d.wrapping_add(step);
-                }
+                let zr = t.z[base + x0 as usize..base + x1 as usize].as_mut_ptr();
+                let fr = t.fb[base + x0 as usize..base + x1 as usize].as_mut_ptr_range();
+                let run = Run { at: fr.start, end: fr.end, d: d0 as i32, dd: ddx as i32, ..Run::NONE };
+                // SAFETY: both rows were cut out of the buffers above and are equally long.
+                unsafe { span::flat(&run, col, (zr as usize).wrapping_sub(fr.start as usize)) };
             }
             xe += sl;
             xl += sl_long;
@@ -105,6 +129,16 @@ pub fn tri(t: &mut Target, p: [Pt; 3], col: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn division_by_multiplication_is_right() {
+        for n in [1i64, 3, 7, 1000, 65_537, 1 << 24, 987_654_321, 1 << 40, -5, -123_456_789] {
+            for a in [0i64, 1, -1, 12_345, -99_999_999, 1 << 40, -(1 << 55) + 3] {
+                let (is, want) = (Divisor::new(n).of(a), a / n);
+                assert!((is - want).abs() <= 1 + want.abs() / 400_000, "{a} / {n}: {is} {want}");
+            }
+        }
+    }
 
     fn pt(x: f32, y: f32, d: i32) -> Pt {
         Pt { x: (x * 65536.0) as i32, y: (y * 65536.0) as i32, d: d << 12 }

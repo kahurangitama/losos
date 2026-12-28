@@ -16,6 +16,7 @@ pub mod lit;
 pub mod math;
 pub mod mesh;
 pub mod raster;
+mod span;
 
 pub use font::Txt;
 pub use math::{isqrt, Mat, Trig, HALF, ONE, QUARTER, TURN};
@@ -30,6 +31,17 @@ pub const SCREEN_H: usize = MAX_H;
 pub const NEAR: i32 = 32768;
 const FOCAL_FULL: i32 = 170; // pixels at 240 wide: about 70 degrees across
 const STRIP: usize = 40;
+
+/// How large a picture is rendered; `present` always fills the screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Size {
+    /// 240 x 320
+    Full,
+    /// 240 x 160, each row twice: half of the pixels, and still sharp from left to right.
+    Rows,
+    /// 120 x 160, each pixel four times.
+    Half,
+}
 /// Four colour slots per mesh: triangles pick one by index.
 pub type Palette = [[u8; 3]; 4];
 /// Depth bias shift for decals (the vertex 1/z is raised by 1/2^7).
@@ -42,6 +54,8 @@ pub struct Camera {
     pub pitch: i32,
 }
 
+/// The picture and the depth come first and in this order: `span` finds the one by the other.
+#[repr(C)]
 pub struct Engine {
     pub fb: [u16; MAX_W * MAX_H],
     pub z: [u16; MAX_W * MAX_H],
@@ -49,10 +63,12 @@ pub struct Engine {
     pub pool: Pool,
     tv: [[i32; 3]; MAX_MESH_V],
     ps: [Pt; MAX_MESH_V],
-    /// Render size: 240×320, or 120×160 upscaled 2×2 when presented.
+    /// Render size, see `Size`.
     pub w: usize,
     pub h: usize,
+    /// Pixels at the distance 1 for 1 unit, across and down.
     focal: i32,
+    tall: i32,
     /// Triangles rasterised in the last frame.
     pub drawn: u32,
     view: Mat,
@@ -89,10 +105,17 @@ impl Engine {
     }
 
     pub fn set_size(&mut self, half: bool) {
-        let s = if half { 2 } else { 1 };
-        self.w = MAX_W / s;
-        self.h = MAX_H / s;
-        self.focal = FOCAL_FULL / s as i32;
+        self.set_scale(if half { Size::Half } else { Size::Full });
+    }
+
+    pub fn set_scale(&mut self, s: Size) {
+        let (x, y) = match s { Size::Full => (1, 1), Size::Rows => (1, 2), Size::Half => (2, 2) };
+        (self.w, self.h) = (MAX_W / x, MAX_H / y);
+        (self.focal, self.tall) = (FOCAL_FULL / x as i32, FOCAL_FULL / y as i32);
+    }
+
+    pub fn scale(&self) -> Size {
+        match (self.w < MAX_W, self.h < MAX_H) { (true, _) => Size::Half, (_, true) => Size::Rows, _ => Size::Full }
     }
 
     pub fn is_half(&self) -> bool {
@@ -136,17 +159,7 @@ impl Engine {
     }
 
     fn project(&self, v: [i32; 3], bias: u32) -> Pt {
-        let inv = (1i64 << 40) / v[2] as i64;
-        let rx = (v[0] as i64 * inv) >> 24; // x / z in Q16
-        let ry = (v[1] as i64 * inv) >> 24;
-        let f = self.focal as i64;
-        let lim = 16000i64 << 16;
-        let d = (inv << 2) as i32;
-        Pt {
-            x: (((self.w as i64 / 2) << 16) + rx * f).clamp(-lim, lim) as i32,
-            y: (((self.h as i64 / 2) << 16) - ry * f).clamp(-lim, lim) as i32,
-            d: if bias > 0 { d + (d >> bias) } else { d },
-        }
+        project_pt(v, self.w, self.h, (self.focal, self.tall), bias)
     }
 
     fn draw_ex(&mut self, m: &Mesh, model: &Mat, pal: &Palette, bias: u32) {
@@ -217,7 +230,7 @@ impl Engine {
             }
             let mut pts = [Pt::default(); 4];
             for j in 0..np {
-                pts[j] = project_pt(poly[j], self.w, self.h, self.focal, bias);
+                pts[j] = project_pt(poly[j], self.w, self.h, (self.focal, self.tall), bias);
             }
             for j in 1..np.saturating_sub(1) {
                 self.drawn += raster::tri(&mut tgt, [pts[0], pts[j], pts[j + 1]], col) as u32;
@@ -241,8 +254,7 @@ impl Engine {
         let v = self.view.apply(p);
         (v[2] >= NEAR).then(|| {
             let p = self.project(v, 0);
-            let s = (MAX_W / self.w) as i32;
-            ((p.x >> 16) * s, (p.y >> 16) * s)
+            ((p.x >> 16) * (MAX_W / self.w) as i32, (p.y >> 16) * (MAX_H / self.h) as i32)
         })
     }
 
@@ -262,11 +274,12 @@ impl Engine {
     /// Copy rows `y0..y0+n` of the screen image (240 pixels wide) to `dst` (`stride` pixels per row).
     ///
     /// # Safety
-    /// `dst` must be valid for `n` rows of 240 pixels at `stride`; with the half-size frame `y0` must be even.
+    /// `dst` must be valid for `n` rows of 240 pixels at `stride`; with a smaller frame `y0` must be even.
     unsafe fn emit(&self, y0: usize, n: usize, dst: *mut u16, stride: usize) {
         if self.w == MAX_W {
+            let twice = (self.h < MAX_H) as usize;
             for r in 0..n {
-                core::ptr::copy_nonoverlapping(self.fb.as_ptr().add((y0 + r) * MAX_W), dst.add(r * stride), MAX_W);
+                core::ptr::copy_nonoverlapping(self.fb.as_ptr().add(((y0 + r) >> twice) * MAX_W), dst.add(r * stride), MAX_W);
             }
         } else {
             // 2x2 upscale: each source pixel becomes two, each source row two rows
@@ -317,15 +330,14 @@ impl Engine {
     }
 }
 
-fn project_pt(v: [i32; 3], w: usize, h: usize, focal: i32, bias: u32) -> Pt {
-    let inv = (1i64 << 40) / v[2] as i64;
+fn project_pt(v: [i32; 3], w: usize, h: usize, focal: (i32, i32), bias: u32) -> Pt {
+    let inv = lit::far_inverse(v[2] as u32) as i64; // 2^40 / z
     let (rx, ry) = ((v[0] as i64 * inv) >> 24, (v[1] as i64 * inv) >> 24);
-    let f = focal as i64;
     let lim = 16000i64 << 16;
     let d = (inv << 2) as i32;
     Pt {
-        x: (((w as i64 / 2) << 16) + rx * f).clamp(-lim, lim) as i32,
-        y: (((h as i64 / 2) << 16) - ry * f).clamp(-lim, lim) as i32,
+        x: (((w as i64 / 2) << 16) + rx * focal.0 as i64).clamp(-lim, lim) as i32,
+        y: (((h as i64 / 2) << 16) - ry * focal.1 as i64).clamp(-lim, lim) as i32,
         d: if bias > 0 { d + (d >> bias) } else { d },
     }
 }
@@ -373,6 +385,31 @@ pub(crate) mod tests {
         e.draw(&b, &Mat::IDENT.at([0, 0, 40 << 16]), &PAL);
         e.draw(&b, &Mat::IDENT.at([30 << 16, 0, 4 << 16]), &PAL);
         assert_eq!(e.drawn, 0);
+    }
+
+    #[test]
+    fn a_thing_is_at_the_same_place_at_every_size() {
+        let mut e = engine();
+        let b = e.pool.cube();
+        let mut seen = vec![];
+        for s in [Size::Full, Size::Rows, Size::Half] {
+            e.set_scale(s);
+            assert_eq!(e.scale(), s);
+            e.begin_frame(&Camera { pos: [0, 0, 0], yaw: 60, pitch: -60 });
+            e.draw(&b, &Mat::IDENT.at([0, 0, 4 << 16]), &PAL);
+            let mut out = vec![0u16; 240 * 320];
+            // SAFETY: rows and pixels as `out` has them.
+            unsafe { e.emit(0, 320, out.as_mut_ptr(), 240) };
+            let (x, y) = e.to_screen([0, 0, 7 << 15]).unwrap();
+            let face = out[y as usize * 240 + x as usize];
+            let first = out.iter().position(|p| *p == face).unwrap();
+            let count = out.iter().filter(|p| **p == face).count();
+            seen.push((first / 240, count, e.to_screen([0, 0, 4 << 16]).unwrap()));
+        }
+        for s in &seen[1..] {
+            assert!(s.0.abs_diff(seen[0].0) <= 2 && s.1.abs_diff(seen[0].1) < 300, "{seen:?}");
+            assert!((s.2 .0 - seen[0].2 .0).abs() <= 2 && (s.2 .1 - seen[0].2 .1).abs() <= 2, "{seen:?}");
+        }
     }
 
     #[test]

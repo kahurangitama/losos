@@ -85,7 +85,7 @@ English is built in, other languages are packs on the card, Ukrainian included (
 | `radio`, `recorder` | FM radio; voice recorder |
 | `video` | Motion-JPEG AVI films with PCM sound |
 | `nes`, `gb` | emulators, see below |
-| `racer`, `demo3d` | 3D game and test scene |
+| `racer`, `demo3d` | 3D game and 3D benchmark |
 | `kingdoms` | Tiny Kingdoms, a turn-based strategy game, in English and Ukrainian |
 | `keys` | small example and key test |
 

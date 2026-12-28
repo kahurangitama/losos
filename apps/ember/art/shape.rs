@@ -4,15 +4,57 @@
 type P = [f32; 3];
 const BIG: f32 = 1.25 / 1000.0;
 
+#[derive(Clone)]
 struct Tri {
     p: [P; 3],
     uv: [[f32; 2]; 3],
     slot: usize,
     /// Round all over, however few its sides are.
     soft: bool,
+    /// Which body or tube it belongs to.
+    part: usize,
+    /// Sides of a part meet roundly up to this cosine: with fewer sides the angles between them are larger.
+    sharp: f32,
 }
 #[derive(Default)]
 struct Shape(Vec<Tri>);
+
+thread_local! {
+    /// How simple the models are to be: 0 = as they are written down, 1, 2 = for farther away.
+    static LESS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+fn less() -> usize {
+    LESS.with(|l| l.get())
+}
+fn part() -> usize {
+    PARTS.with(|p| { p.set(p.get() + 1); p.get() })
+}
+/// Sides of a simpler body, and how much wider it has to be to look as thick.
+fn fewer(sides: usize) -> (usize, f32) {
+    let n = match less() { 0 => sides, 1 => (sides * 7).div_ceil(10).max(4).min(sides), _ => sides.div_ceil(2).clamp(4, 6).min(sides) };
+    let area = |n: usize| n as f32 * (std::f32::consts::TAU / n as f32).sin();
+    (n, (area(sides) / area(n)).sqrt())
+}
+const SHARP: f32 = 0.55;
+/// `Tri::sharp` of a body that had `was` sides and has `n`. What was a box stays one.
+fn sharpness(was: usize, n: usize) -> f32 {
+    if n == was { SHARP } else { SHARP.min((std::f32::consts::TAU / n as f32).cos() - 0.08) }
+}
+/// The points of a line without those that are hardly off the straight way between others: `off` tells how far, all in thousandths.
+fn straight<T: Copy>(all: &[T], off: impl Fn(&T, &T, &T) -> f32 + Copy, size: f32) -> Vec<T> {
+    let most = size * [0.0, 0.10, 0.22][less()];
+    let worst = (1..all.len().max(2) - 1).map(|i| (i, off(&all[0], &all[i], &all[all.len() - 1]))).fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
+    if less() == 0 {
+        all.to_vec()
+    } else if worst.1 <= most {
+        vec![all[0], all[all.len() - 1]]
+    } else {
+        let mut v = straight(&all[..=worst.0], off, size);
+        v.extend(&straight(&all[worst.0..], off, size)[1..]);
+        v
+    }
+}
 
 /// A ring of a body: height, half width, half depth, and how far its middle is off.
 #[derive(Clone, Copy)]
@@ -42,6 +84,15 @@ impl Shape {
     /// Rings from below to above, closed at both ends. `square` 0 = round, 1 = a box.
     fn body(mut self, slot: usize, sides: usize, square: f32, rings: &[Ring]) -> Self {
         let first = self.0.len();
+        let part = part();
+        let was = sides;
+        let (sides, wider) = fewer(sides);
+        let sharp = sharpness(was, sides);
+        let widest = rings.iter().map(|q| q.1.max(q.2)).fold(0.0, f32::max);
+        let rings: Vec<Ring> = straight(rings, |a, q, b| {
+            let t = if (b.0 - a.0).abs() < 1.0 { 0.5 } else { (q.0 - a.0) / (b.0 - a.0) };
+            [(a.1, q.1, b.1), (a.2, q.2, b.2), (a.3, q.3, b.3), (a.4, q.4, b.4)].iter().map(|(a, q, b)| (a + (b - a) * t - q).abs()).fold(0.0, f32::max)
+        }, widest).iter().map(|q| Ring(q.0, q.1 * wider, q.2 * wider, q.3, q.4)).collect();
         let pow = 1.0 - square * 0.8;
         let point = |q: &Ring, j: usize| -> P {
             // a box has its edges at the corners
@@ -55,7 +106,7 @@ impl Shape {
         let uv = |q: &Ring, j: usize| [j as f32 / sides as f32 * round, 100.0 - q.0 / 20.0];
         let mut put = |p: [P; 3], uv: [[f32; 2]; 3]| {
             let n = cross(sub(p[1], p[0]), sub(p[2], p[0]));
-            if dot(n, n) > 1.0 { self.0.push(Tri { p, uv, slot, soft: false }) }
+            if dot(n, n) > 1.0 { self.0.push(Tri { p, uv, slot, soft: false, part, sharp }) }
         };
         for (a, b) in rings.iter().zip(&rings[1..]) {
             for j in 0..sides {
@@ -99,6 +150,17 @@ impl Shape {
     }
     /// A tube along points, with a thickness at each.
     fn tube(mut self, slot: usize, sides: usize, way: &[(P, f32)]) -> Self {
+        let part = part();
+        let was = sides;
+        let (sides, wider) = fewer(sides);
+        let sharp = sharpness(was, sides);
+        let long = way.iter().map(|q| { let d = sub(q.0, way[0].0); dot(d, d).sqrt() }).fold(0.0, f32::max);
+        let way: Vec<(P, f32)> = straight(way, |a, q, b| {
+            let (d, e) = (sub(b.0, a.0), sub(q.0, a.0));
+            let t = (dot(d, e) / dot(d, d).max(1.0)).clamp(0.0, 1.0);
+            let o = sub(e, d.map(|c| c * t));
+            dot(o, o).sqrt().max((a.1 + (b.1 - a.1) * t - q.1).abs())
+        }, long * 0.5).iter().map(|q| (q.0, q.1 * wider)).collect();
         let n = way.len();
         let rings: Vec<Vec<P>> = (0..n).map(|i| {
             let d = normal(sub(way[(i + 1).min(n - 1)].0, way[i.saturating_sub(1)].0));
@@ -116,13 +178,13 @@ impl Shape {
                 let k = (j + 1) % sides;
                 let (a, b, c, d) = (rings[i][j], rings[i][k], rings[i + 1][k], rings[i + 1][j]);
                 let t = |x: usize, y: usize| [x as f32 * 6.0, y as f32 * 8.0];
-                self.0.push(Tri { p: [a, b, c], uv: [t(j, i), t(j + 1, i), t(j + 1, i + 1)], slot, soft: true });
-                self.0.push(Tri { p: [a, c, d], uv: [t(j, i), t(j + 1, i + 1), t(j, i + 1)], slot, soft: true });
+                self.0.push(Tri { p: [a, b, c], uv: [t(j, i), t(j + 1, i), t(j + 1, i + 1)], slot, soft: true, part, sharp });
+                self.0.push(Tri { p: [a, c, d], uv: [t(j, i), t(j + 1, i + 1), t(j, i + 1)], slot, soft: true, part, sharp });
             }
         }
         for j in 1..sides - 1 {
-            self.0.push(Tri { p: [rings[0][0], rings[0][j + 1], rings[0][j]], uv: [[0.0; 2]; 3], slot, soft: false });
-            self.0.push(Tri { p: [rings[n - 1][0], rings[n - 1][j], rings[n - 1][j + 1]], uv: [[0.0; 2]; 3], slot, soft: false });
+            self.0.push(Tri { p: [rings[0][0], rings[0][j + 1], rings[0][j]], uv: [[0.0; 2]; 3], slot, soft: false, part, sharp });
+            self.0.push(Tri { p: [rings[n - 1][0], rings[n - 1][j], rings[n - 1][j + 1]], uv: [[0.0; 2]; 3], slot, soft: false, part, sharp });
         }
         let mid = way[n / 2].0;
         let volume: f32 = self.0[first..].iter().map(|t| dot(sub(t.p[0], mid), cross(sub(t.p[1], mid), sub(t.p[2], mid)))).sum();
@@ -137,10 +199,11 @@ impl Shape {
     }
     /// A thin skin seen from both sides.
     fn skin(mut self, slot: usize, all: &[[P; 3]]) -> Self {
+        let part = part();
         for p in all {
             let uv = p.map(|c| [32.0 + c[0] / 20.0, 32.0 + (c[1] + c[2]) / 20.0]);
-            self.0.push(Tri { p: *p, uv, slot, soft: false });
-            self.0.push(Tri { p: [p[0], p[2], p[1]], uv: [uv[0], uv[2], uv[1]], slot, soft: false });
+            self.0.push(Tri { p: *p, uv, slot, soft: false, part, sharp: SHARP });
+            self.0.push(Tri { p: [p[0], p[2], p[1]], uv: [uv[0], uv[2], uv[1]], slot, soft: false, part, sharp: SHARP });
         }
         self
     }
@@ -153,6 +216,11 @@ impl Shape {
             t.p = t.p.map(&f);
         }
         self
+    }
+    /// Worn over something: the simpler ones are a little larger, or the edges of what is below would come through their flat sides.
+    fn worn(self) -> Self {
+        let k = if less() == 0 { 1.0 } else { 1.06 };
+        self.map(|p| p.map(|c| c * k))
     }
     fn moved(self, d: P) -> Self {
         self.map(|p| [p[0] + d[0], p[1] + d[1], p[2] + d[2]])
@@ -209,6 +277,7 @@ fn head() -> Shape {
         .ball(1, 5, 2, [-38.0, 8.0, 88.0], [15.0, 18.0, 16.0])
         .ball(1, 5, 2, [38.0, 8.0, 88.0], [15.0, 18.0, 16.0])
         .body(2, 8, 0.0, &[rz(-60.0, 80.0, 60.0, -40.0), rz(20.0, 104.0, 84.0, -26.0), rz(80.0, 92.0, 86.0, -14.0), rz(112.0, 30.0, 30.0, -10.0)])
+        .map(|p| p.map(|c| c * if less() == 0 { 1.0 } else { 0.94 })) // it has to stay below what is worn
 }
 fn beard() -> Shape {
     new().body(0, 6, 0.0, &[rz(-260.0, 6.0, 6.0, 110.0), rz(-190.0, 44.0, 26.0, 104.0), rz(-90.0, 72.0, 44.0, 74.0), rz(-40.0, 62.0, 30.0, 82.0)])
@@ -220,12 +289,12 @@ fn helm() -> Shape {
         .body(1, 4, 0.0, &[Ring(-70.0, 12.0, 10.0, 0.0, 120.0), Ring(60.0, 16.0, 12.0, 0.0, 116.0)])
         .body(0, 4, 0.0, &[Ring(-90.0, 18.0, 62.0, -108.0, 0.0), Ring(0.0, 18.0, 78.0, -108.0, 0.0)])
         .body(0, 4, 0.0, &[Ring(-90.0, 18.0, 62.0, 108.0, 0.0), Ring(0.0, 18.0, 78.0, 108.0, 0.0)])
-        .body(2, 6, 0.0, &[rz(60.0, 16.0, 90.0, -40.0), rz(150.0, 20.0, 116.0, -40.0), rz(206.0, 12.0, 80.0, -56.0)])
+        .body(2, 6, 0.0, &[rz(60.0, 16.0, 90.0, -40.0), rz(150.0, 20.0, 116.0, -40.0), rz(206.0, 12.0, 80.0, -56.0)]).worn()
 }
 fn hat() -> Shape {
     new().body(0, 10, 0.0, &[r(-8.0, 206.0, 200.0), r(10.0, 196.0, 190.0), r(18.0, 104.0, 104.0), rz(120.0, 76.0, 74.0, -8.0), rz(230.0, 46.0, 44.0, -36.0), rz(310.0, 10.0, 10.0, -88.0)])
         .body(1, 10, 0.0, &[r(14.0, 112.0, 112.0), r(52.0, 102.0, 101.0)])
-        .body(2, 4, 0.0, &[Ring(12.0, 22.0, 10.0, 0.0, 110.0), Ring(56.0, 22.0, 10.0, 0.0, 102.0)])
+        .body(2, 4, 0.0, &[Ring(12.0, 22.0, 10.0, 0.0, 110.0), Ring(56.0, 22.0, 10.0, 0.0, 102.0)]).worn()
 }
 fn cape() -> Shape {
     // hangs from the shoulders
@@ -338,7 +407,7 @@ fn wraith() -> Shape {
     s
 }
 fn hood() -> Shape {
-    new().body(0, 8, 0.0, &[r(-90.0, 128.0, 112.0), rz(-10.0, 112.0, 100.0, -20.0), rz(70.0, 118.0, 106.0, -16.0), rz(124.0, 80.0, 84.0, -20.0), rz(160.0, 8.0, 10.0, -60.0)])
+    new().body(0, 8, 0.0, &[r(-90.0, 128.0, 112.0), rz(-10.0, 112.0, 100.0, -20.0), rz(70.0, 118.0, 106.0, -16.0), rz(124.0, 80.0, 84.0, -20.0), rz(160.0, 8.0, 10.0, -60.0)]).worn()
 }
 fn brute() -> Shape {
     // belly 1, belt 2
@@ -512,26 +581,110 @@ pub struct Model {
     pub tris: Vec<[u16; 3]>,
     pub slots: [usize; 3],
     pub rad: i32,
+    /// How far it is from the full model, Q16.
+    pub off: i32,
+    /// The same for farther away, simpler and simpler.
+    pub less: Vec<Model>,
+}
+
+impl Model {
+    /// As Rust, for `sc_3d::lit::Solid`.
+    pub fn code(&self) -> String {
+        use std::fmt::Write;
+        let mut code = String::new();
+        let mut next = "None".to_string();
+        for (i, m) in std::iter::once(self).chain(&self.less).enumerate().collect::<Vec<_>>().into_iter().rev() {
+            let name = if i == 0 { self.name.to_string() } else { format!("{}_{i}", self.name) };
+            write!(code, "pub static {name}: Solid = Solid {{ slots: {:?}, rad: {}, off: {}, less: {next}, verts: &[", m.slots, self.rad, m.off).unwrap();
+            m.verts.iter().for_each(|(p, n, uv)| write!(code, "Vert{{p:{p:?},n:{n:?},uv:{uv:?}}},").unwrap());
+            writeln!(code, "], tris: &{:?} }};", m.tris).unwrap();
+            next = format!("Some(&{name})");
+        }
+        code
+    }
 }
 
 pub fn all() -> Vec<Model> {
-    let list: Vec<(&'static str, Shape)> = vec![
+    let at = |l: usize| { LESS.with(|c| c.set(l)); PARTS.with(|c| c.set(0)); shapes() };
+    let (full, one, two) = (at(0), at(1), at(2));
+    LESS.with(|c| c.set(0));
+    full.into_iter().zip(one).zip(two).map(|(((name, full), (_, one)), (_, two))| {
+        let whole = Shape(full.0.clone());
+        let mut m = finish(name, full);
+        for (s, small) in [(one, 0.05), (two, 0.11)] {
+            let s = without_specks(s, m.rad as f32 / 65536.0 / BIG * small);
+            let off = (difference(&whole, &s) * BIG * 65536.0) as i32;
+            let mut l = finish(name, s);
+            l.off = off;
+            // it has to be worth its place
+            if !l.tris.is_empty() && l.tris.len() * 4 <= m.less.last().unwrap_or(&m).tris.len() * 3 {
+                m.less.push(l);
+            }
+        }
+        m
+    }).collect()
+}
+
+/// Half of the largest side of the box around a part.
+fn size(s: &Shape, part: usize) -> f32 {
+    let mut box_ = [[f32::MAX; 3], [f32::MIN; 3]];
+    for p in s.0.iter().filter(|t| t.part == part).flat_map(|t| t.p) {
+        (0..3).for_each(|k| { box_[0][k] = box_[0][k].min(p[k]); box_[1][k] = box_[1][k].max(p[k]) });
+    }
+    (0..3).map(|k| box_[1][k] - box_[0][k]).fold(0.0, f32::max) / 2.0
+}
+fn parts(s: &Shape) -> std::collections::BTreeSet<usize> {
+    s.0.iter().map(|t| t.part).collect()
+}
+/// Leaves out the parts that are smaller than `least` in all directions.
+fn without_specks(s: Shape, least: f32) -> Shape {
+    let small: Vec<usize> = parts(&s).into_iter().filter(|p| size(&s, *p) < least).collect();
+    Shape(s.0.into_iter().filter(|t| !small.contains(&t.part)).collect())
+}
+/// From a point to the nearest one of a triangle.
+fn distance(p: P, t: &[P; 3]) -> f32 {
+    let n = normal(cross(sub(t[1], t[0]), sub(t[2], t[0])));
+    let inside = (0..3).all(|i| dot(cross(sub(t[(i + 1) % 3], t[i]), sub(p, t[i])), n) >= 0.0);
+    if inside {
+        return dot(sub(p, t[0]), n).abs();
+    }
+    (0..3).map(|i| {
+        let (a, d) = (t[i], sub(t[(i + 1) % 3], t[i]));
+        let k = (dot(sub(p, a), d) / dot(d, d).max(1e-9)).clamp(0.0, 1.0);
+        let o = sub(p, [0, 1, 2].map(|i| a[i] + d[i] * k));
+        dot(o, o).sqrt()
+    }).fold(f32::MAX, f32::min)
+}
+/// How far the corners of each part of one are from the same part of the other, at most. A part that is not there counts with all its size.
+fn difference(full: &Shape, simple: &Shape) -> f32 {
+    let there = parts(simple);
+    let of = |s: &Shape, part: usize| -> Vec<[P; 3]> { s.0.iter().filter(|t| t.part == part).map(|t| t.p).collect() };
+    parts(full).into_iter().map(|part| {
+        if !there.contains(&part) {
+            return size(full, part) * 2.0;
+        }
+        let (a, b) = (of(full, part), of(simple, part));
+        let far = |a: &[[P; 3]], b: &[[P; 3]]| a.iter().flatten().map(|p| b.iter().map(|t| distance(*p, t)).fold(f32::MAX, f32::min)).fold(0.0, f32::max);
+        far(&a, &b).max(far(&b, &a))
+    }).fold(0.0, f32::max)
+}
+
+fn shapes() -> Vec<(&'static str, Shape)> {
+    vec![
         ("LEG", leg()), ("ARM", arm()), ("SHOULDER", shoulder()), ("PLATE", plate()), ("ROBE", robe()), ("HEAD", head()), ("BEARD", beard()), ("HELM", helm()), ("HAT", hat()), ("CAPE", cape()),
         ("SHIELD", shield()), ("SWORD", sword()), ("AXE", axe()), ("MAUL", maul()), ("STAFF", staff()), ("WAND", wand()), ("BOW", bow()), ("GEM", gem()), ("DOT", dot_()),
         ("SKULL", skull()), ("RIBS", ribs()), ("BONE_LEG", bone_leg()), ("BONE_ARM", bone_arm()), ("SLIME", slime()), ("MOTHER", mother()), ("BAT", bat()), ("WING", wing()), ("WRAITH", wraith()), ("HOOD", hood()),
         ("BRUTE", brute()), ("BRUTE_HEAD", brute_head()), ("BRUTE_ARM", brute_arm()), ("BOMB", bomb()), ("CHEST", chest()), ("LID", lid()), ("TEETH", teeth()), ("CROWN", crown()), ("EYE", eye()), ("LIDDED", lidded()),
         ("URN", urn()), ("BRAZIER", brazier()), ("SPIKES", spikes()), ("HOLES", holes()), ("GATE", gate()), ("POTION", potion()), ("GOLD", gold()), ("RING", ring()), ("BOOTS", boots()),
         ("PILLAR", pillar()), ("COLUMN", column()), ("LOG", log()), ("ROCK", rock()), ("BONES", bones()), ("MUSHROOMS", mushrooms()), ("CRYSTALS", crystals()),
-    ];
-    list.into_iter().map(|(name, s)| finish(name, s)).collect()
+    ]
 }
 
 /// Round where the sides meet flatly, sharp where they do not; equal corners are one.
 fn finish(name: &'static str, s: Shape) -> Model {
-    let sharp = 0.55; // cosine
     let face: Vec<P> = s.0.iter().map(|t| cross(sub(t.p[1], t.p[0]), sub(t.p[2], t.p[0]))).collect();
     let same = |a: P, b: P| (0..3).all(|i| (a[i] - b[i]).abs() < 0.5);
-    let mut m = Model { name, verts: vec![], tris: vec![], slots: [0; 3], rad: 0 };
+    let mut m = Model { name, verts: vec![], tris: vec![], slots: [0; 3], rad: 0, off: 0, less: vec![] };
     let mut far = 0.0f32;
     for slot in 0..4 {
         for (i, t) in s.0.iter().enumerate().filter(|(_, t)| t.slot == slot) {
@@ -542,7 +695,7 @@ fn finish(name: &'static str, s: Shape) -> Model {
                 let p = t.p[k];
                 let mut n = [0.0; 3];
                 for (j, o) in s.0.iter().enumerate() {
-                    if o.slot == slot && o.p.iter().any(|&q| same(p, q)) && (dot(own, normal(face[j])) > sharp || t.soft && o.soft && dot(own, normal(face[j])) > -0.7) {
+                    if o.slot == slot && o.p.iter().any(|&q| same(p, q)) && (dot(own, normal(face[j])) > if o.part == t.part { t.sharp } else { SHARP } || t.soft && o.soft && dot(own, normal(face[j])) > -0.7) {
                         (0..3).for_each(|a| n[a] += face[j][a]);
                     }
                 }
@@ -559,5 +712,12 @@ fn finish(name: &'static str, s: Shape) -> Model {
         }
     }
     m.rad = (far * BIG * 65536.0) as i32;
+    // corners at one place next to each other: the engine works out a place once
+    let mut order: Vec<usize> = (0..m.verts.len()).collect();
+    order.sort_by_key(|&i| m.verts[i].0);
+    let mut to = vec![0u16; order.len()];
+    order.iter().enumerate().for_each(|(new, &old)| to[old] = new as u16);
+    m.verts = order.iter().map(|&i| m.verts[i]).collect();
+    m.tris.iter_mut().for_each(|t| *t = t.map(|i| to[i as usize]));
     m
 }
