@@ -27,7 +27,17 @@ static API: UiApi = UiApi {
     resize,
     set_pos,
     status_bar,
+    text_size,
 };
+
+extern "C" fn text_size(font: u32, s: *const u8, len: usize) -> u32 {
+    let (w, h) = sc_nui::line_size(of(font), text(s, len).as_bytes());
+    (w.clamp(0, 0xffff) | h.clamp(0, 0x7fff) << 16) as u32
+}
+
+fn of(font: u32) -> Font {
+    *[Font::S12, Font::S14, Font::S16, Font::S18, Font::S28, Font::S48].get(font as usize).unwrap_or(&Font::S14)
+}
 
 extern "C" fn image(p: UiObj, x: i32, y: i32, w: i32, h: i32, px: *const u16) -> UiObj {
     // SAFETY: the app guarantees `w * h` pixels that outlive the object (see `UiApi::image`).
@@ -86,7 +96,7 @@ extern "C" fn scroll_to(p: UiObj, y: i32, animated: u32) {
     o(p).scroll_to(y, animated != 0)
 }
 extern "C" fn label(p: UiObj, x: i32, y: i32, w: i32, font: u32, rgb: u32, align: u32, s: *const u8, len: usize) -> UiObj {
-    let font = *[Font::S12, Font::S14, Font::S16, Font::S18, Font::S28, Font::S48].get(font as usize).unwrap_or(&Font::S14);
+    let font = of(font);
     let align = *[Align::Left, Align::Center, Align::Right].get(align as usize).unwrap_or(&Align::Left);
     o(p).label(x, y, w, font, draw::themed(rgb), align, text(s, len)).raw()
 }

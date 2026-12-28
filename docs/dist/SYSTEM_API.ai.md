@@ -53,8 +53,17 @@ Keys: 1-4 up/down/left/right, 5 OK, 6/7 soft left/right, 8 Call, 9 End, 10 `*`, 
 | `radio_*` | - | 87500..108000 kHz, volume 0..10, starts silent |
 | `picture_load`, `film_frame` | - | Hardware JPEG, 64 KiB work; `picture_load` up to 1024x1024. `< 0` = decode it yourself |
 | `bt_send*` | `bluetooth` | `size` must equal the file size. Moves only inside `poll_event`; cancelled on exit |
-| `net_get/poll/stop/step` | `internet` | One text page over `https://`, TLS 1.3 only, moves on only in `net_poll`; codes `net::*`. `MOVED`: the bytes were the new address. `net_step`: what it waits for, `STEP_*`. The OS never switches the mobile network on; closed by the camera and at exit |
+| `net_get/poll/stop/step` | `internet` | One text page over `https://` (TLS 1.3 only) or, since OS 0.9.5, `http://`, where nothing is encrypted or proved and the app must say so; moves on only in `net_poll`; codes `net::*`. `MOVED`: the bytes were the new address. `net_step`: what it waits for, `STEP_*`. The OS never switches the mobile network on; closed by the camera and at exit |
 | `language` | - | Code of the language to speak, 4 bytes in a u32, first letter lowest; one of the package's `languages` if it lists any. OS 0.9.2 |
+| `file_move` | - | File or folder to another path, which names it too; the data is not copied, nothing is replaced. OS 0.9.4 |
+| `package_install` | - | Moves a `.cvr` to the installed ones (`CAVIAR.ai.md`); the kind, or `install::*`. OS 0.9.4 |
+| `net_picture` | `internet` | Like `net_get` for JPEG, PNG, BMP and icons (not SVG); then `net_poll`. OS 0.9.5 |
+| `UiApi::text_size` | - | Width and line height of a text at the size the user chose, `h << 16 \| w`. OS 0.9.5 |
+| `mixer_level` | - | The level of all programs, 0..=16, 2 dB a step; `system_volume` is the same in the eight steps of older systems. OS 0.9.6 |
+| `secure_open/send/recv` | `internet` | A TLS 1.3 connection both ways to a server that has proved its name, for protocols that take turns (mail). One connection or download at a time, `net_stop` drops it. `recv` only when the server is to speak: until then nothing more goes out. OS 0.9.7 |
+| `secret_seal/open` | - | AES-256-GCM for a secret on the card; the key is in the settings of the phone and never leaves it, the id of the app is part of the proof. Lost with a reset of the settings and in a trial from RAM. OS 0.9.7 |
+| `synth_*` | - | Music and effects from MIDI files, made by the synthesizer extension: `SYNTH.ai.md`. OS 0.9.6 |
+| all paths | - | `/saves/*` and the old settings files lead into `/.losos/data`; `/.losos` itself is refused, and names with a leading dot are not listed (`CARD.ai.md`) |
 | `input_*` | - | Layouts and T9; `input_select` changes the layout of the whole phone |
 
 `bt_send` codes: `DONE` 101, `NO_SERVICE` -2, `REFUSED` -5, `DENIED` -101, `UNSUPPORTED` -102, `OFF` -103, `NOT_PAIRED` -104, `BUSY` -105, `BAD_FILE` -106, `IDLE` -107.

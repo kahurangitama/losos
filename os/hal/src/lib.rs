@@ -75,6 +75,21 @@ pub fn ramp_rgb565(x: u16, w: u16, channel: u8) -> u16 {
     (r as u16 >> 1) << 11 | (g as u16) << 5 | b as u16 >> 1
 }
 
+/// How the panel turns levels into light, as the user set it. Zeros = as the maker of the phone set it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Picture {
+    /// Another set of voltages and curves instead of the maker's.
+    pub soft: bool,
+    /// Swing of the voltage on the crystals, `-STEPS..=STEPS`.
+    pub contrast: i8,
+    /// Middle tones darker or lighter, `-STEPS..=STEPS`.
+    pub tones: i8,
+}
+
+impl Picture {
+    pub const STEPS: i8 = 4;
+}
+
 /// Pixel sink for an LCD. RGB565, no framebuffer required (saves RAM).
 pub trait Display {
     /// Status when the lab console owns the USB controller.
@@ -94,6 +109,8 @@ pub trait Display {
     fn panel_test(&mut self, _mode: u8) {}
     /// Choose how the panel is fed from now on and resend the whole frame in it. A display that has only one format ignores this.
     fn set_color_mode(&mut self, _mode: ColorMode) {}
+    /// Set the panel's voltages and curves. Shows at once, nothing is redrawn. Panels without it ignore this.
+    fn set_picture(&mut self, _picture: Picture) {}
     /// Colour test: paint rows `y0..y0 + h` straight to the panel (not through the frame buffer, so call it after the last
     /// `flush`) with a horizontal ramp of `channel` (`RAMP_*`) in `mode`. The default can only show 565.
     fn color_ramp(&mut self, y0: u16, h: u16, channel: u8, _mode: ColorMode) {
@@ -217,6 +234,10 @@ pub trait Storage {
     fn rename(&mut self, _path: &str, _name: &str) -> Result<(), Error> {
         Err(Error::Unsupported)
     }
+    /// Move a file to the path `to`, which names it as well; its folder must exist, and nothing is replaced. The data is not copied.
+    fn relocate(&mut self, _path: &str, _to: &str) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
     /// Delete a file or an empty folder.
     fn remove(&mut self, _path: &str) -> Result<(), Error> {
         Err(Error::Unsupported)
@@ -241,6 +262,13 @@ pub trait Storage {
     fn retry_mount(&mut self) -> bool {
         false
     }
+}
+
+/// What `Platform::http_page` may bring; anything else is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Want {
+    Page,
+    Picture,
 }
 
 /// What has come of a download since the last look at it.
@@ -426,6 +454,8 @@ pub trait Platform {
     fn audio_tune_set(&mut self, _i: usize, _v: u8) {}
     /// Allow or forbid the loudspeaker amplifier (a phone with a broken speaker plays on the headset only).
     fn audio_speaker(&mut self, _on: bool) {}
+    /// How loud the earpiece begins in the next call, 1..=9.
+    fn call_volume(&mut self, _level: u8) {}
     /// How many times the output queue ran dry while playing since the last `audio_open` (diagnostics).
     fn audio_dry(&self) -> u32 {
         0
@@ -541,15 +571,40 @@ pub trait Platform {
     fn http_get(&mut self, _url: &str, _from: u32) -> bool {
         false
     }
-    /// `http_get` for a web page: of any length, also one the server does not know beforehand, and text only.
-    fn http_page(&mut self, _url: &str) -> bool {
+    /// `http_get` for a web page or a picture in one: of any length, also one the server does not know beforehand. The only one that takes
+    /// `http://` too: nobody proves then who the server is, and everybody on the way can read and change what comes.
+    fn http_page(&mut self, _url: &str, _want: Want) -> bool {
         false
     }
     /// Never waits. After `End` and `Failed` the download is over.
     fn http_poll(&mut self, _buf: &mut [u8]) -> Http {
         Http::Failed(HttpProblem::Network)
     }
+    /// Drops a download and a secure connection alike.
     fn http_stop(&mut self) {}
+    /// Connect to `host` over TLS, which proves who it is. An earlier download or connection is dropped. False = there is no network.
+    fn secure_open(&mut self, _host: &str, _port: u16) -> bool {
+        false
+    }
+    /// How many bytes were taken; they leave with `secure_recv`.
+    fn secure_send(&mut self, _data: &[u8]) -> usize {
+        0
+    }
+    /// Never waits. After `End` and `Failed` the connection is over.
+    fn secure_recv(&mut self, _buf: &mut [u8]) -> Http {
+        Http::Failed(HttpProblem::Network)
+    }
+    /// A key nobody can guess. `None`: the phone cannot make one.
+    fn new_key(&mut self) -> Option<[u8; 32]> {
+        None
+    }
+    /// Seal the first `len` bytes of `data`, which grow; `whose` is needed to open them again. The new length.
+    fn seal(&mut self, _key: &[u8; 32], _whose: &[u8], _data: &mut [u8], _len: usize) -> Option<usize> {
+        None
+    }
+    fn unseal(&mut self, _key: &[u8; 32], _whose: &[u8], _data: &mut [u8], _len: usize) -> Option<usize> {
+        None
+    }
     /// What a download waits for: 0 = not known, else one of `sc_abi::net::STEP_*`.
     fn http_step(&self) -> u32 {
         0
@@ -657,6 +712,11 @@ pub trait Platform {
     /// Seconds counted by a clock that keeps running while the device is off. Its origin is arbitrary.
     fn rtc_seconds(&self) -> Option<u32> {
         None
+    }
+    /// Stop charging, or let the charger work. False if the board cannot. **Without a battery stopping it switches the phone off**:
+    /// the caller knows that there is one.
+    fn charger_stop(&mut self, _stop: bool) -> bool {
+        false
     }
     /// Measure the battery. `None` if the board cannot.
     fn battery(&mut self) -> Option<Battery> {
@@ -803,12 +863,25 @@ pub trait Platform {
         let f: sc_abi::AppEntry = core::mem::transmute(base as usize + hdr.entry_offset as usize);
         f(api, uri)
     }
+
+    /// Ask an extension; see `sc_abi::ExtEntry`.
+    /// # Safety
+    /// As for `call_app`; `arg` is what the kind of extension expects.
+    unsafe fn call_ext(base: *mut u8, hdr: &Header, arg: *mut core::ffi::c_void) -> i32
+    where
+        Self: Sized,
+    {
+        let f: sc_abi::ExtEntry = core::mem::transmute(base as usize + hdr.entry_offset as usize);
+        f(arg)
+    }
 }
 
+pub mod card;
 pub mod camera;
 pub mod dsp;
 pub mod jpeg;
 pub mod layer;
+pub mod mixer;
 pub mod sim;
 pub mod vibra;
 pub mod records;

@@ -100,6 +100,10 @@ fn design() {
     let head = [0x04, 10, 0x81, 0x60, 0x17, 0x32, 0x54, 0x76, 0, 8, 0x62, 0x21, 0x22, 0x02, 0x50, 0, 0x80, ucs.len() as u8];
     phone.messages.receive(&[&head[..], &ucs].concat()).unwrap();
     let mut sh = Shell::new();
+    if let Some(px) = std::env::var("DESIGN_PT").ok().and_then(|v| v.parse().ok()) {
+        sh.font_size = px;
+        sc_nui::set_text_size(px);
+    }
     sh.signal = Some(4);
     sh.packets = true;
     (sh.alarm_on, sh.alarm_h, sh.alarm_m) = (true, 7, 30);
@@ -128,7 +132,7 @@ fn design() {
     snap(&mut ui, "unlock");
     sh.unlocking = false;
     // the state of the pictures: brightness 70 %, volume 50 %, data and a headset on
-    (sh.brightness, sh.volumes[0], sh.net_line) = (6, 4, "On");
+    (sh.brightness, sh.mixer[0], sh.net_line) = (12, 8, "On");
     let controller = sc_hal::BtController { address_ok: true, ..Default::default() };
     sh.bt.state.status = Some(sc_hal::BtStatus { stage: 13, controller: Some(controller), ..Default::default() });
     sh.bt.state.pair = Some(sc_hal::BtPair::Paired);
@@ -145,6 +149,25 @@ fn design() {
     snap(&mut ui, "display");
     sh.show(&mut ui, &phone, Screen::Group, 11);
     snap(&mut ui, "display_end");
+    sh.show(&mut ui, &phone, Screen::FontSize, 2);
+    snap(&mut ui, "fontsize");
+    sh.show(&mut ui, &phone, Screen::Control, 8);
+    snap(&mut ui, "control_power");
+    battery(&mut ui, &mut sh, &phone, &mut snap);
+    sh.show(&mut ui, &phone, Screen::Hue, 0);
+    snap(&mut ui, "hues");
+    for i in 1..draw::HUES.len() {
+        draw::set_hue(i);
+        for (theme, name) in ["night", "day"].into_iter().enumerate() {
+            draw::set_theme(theme);
+            sh.show(&mut ui, &phone, Screen::Control, 6);
+            snap(&mut ui, &format!("hue{i}_{name}"));
+        }
+        draw::set_theme(0);
+        sh.show(&mut ui, &phone, Screen::Settings, 2);
+        snap(&mut ui, &format!("hue{i}_settings"));
+    }
+    draw::set_hue(0);
     (sh.net_line, sh.pin_tries, sh.sim_pin) = ("PIN needed", 3, (*b"12\0\0\0\0\0\0", 2));
     sh.show(&mut ui, &phone, Screen::SimPin, 0);
     snap(&mut ui, "pin");
@@ -225,6 +248,38 @@ fn design() {
     journal(&mut ui, &mut sh, &mut phone, &mut snap);
 }
 
+/// A day of the battery: used, charged, used again.
+fn battery(ui: &mut Ui, sh: &mut Shell, phone: &Phone, snap: &mut dyn FnMut(&mut Ui, &str)) {
+    let min = |m: u32| m * 60_000;
+    for (at, percent, charging, name) in [(290, 62, false, "battery"), (430, 88, true, "battery_cable")] {
+        for m in (0..at).step_by(10) {
+            let (p, cable) = match m {
+                0..=149 => (45 - m / 5, false),
+                150..=219 => (15 + (m - 150), true),
+                220..=299 => (85 - (m - 220) * 23 / 70, false),
+                _ => (60 + (m - 300) * 28 / 130, true),
+            };
+            sh.history.update(min(m), Some(p as u8), cable);
+        }
+        sh.power = if charging { sc_kernel::Power::Charging } else { sc_kernel::Power::Battery };
+        sh.hardware.battery = Some(sc_hal::Battery { percent, millivolts: 3874, raw: 0, calibration: (0, 0), charging, charger: 0, detect: 0, present: true });
+        sh.hardware.charge = Default::default();
+        sh.hardware.charge.update(sh.hardware.battery);
+        sh.now = min(at - 10);
+        sh.show(ui, phone, Screen::Battery, !charging as usize);
+        snap(ui, name);
+        sh.history = crate::battery::History::new();
+    }
+    for (power, name) in [(sc_kernel::Power::Charged, "battery_full"), (sc_kernel::Power::Held, "battery_held")] {
+        sh.power = power;
+        sh.charge_limit = power == sc_kernel::Power::Held;
+        sh.show(ui, phone, Screen::Battery, 2);
+        snap(ui, name);
+    }
+    (sh.power, sh.charge_limit) = (sc_kernel::Power::Battery, false);
+    (sh.hardware.battery, sh.now, sh.history) = (None, 0, crate::battery::History::new());
+}
+
 /// The message pictures.
 fn messages(ui: &mut Ui, sh: &mut Shell, phone: &mut Phone, snap: &mut dyn FnMut(&mut Ui, &str)) {
     use crate::messages::State;
@@ -301,8 +356,26 @@ fn messages(ui: &mut Ui, sh: &mut Shell, phone: &mut Phone, snap: &mut dyn FnMut
     sh.open_message(ui, phone, mum);
     sh.show(ui, phone, Screen::MessageInfo, 0);
     snap(ui, "smsinfo");
+    // a text of three parts that came for itself
+    let long = "Шановний абоненте! Ваш тариф «Вільний» буде подовжено 28.12.2026. З рахунку буде списано 220 грн. Щоб змінити тариф, наберіть *111# або зайдіть у застосунок. Докладніше про послуги та знижки: 0 800 300 466, цілодобово й безкоштовно.";
+    let chars: Vec<char> = long.chars().collect();
+    for (i, part) in chars.chunks(67).enumerate() {
+        let concat = Concat { reference: 9, part: i as u8 + 1, parts: chars.chunks(67).count() as u8 };
+        phone.messages.add(State::Read, [26, 12, 22, 20, 30], concat, "466", &part.iter().collect::<String>()).unwrap();
+    }
+    sh.open_talk(ui, phone, "466");
+    snap(ui, "long");
+    sh.open_messages(ui, phone);
+    sh.key(ui, phone, key::RIGHT);
+    snap(ui, "inbox");
+    sh.key(ui, phone, key::LEFT);
     sh.show(ui, phone, Screen::Folders, 0);
     snap(ui, "folders");
+    sh.open_templates(ui, phone, Screen::Folders);
+    sh.key(ui, phone, key::SOFT_L);
+    snap(ui, "templates_menu");
+    sh.key(ui, phone, digit(2));
+    snap(ui, "template_edit");
     sh.show(ui, phone, Screen::Templates, 0);
     sh.key(ui, phone, key::DOWN);
     snap(ui, "templates");

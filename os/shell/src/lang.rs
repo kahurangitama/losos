@@ -1,14 +1,12 @@
-//! The interface language. English is built in (the texts in the source are the keys); every other language is a pack in
-//! `/lang` on the card. Only the chosen pack is in memory, and a text it lacks stays English.
+//! The interface language. English is built in (the texts in the source are the keys); every other language is a pack, an extension
+//! on the card. Only the chosen pack is in memory, and a text it lacks stays English.
 use core::ptr::{addr_of, addr_of_mut};
-use sc_abi::{lang_header, LangPack, LANG_HEADER, LANG_MAX, LANG_NAME};
+use sc_abi::{lang_header, Kind, LangPack, LANG_HEADER, LANG_MAX, LANG_NAME};
 use sc_hal::Storage;
+use sc_kernel::ext::{installed, Place};
 
-const DIR: &str = "/lang/";
-/// Packs that are listed, besides English (six rows fit on the page).
-pub const MAX: usize = 5;
-/// File name, 8.3.
-const FILE: usize = 12;
+/// Packs that are listed, besides English.
+pub const MAX: usize = 8;
 pub type Code = [u8; 4];
 pub const ENGLISH: Code = *b"en\0\0";
 
@@ -41,7 +39,7 @@ pub fn plural(n: usize, one: &'static str, few: &'static str, many: &'static str
 struct Entry {
     code: Code,
     name: [u8; LANG_NAME],
-    file: [u8; FILE],
+    place: Place,
 }
 
 /// The languages found on the card.
@@ -57,7 +55,7 @@ fn text(b: &[u8]) -> &str {
 
 impl Languages {
     pub const fn new() -> Self {
-        Languages { list: [Entry { code: [0; 4], name: [0; LANG_NAME], file: [0; FILE] }; MAX], len: 0 }
+        Languages { list: [Entry { code: [0; 4], name: [0; LANG_NAME], place: Place::NONE }; MAX], len: 0 }
     }
 
     /// Number of languages to choose from; 0 is English.
@@ -84,19 +82,10 @@ impl Languages {
 
     pub fn scan<S: Storage>(&mut self, st: &mut S) {
         self.len = 0;
-        let mut files = [[0u8; FILE]; MAX];
-        let mut n = 0;
-        let _ = st.list(&DIR[..DIR.len() - 1], &mut |name, size| {
-            let b = name.as_bytes();
-            if n < MAX && b.len() <= FILE && b.len() > 4 && b[b.len() - 4..].eq_ignore_ascii_case(b".lng") && size as usize <= LANG_MAX {
-                files[n][..b.len()].copy_from_slice(b);
-                n += 1;
-            }
-        });
-        for file in &files[..n] {
+        for e in installed().of(Kind::Language).filter(|e| e.place.size as usize <= LANG_MAX).take(MAX) {
+            let place = e.place;
             let mut head = [0u8; LANG_HEADER];
-            let mut path = [0u8; DIR.len() + FILE];
-            if st.read(pack_path(file, &mut path), 0, &mut head) != Ok(LANG_HEADER) {
+            if place.fill(st, 0, &mut head).is_err() {
                 continue;
             }
             let Some((code, name)) = lang_header(&head) else { continue };
@@ -104,7 +93,7 @@ impl Languages {
                 continue;
             }
             let e = &mut self.list[self.len];
-            *e = Entry { code, name: [0; LANG_NAME], file: *file };
+            *e = Entry { code, name: [0; LANG_NAME], place };
             e.name[..name.len()].copy_from_slice(name.as_bytes());
             self.len += 1;
         }
@@ -121,15 +110,10 @@ impl Languages {
             return true;
         }
         let Some(k) = self.index(code).checked_sub(1) else { return false };
-        let mut path = [0u8; DIR.len() + FILE];
-        let path = pack_path(&self.list[k].file, &mut path);
-        let mut n = 0;
-        while n < LANG_MAX {
-            match st.read(path, n as u32, &mut data[n..]) {
-                Ok(0) => break,
-                Ok(k) => n += k,
-                Err(_) => return false,
-            }
+        let place = self.list[k].place;
+        let n = place.size as usize;
+        if n > LANG_MAX || place.fill(st, 0, &mut data[..n]).is_err() {
+            return false;
         }
         set(&data[..n])
     }
@@ -139,12 +123,6 @@ impl Default for Languages {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn pack_path<'b>(file: &[u8; FILE], buf: &'b mut [u8; DIR.len() + FILE]) -> &'b str {
-    buf[..DIR.len()].copy_from_slice(DIR.as_bytes());
-    buf[DIR.len()..].copy_from_slice(file);
-    text(buf)
 }
 
 /// Use the pack in `data`; an empty slice means English. False if it is damaged.

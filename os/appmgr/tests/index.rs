@@ -1,5 +1,5 @@
 //! The menu as a file on the card: made once, kept up to date, never trusted when damaged.
-use sc_appmgr::{AppManager, Kind, ScanReport, Tile, INDEX};
+use sc_appmgr::{APPS_DIR, AppManager, Kind, ScanReport, Tile, INDEX};
 use sc_hal::{Error, Storage};
 use std::collections::BTreeMap;
 
@@ -19,7 +19,7 @@ struct Card {
 impl Card {
     fn put(&mut self, file: &str, data: Vec<u8>) {
         self.clock += 1;
-        self.files.insert(format!("/apps/{file}"), (data, self.clock));
+        self.files.insert(format!("{APPS_DIR}/{file}"), (data, self.clock));
     }
     fn app(&mut self, file: &str, name: &str, version: u32) {
         self.put(file, package(name, version));
@@ -39,7 +39,7 @@ impl Storage for Card {
         if self.broken {
             return Err(Error::Io);
         }
-        self.files.iter().for_each(|(n, (d, mark))| f(&n[6..], d.len() as u32, *mark));
+        self.files.iter().filter_map(|(n, f)| Some((n.strip_prefix(APPS_DIR)?, f))).for_each(|(n, (d, mark))| f(&n[1..], d.len() as u32, *mark));
         Ok(())
     }
     fn read(&mut self, path: &str, at: u32, buf: &mut [u8]) -> Result<usize, Error> {
@@ -106,7 +106,7 @@ fn only_new_and_changed_packages_are_read() {
     // the same size, another file
     c.app("Beta.cvr", "Zeta", 1);
     c.app("Delta.cvr", "Delta", 1);
-    c.files.remove("/apps/Alpha.cvr");
+    c.files.remove(&format!("{APPS_DIR}/Alpha.cvr"));
     assert_eq!((scan(&mut m, &mut c).registered, c.opened), (3, 2));
     assert_eq!(names(&m, &mut c), ["Zeta", "Gamma", "Phone", "Settings", "Delta"], "places are kept, new ones follow");
 }
@@ -242,13 +242,43 @@ fn the_newest_of_a_bundled_app_and_its_copy_is_shown() {
     // the store wrote a second file and removes the first one later
     c.app("NEW.CVR", "Files", 7);
     assert_eq!(look(&mut c, &mut m), (0, Kind::Card, 7));
-    c.files.remove("/apps/FILES.CVR");
+    c.files.remove(&format!("{APPS_DIR}/FILES.CVR"));
     assert_eq!(look(&mut c, &mut m), (0, Kind::Card, 7));
-    c.files.remove("/apps/NEW.CVR");
+    c.files.remove(&format!("{APPS_DIR}/NEW.CVR"));
     assert_eq!(look(&mut c, &mut m), (0, Kind::Bundled, 5));
     // a newer firmware
     c.app("NEW.CVR", "Files", 7);
     look(&mut c, &mut m);
     let mut m = manager(&[&package("Files", 8)]);
     assert_eq!(look(&mut c, &mut m), (0, Kind::Bundled, 8));
+}
+
+#[test]
+fn an_extension_among_the_apps_is_no_tile() {
+    let mut card = Card::default();
+    card.app("a.cvr", "Alpha", 1);
+    let spec = mkapp::AppSpec { id: "com.test.paper".into(), name: "Paper".into(), kind: sc_abi::Kind::Wallpaper, tells: true, min_os: sc_abi::Version::parse("0.9.3").unwrap(), ..Default::default() };
+    card.put("p.cvr", mkapp::sim_app(&spec, 0).unwrap());
+    let mut m = AppManager::new(SYSTEM, &[]);
+    let r = m.scan(&mut card, &mut vec![0; 256 * 1024], &|_| 0);
+    assert_eq!((r.registered, r.rejected, m.count()), (1, 0, SYSTEM.len() + 1));
+    // and is still known when nothing had to be read again
+    let known = |m: &AppManager, c: &mut Card| {
+        let mut v = vec![];
+        assert!(m.extensions(c, &mut |n, _| v.push(n.to_string())));
+        v
+    };
+    assert_eq!(known(&m, &mut card), ["p.cvr"]);
+    m.swap(&mut card, 0, 1);
+    card.app("b.cvr", "Beta", 1);
+    m.scan(&mut card, &mut vec![0; 256 * 1024], &|_| 0);
+    let mut m = AppManager::new(SYSTEM, &[]);
+    card.opened = 0;
+    let r = m.scan(&mut card, &mut vec![0; 256 * 1024], &|_| 0);
+    assert_eq!((r.registered, m.count(), card.opened), (2, SYSTEM.len() + 2, 0));
+    assert_eq!((m.get(&mut card, 0).unwrap().name(), m.get(&mut card, 3).unwrap().name(), m.get(&mut card, 4).is_none()), ("Phone", "Beta", true));
+    assert_eq!(known(&m, &mut card), ["p.cvr"]);
+    card.files.remove(&format!("{APPS_DIR}/p.cvr"));
+    m.scan(&mut card, &mut vec![0; 256 * 1024], &|_| 0);
+    assert!(known(&m, &mut card).is_empty());
 }

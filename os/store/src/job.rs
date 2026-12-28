@@ -1,12 +1,11 @@
-//! One installation: fetch the package next to the other apps, check it, put it in place of the old one.
+//! One installation: fetch the package, check it, put it in place of the old one.
 
 use crate::{hasher, Entry, Line, List, Source};
 use ed25519_dalek::{Signature, VerifyingKey};
-use sc_abi::{crc32, meta_size, Header, Meta, Version, FLAG_SIGNED, HEADER_SIZE, META_MAX, SIGN_SIZE, STR_MAX};
-use sc_hal::{Http, HttpProblem, Platform, Storage};
+use sc_abi::{crc32, meta_size, Header, Kind, Meta, Version, FLAG_SIGNED, HEADER_SIZE, META_MAX, SIGN_SIZE, STR_MAX};
+use sc_hal::{card::{self, APPS, PARTS}, Http, HttpProblem, Platform, Storage};
 use sha2::{Digest, Sha256};
 
-const DIR: &str = "/apps";
 /// Unfinished downloads. The app manager looks only at `.cvr`.
 const PART: &str = ".PRT";
 /// Bytes gathered before they go to the card.
@@ -58,8 +57,9 @@ pub struct Job {
     version: Version,
     size: u32,
     permissions: u32,
+    kind: Kind,
     source: Source,
-    part: Line<20>,
+    part: Line<40>,
     /// The file of the installed version.
     old: Option<Line<48>>,
     state: State,
@@ -70,9 +70,9 @@ pub struct Job {
 }
 
 /// Unfinished download of `e`: a name that says which app, version and size it is.
-fn part_name(e: &Entry) -> Line<20> {
+fn part_name(e: &Entry) -> Line<40> {
     let crc = [e.version.0, e.size].iter().fold(crc32(0, e.id.as_bytes()), |crc, n| crc32(crc, &n.to_le_bytes()));
-    Line::new(format_args!("{DIR}/{crc:08X}{PART}"))
+    Line::new(format_args!("{PARTS}/{crc:08X}{PART}"))
 }
 
 fn size_of<S: Storage>(st: &mut S, path: &str) -> Option<u32> {
@@ -90,15 +90,15 @@ fn size_of<S: Storage>(st: &mut S, path: &str) -> Option<u32> {
 pub fn clean<S: Storage>(st: &mut S, list: &List) {
     // a listing cannot remove files: one per round
     for _ in 0..64 {
-        let mut found: Option<Line<20>> = None;
-        let _ = st.list(DIR, &mut |n, _| {
+        let mut found: Option<Line<40>> = None;
+        let _ = st.list(PARTS, &mut |n, _| {
             let ours = n.len() == 12 && n.is_ascii() && n[8..].eq_ignore_ascii_case(PART);
-            if ours && found.is_none() && !list.iter().any(|e| part_name(&e)[DIR.len() + 1..].eq_ignore_ascii_case(n)) {
-                found = Some(Line::new(format_args!("{DIR}/{n}")));
+            if ours && found.is_none() && !list.iter().any(|e| part_name(&e).strip_prefix(PARTS).is_some_and(|p| p[1..].eq_ignore_ascii_case(n))) {
+                found = Some(Line::new(format_args!("{PARTS}/{n}")));
             }
         });
         if !found.is_some_and(|f| st.remove(&f).is_ok()) {
-            break;
+            return;
         }
     }
 }
@@ -117,6 +117,7 @@ impl Job {
             version: e.version,
             size: e.size,
             permissions: e.permissions,
+            kind: e.kind,
             source,
             part: part_name(e),
             old: old.map(|o| Line::new(format_args!("{o}"))),
@@ -175,7 +176,7 @@ impl Job {
         if self.saved == self.size {
             return self.loaded(st);
         }
-        if let Some((_, Some(free))) = st.space(DIR) {
+        if let Some((_, Some(free))) = st.space(PARTS) {
             if free < (self.size - self.saved).div_ceil(1024) + CLUSTER_KIB {
                 return Err(Problem::NoRoom);
             }
@@ -221,7 +222,7 @@ impl Job {
         let done = if self.saved > 0 {
             st.append(&self.part, data)
         } else {
-            let _ = st.mkdir(DIR);
+            card::folders(st);
             st.write_file(&self.part, data)
         };
         done.map_err(|_| Problem::Card)?;
@@ -241,7 +242,7 @@ impl Job {
         let mb = &mut mb[..msize as usize];
         read(HEADER_SIZE as u32, mb)?;
         let m = Meta::parse(mb).map_err(|_| Problem::Damaged)?;
-        let same = m.id == &*self.id && m.version == self.version && m.permissions == self.permissions;
+        let same = m.id == &*self.id && m.version == self.version && m.permissions == self.permissions && m.kind == self.kind;
         if !same || hdr.flags & FLAG_SIGNED == 0 || hdr.layout(msize, |o, b| read(o, b).is_ok()).is_err() {
             return Err(Problem::Damaged);
         }
@@ -272,14 +273,14 @@ impl Job {
     fn replace<S: Storage>(&mut self, st: &mut S) -> Result<(), sc_hal::Error> {
         // the phone creates only short names: the end of the id, or the name of the download if that is taken
         let old = self.old.as_deref();
-        let mut target: Line<20> = Line::new(format_args!("{DIR}/{:.8}.cvr", self.id.rsplit('.').next().unwrap_or("")));
+        let mut target: Line<40> = Line::new(format_args!("{APPS}/{:.8}.cvr", self.id.rsplit('.').next().unwrap_or("")));
         if !old.is_some_and(|o| o.eq_ignore_ascii_case(&target)) && size_of(st, &target).is_some() {
-            target = Line::new(format_args!("{}.cvr", &self.part[..self.part.len() - PART.len()]));
+            target = Line::new(format_args!("{APPS}/{}.cvr", &self.part[PARTS.len() + 1..self.part.len() - PART.len()]));
         }
         if size_of(st, &target).is_some() {
             st.remove(&target)?;
         }
-        st.rename(&self.part, &target[DIR.len() + 1..])?;
+        st.relocate(&self.part, &target)?;
         if let Some(o) = old.filter(|o| !o.eq_ignore_ascii_case(&target)) {
             // the app manager takes the newer one of two
             let _ = st.remove(o);

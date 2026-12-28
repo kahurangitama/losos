@@ -1,11 +1,20 @@
 //! Screens for making the phone yours: wallpaper, theme, font size, profiles, date and time, reset.
 use crate::clock::{self, DateTime};
 use crate::draw::*;
-use crate::wallpaper::{swatch, Wallpaper, BUILT_IN, COLORS};
-use crate::{dial_char, Action, Host, Screen, Shell, FONT_SIZES, PROFILES};
+use crate::wallpaper::{self, swatch, Wallpaper, COLORS};
+use crate::{dial_char, Action, Host, Screen, Shell, PROFILES};
 use core::fmt::Write;
 use sc_abi::key;
 use sc_nui::{sym, Align, Font, Obj, Ui};
+
+/// The selection rests this long before its tone is heard.
+const TRY_MS: u32 = 500;
+
+/// The name of a file without folder and end.
+fn file_title(path: &str) -> &str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.rsplit_once('.').map_or(name, |n| n.0)
+}
 
 impl Shell {
     /// Show `paper` as the wallpaper candidate. The memory of a picture must stay valid and unchanged
@@ -25,9 +34,9 @@ impl Shell {
     /// The style to keep repainting on the page that is shown.
     pub(crate) fn moving_wallpaper(&self) -> Option<usize> {
         let name = match self.screen() {
-            _ if !self.wallpaper_moves || self.call_alive() => return None,
+            _ if !self.wallpaper_moves || self.saves_power() || self.call_alive() => return None,
             Screen::Home | Screen::Lock => self.wallpaper_name.as_str(),
-            Screen::WallpaperPreview => BUILT_IN.get(self.wallpaper_sel)?,
+            Screen::WallpaperPreview => wallpaper::name(self.wallpaper_sel)?,
             _ => return None,
         };
         crate::wallpaper::style(name)
@@ -44,22 +53,27 @@ impl Shell {
     pub(crate) fn reset_settings(&mut self) {
         let fresh = Shell::new();
         self.brightness = fresh.brightness;
-        self.volumes = fresh.volumes;
+        self.mixer = fresh.mixer;
         self.profile = fresh.profile;
         self.backlight_time = fresh.backlight_time;
         self.lock_time = fresh.lock_time;
-        self.font_size = 0;
+        self.font_size = fresh.font_size;
+        (self.saving, self.saving_low, self.charge_limit) = (false, false, false);
         self.menu_layout = 0;
         self.speaker_off = false;
+        self.picture = fresh.picture;
         self.wallpaper_moves = false;
         self.wallpaper_speed = 0;
         self.wallpaper_colors = 0;
         self.saved_len = 0;
         self.alarm_on = false;
         set_theme(0);
-        sc_nui::set_large_text(false);
-        self.set_wallpaper(Wallpaper::PLAIN, BUILT_IN[crate::wallpaper::DEFAULT]);
+        set_hue(0);
+        sc_nui::set_text_size(self.font_size);
+        self.set_wallpaper(Wallpaper::PLAIN, wallpaper::DEFAULT_NAME);
         self.wallpaper_source = crate::settings::Source::NONE;
+        self.ring_tones = [crate::settings::Source::NONE; 2];
+        (self.vault, self.vault_gone) = (None, true);
     }
 
     pub(crate) fn personal_key<H: Host>(&mut self, ui: &mut Ui, host: &H, k: u16) -> Action {
@@ -79,7 +93,7 @@ impl Shell {
             },
             WallpaperPreview => match k {
                 key::LEFT | key::RIGHT => {
-                    let n = BUILT_IN.len() + host.picture_count();
+                    let n = wallpaper::count() + host.picture_count();
                     self.wallpaper_sel = (self.wallpaper_sel + if k == key::RIGHT { 1 } else { n - 1 }) % n;
                     return Action::PreviewWallpaper(self.wallpaper_sel);
                 }
@@ -107,14 +121,42 @@ impl Shell {
                 }
                 _ => {}
             },
+            Hue => match k {
+                key::UP => self.step(host, -1),
+                key::DOWN => self.step(host, 1),
+                _ if back => self.show_group(ui, host),
+                _ if ok => {
+                    set_hue(self.sel);
+                    self.show(ui, host, Hue, self.sel)
+                }
+                _ => {}
+            },
             FontSize => match k {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
                 _ if back => self.show_group(ui, host),
                 _ if ok => {
-                    self.font_size = self.sel;
-                    sc_nui::set_large_text(self.sel == 1);
+                    self.font_size = sc_nui::TEXT_SIZES.start() + self.sel as u8;
+                    sc_nui::set_text_size(self.font_size);
                     self.show(ui, host, FontSize, self.sel)
+                }
+                _ => {}
+            },
+            Tones => match k {
+                key::UP | key::DOWN => {
+                    self.step(host, if k == key::UP { -1 } else { 1 });
+                    self.tone_try = Some((self.sel, self.now));
+                }
+                _ if back => {
+                    self.tone_try = None;
+                    self.show_group(ui, host)
+                }
+                _ if ok => {
+                    self.ring_tones[self.tone_of] = match self.sel {
+                        0 => crate::settings::Source::NONE,
+                        i => crate::settings::Source::new(host.tone_path(i - 1)),
+                    };
+                    self.show_again(ui, host)
                 }
                 _ => {}
             },
@@ -199,11 +241,11 @@ impl Shell {
     pub(crate) fn wallpapers<H: Host>(&mut self, root: Obj, host: &H) {
         title(root, "Wallpaper");
         softkeys(root, "Preview", "Back");
-        let l = self.make_list(root, 42, 252, ROW);
-        self.count = (BUILT_IN.len() + host.picture_count()).min(crate::MAX_ROWS);
+        let l = self.make_list(root, 42, 252, row_h());
+        self.count = (wallpaper::count() + host.picture_count()).min(crate::MAX_ROWS);
         for i in 0..self.count {
             let name = wallpaper_name(host, i);
-            let r = row(l, i as i32 * ROW, None, name);
+            let r = row(l, i as i32 * row_h(), None, name);
             row_radio(r, name == tr(self.wallpaper_name.as_str()));
             self.rows[i] = Some(r);
         }
@@ -214,7 +256,7 @@ impl Shell {
         let card = root.rect(14, 236, 212, 46).fill_opa(0x0c1626, 185, 10);
         card.label(8, 7, 196, Font::S14, ink(), Align::Center, wallpaper_name(host, self.wallpaper_sel)).ellipsis(17);
         let mut t = Text::new();
-        t.say("{}  {} of {}  {}", &[&sym::LEFT, &(self.wallpaper_sel + 1), &(BUILT_IN.len() + host.picture_count()), &sym::RIGHT]);
+        t.say("{}  {} of {}  {}", &[&sym::LEFT, &(self.wallpaper_sel + 1), &(wallpaper::count() + host.picture_count()), &sym::RIGHT]);
         card.label(0, 27, 212, Font::S12, ink2(), Align::Center, t.as_str());
         self.clock_face(root, -1, 34);
         softkeys(root, "Set", "Back");
@@ -239,8 +281,9 @@ impl Shell {
 
     fn choices(&mut self, root: Obj, name: &str, items: &[&str], current: usize) {
         title(root, name);
+        let l = self.make_list(root, 42, 252, row_h());
         for (i, t) in items.iter().enumerate() {
-            let r = row(root, 42 + i as i32 * ROW, None, tr(t));
+            let r = row(l, i as i32 * row_h(), None, tr(t));
             row_radio(r, i == current);
             self.rows[i] = Some(r);
         }
@@ -250,9 +293,10 @@ impl Shell {
 
     pub(crate) fn wallpaper_colors_screen(&mut self, root: Obj) {
         self.choices(root, "Wallpaper colours", &COLORS, self.wallpaper_colors);
+        let Some(l) = self.list else { return };
         for i in 0..COLORS.len() {
             for (k, c) in swatch(i).into_iter().flatten().enumerate() {
-                root.rect(136 + k as i32 * 16, 42 + i as i32 * ROW + (ROW - 12) / 2, 12, 12).fill(c, 3);
+                l.rect(136 + k as i32 * 16, i as i32 * row_h() + (row_h() - 12) / 2, 12, 12).fill(c, 3);
             }
         }
     }
@@ -261,8 +305,29 @@ impl Shell {
         self.choices(root, "Theme", &THEMES, theme_index());
     }
 
+    pub(crate) fn hue_screen(&mut self, root: Obj) {
+        self.choices(root, "Colour theme", &HUES, hue());
+        let Some(l) = self.list else { return };
+        for i in 0..HUES.len() {
+            let accent = with_hue(i, accent);
+            l.rect(184, 1 + i as i32 * row_h() + (row_h() - 2 - 14) / 2, 14, 14).fill(accent, 7);
+        }
+    }
+
     pub(crate) fn font_screen(&mut self, root: Obj) {
-        self.choices(root, "Font size", &FONT_SIZES, self.font_size);
+        title(root, "Font size");
+        let l = self.make_list(root, 42, 252, row_h());
+        for (i, px) in sc_nui::TEXT_SIZES.enumerate() {
+            let r = l.rect(4, i as i32 * row_h() + 1, 232, row_h() - 2);
+            let mut t = Text::new();
+            t.say("{} pt", &[&px]);
+            // each in its own size
+            r.label_of(6, (row_h() - 2 - px as i32 - 5) / 2, 190, px, ink(), t.as_str());
+            row_radio(r, px == self.font_size);
+            self.rows[i] = Some(r);
+        }
+        self.count = sc_nui::TEXT_SIZES.count();
+        softkeys(root, "Select", "Back");
     }
 
     pub(crate) fn language_screen(&mut self, root: Obj) {
@@ -270,17 +335,66 @@ impl Shell {
         let names: [&str; crate::lang::MAX + 1] = core::array::from_fn(|i| all.name(i));
         self.choices(root, "Language", &names[..all.count()], all.index(self.language));
         if all.count() == 1 {
-            root.label(12, 110, 216, Font::S12, ink2(), Align::Center, tr("Put language files (.lng) in the"));
-            root.label(12, 126, 216, Font::S12, ink2(), Align::Center, tr("lang folder on the memory card"));
+            root.label(12, 110, 216, Font::S12, ink2(), Align::Center, tr("More languages are in Caviar"));
+            root.label(12, 126, 216, Font::S12, ink2(), Align::Center, tr("under Extensions"));
         }
         self.languages = all;
     }
 
+    /// Choose the tone for calls (0) or messages (1).
+    pub(crate) fn choose_tone<H: Host>(&mut self, ui: &mut Ui, host: &H, of: usize) {
+        (self.tone_of, self.tone_try) = (of, None);
+        let now = self.ring_tones[of].as_str();
+        let at = (0..host.tone_count().unwrap_or(0).min(crate::MAX_ROWS - 1)).find(|&i| host.tone_path(i) == now);
+        self.show(ui, host, Screen::Tones, at.map_or(0, |i| i + 1));
+    }
+
+    /// The row whose tone is to be heard now: the selection has rested on it.
+    pub(crate) fn tone_to_try(&mut self, now: u32) -> Option<usize> {
+        let (row, since) = self.tone_try.filter(|_| self.screen == Screen::Tones)?;
+        (now.wrapping_sub(since) >= TRY_MS).then(|| {
+            self.tone_try = None;
+            row
+        })
+    }
+
+    pub(crate) fn tone_of(&self) -> usize {
+        self.tone_of
+    }
+
+    /// As the user knows it.
+    pub(crate) fn tone_name(&self, of: usize) -> &str {
+        match self.ring_tones[of].as_str() {
+            "" => tr("Built-in"),
+            path => file_title(path),
+        }
+    }
+
+    pub(crate) fn tones_screen<H: Host>(&mut self, root: Obj, host: &H) {
+        title(root, ["Ringtone", "Message tone"][self.tone_of]);
+        let l = self.make_list(root, 42, 252, row_h());
+        let files = host.tone_count();
+        self.count = (1 + files.unwrap_or(0)).min(crate::MAX_ROWS);
+        let now = self.ring_tones[self.tone_of];
+        for i in 0..self.count {
+            let path = if i == 0 { "" } else { host.tone_path(i - 1) };
+            let r = row(l, i as i32 * row_h(), None, if i == 0 { tr("Built-in") } else { file_title(path) });
+            row_radio(r, path == now.as_str());
+            self.rows[i] = Some(r);
+        }
+        if self.count == 1 {
+            let lines = if files.is_some() { ["Put MIDI files (.mid)", "on the memory card"] } else { ["For MIDI files get the", "synthesizer in Caviar"] };
+            for (i, t) in lines.into_iter().enumerate() {
+                root.label(12, 110 + 16 * i as i32, 216, Font::S12, ink2(), Align::Center, tr(t));
+            }
+        }
+        softkeys(root, "Select", "Back");
+    }
+
     pub(crate) fn profiles_screen(&mut self, root: Obj) {
-        let names = PROFILES.map(|p| p.0);
-        self.choices(root, "Profiles", &names, self.profile);
-        root.label(12, 186, 216, Font::S12, ink2(), Align::Center, tr("Each profile has its own volume."));
-        root.label(12, 202, 216, Font::S12, ink2(), Align::Center, tr("Change it in Settings > Sound."));
+        self.choices(root, "Profiles", &PROFILES, self.profile);
+        root.label(12, 186, 216, Font::S12, ink2(), Align::Center, tr("For calls and messages; music keeps"));
+        root.label(12, 202, 216, Font::S12, ink2(), Align::Center, tr("the level it has in the mixer."));
     }
 
     pub(crate) fn reset_screen(&mut self, root: Obj) {
@@ -325,9 +439,9 @@ impl Shell {
 }
 
 fn wallpaper_name<H: Host>(host: &H, i: usize) -> &str {
-    match BUILT_IN.get(i) {
+    match wallpaper::name(i) {
         Some(n) => tr(n),
-        None => host.picture_name(i - BUILT_IN.len()),
+        None => host.picture_name(i - wallpaper::count()),
     }
 }
 

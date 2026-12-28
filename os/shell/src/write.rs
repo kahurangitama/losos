@@ -10,7 +10,7 @@ use sc_gsm::tpdu::{Alphabet, Plan};
 use sc_kernel::input::{self, Used};
 use sc_nui::{icons, text_width, Align, Font, Obj, Ui};
 
-pub(crate) const TEMPLATES: [&str; 7] = [
+const TEMPLATES: [&str; 7] = [
     "I will call you back later",
     "On my way, I will be there soon",
     "I cannot talk, please write an SMS",
@@ -19,6 +19,115 @@ pub(crate) const TEMPLATES: [&str; 7] = [
     "Call me when you can",
     "I am 10 minutes late",
 ];
+
+/// Bytes for the texts of all templates, and of one: 160 letters of two bytes.
+const TEMPLATES_ROOM: usize = 1600;
+const TEMPLATE: usize = 320;
+/// More would not be found again.
+const MOST: usize = 30;
+/// Marks the entry of a text of `TEMPLATES`, which follows the language until it is edited.
+const STANDARD: u16 = 0x8000;
+
+/// The texts to insert: the standard ones and the user's. Each is its length and the text, or the number of a standard one.
+pub(crate) struct Templates {
+    data: [u8; TEMPLATES_ROOM],
+    len: usize,
+}
+
+impl Templates {
+    /// What the saved form takes at most.
+    pub const SAVED: usize = 2 + TEMPLATES_ROOM;
+
+    pub const fn new() -> Self {
+        let mut t = Templates { data: [0; TEMPLATES_ROOM], len: 2 * TEMPLATES.len() };
+        let mut i = 0;
+        while i < TEMPLATES.len() {
+            let v = (STANDARD | i as u16).to_le_bytes();
+            (t.data[2 * i], t.data[2 * i + 1]) = (v[0], v[1]);
+            i += 1;
+        }
+        t
+    }
+
+    /// Where the entries begin and end.
+    fn spans(data: &[u8]) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let mut at = 0;
+        core::iter::from_fn(move || {
+            let head = u16::from_le_bytes([*data.get(at)?, *data.get(at + 1)?]);
+            let end = at + 2 + if head & STANDARD != 0 { 0 } else { head as usize };
+            Some((core::mem::replace(&mut at, end), end))
+        })
+    }
+
+    pub fn count(&self) -> usize {
+        Self::spans(&self.data[..self.len]).count()
+    }
+
+    pub fn get(&self, i: usize) -> Option<&str> {
+        let (at, end) = Self::spans(&self.data[..self.len]).nth(i)?;
+        let head = u16::from_le_bytes([self.data[at], self.data[at + 1]]);
+        if head & STANDARD != 0 {
+            return TEMPLATES.get((head & !STANDARD) as usize).map(|t| tr(t));
+        }
+        core::str::from_utf8(&self.data[at + 2..end]).ok()
+    }
+
+    /// Put `text` in the place of template `i`, or at the end. False if there is no room.
+    pub fn put(&mut self, i: Option<usize>, text: &str) -> bool {
+        let text = crate::messages::cut(text, TEMPLATE).as_bytes();
+        let (at, end) = match i {
+            Some(i) => match Self::spans(&self.data[..self.len]).nth(i) {
+                Some(s) => s,
+                None => return false,
+            },
+            None if self.count() >= MOST => return false,
+            None => (self.len, self.len),
+        };
+        let new = at + 2 + text.len();
+        if self.len - end + new > TEMPLATES_ROOM {
+            return false;
+        }
+        self.data.copy_within(end..self.len, new);
+        self.len = self.len - end + new;
+        self.data[at..at + 2].copy_from_slice(&(text.len() as u16).to_le_bytes());
+        self.data[at + 2..new].copy_from_slice(text);
+        true
+    }
+
+    pub fn remove(&mut self, i: usize) {
+        let span = Self::spans(&self.data[..self.len]).nth(i);
+        if let Some((at, end)) = span {
+            self.data.copy_within(end..self.len, at);
+            self.len -= end - at;
+        }
+    }
+
+    /// Write the saved form, a length and the entries, to `out`. Returns how long it is.
+    pub fn encode(&self, out: &mut [u8]) -> usize {
+        out[..2].copy_from_slice(&(self.len as u16).to_le_bytes());
+        out[2..2 + self.len].copy_from_slice(&self.data[..self.len]);
+        2 + self.len
+    }
+
+    /// From the saved form, which is all of `b`. `None` if it is not one.
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        let (head, data) = b.split_first_chunk::<2>()?;
+        if u16::from_le_bytes(*head) as usize != data.len() || data.len() > TEMPLATES_ROOM {
+            return None;
+        }
+        let mut end = 0;
+        for (i, (at, e)) in Self::spans(data).enumerate() {
+            let known = u16::from_le_bytes([data[at], data[at + 1]]) & STANDARD == 0 || (data[at] as usize) < TEMPLATES.len() && data[at + 1] == 0x80;
+            if i >= MOST || !known || core::str::from_utf8(data.get(at + 2..e)?).is_err() {
+                return None;
+            }
+            end = e;
+        }
+        let mut t = Templates { data: [0; TEMPLATES_ROOM], len: data.len() };
+        t.data[..data.len()].copy_from_slice(data);
+        (end == data.len()).then_some(t)
+    }
+}
 
 /// Cells of a page of symbols: six in a row.
 const CELLS: usize = 30;
@@ -47,6 +156,8 @@ pub(crate) struct Written {
     no_word: bool,
     /// The draft it was begun from.
     draft: Option<u16>,
+    /// It is no message but a template: a new one, or this one.
+    pub(crate) template: Option<Option<usize>>,
     /// Where to go back to.
     pub(crate) from: Screen,
     page: usize,
@@ -65,6 +176,7 @@ impl Written {
             on_text: true,
             no_word: false,
             draft: None,
+            template: None,
             from: Screen::Messages,
             page: 0,
             cell: 0,
@@ -149,10 +261,11 @@ impl Shell {
     pub(crate) fn is_writing(&self) -> bool {
         let there = match self.screen {
             Screen::WriteMessage | Screen::Whom | Screen::Symbols => true,
-            Screen::Templates | Screen::MessageMenu => self.sms.under == Screen::WriteMessage,
+            Screen::Templates => self.templates_for == Screen::WriteMessage,
+            Screen::MessageMenu => self.sms.under == Screen::WriteMessage,
             _ => false,
         };
-        there && !self.sms.draft.is_empty()
+        there && self.sms.draft.template.is_none() && !self.sms.draft.is_empty()
     }
 
     pub(crate) fn begin(&mut self, to: &str, text: &str) {
@@ -169,7 +282,7 @@ impl Shell {
             w.turn(to);
         }
         w.text.set(text);
-        (w.reply, w.on_text, w.no_word, w.draft, w.from) = (false, !to.is_empty(), false, None, from);
+        (w.reply, w.on_text, w.no_word, w.draft, w.template, w.from) = (false, !to.is_empty(), false, None, None, from);
     }
 
     /// Begin a message to `to`, which may be empty.
@@ -201,6 +314,31 @@ impl Shell {
         self.begin(m.who, m.text);
         self.sms.draft.draft = Some(id);
         self.show(ui, host, Screen::WriteMessage, 0)
+    }
+
+    /// The templates, to insert one into what is `under` them.
+    pub(crate) fn open_templates<H: Host>(&mut self, ui: &mut Ui, host: &H, under: Screen) {
+        self.templates_for = under;
+        self.show(ui, host, Screen::Templates, 0)
+    }
+
+    /// Write a new template, or change template `i`.
+    pub(crate) fn edit_template<H: Host>(&mut self, ui: &mut Ui, host: &H, i: Option<usize>) {
+        self.begin("", i.and_then(|i| self.templates.get(i)).map(|t| { let mut l = Line::<TEMPLATE>::new(); l.set(t); l }).as_ref().map_or("", |l| l.as_str()));
+        (self.sms.draft.template, self.sms.draft.on_text) = (Some(i), true);
+        self.show(ui, host, Screen::WriteMessage, 0)
+    }
+
+    /// Keep the template that was written. An empty one changes nothing.
+    fn keep_template<H: Host>(&mut self, ui: &mut Ui, host: &H, i: Option<usize>) {
+        input::get().accept();
+        let w = &self.sms.draft;
+        let kept = w.is_empty() || self.templates.put(i, w.text.as_str().trim());
+        if !kept {
+            self.show(ui, host, Screen::WriteMessage, 0);
+            return self.toast(ui, "No room for more templates");
+        }
+        self.show(ui, host, Screen::Templates, i.unwrap_or(self.templates.count().saturating_sub(1)))
     }
 
     /// Back to where the message was begun.
@@ -243,7 +381,11 @@ impl Shell {
         if w.on_text {
             mode_chip(root, 232, 23, crate::editor::mode_name().as_str());
         }
-        let top = if w.reply {
+        let top = if let Some(i) = w.template {
+            title(root, if i.is_some() { "Edit template" } else { "New template" });
+            root.label(10, 44, 200, Font::Caption, ink2(), Align::Left, tr("Text"));
+            59
+        } else if w.reply {
             title_text(root, who_is(host.contacts(), w.to[0].as_str()).as_str()).resize(196, 18);
             let mut ids = [0; crate::messages::MAX];
             let last = host.messages().and_then(|all| {
@@ -253,7 +395,9 @@ impl Shell {
             if let Some((all, m)) = last {
                 let text = whole(all, m.id());
                 let (lines, wide) = crate::sms::measure(text.as_str());
-                bubble(root, 46, &m, crate::messages::cut(text.as_str(), 200), (lines.min(2), wide), false);
+                // what fits above the field
+                let most = 30 / sc_nui::line_height(Font::Row).min(30) + (sc_nui::line_height(Font::Row) <= 17) as i32;
+                bubble(root, 46, &m, crate::messages::cut(text.as_str(), 200), (lines.min(most), wide), false);
             }
             root.label(10, 100, 200, Font::Caption, ink2(), Align::Left, tr("Your answer"));
             116
@@ -289,7 +433,7 @@ impl Shell {
         root.label(110, top + 144, 120, Font::Caption, ink2(), Align::Right, count.as_str());
         self.tapping = w.on_text && input::get().tapping(self.now).is_some();
         let right = if w.on_text && w.text.len > 0 { "Erase" } else { "Cancel" };
-        keys_action(root, "Options", if w.on_text { "Send" } else { "Choose" }, right);
+        keys_action(root, "Options", if w.template.is_some() { "Save" } else if w.on_text { "Send" } else { "Choose" }, right);
     }
 
     /// The field for the text, with the words or letters to choose from in it.
@@ -302,45 +446,47 @@ impl Shell {
         let tapped = i.tapping(self.now).filter(|_| w.on_text).map_or(0, |t| t.2);
         let composing = if w.on_text { i.composing() } else { 0 };
         let words = w.on_text && (w.no_word || i.choice().is_some());
-        let room = match () {
-            _ if words => 3,
-            _ if tapped > 0 => 5,
-            _ => 7,
-        };
+        // the choice of words or letters is under the text
+        let line = sc_nui::line_height(Font::Row);
+        let room = (match () {
+            _ if words => 3 * 17,
+            _ if tapped > 0 => 5 * 17,
+            _ => 7 * 17,
+        } / line) as usize;
         let mut lines = 0usize;
-        sc_nui::wrap_lines(Font::Body, text.as_bytes(), 206, &mut |_, _| lines += 1);
+        sc_nui::wrap_lines(Font::Row, text.as_bytes(), 206, &mut |_, _| lines += 1);
         let first = lines.saturating_sub(room);
         // the letters still being chosen begin here
         let open = text.len() - tapped.max(composing).min(text.len());
         let (mut x, mut y) = (16, top + 6);
-        sc_nui::wrap_lines(Font::Body, text.as_bytes(), 206, &mut |n, part| {
+        sc_nui::wrap_lines(Font::Row, text.as_bytes(), 206, &mut |n, part| {
             if n < first {
                 return;
             }
-            y = top + 6 + (n - first) as i32 * 17;
+            y = top + 6 + (n - first) as i32 * line;
             let from = part.as_ptr() as usize - text.as_ptr() as usize;
             let (before, new) = part.split_at(open.saturating_sub(from).min(part.len()));
             let [before, new] = [before, new].map(|s| core::str::from_utf8(s).unwrap_or(""));
-            x = 16 + text_width(Font::Body, before.as_bytes());
+            x = 16 + text_width(Font::Row, before.as_bytes());
             if !before.is_empty() {
-                root.label(16, y, x - 15, Font::Body, ink(), Align::Left, before);
+                root.label(16, y, x - 15, Font::Row, ink(), Align::Left, before);
             }
             if new.is_empty() {
                 return;
             }
-            let wide = text_width(Font::Body, new.as_bytes());
+            let wide = text_width(Font::Row, new.as_bytes());
             if tapped > 0 {
-                root.rect(x, y, wide, 17).fill(accent2(), 2).label(0, 0, wide + 1, Font::Body, WHITE, Align::Left, new);
+                root.rect(x, y, wide, line).fill(accent2(), 2).label(0, 0, wide + 1, Font::Row, WHITE, Align::Left, new);
             } else {
-                root.label(x, y, wide + 1, Font::Body, accent2(), Align::Left, new);
-                root.rect(x, y + 15, wide, 1).fill(accent2(), 0);
+                root.label(x, y, wide + 1, Font::Row, accent2(), Align::Left, new);
+                root.rect(x, y + line - 2, wide, 1).fill(accent2(), 0);
             }
             x += wide;
         });
         if !w.on_text {
             return;
         }
-        root.rect(x + 1, y, 1, 16).fill(accent2(), 0);
+        root.rect(x + 1, y, 1, line - 1).fill(accent2(), 0);
         if tapped > 0 {
             crate::editor::choices(root, top + 106, None, self.now, false);
         } else if words {
@@ -446,15 +592,15 @@ impl Shell {
         }
         self.count = n + 1;
         self.sel = self.sel.min(n);
-        let l = self.make_list(root, 100, 194, ROW2);
+        let l = self.make_list(root, 100, 194, row2_h());
         self.pool = POOL.min(self.count);
-        let end = self.count as i32 * ROW2;
+        let end = self.count as i32 * row2_h();
         l.rect(0, end - 1, 1, 1);
         let first = self.sel.saturating_sub(self.pool / 2).min(self.count - self.pool);
         for i in first..first + self.pool {
             let slot = i % self.pool;
             self.shown[slot] = i;
-            self.rows[slot] = Some(l.rect(4, i as i32 * ROW2 + 1, 232, ROW2 - 2));
+            self.rows[slot] = Some(l.rect(4, i as i32 * row2_h() + 1, 232, row2_h() - 2));
             self.fill_person(host, i);
         }
         self.scroll = self.sms.draft.scroll.min(end - 194).max(0);
@@ -476,18 +622,18 @@ impl Shell {
             let typed = core::str::from_utf8(&self.query[..self.query_len]).unwrap_or("");
             let number = phone_number(typed);
             let (name, sub) = if typed.is_empty() { (tr("Enter a number by hand"), tr("0-9 on the keypad")) } else { (number.as_str(), tr("Add this number")) };
-            r.icon(6, 10, &icons::KEYPAD_14, accent());
-            r.label(28, 1, 184, Font::Body, ink(), Align::Left, name).ellipsis(17);
-            r.label(28, 18, 184, Font::Caption, ink2(), Align::Left, sub).ellipsis(14);
-            r.icon(215, 11, &icons::CHEV_R_12, ink2());
+            r.icon(6, mid2(14), &icons::KEYPAD_14, accent());
+            r.label(28, 1, 184, Font::Row, ink(), Align::Left, name).ellipsis(17);
+            r.label(28, sub_y(), 184, Font::RowSub, ink2(), Align::Left, sub).ellipsis(14);
+            r.icon(215, mid2(12), &icons::CHEV_R_12, ink2());
             return;
         }
         let all = host.contacts();
         let who = self.found[i - 1] as usize;
-        avatar(r, 4, 5, 24, Some(all.name(who)));
-        r.label(36, 1, 170, Font::Body, ink(), Align::Left, all.name(who)).ellipsis(17);
-        r.label(36, 18, 170, Font::Caption, ink2(), Align::Left, phone_number(all.number(who)).as_str());
-        check_box(r, 212, 10, self.sms.draft.place(all.number(who)).is_some());
+        avatar(r, 4, mid2(24), 24, Some(all.name(who)));
+        r.label(36, 1, 170, Font::Row, ink(), Align::Left, all.name(who)).ellipsis(17);
+        r.label(36, sub_y(), 170, Font::RowSub, ink2(), Align::Left, phone_number(all.number(who)).as_str());
+        check_box(r, 212, mid2(14), self.sms.draft.place(all.number(who)).is_some());
     }
 
     pub(crate) fn symbols<H: Host>(&mut self, ui: &mut Ui, host: &H) {
@@ -539,19 +685,26 @@ impl Shell {
     pub(crate) fn templates_screen(&mut self, root: Obj) {
         title(root, "Templates");
         let mut n = Text::new();
-        let _ = write!(n, "{}", TEMPLATES.len());
+        let _ = write!(n, "{}", self.templates.count());
         title_note(root, n.as_str());
-        let l = self.make_list(root, 42, 252, ROW);
-        self.count = TEMPLATES.len();
-        for (i, text) in TEMPLATES.iter().enumerate() {
-            let r = l.rect(4, i as i32 * ROW + 1, 232, ROW - 2);
+        let l = self.make_list(root, 42, 252, row_h());
+        self.count = self.templates.count();
+        self.sel = self.sel.min(self.count.saturating_sub(1));
+        for i in 0..self.count {
+            let text = self.templates.get(i).unwrap_or("");
+            let r = l.rect(4, i as i32 * row_h() + 1, 232, row_h() - 2);
             let mut n = Text::new();
             let _ = write!(n, "{}", i + 1);
-            r.label(6, 6, 14, Font::Caption, if i == self.sel { ink() } else { ink3() }, Align::Left, n.as_str());
-            r.label(22, 5, 204, Font::Body, ink(), Align::Left, tr(text)).ellipsis(17);
+            r.label(6, 6, 16, Font::Caption, if i == self.sel { ink() } else { ink3() }, Align::Left, n.as_str());
+            r.label(24, 5, 202, Font::Row, ink(), Align::Left, text).ellipsis(17);
             self.rows[i] = Some(r);
         }
-        keys(root, "", "Insert", "Back");
+        if self.count == 0 {
+            root.label(8, 150, 224, Font::Body, ink2(), Align::Center, tr("No templates"));
+        }
+        // while a message is being written its text must not give way to that of a template
+        let change = self.templates_for != Screen::WriteMessage;
+        keys(root, if change { "Options" } else { "" }, if self.count > 0 { "Insert" } else { "" }, "Back");
     }
 
     /// Put `s` at the end of the text and go back to it.
@@ -570,18 +723,25 @@ impl Shell {
             Templates => match k {
                 key::UP => self.step_redrawn(ui, host, -1),
                 key::DOWN => self.step_redrawn(ui, host, 1),
-                _ if back => self.show(ui, host, self.sms.under, 5),
+                _ if back => self.show(ui, host, self.templates_for, 5),
+                key::SOFT_L if self.templates_for != WriteMessage => self.message_options(ui, host),
                 _ => {
                     let digit = crate::dial_char(k).and_then(|c| (c as usize).checked_sub(b'1' as usize));
-                    let Some(text) = if k == key::OK { Some(self.sel) } else { digit }.and_then(|i| TEMPLATES.get(i)) else { return Action::None };
-                    if self.sms.under == Folders {
-                        self.write_message(ui, host, "", tr(text), false)
+                    let chosen = if k == key::OK { Some(self.sel) } else { digit }.and_then(|i| self.templates.get(i));
+                    let mut text = Line::<TEMPLATE>::new();
+                    match chosen {
+                        Some(t) => text.set(t),
+                        None => return Action::None,
+                    }
+                    let text = text.as_str();
+                    if self.templates_for != WriteMessage {
+                        self.write_message(ui, host, "", text, false)
                     } else {
                         let before = self.sms.draft.text.as_str();
                         if !before.is_empty() && !before.ends_with(' ') {
                             self.sms.draft.text.push(' ');
                         }
-                        self.insert(ui, host, tr(text))
+                        self.insert(ui, host, text)
                     }
                 }
             },
@@ -691,6 +851,11 @@ impl Shell {
                 self.choose_people(ui, host, k);
                 return Action::None;
             }
+            key::OK | key::CALL if w.template.is_some() => {
+                let at = w.template.flatten();
+                self.keep_template(ui, host, at);
+                return Action::None;
+            }
             key::OK | key::CALL => {
                 input::get().accept();
                 let wrong = match () {
@@ -715,7 +880,11 @@ impl Shell {
             }
             key::UP | key::DOWN => {
                 input::get().accept();
-                w.on_text = w.reply || k == key::DOWN;
+                w.on_text = w.reply || w.template.is_some() || k == key::DOWN;
+            }
+            key::SOFT_R if w.text.len == 0 && w.template.is_some() => {
+                self.show(ui, host, Screen::Templates, self.sms.at.0);
+                return Action::None;
             }
             key::SOFT_R if w.text.len == 0 || !w.on_text => {
                 if w.text.len == 0 && w.draft.is_none() {

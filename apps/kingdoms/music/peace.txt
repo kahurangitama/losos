@@ -1,0 +1,54 @@
+# Peace: a walk through the meadows. D dorian; A A' B A''.
+tempo 84
+harp 46 88 pan 50
+  v62
+  # intro
+  d3:2 a3 d4 f4 a4 f4 d4 a3 | c3 g3 c4 e4 g4 e4 c4 g3 |
+  # A, A'
+  ( d3 a3 d4 f4 a4 f4 d4 a3 | c3 g3 c4 e4 g4 e4 c4 g3 | f3 c4 f4 a4 c5 a4 f4 c4 | g3 d4 g4 b4 d5 b4 g4 d4 |
+    d3 a3 d4 f4 a4 f4 d4 a3 | c3 g3 c4 e4 g4 e4 c4 g3 | a2 e3 a3 c4 e4 c4 a3 e3 | d3 a3 d4 f4 a4 f4 d4 a3 | )x2
+  # B
+  bb2 f3 bb3 d4 f4 d4 bb3 f3 | f3 c4 f4 a4 c5 a4 f4 c4 | c3 g3 c4 e4 g4 e4 c4 g3 | d3 a3 d4 f4 a4 f4 d4 a3 |
+  bb2 f3 bb3 d4 f4 d4 bb3 f3 | f3 c4 f4 a4 c5 a4 f4 c4 | g2 d3 g3 b3 d4 b3 g3 d3 | a2 e3 a3 c#4 e4 c#4 a3 e3 |
+  # A''
+  d3 a3 d4 f4 a4 f4 d4 a3 | c3 g3 c4 e4 g4 e4 c4 g3 | f3 c4 f4 a4 c5 a4 f4 c4 | g3 d4 g4 b4 d5 b4 g4 d4 |
+  bb2 f3 bb3 d4 f4 d4 bb3 f3 | c3 g3 c4 e4 g4 e4 c4 g3 | d3 a3 d4 f4 a4 d5 a4 f4 | d4 a3 f3 d3 a2:8 |
+flute 73 92 pan 78
+  r:32 |
+  v78
+  ( a4:6 d5:2 e5:4 f5:4 | e5:6 d5:2 c5:4 g4:4 | a4:4 c5:4 f5:6 e5:2 | d5:12 r:4 |
+    a4:6 d5:2 e5:4 f5:4 | g5:6 e5:2 c5:4 e5:4 | c5:4 b4:4 a4:4 g4:4 | a4:12 r:4 | )x2
+  r:128 |
+  v84
+  a4:6 d5:2 e5:4 f5:4 | e5:6 d5:2 c5:4 g4:4 | a4:4 c5:4 f5:6 e5:2 | d5:12 r:4 |
+  f5:6 e5:2 d5:4 bb4:4 | g5:6 e5:2 c5:4 e5:4 | d5:16 | .:12 r:4 |
+oboe 68 80 pan 44
+  r:288 |
+  v76
+  d5:4 f5:4 bb5:6 a5:2 | a5:6 g5:2 f5:4 c5:4 | e5:4 g5:4 c6:6 b5:2 | a5:12 r:4 |
+  bb5:4 a5:4 g5:4 f5:4 | a5:4 g5:4 f5:4 c5:4 | d5:4 e5:4 g5:6 f5:2 | e5:12 r:4 |
+  r:128 |
+strings 48 66 pan 64
+  r:160 |
+  v58
+  # A'
+  [d4 f4 a4]:16 | [c4 e4 g4] | [c4 f4 a4] | [b3 d4 g4] | [d4 f4 a4] | [c4 e4 g4] | [c4 e4 a4] | [d4 f4 a4] |
+  # B
+  [bb3 d4 f4] | [c4 f4 a4] | [c4 e4 g4] | [d4 f4 a4] | [bb3 d4 f4] | [c4 f4 a4] | [b3 d4 g4] | [c#4 e4 a4] |
+  # A''
+  v50 [d4 f4 a4] | [c4 e4 g4] | [c4 f4 a4] | [b3 d4 g4] | [bb3 d4 f4] | [c4 e4 g4] | [d4 f4 a4] | .:12 r:4 |
+bass 45 92 pan 64
+  r:160 |
+  v80
+  d2:8 a2 | c2 g2 | f2 c3 | g2 d3 | d2 a2 | c2 g2 | a2 e2 | d2 a2 |
+  bb2 f2 | f2 c3 | c2 g2 | d2 a2 | bb2 f2 | f2 c3 | g2 d2 | a2 e2 |
+  d2 a2 | c2 g2 | f2 c3 | g2 d3 | bb2 f2 | c2 g2 | d2:16 | r:16 |
+bells 9 54 pan 96
+  r:416 |
+  v50
+  a5:2 r:14 | g5:2 r:14 | c6:2 r:14 | b5:2 r:6 d6:2 r:6 | bb5:2 r:14 | e6:2 r:14 | d6:2 a5 f5 d5 a5:8 | d6:16 |
+drums drums 60
+  r:288 |
+  v44
+  ( r:4 54:4 r:4 54:2 54:2 | )x8
+  r:128 |

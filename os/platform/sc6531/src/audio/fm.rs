@@ -1,7 +1,7 @@
 //! Sound of the FM receiver. The receiver feeds the VBC's ADC input, and the VBC adds that to its (silent) DAC data: no DMA and no
 //! CPU work. The path is stock's (`ps.bin` 0x895dc, 0x8d090, 0x8ce42, 0x8cf5c).
 //!
-//! The loudspeaker hears it too on this phone, even with its amplifier and mixer bits off ([`HEADPHONES`]).
+//! It comes out of the same as everything else ([`set_way`]).
 //!
 //! The volume is the side tone gain: the receiver's signal joins behind the DAC gain, which does not touch it. The datasheet
 //! contradicts itself about which way these gains turn, so [`check`] measures that, and then the receiver's own signal at the
@@ -31,19 +31,16 @@ const WIDE: u32 = 1 << 8;
 const FRAME: usize = 160;
 
 const ANALOG_OUT: u32 = 0x1ba7;
-const HEADPHONES: u32 = 1 << 7 | 1 << 2;
 /// DAC enables and output drivers of `B+0x1c`; DAC power of `B+0x10`.
 const DRIVERS: u32 = 0x3823;
 const DAC_POWER: u32 = 0x0180;
 
-/// Output limit in units of 1/128 of full scale, less one: 1/16 of full scale (-24 dB). Raise only after a listening test.
-const LIMIT: u32 = 0x07;
+/// Output limit in units of 1/128 of full scale, less one: the same as for programs, full scale.
+const LIMIT: u32 = 0x7f;
 /// Gain code for 0 dB; a step is 0.75 dB.
 const UNITY: i32 = 0x18;
 /// Steps below unity where every fade starts, and which the self-test proves: 36 dB.
 const QUIETEST: i32 = 48;
-/// Steps below unity at volume 1: 15.75 dB, chosen by ear on the phone. The loudest volume is unity, also heard there.
-const FIRST: i32 = 21;
 
 struct Sound {
     open: bool,
@@ -64,10 +61,9 @@ fn sound() -> &'static mut Sound {
     unsafe { &mut *core::ptr::addr_of_mut!(SOUND) }
 }
 
-/// The volume (1 is the quietest) as steps below unity.
+/// The level of the mixer as steps below unity: the same decibels as for programs.
 fn cut_for(level: u8) -> i32 {
-    let max = sc_abi::RADIO_VOLUME_MAX;
-    FIRST * (max - level.clamp(1, max)) as i32 / (max as i32 - 1)
+    (sc_hal::mixer::below(level) * 4 / 3).min(QUIETEST)
 }
 
 /// The self-test's verdict on the peaks it saw. A step of 8 is 6 dB, up or down.
@@ -181,6 +177,7 @@ fn speaker_is_cut() -> bool {
 fn connect() {
     hw::wr(SWITCHES, 0);
     fld(false, B + 0x20, ANALOG_OUT);
+    no_way();
     hw::clr(AUDIO_CTL, ADC_ON);
     codec_on(true);
     speaker_cut();
@@ -419,8 +416,8 @@ pub fn play(level: u8) {
     let to = if level == 0 { QUIETEST } else { cut_for(level) };
     if !s.audible {
         set_cut(s, QUIETEST);
-        fld(true, B + 0x20, HEADPHONES);
         hw::set(DAC_PATH, ADD_FM);
+        set_way(best_way());
         s.audible = true;
     }
     while s.cut != to {
@@ -429,14 +426,21 @@ pub fn play(level: u8) {
     }
     if level == 0 {
         hw::clr(DAC_PATH, 0xff);
-        // or the speaker lets the phone's own noise through
-        fld(false, B + 0x20, HEADPHONES);
+        // or it lets the phone's own noise through
+        set_way(Way::Off);
         s.audible = false;
     }
 }
 
 pub fn audible() -> bool {
     sound().audible
+}
+
+/// Often called while the radio is on.
+pub fn follow() {
+    if sound().audible {
+        follow_way();
+    }
 }
 
 pub fn close() {
@@ -476,7 +480,8 @@ mod tests {
 
     #[test]
     fn volume_never_goes_above_unity() {
-        assert_eq!((cut_for(0), cut_for(1), cut_for(sc_abi::RADIO_VOLUME_MAX), cut_for(255)), (FIRST, FIRST, 0, 0));
-        assert!((1..sc_abi::RADIO_VOLUME_MAX).all(|l| (2..=3).contains(&(cut_for(l) - cut_for(l + 1)))));
+        use sc_hal::mixer::STEPS;
+        assert_eq!((cut_for(1), cut_for(STEPS), cut_for(255)), (40, 0, 0));
+        assert!((1..STEPS).all(|l| (2..=3).contains(&(cut_for(l) - cut_for(l + 1)))));
     }
 }

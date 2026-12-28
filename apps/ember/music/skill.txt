@@ -1,0 +1,6 @@
+# The ember flares.
+tempo 200
+wind 122 70
+  v90 c4:5
+brass 62 80
+  v84 [d3 a3]:1 [f3 c4]:4

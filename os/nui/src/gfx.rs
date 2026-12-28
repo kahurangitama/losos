@@ -618,8 +618,9 @@ unsafe fn glyph(cv: &Canvas, clip: &Rect, bm: *const u8, w: i32, h: i32, gx: i32
 }
 
 /// Draw a square 4-bit opacity mask in one colour.
-pub unsafe fn mask(cv: &Canvas, clip: &Rect, x: i32, y: i32, side: i32, c: u16, px: *const u8) {
-    glyph(cv, clip, px, side, side, x, y, c, spread(c));
+pub unsafe fn mask(cv: &Canvas, clip: &Rect, x: i32, y: i32, side: i32, c: u16, icon: &'static crate::Icon) {
+    let b = crate::svf::icon(icon, side as u8);
+    glyph(cv, clip, b.bits, b.w as i32, b.h as i32, x, y, c, spread(c));
 }
 
 /// Draw one line of text whose top-left corner is (`x`, `y`).

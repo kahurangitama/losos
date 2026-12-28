@@ -277,7 +277,7 @@ impl App<'_> {
         root.label(12, 23, 156, font::S18, TEXT, align::LEFT, title).ellipsis(22);
         if len == 0 {
             let (a, b) = match screen {
-                Screen::Songs => ("No music on the SD card", "Add .mp3 .m4a .aac .wav files"),
+                Screen::Songs => ("No music on the SD card", "Add .mp3 .m4a .aac .wav .mid files"),
                 Screen::Artists => ("No artists", "The songs have no artist tags"),
                 Screen::Playlists => ("No playlists", "Add .m3u files to the card"),
                 Screen::Playlist => ("Nothing to play here", "No listed file was found"),
@@ -407,7 +407,7 @@ impl App<'_> {
             t.rect(32, 12, 64, 4).fill(TRACK, 2);
             let volume = self.volume();
             if volume > 0 {
-                t.rect(32, 12, 8 * volume as i32, 4).fill(PINK, 2);
+                t.rect(32, 12, 64 * volume as i32 / sc_sdk::VOLUME_MAX as i32, 4).fill(PINK, 2);
             }
             let mut l = Line { b: [0; 64], n: 0 };
             l.num(volume as u32);
@@ -417,8 +417,8 @@ impl App<'_> {
     }
 
     pub(super) fn draw_progress_ui(&mut self) {
-        let dur = self.dec.info.duration_ms;
-        let pos = if self.st.loaded { self.st.wind.map_or(self.dec.position_ms(), |w| w.0).min(dur) } else { 0 };
+        let dur = self.info().duration_ms;
+        let pos = if self.st.loaded { self.st.wind.map_or(self.position_ms(), |w| w.0).min(dur) } else { 0 };
         if pos / 1000 == self.st.shown_second {
             return;
         }

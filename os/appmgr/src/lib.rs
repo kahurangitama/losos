@@ -1,17 +1,18 @@
-//! The tiles of the menu: the entries of the shell, the apps inside the firmware and the apps in `/apps` on the SD card.
+//! The tiles of the menu: the entries of the shell, the apps inside the firmware and the apps on the SD card.
 //!
 //! There may be any number of apps, so the list itself is a file on the card (`INDEX`) in the order of the menu, and memory
 //! holds three pages of it: the one shown and its neighbours. The index is a cache. It is made again whenever the
-//! files in `/apps` are no longer the ones it was made from, and then only new and changed packages are read.
+//! files in `APPS_DIR` are no longer the ones it was made from, and then only new and changed packages are read. After the tiles it lists the extensions, which lie in the same folder,
+//! so that nobody has to open every package to find them.
 #![no_std]
 
 use sc_abi::{crc32, find_resource, icon_bytes, meta_size, Header, Meta, Version, HEADER_SIZE, ICON_RES_BASE, ICON_SIDES, META_MAX, STR_MAX};
 use sc_hal::{Display, Keypad, Platform, Storage};
 use sc_kernel::{LoadError, Package, System};
 
-pub const APPS_DIR: &str = "/apps";
+pub const APPS_DIR: &str = sc_hal::card::APPS;
 pub const APP_EXT: &str = ".cvr";
-pub const INDEX: &str = "/apps/MENU.IDX";
+pub const INDEX: &str = "/.losos/cache/MENU.IDX";
 const MAX_FILE: usize = 32;
 pub const PATH_CAP: usize = APPS_DIR.len() + 1 + MAX_FILE;
 /// Tiles on a page of the menu.
@@ -33,6 +34,8 @@ pub enum Kind {
     Bundled = 1,
     /// An app on the card.
     Card = 2,
+    /// An extension on the card: known, but no tile.
+    Extension = 3,
 }
 
 /// One tile of the menu, just as it lies in the index.
@@ -93,7 +96,8 @@ impl Tile {
         match self.0[KIND] {
             0 => Kind::System,
             1 => Kind::Bundled,
-            _ => Kind::Card,
+            2 => Kind::Card,
+            _ => Kind::Extension,
         }
     }
     /// Which entry of the shell it is.
@@ -125,7 +129,7 @@ impl Tile {
         self.set_word(CRC, crc32(0, &self.0[..CRC]));
     }
     fn whole(&self) -> bool {
-        self.word(CRC) == crc32(0, &self.0[..CRC]) && self.0[KIND] <= Kind::Card as u8
+        self.word(CRC) == crc32(0, &self.0[..CRC]) && self.0[KIND] <= Kind::Extension as u8
     }
     fn is(&self, state: u8) -> bool {
         self.0[STATE] & state != 0
@@ -155,6 +159,16 @@ fn read_info<S: Storage>(st: &mut S, app: Package, size: u32, failed: &mut bool)
         return None;
     }
     let m = Meta::parse(meta).ok()?;
+    if m.kind.is_extension() {
+        // nothing to start; `sc_kernel::ext` reads it
+        let mut t = Tile::EMPTY;
+        t.0[KIND] = Kind::Extension as u8;
+        t.set_word(SIZE, size);
+        return Some(t);
+    }
+    if hdr.is_data() {
+        return None;
+    }
     let lay = hdr.layout(msize, &mut fill).ok()?;
     let mut t = Tile::EMPTY;
     t.set_text(NAME, STR_MAX, m.name);
@@ -232,6 +246,8 @@ pub struct AppManager {
     builtins: &'static [&'static str],
     bundled: &'static [&'static [u8]],
     count: usize,
+    /// Extensions behind the tiles in the index.
+    extensions: usize,
     /// The index on the card is good. Otherwise the pages in memory are all there is.
     filed: bool,
     sum: u32,
@@ -243,7 +259,7 @@ impl AppManager {
     /// `builtins`: names of the entries of the shell. `bundled`: packages inside the firmware.
     pub const fn new(builtins: &'static [&'static str], bundled: &'static [&'static [u8]]) -> Self {
         const NONE: Page = Page { number: usize::MAX, tiles: [Tile::EMPTY; PAGE] };
-        Self { builtins, bundled, count: 0, filed: false, sum: 0, stamp: 0, pages: [NONE; PAGES] }
+        Self { builtins, bundled, count: 0, extensions: 0, filed: false, sum: 0, stamp: 0, pages: [NONE; PAGES] }
     }
 
     /// Number of tiles, the entries of the shell among them.
@@ -259,7 +275,7 @@ impl AppManager {
 
     fn head(&self) -> [u8; HEAD] {
         let mut h = [0; HEAD];
-        for (i, v) in [MAGIC, TILE as u32, self.count as u32, self.stamp, self.base(), self.sum, 0].into_iter().enumerate() {
+        for (i, v) in [MAGIC, TILE as u32, self.count as u32, self.stamp, self.base(), self.sum, self.extensions as u32].into_iter().enumerate() {
             h[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
         }
         let c = crc32(0, &h[..HEAD - 4]);
@@ -267,7 +283,7 @@ impl AppManager {
         h
     }
 
-    /// Bring the tiles up to date with the files in `/apps`. `scratch` is overwritten. Tiles that were in the menu keep their
+    /// Bring the tiles up to date with the files in `APPS_DIR`. `scratch` is overwritten. Tiles that were in the menu keep their
     /// places; new ones follow, ordered by `rank` of their name and then by the name.
     pub fn scan<S: Storage>(&mut self, st: &mut S, scratch: &mut [u32], rank: &dyn Fn(&str) -> usize) -> ScanReport {
         self.pages.iter_mut().for_each(|p| p.number = usize::MAX);
@@ -294,20 +310,23 @@ impl AppManager {
             return None;
         }
         let word = |i: usize| u32::from_le_bytes(h[i * 4..i * 4 + 4].try_into().unwrap());
-        (self.count, self.sum) = (word(2) as usize, word(5));
+        (self.count, self.sum, self.extensions) = (word(2) as usize, word(5), word(6) as usize);
         if h != self.head() {
             return None;
         }
         self.filed = true;
+        let tiles = self.count;
+        self.count += self.extensions; // to look at all of them
         let (mut n, mut apps, mut sum) = (0, 0, 0u32);
         self.each(st, &mut |_, t| {
             n += 1;
-            apps += (t.kind() != Kind::System) as usize;
+            apps += matches!(t.kind(), Kind::Bundled | Kind::Card) as usize;
             sum = sum.wrapping_add(t.word(CRC));
             false
         });
         // the sum also finds a swap of two tiles that was broken off
         self.filed = n == self.count && sum == self.sum;
+        self.count = tiles;
         self.filed.then_some(apps)
     }
 
@@ -340,7 +359,7 @@ impl AppManager {
             d.keep(t, |o| o.kind() == Kind::System && o.name() == *name);
         }
         for (i, &bytes) in self.bundled.iter().enumerate() {
-            let Some(mut t) = read_info(st, Package::Rom(bytes), bytes.len() as u32, &mut failed) else {
+            let Some(mut t) = read_info(st, Package::Rom(bytes), bytes.len() as u32, &mut failed).filter(|t| t.kind() != Kind::Extension) else {
                 rejected += 1;
                 continue;
             };
@@ -357,7 +376,7 @@ impl AppManager {
                 d.dropped += 1;
                 return;
             }
-            if let Some(o) = d.tiles().iter_mut().find(|o| o.kind() == Kind::Card && o.file() == name) {
+            if let Some(o) = d.tiles().iter_mut().find(|o| matches!(o.kind(), Kind::Card | Kind::Extension) && o.file() == name) {
                 let same = o.word(SIZE) == size && o.word(MARK) == mark;
                 o.set_word(SIZE, size);
                 o.set_word(MARK, mark);
@@ -373,6 +392,7 @@ impl AppManager {
         }).is_ok();
         for t in d.tiles().iter_mut().filter(|t| t.is(UNREAD)) {
             let mut pb = [0u8; PATH_CAP];
+            t.0[KIND] = Kind::Card as u8;
             let info = t.path(&mut pb).and_then(|p| read_info(st, Package::File(p), t.word(SIZE), &mut failed));
             let Some(mut new) = info else {
                 t.0[STATE] = 0;
@@ -382,7 +402,8 @@ impl AppManager {
             };
             new.set_text(FILE, MAX_FILE, t.file());
             new.set_word(MARK, t.word(MARK));
-            (new.0[KIND], new.0[STATE]) = (Kind::Card as u8, SEEN);
+            new.0[KIND] = if new.kind() == Kind::Extension { Kind::Extension } else { Kind::Card } as u8;
+            new.0[STATE] = SEEN;
             *t = new;
         }
 
@@ -414,16 +435,20 @@ impl AppManager {
             }
         }
 
-        // 5. Close the gaps and put the new ones in order.
-        let (mut len, mut kept) = (0, 0);
+        // 5. Close the gaps, put the new ones in order and the extensions behind them.
+        let (mut len, mut menu, mut kept) = (0, 0, 0);
         for i in 0..n {
             if tiles[i].is(SEEN) {
                 tiles[len] = tiles[i];
+                if tiles[len].kind() != Kind::Extension {
+                    tiles[menu..=len].rotate_right(1);
+                    menu += 1;
+                    kept += (i < old) as usize;
+                }
                 len += 1;
-                kept += (i < old) as usize;
             }
         }
-        tiles[kept..len].sort_unstable_by(|a, b| rank(a.name()).cmp(&rank(b.name())).then_with(|| a.name().cmp(b.name())).then_with(|| a.id().cmp(b.id())));
+        tiles[kept..menu].sort_unstable_by(|a, b| rank(a.name()).cmp(&rank(b.name())).then_with(|| a.name().cmp(b.name())).then_with(|| a.id().cmp(b.id())));
         self.sum = 0;
         for t in &mut tiles[..len] {
             t.seal();
@@ -431,7 +456,7 @@ impl AppManager {
         }
         let tiles = &mut tiles[..len];
 
-        self.count = len;
+        (self.count, self.extensions) = (menu, len - menu);
         // SAFETY: as above.
         let bytes = unsafe { core::slice::from_raw_parts(tiles.as_ptr() as *const u8, len * TILE) };
         if failed {
@@ -439,11 +464,13 @@ impl AppManager {
         }
         // without a listing the index on the card may be better than this one
         self.filed = listed && st.write_file_parts(INDEX, &self.head(), bytes).is_ok();
+        let tiles = &mut tiles[..menu];
         if !self.filed {
+            self.extensions = 0;
             // as many apps as there is room for beside what the firmware brings
             let mut room = (PAGES * PAGE).saturating_sub(tiles.iter().filter(|t| t.kind() != Kind::Card).count());
             self.count = 0;
-            for i in 0..len {
+            for i in 0..menu {
                 if tiles[i].kind() == Kind::Card {
                     if room == 0 {
                         dropped += 1;
@@ -461,6 +488,18 @@ impl AppManager {
         }
         let registered = tiles[..self.count].iter().filter(|t| t.kind() != Kind::System).count();
         ScanReport { registered, rejected, dropped }
+    }
+
+    /// Call `f(file name, size)` for the extensions among the packages. False if there is no index to tell.
+    pub fn extensions<S: Storage>(&self, st: &mut S, f: &mut dyn FnMut(&str, u32)) -> bool {
+        let mut t = [Tile::EMPTY];
+        self.filed && (self.count..self.count + self.extensions).all(|i| {
+            let ok = load(st, i, &mut t);
+            if ok {
+                f(t[0].file(), t[0].word(SIZE));
+            }
+            ok
+        })
     }
 
     /// Forget the order of the menu; the next `scan` makes it anew.
@@ -548,7 +587,7 @@ impl AppManager {
 
     fn package<'a>(&self, t: &Tile, pb: &'a mut [u8; PATH_CAP]) -> Option<Package<'a>> {
         match t.kind() {
-            Kind::System => None,
+            Kind::System | Kind::Extension => None,
             Kind::Bundled => self.bundled.get(t.0[NUMBER] as usize).map(|b| Package::Rom(b)),
             Kind::Card => t.path(pb).map(|p| Package::File(p)),
         }

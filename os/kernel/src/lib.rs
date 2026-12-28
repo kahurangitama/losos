@@ -4,13 +4,20 @@
 pub mod bluetooth;
 mod incoming;
 pub mod input;
+mod install;
 mod loader;
+mod charger;
+pub mod ext;
 mod powerbank;
+mod synth;
+pub use synth::TONE_MAX;
+pub use charger::Power;
 mod shims;
 
 pub use loader::{LoadError, Package};
 
 use sc_abi::{key, Event, EV_KEY_DOWN, EV_KEY_UP, EV_MEDIA, EV_QUIT, RADIO_VOLUME_MAX, VOLUME_MAX};
+use sc_hal::mixer::{self, Leveler};
 use sc_hal::{Display, Keypad, Platform, Rows, Storage};
 use sc_image::Planar;
 
@@ -37,12 +44,11 @@ pub struct UiProvider {
     pub incoming: fn(&mut dyn Display, u32, bool, Option<&bluetooth::Incoming>),
 }
 
-/// System volume -> gain of the PCM output.
-const GAINS: [u8; VOLUME_MAX as usize + 1] = [0, 12, 24, 40, 64, 96, 140, 190, 255];
+const _: () = assert!(VOLUME_MAX == mixer::STEPS);
 
 /// What the receiver gets when the app asks for `app` of `RADIO_VOLUME_MAX`. Only silence is silent.
 fn radio_level(app: u8, volume: u8) -> u8 {
-    let max = VOLUME_MAX as u32;
+    let max = RADIO_VOLUME_MAX as u32;
     let level = (app.min(RADIO_VOLUME_MAX) as u32 * volume as u32 + max / 2) / max;
     level.max((app != 0 && volume != 0) as u32) as u8
 }
@@ -144,8 +150,16 @@ pub(crate) const BT_PATH_MAX: usize = 512;
 pub struct System<D, K, S, P> {
     pub ui: Option<UiProvider>,
     backlight: Backlight,
-    /// System volume, 0..=`VOLUME_MAX`, applied on top of whatever volume the running app asks for.
+    /// The mixer: the level of all programs, 0..=`VOLUME_MAX`, on top of whatever volume the running one asks for ...
     volume: u8,
+    /// ... and that of the phone's calls and messages, which counts while `ringing`.
+    ring_volume: u8,
+    ringing: bool,
+    /// All programs sound alike loud.
+    leveler: Leveler,
+    /// False: samples go out as they come, for tests that read them.
+    pub leveling: bool,
+    audio_rate: u32,
     app_volume: u8,
     /// What the running app asked for with `radio_volume`.
     app_radio: u8,
@@ -153,6 +167,10 @@ pub struct System<D, K, S, P> {
     grants: u32,
     /// What the running app may use: what it asked for in its metadata and was granted.
     pub(crate) app_perms: u32,
+    /// Its id, zero padded.
+    pub(crate) app_id: [u8; sc_abi::STR_MAX],
+    /// The key for the secrets of apps, once there was one. The shell keeps it with the settings.
+    pub vault: Option<[u8; 32]>,
     /// Code of the language the user chose, for the apps.
     pub language: [u8; 4],
     /// What the running app was told to speak.
@@ -163,7 +181,7 @@ pub struct System<D, K, S, P> {
     pub storage: S,
     pub platform: P,
     arena: &'static mut [u32],
-    /// Where the running app's memory ends in `arena`, in words; the whole length when none runs.
+    /// Where the memory of the running app and its synthesizer ends in `arena`, in words; the whole length when none runs.
     pub(crate) app_end: usize,
     /// When an app was last told to make way for a phone call, or that was looked at.
     call_at: u32,
@@ -174,6 +192,14 @@ pub struct System<D, K, S, P> {
     /// When a film or a phone call was last seen going on: an offered file waits a little longer.
     pub(crate) busy_at: Option<u32>,
     power_bank: powerbank::PowerBank,
+    charger: charger::Charger,
+    /// When the battery was last read for it.
+    charger_at: u32,
+    engine: ext::Engine,
+    /// The synthesizer the running app opened.
+    pub(crate) synth: Option<synth::Synth>,
+    /// `take_installed`
+    pub(crate) packages_changed: bool,
 }
 
 impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
@@ -181,7 +207,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
     pub fn new(display: D, keypad: K, storage: S, platform: P, arena: &'static mut [u32]) -> Self {
         let backlight = Backlight { set: None, percent: 100, timeout_ms: 0, last_key_ms: 0, level: 100, off: false, held: [0; 4], swallowed: 0 };
         let app_end = arena.len();
-        Self { app_end, call_at: 0, second: false, mic: false, busy_at: None, power_bank: Default::default(), ui: None, backlight, volume: VOLUME_MAX, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, language: *b"en\0\0", app_language: *b"en\0\0", bt: bluetooth::Session::new(), display, keypad, storage, platform, arena }
+        Self { app_end, call_at: 0, second: false, mic: false, busy_at: None, power_bank: Default::default(), charger: charger::Charger::new(), charger_at: 0, engine: ext::Engine::NONE, synth: None, packages_changed: false, ui: None, backlight, volume: VOLUME_MAX, ring_volume: VOLUME_MAX, ringing: false, leveler: Leveler::new(), leveling: true, audio_rate: 0, app_volume: 255, app_radio: 0, grants: 0, app_perms: 0, app_id: [0; sc_abi::STR_MAX], vault: None, language: *b"en\0\0", app_language: *b"en\0\0", bt: bluetooth::Session::new(), display, keypad, storage, platform, arena }
     }
 
     /// Allow the next app launched to use these `perm::*` bits, if it asks for them. Only for one launch.
@@ -246,7 +272,54 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
     }
 
     fn apply_volume(&mut self) {
-        self.platform.audio_set_volume((self.app_volume as u32 * GAINS[self.volume as usize] as u32 / 255) as u8);
+        let gain = if self.ringing { mixer::gain(self.ring_volume) } else { (self.app_volume as u32 * mixer::gain(self.volume) as u32 / 255) as u8 };
+        self.platform.audio_set_volume(gain);
+    }
+
+    pub fn set_ring_volume(&mut self, volume: u8) {
+        self.ring_volume = volume.min(VOLUME_MAX);
+        self.apply_volume();
+    }
+
+    pub fn ring_volume(&self) -> u8 {
+        self.ring_volume
+    }
+
+    /// Open the output for the sound of a call or a message (`ringing`, with its own level) or of a program.
+    pub fn sound_open(&mut self, rate_hz: u32, ringing: bool) -> bool {
+        if !self.platform.audio_open(rate_hz) {
+            return false;
+        }
+        (self.ringing, self.audio_rate, self.leveler) = (ringing, rate_hz, Leveler::new());
+        self.apply_volume();
+        true
+    }
+
+    /// Queue samples, brought to the common loudness. Returns how many were taken.
+    pub fn sound_write(&mut self, pcm: &[i16]) -> usize {
+        // only what fits: the leveler must not hear anything twice
+        if !self.leveling {
+            return self.platform.audio_write(pcm);
+        }
+        let n = pcm.len().min(self.platform.audio_space());
+        let mut done = 0;
+        let mut out = [0; 4 * mixer::BLOCK];
+        for part in pcm[..n].chunks(out.len()) {
+            for (to, from) in out.chunks_mut(mixer::BLOCK).zip(part.chunks(mixer::BLOCK)) {
+                self.leveler.run(from, self.audio_rate, to);
+            }
+            let took = self.platform.audio_write(&out[..part.len()]);
+            done += took;
+            if took < part.len() {
+                break;
+            }
+        }
+        done
+    }
+
+    pub fn sound_close(&mut self) {
+        self.platform.audio_close();
+        self.ringing = false;
     }
 
     pub fn arena_bytes(&self) -> usize {
@@ -317,7 +390,8 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
 
     /// Storage, plus the app arena as scratch memory for the OS. No app may be running; launching one overwrites it.
     pub fn storage_and_scratch(&mut self) -> (&mut S, &mut [u32]) {
-        (&mut self.storage, &mut *self.arena)
+        let end = self.scratch_end();
+        (&mut self.storage, &mut self.arena[..end])
     }
 
     /// Bluetooth as it is now.
@@ -327,6 +401,15 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
 
     pub fn bt_ask(&mut self, wish: bluetooth::Wish) -> Result<(), bluetooth::Refusal> {
         self.bt.ask(wish, &mut self.platform, &mut self.storage)
+    }
+
+    /// The device paired last, to be kept over a restart: address, link key, length of its name (bit 7: a headset), name.
+    pub fn bt_bond(&self) -> Option<bluetooth::Bond> {
+        self.bt.bond()
+    }
+
+    pub fn set_bt_bond(&mut self, bond: Option<bluetooth::Bond>) {
+        self.bt.set_bond(bond);
     }
 
     /// Call often: pairing and files only move on in here.
@@ -363,6 +446,7 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         loop {
             self.platform.watchdog_feed();
             self.guard_power_bank();
+            self.guard_charger();
             // the shell takes its own steps
             if self.app_runs() {
                 self.bt.step_under_app(&mut self.platform, &mut self.storage);
@@ -420,9 +504,8 @@ mod tests {
 
     #[test]
     fn the_radio_follows_the_system_volume() {
-        let levels: [u8; 9] = core::array::from_fn(|v| radio_level(10, v as u8));
-        assert_eq!(levels, [0, 1, 3, 4, 5, 6, 8, 9, 10]);
-        assert_eq!((radio_level(0, 8), radio_level(1, 1), radio_level(1, 8)), (0, 1, 1));
+        assert!((0..=16).all(|v| radio_level(10, v) == v));
+        assert_eq!((radio_level(0, 16), radio_level(1, 1), radio_level(5, 16)), (0, 1, 8));
     }
 
     fn lit(_: u32) {}

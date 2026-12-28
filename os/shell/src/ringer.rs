@@ -1,4 +1,4 @@
-//! The phone's own sounds: a new message and a call that comes in. They follow the system volume.
+//! The phone's own sounds: a new message and a call that comes in, its own tunes or MIDI files of the user. They follow the system volume.
 use sc_hal::{Display, Keypad, Platform, Storage};
 use sc_kernel::System;
 
@@ -16,8 +16,14 @@ const EDGE: u32 = RATE / 100;
 /// The driver's queue is empty by then.
 const DRAIN_MS: u32 = 300;
 
+/// Of a MIDI file that plays once, at most this much is heard.
+const ONCE: u32 = 10 * RATE;
+
 #[derive(Default)]
 pub(crate) struct Ringer {
+    /// The synthesizer makes the sound; `tune` is what is heard if it cannot go on.
+    midi: bool,
+    made: u32,
     tune: Option<Tune>,
     again: bool,
     note: usize,
@@ -29,18 +35,27 @@ pub(crate) struct Ringer {
 }
 
 impl Ringer {
-    /// `again`: from the start until `stop`.
-    pub fn start<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, tune: Tune, again: bool) {
+    /// `again`: from the start until `stop`. `file`: a MIDI file to be played instead; empty = none. `program`: as loud as
+    /// programs are, not as calls.
+    pub fn start<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, tune: Tune, file: &str, again: bool, program: bool) {
         self.stop(sys);
-        if sys.volume() != 0 && sys.platform.audio_open(RATE) {
-            *self = Self { tune: Some(tune), again, ..Self::default() };
+        if sys.ring_volume() == 0 && !program {
+            return;
+        }
+        // first the file: reading it takes a moment, in which nothing would be played
+        let midi = !file.is_empty() && sys.tone_open(file, RATE, again).is_ok();
+        if !sys.sound_open(RATE, !program) {
+            sys.tone_close();
+        } else {
+            *self = Self { tune: Some(tune), midi, again, ..Self::default() };
             self.tick(sys);
         }
     }
 
     pub fn stop<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>) {
         if self.tune.take().is_some() {
-            sys.platform.audio_close();
+            sys.sound_close();
+            sys.tone_close();
         }
     }
 
@@ -62,8 +77,25 @@ impl Ringer {
         }
         let mut pcm = [0i16; 160];
         while self.ended.is_none() && sys.platform.audio_space() >= pcm.len() {
-            let n = self.fill(&mut pcm);
-            sys.platform.audio_write(&pcm[..n]);
+            let n = if !self.midi {
+                self.fill(&mut pcm)
+            } else {
+                match sys.tone_render(&mut pcm) {
+                    Some(true) if self.again || self.made < ONCE => {
+                        self.made = self.made.saturating_add(pcm.len() as u32);
+                        if !self.again && self.made + RATE / 10 >= ONCE {
+                            sys.tone_fade();
+                        }
+                        pcm.len()
+                    }
+                    Some(_) => 0,
+                    None => {
+                        self.midi = false;
+                        continue;
+                    }
+                }
+            };
+            sys.sound_write(&pcm[..n]);
             if n < pcm.len() {
                 self.ended = Some(now);
             }

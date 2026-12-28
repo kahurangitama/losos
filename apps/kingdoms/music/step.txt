@@ -1,0 +1,4 @@
+# Two steps.
+tempo 150
+steps drums 76
+  v66 41:2 v52 41:2

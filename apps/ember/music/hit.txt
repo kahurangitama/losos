@@ -1,0 +1,4 @@
+# A blow lands.
+tempo 200
+drums drums 84
+  v90 38:1 v60 41:2

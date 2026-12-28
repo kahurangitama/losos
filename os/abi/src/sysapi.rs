@@ -237,6 +237,74 @@ pub struct SysApi {
     /// The language the app should speak: four bytes of its code, zero padded, the first one lowest (`"uk"` = 0x6b75). It is the one the
     /// user chose for the phone if the metadata lists it or lists none, else the first of that list. Does not change while the app runs.
     pub language: extern "C" fn(ctx: *mut c_void) -> u32,
+
+    // ---- appended (OS 0.9.4); check `size` first ----
+    /// Move a file or folder to the path `to`, which ends in its name there. The folder of `to` must exist; nothing is replaced, and the
+    /// data is not copied. 0, or -1: the name is taken, the card cannot do it, or a folder was to go into itself.
+    pub file_move: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize, to: *const u8, to_len: usize) -> i32,
+    /// Install the package at `path`, which is moved to the other apps and extensions; an older version goes. The menu has it when the
+    /// app returns. Returns the kind of the package (0 = an app) or one of `install::*`.
+    pub package_install: extern "C" fn(ctx: *mut c_void, path: *const u8, path_len: usize) -> i32,
+
+    // ---- appended (OS 0.9.5); check `size` first. Needs the `internet` permission ----
+    /// Like `net_get`, for a picture: `net_poll` hands over the file as it is, JPEG, PNG, BMP or an icon. Since OS 0.9.5 both take
+    /// `http://` addresses too. **Nothing is encrypted or proved there**: an app must tell the user before it shows such a page.
+    pub net_picture: extern "C" fn(ctx: *mut c_void, url: *const u8, url_len: usize) -> i32,
+
+    // ---- appended (OS 0.9.6); check `size` first. Music from notes, made by the synthesizer extension ----
+    /// Load the synthesizer into the memory behind the app, for sound at `rate_hz` (`AUDIO_RATES`; its samples have 16000). 0, or one of
+    /// `synth::*`: an app goes on without music then. It takes up to about 360 KB and gives them back in `synth_close` or when the app
+    /// returns. It opens no output: that is `audio_open`, at the same rate.
+    pub synth_open: extern "C" fn(ctx: *mut c_void, rate_hz: u32) -> i32,
+    pub synth_close: extern "C" fn(ctx: *mut c_void),
+    /// Play a MIDI file as `voice` (`synth::MUSIC`, `synth::EFFECT`) from its start. `data` must stay as it is while it plays. The sounds it
+    /// needs are read from the card now. `len` 0: stop. Returns its length in ms or one of `synth::*`.
+    pub synth_play: extern "C" fn(ctx: *mut c_void, voice: u32, data: *const u8, len: usize, flags: u32) -> i32,
+    /// One MIDI channel message, now: `status | first << 8 | second << 16`. It has 16 channels of its own, apart from what is played.
+    pub synth_send: extern "C" fn(ctx: *mut c_void, message: u32) -> i32,
+    /// 0..=100 percent, reached within 60 ms. 100 at the start.
+    pub synth_volume: extern "C" fn(ctx: *mut c_void, voice: u32, percent: u32) -> i32,
+    pub synth_seek: extern "C" fn(ctx: *mut c_void, voice: u32, ms: u32) -> i32,
+    /// How far it is in ms, or `synth::ENDED`.
+    pub synth_position: extern "C" fn(ctx: *mut c_void, voice: u32) -> i32,
+    /// Make the next `count` samples of everything together, for `audio_write`; an app can add sounds of its own. 1, or 0: all of it is
+    /// silence and stays so until something is played.
+    pub synth_render: extern "C" fn(ctx: *mut c_void, pcm: *mut i16, count: usize) -> i32,
+
+    // ---- appended (OS 0.9.6); check `size` first ----
+    /// Change the level of all programs in the mixer by `change` steps (0: only read it). Returns it, 0..=`VOLUME_MAX`; a step is 2 dB. The
+    /// radio follows it too. `system_volume` is the same in the eight steps of older systems.
+    pub mixer_level: extern "C" fn(ctx: *mut c_void, change: i32) -> i32,
+
+    // ---- appended (OS 0.9.7); check `size` first. Need the `internet` permission ----
+    /// Connect to a server over TLS 1.3, for protocols where each side speaks in its turn, such as mail. The server must prove that it is
+    /// `host`; there is no way without that. One connection or download at a time; `net_stop` drops it, `net_step` tells how far it is.
+    /// Returns 0 or one of `net::*`.
+    pub secure_open: extern "C" fn(ctx: *mut c_void, host: *const u8, host_len: usize, port: u32) -> i32,
+    /// Give the server something; how many bytes were taken (they leave with the next `secure_recv`; 0 = call that first), or `net::*`.
+    pub secure_send: extern "C" fn(ctx: *mut c_void, data: *const u8, len: usize) -> i32,
+    /// What the server says: how many bytes were put at `buf`, 0 = nothing yet, or `net::*`, after which the connection is over
+    /// (`net::END`: the server closed it). Call it only when the server has something to say: until then nothing more is sent.
+    pub secure_recv: extern "C" fn(ctx: *mut c_void, buf: *mut u8, cap: usize) -> i32,
+
+    // ---- appended (OS 0.9.7); check `size` first ----
+    /// Seal a secret for the card: the first `len` of the `cap` bytes at `data` become `SEALED` longer. Only this app on this phone opens it
+    /// again. Returns the new length, or -1.
+    pub secret_seal: extern "C" fn(ctx: *mut c_void, data: *mut u8, len: usize, cap: usize) -> i32,
+    /// Returns the length of the secret, or -1: another app's, another phone's, from before the settings were reset, or damaged.
+    pub secret_open: extern "C" fn(ctx: *mut c_void, data: *mut u8, len: usize) -> i32,
+}
+
+/// `SysApi::secret_seal`
+pub const SEALED: usize = 28;
+
+/// Results of `SysApi::package_install`.
+pub mod install {
+    pub const CARD: i32 = -1;
+    /// Damaged, not a package, or made for a newer system.
+    pub const NOT_A_PACKAGE: i32 = -2;
+    /// This version or a newer one is installed.
+    pub const HAVE_NEWER: i32 = -3;
 }
 
 /// Results of `SysApi::net_get` and `net_poll`.
@@ -311,8 +379,8 @@ pub mod bt_send {
 }
 
 pub const RADIO_VOLUME_MAX: u8 = 10;
-/// `system_volume`.
-pub const VOLUME_MAX: u8 = 8;
+/// `mixer_level`.
+pub const VOLUME_MAX: u8 = 16;
 
 /// What `radio_status` tells.
 #[repr(C)]
@@ -409,6 +477,11 @@ pub struct UiApi {
     // ---- appended; check `size` first ----
     /// Draw only the status bar (clock, battery) into `root`, for apps that draw their own page.
     pub status_bar: extern "C" fn(root: UiObj),
+
+    // ---- appended (OS 0.9.5); check `size` first ----
+    /// The size of `text` as one line of a label in `font`, at the text size the user chose: width in the low 16 bits, height of a line in
+    /// the high ones.
+    pub text_size: extern "C" fn(font: u32, text: *const u8, len: usize) -> u32,
 }
 
 /// Sample rates every audio backend must accept (the hardware DAC supports more).

@@ -1,0 +1,6 @@
+# A new level.
+tempo 150
+horn 60 100
+  v92 d4:2 f#4:2 a4:2 [f#4 d5]:8
+bells 14 80
+  r:6 v80 d6:8

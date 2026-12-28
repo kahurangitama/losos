@@ -3,7 +3,8 @@ use std::{env, fs, process::exit};
 const USAGE: &str = "usage:
   mkapp sim   --meta apps/X/metadata.json --index I -o out.cvr
   mkapp elf   --meta apps/X/metadata.json app.elf -o out.cvr
-  mkapp store --key KEY.pem --meta apps a.cvr b.cvr ... -o DIR   (signs the apps and makes the folder of the store, docs/STORE.md)
+  mkapp data  --meta ext/X/metadata.json file.lng|file.inp -o out.cvr   (a language or text entry as an extension)
+  mkapp store --key KEY.pem --meta apps --meta ext a.cvr b.cvr ... -o DIR   (signs the apps and makes the folder of the store, docs/STORE.md)
   mkapp serve DIR [--port 8017]   (hands it out to this computer only)
   mkapp image -o sd.img  a.cvr b.cvr ... [--rom f.nes[=NAME.NES]]  (FAT32 image with /apps/* and /roms/*)
   mkapp lang  lang/uk.txt -o uk.lng   (interface language, docs/LANGUAGES.md)
@@ -46,14 +47,18 @@ fn main() {
                 b
             })
         }
+        "data" => {
+            let data = args.iter().find(|a| a.ends_with(".lng") || a.ends_with(".inp")).unwrap_or_else(|| die(USAGE));
+            mkapp::data_app(&spec(), &read(data))
+        }
         "store" => {
             let key = String::from_utf8(read(&get("--key").unwrap_or_else(|| die(USAGE)))).unwrap_or_default();
             let key = mkapp::store::read_key(&key).unwrap_or_else(|e| die(&e));
             if !sc_store::KEYS.contains(key.verifying_key().as_bytes()) {
                 die("phones do not know this key (os/store/keys)");
             }
-            let dir = get("--meta").unwrap_or_else(|| die(USAGE));
-            let metas = fs::read_dir(&dir).unwrap_or_else(|e| die(&format!("{dir}: {e}"))).flatten().map(|d| d.path().join("metadata.json"));
+            let dirs = args.windows(2).filter(|w| w[0] == "--meta").map(|w| w[1].as_str());
+            let metas = dirs.flat_map(|dir| fs::read_dir(dir).unwrap_or_else(|e| die(&format!("{dir}: {e}")))).flatten().map(|d| d.path().join("metadata.json"));
             let specs: Vec<_> = metas.filter(|p| p.exists()).map(|p| mkapp::AppSpec::load(&p).unwrap_or_else(|e| die(&format!("{}: {e}", p.display())))).collect();
             let apps: Vec<_> = args.iter().filter(|a| a.ends_with(".cvr")).map(|a| read(a)).collect();
             let files = mkapp::store::build(&apps, &specs, &key).unwrap_or_else(|e| die(&e));

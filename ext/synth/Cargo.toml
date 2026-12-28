@@ -1,0 +1,18 @@
+[package]
+name = "ext-synth"
+version.workspace = true
+edition.workspace = true
+description = "Extension: a General MIDI synthesizer for the system and for apps"
+
+[dependencies]
+sc-sdk.workspace = true
+sc-abi.workspace = true
+losos-audio = { path = "engine" }
+
+[features]
+device = []
+
+[[bin]]
+name = "synth"
+path = "src/bin/synth.rs"
+required-features = ["device"]

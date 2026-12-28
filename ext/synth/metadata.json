@@ -1,0 +1,15 @@
+{
+  "id": "com.sc6531e.synth",
+  "name": "Music synthesizer",
+  "vendor": "LOSOS",
+  "version": "1.0.1",
+  "min_os": "0.9.6",
+  "about": {
+    "en": "Plays MIDI files with 128 instruments and a drum kit, for the Music app and for games. Sounds: TimGM6mb by Tim Brechbill, GPL-2.",
+    "uk": "Грає MIDI: 128 інструментів і ударні, для програми «Музика» та ігор. Звуки: TimGM6mb, Tim Brechbill, GPL-2."
+  },
+  "kind": "synth",
+  "screens": ["240x320"],
+  "icons": "icons",
+  "resources": [{ "id": 1, "type": "binary", "file": "samples.pcm" }]
+}

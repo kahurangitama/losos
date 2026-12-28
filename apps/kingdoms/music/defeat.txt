@@ -1,0 +1,6 @@
+# Another kingdom wins.
+tempo 72
+strings 48 96
+  v80 [d4 f4 a4]:8 [c4 e4 g4]:8 | [bb3 d4 f4]:8 [a3 c#4 e4]:8 | [a3 d4 f4]:16 |
+horn 60 96
+  v80 a4:6 f4:2 g4:6 e4:2 | f4:6 d4:2 e4:8 | d4:16 |

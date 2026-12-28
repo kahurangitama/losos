@@ -1,17 +1,14 @@
 //! Text entry for every text field, in the shell and in apps: several presses per letter, or T9.
 //!
-//! English by several presses is built in. Everything else comes from the modules in `/input` on the card (`sc_abi::input`).
+//! English by several presses is built in. Everything else comes from modules (`sc_abi::input`), extensions on the card.
 //! Only the header of the chosen module is in memory; the words are read from the card at each key press.
 use core::ptr::addr_of_mut;
-use sc_abi::{key, text_entry, InputHeader, INPUT_HEADER, INPUT_NAME, INPUT_WORD};
+use crate::ext::{installed, Place};
+use sc_abi::{key, text_entry, InputHeader, Kind, INPUT_HEADER, INPUT_NAME, INPUT_WORD};
 use sc_hal::{Error, Storage};
 
-const DIR: &str = "/input/";
 /// Modules that are listed.
-const MAX: usize = 5;
-/// File name, 8.3.
-const FILE: usize = 12;
-const PATH: usize = DIR.len() + FILE;
+const MAX: usize = 8;
 /// How long a letter stays open for another press of the same key.
 pub const TAP_MS: u32 = 1000;
 const CANDIDATES: usize = 8;
@@ -20,7 +17,7 @@ const CHUNK: usize = 1024;
 
 pub type Code = [u8; 4];
 /// Marks T9 in the last byte of a method's code.
-const T9: u8 = 0x80;
+pub const T9: u8 = 0x80;
 const ENGLISH: Code = *b"en\0\0";
 const ENGLISH_KEYS: [&str; 10] = [" 0", ".,?!'\"-:;()@/1", "abc2", "def3", "ghi4", "jkl5", "mno6", "pqrs7", "tuv8", "wxyz9"];
 
@@ -47,7 +44,7 @@ pub enum Used {
 struct Module {
     code: Code,
     name: [u8; INPUT_NAME],
-    file: [u8; FILE],
+    place: Place,
     words: bool,
 }
 
@@ -101,27 +98,10 @@ fn last_char(text: &[u8]) -> Option<char> {
     core::str::from_utf8(text).ok()?.chars().next_back()
 }
 
-fn path<'b>(file: &[u8; FILE], buf: &'b mut [u8; PATH]) -> &'b str {
-    buf[..DIR.len()].copy_from_slice(DIR.as_bytes());
-    buf[DIR.len()..].copy_from_slice(file);
-    text(buf)
-}
-
-fn read_all<S: Storage>(st: &mut S, path: &str, at: u32, buf: &mut [u8]) -> Result<(), Error> {
-    let mut n = 0;
-    while n < buf.len() {
-        match st.read(path, at.wrapping_add(n as u32), &mut buf[n..])? {
-            0 => return Err(Error::NotFound),
-            k => n += k,
-        }
-    }
-    Ok(())
-}
-
 impl Input {
     pub const fn new() -> Self {
         Input {
-            list: [Module { code: [0; 4], name: [0; INPUT_NAME], file: [0; FILE], words: false }; MAX],
+            list: [Module { code: [0; 4], name: [0; INPUT_NAME], place: Place::NONE, words: false }; MAX],
             len: 0,
             wanted: [0; 4],
             method: 0,
@@ -194,21 +174,13 @@ impl Input {
     pub fn scan<S: Storage>(&mut self, st: &mut S) {
         self.accept();
         self.len = 0;
-        let mut files = [[0u8; FILE]; MAX];
-        let mut n = 0;
-        let _ = st.list(&DIR[..DIR.len() - 1], &mut |name, _| {
-            let b = name.as_bytes();
-            if n < MAX && !name.starts_with('.') && b.len() <= FILE && b.len() > 4 && b[b.len() - 4..].eq_ignore_ascii_case(b".inp") {
-                files[n][..b.len()].copy_from_slice(b);
-                n += 1;
-            }
-        });
-        for file in &files[..n] {
-            let Some(h) = Self::header(st, file) else { continue };
+        for e in installed().of(Kind::Input).take(MAX) {
+            let place = e.place;
+            let Some(h) = Self::header(st, &place) else { continue };
             if self.list[..self.len].iter().any(|m| m.code == h.code()) || h.code()[3] & T9 != 0 {
                 continue;
             }
-            let mut m = Module { code: h.code(), name: [0; INPUT_NAME], file: *file, words: h.words() > 0 };
+            let mut m = Module { code: h.code(), name: [0; INPUT_NAME], place, words: h.words() > 0 };
             m.name[..h.name().len()].copy_from_slice(h.name().as_bytes());
             // English next to the built-in one
             let at = if m.code == ENGLISH { 0 } else { self.len };
@@ -220,9 +192,9 @@ impl Input {
         self.load(st, i);
     }
 
-    fn header<S: Storage>(st: &mut S, file: &[u8; FILE]) -> Option<InputHeader> {
+    fn header<S: Storage>(st: &mut S, place: &Place) -> Option<InputHeader> {
         let mut raw = [0u8; INPUT_HEADER];
-        read_all(st, path(file, &mut [0; PATH]), 0, &mut raw).ok()?;
+        place.fill(st, 0, &mut raw).ok()?;
         InputHeader::parse(raw)
     }
 
@@ -231,7 +203,7 @@ impl Input {
         self.method = 0;
         match self.at(i) {
             Some((None, _)) => true,
-            Some((Some(k), _)) => match Self::header(st, &self.list[k].file) {
+            Some((Some(k), _)) => match Self::header(st, &self.list[k].place) {
                 Some(h) => {
                     (self.head, self.method) = (h, i);
                     true
@@ -442,12 +414,11 @@ impl Input {
     /// Fill `found` with the words that have exactly the keys pressed, then with beginnings of longer ones. False if there are none.
     fn look_up<S: Storage>(&mut self, st: &mut S) -> bool {
         let Some((Some(k), true)) = self.at(self.method) else { return false };
-        let mut p = [0; PATH];
-        let p = path(&self.list[k].file, &mut p);
+        let place = self.list[k].place;
         let (head, chunk) = (&self.head, &mut self.chunk);
         let want = &self.digits[..self.count];
         let mut ends = [0u8; 8];
-        if read_all(st, p, head.index_entry(want), &mut ends).is_err() {
+        if place.fill(st, head.index_entry(want), &mut ends).is_err() {
             return false;
         }
         let entry = |i: usize| u32::from_le_bytes([ends[i], ends[i + 1], ends[i + 2], ends[i + 3]]);
@@ -456,7 +427,7 @@ impl Input {
         let (mut exact, mut longer) = (0, 0);
         while at < end && exact < CANDIDATES {
             let n = ((end - at) as usize).min(CHUNK);
-            if read_all(st, p, head.words_at().wrapping_add(at), &mut chunk[..n]).is_err() {
+            if place.fill(st, head.words_at().wrapping_add(at), &mut chunk[..n]).is_err() {
                 break;
             }
             let mut i = 0;

@@ -1,0 +1,6 @@
+# A work is done.
+tempo 150
+anvil drums 80
+  v80 76:2 76:2 76:4
+bells 9 84
+  r:4 v72 g5:2 c6:6

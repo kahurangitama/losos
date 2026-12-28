@@ -66,12 +66,14 @@ pub enum Kind {
     Adts,
     M4a,
     Wav,
+    /// Notes: the synthesizer extension makes the sound (`Notes`), not `Decoder`.
+    Midi,
 }
 
 impl Kind {
     pub fn from_name(name: &str) -> Option<Kind> {
         let ext = name.rsplit_once('.')?.1;
-        [("mp3", Kind::Mp3), ("aac", Kind::Adts), ("m4a", Kind::M4a), ("m4b", Kind::M4a), ("mp4", Kind::M4a), ("wav", Kind::Wav), ("wave", Kind::Wav)]
+        [("mp3", Kind::Mp3), ("aac", Kind::Adts), ("m4a", Kind::M4a), ("m4b", Kind::M4a), ("mp4", Kind::M4a), ("wav", Kind::Wav), ("wave", Kind::Wav), ("mid", Kind::Midi), ("midi", Kind::Midi), ("kar", Kind::Midi)]
             .into_iter()
             .find(|(e, _)| ext.eq_ignore_ascii_case(e))
             .map(|x| x.1)
@@ -170,6 +172,7 @@ impl Decoder {
             Kind::Adts => self.open_adts(s)?,
             Kind::M4a => self.open_m4a(s)?,
             Kind::Wav => self.open_wav(s)?,
+            Kind::Midi => return Err("Unsupported file"),
         }
         if !sc_sdk::AUDIO_RATES.contains(&self.info.rate) {
             return Err("Unsupported sample rate");
@@ -339,6 +342,7 @@ impl Decoder {
             Kind::Adts => self.read_adts(s, out)?,
             Kind::M4a => self.read_m4a(s, out)?,
             Kind::Wav => return self.read_wav(s, out),
+            Kind::Midi => return None,
         };
         let mono = if ch == 2 {
             for i in 0..n / 2 {
@@ -471,6 +475,7 @@ impl Decoder {
         let ms = ms.min(dur.saturating_sub(500));
         let bytes = self.win.limit.saturating_sub(self.data) as u64;
         match self.kind {
+            Kind::Midi => {}
             Kind::Wav => {
                 let frame = (self.sample_bytes * self.channels * self.decimate) as u64;
                 let n = ms as u64 * self.info.rate as u64 / 1000;

@@ -1,0 +1,18 @@
+[package]
+name = "ext-wallpapers"
+version.workspace = true
+edition.workspace = true
+description = "Extension: computed wallpapers, still or moving"
+
+[dependencies]
+sc-sdk.workspace = true
+sc-abi.workspace = true
+losos-wallpaper = { path = "engine" }
+
+[features]
+device = []
+
+[[bin]]
+name = "wallpapers"
+path = "src/bin/wallpapers.rs"
+required-features = ["device"]

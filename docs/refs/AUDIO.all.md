@@ -98,13 +98,13 @@ The datasheet puts the VBC controls at `0x8b00_0044`; stock and the phone use `0
 | `0x8200_12b0` / `0x8200_12b8` | 4, 2 / 4:0 | DAC L/R / interface on |
 | `B+0x10` | 8, 7 | DAC L/R power, before the DAC enables |
 | `B+0x14` | 10 | Pulsed before the amplifier goes on |
-| `B+0x24` | 7:4, 3:0 / 11:8 / 13:12 | Analog gain L, R / gain that stock mutes with 15 / 2-bit gain. Every write clicks, so volume is done in software. |
+| `B+0x24` | 7:4, 3:0 / 11:8 / 13:12 | Analog gain L, R: 0 loudest, 2 to 10 falling, 11 to 14 as loud as 1, 15 mute (GSM E-154) / gain that stock mutes with 15 / the loudspeaker's gain: 0, +2.7, +4.2, +7 dB (measured 2026-12-27 with a 1 kHz tone and a computer's microphone, two passes within 1 dB; 7:0, 11:8 and `B+0x18` 8:6 do nothing there). Every write clicks, so volume is done in software. |
 | `B+0x18` | 8:6 | 3-bit gain; the microphone PGA while recording |
 | `B+0x1c` | `0x3823` | DAC enables, output drivers |
 | `B+0x20` | 0 / 1 | Amplifier B (E281) / amplifier A |
 | | 11, 5 | Loudspeaker mixer |
-| | 9, 8 | Earpiece mixer, used in calls |
-| | 7, 2 | Headphone mixer |
+| | 9, 8 | Headphone mixer, left and right; calls with a headset plugged in |
+| | 7, 2 | Earpiece mixer; calls and the radio |
 | `B+0x28` | 11, 10, 6 | Amplifier mode: 1, 0, 0 for B; 0, 0, 1 for A |
 | `B+0x54` | 12, 10 / 4, 3 | Ready: calibration / DAC power-up |
 
@@ -144,9 +144,9 @@ The analog die keeps these across firmware restarts. Test any init change from a
 
 **Playback** (`write` → `push`):
 
-1. Collect samples in a 2,048-sample stage. Push after 64 ms of data or waiting, when the stage is full, or with under 15 ms left to play.
+1. Collect samples in a 2,048-sample stage. Push after 64 ms of data or waiting, when the stage is full, or with under 60 ms left to play.
 2. Copy the unplayed rest into the other buffer, append the new samples resampled to 96 kHz, add a silent tail, clean the cache.
-3. Stop both channels and restart each at its own position in the new buffer.
+3. Pause both channels, wait until each has finished its fragment (`CHN_PAUSE`, bit 16), then restart each at its own position in the new buffer (`halt`). Switched off within a fragment, one of them now and then stood still: the queue looked full and there was a gap of 30 ms or more, up to 4 in 5 s in Tiny Kingdoms; none since (phone, 2026-12-27, console command 24).
 
 - The queue holds 150 ms. The first push, and each one after an underrun, begins with 50 ms of silence.
 - No interrupt is wired: collected samples move only when the app calls `audio_write` or `audio_space`.
@@ -181,7 +181,7 @@ Addresses are the values printed in the [PS](../../vendor/ergo/e281/re/ps.S) and
 | PS `0x000487d0`, `0x00048962`, `0x00048af4` | Open, routing (`B+0x3c`/`+0x40`), playback start | `stock_open`, `route_config`, `stock_play` |
 | PS `0x000484fe`, `0x0004889a` | `0x820012b8 \|= 0x1f`; `0x820012b0` bits 4 and 2 | Aud_dig writes in `codec_on` |
 | PS `0x00077f1a` → `0x000488ca`, `0x00048864` | `B+0x10` bits 8 and 7, before the DAC enable | `0x180` in `codec_on` |
-| PS `0x00048ca2`, `0x00048bd0`, `0x000488f0` | `B+0x20`: loudspeaker 11, 5; earpiece 9, 8; headphones 2 | `SPEAKER_MIX`, `voice.rs`, headphone bits |
+| PS `0x00048ca2`, `0x00048bd0`, `0x000488f0` | `B+0x20`: loudspeaker 11, 5; headphones 9, 8; earpiece 7, 2. Table PS `0x000a4c20`: mask 0x20 (Handsfree) → `0x784e8`, 0x10 (Headset) → `0x7829c`, 0x40 (Handset) → `0x78b3c` | `SPEAKER_MIX`, `voice.rs` (`HEADSET`, `EAR`), `audio/fm.rs` |
 | PS `0x00048bf2`, `0x000484d8`, `0x000484b2`, `0x00048eb8` | Setters of `B+0x24` 7:0, 11:8, 13:12 and `B+0x18` 8:6 | `T_GAIN`, `apply_tune_analog` |
 | PS `0x00048d6c`, `0x00048e96` | Amplifier enable, after a pulse of `B+0x14` bit 10 | `speaker` |
 | PS `0x00048ce4` | Microphone: ADC clocks at Aud_dig `+0x30`, `B+0x14` bits 15 and 14 | `mic.rs` |
@@ -216,7 +216,7 @@ Taken on one E281. Raw captures are not in the repository.
 | All AUD registers read 0 | `0x8b00_01c4` bits 10:9 |
 | VBC reads 0 or ignores writes | `0x8b00_01c4` bits 8 and 2, VBC clock |
 | Click on open, then silence, registers look right | Boot-time analog writes |
-| No click at all | Amplifier: `B+0x20` bit 0, `B+0x28`; Settings > Sound > Speaker |
+| No click at all | Amplifier: `B+0x20` bit 0, `B+0x28`; Tests > Loudspeaker |
 | Click but no tone | `B+0x20` bits 11, 5; `B+0x10` bits 8, 7; Aud_dig enables |
 | DMA consumes nothing | `CFG` for an error code, AHB enable, request map |
 | Old or garbage samples | Missing `clean_dcache` |
@@ -227,6 +227,6 @@ Taken on one E281. Raw captures are not in the repository.
 - Which boot-time analog write enables sound is not isolated; the oscillator supply is the suspect.
 - Moving DMA channels to a new buffer while they run was heard only on a damaged speaker. Repeat on a good one.
 - Headset detection: analog EIC input 21 high is taken as plugged (`headset_plugged`), but the polarity is not confirmed on a phone.
-- Headphone mode is missing: a plugged headset plays together with the loudspeaker unless the Speaker setting is off.
+- A headset switches the loudspeaker off (`set_way`): written 2026-12-27, not tried with a headset.
 - The codec stays powered after `audio_close`; the battery cost is not measured.
 - The resampler has no low-pass filter, and `rate << 16` overflows above 65,535 Hz, which `AUDIO_RATES` does not reach.

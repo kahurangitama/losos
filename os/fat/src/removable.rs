@@ -75,6 +75,9 @@ impl<D: BlockDevice> Storage for Removable<D> {
     fn rename(&mut self, path: &str, name: &str) -> Result<(), Error> {
         on_card!(self, v => v.rename(path, name))
     }
+    fn relocate(&mut self, path: &str, to: &str) -> Result<(), Error> {
+        on_card!(self, v => v.relocate(path, to))
+    }
     fn remove(&mut self, path: &str) -> Result<(), Error> {
         on_card!(self, v => v.remove(path))
     }

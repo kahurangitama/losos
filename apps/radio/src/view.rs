@@ -267,8 +267,8 @@ fn signal(a: &App) -> i32 {
 /// One bar per step, the lit ones up to the volume.
 fn volume(c: &mut Canvas, x: i32, base: i32, level: u8) {
     for i in 0..sc_sdk::VOLUME_MAX as i32 {
-        let h = 3 + i * 5 / 4;
-        c.rect(x + i * 6, base - h, 4, h, if i < level as i32 { AMBER } else { 0x4a3820 }, 256);
+        let h = 3 + i * 5 / 8;
+        c.rect(x + i * 3, base - h, 2, h, if i < level as i32 { AMBER } else { 0x4a3820 }, 256);
     }
 }
 

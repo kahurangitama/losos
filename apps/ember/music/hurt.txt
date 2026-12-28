@@ -1,0 +1,6 @@
+# The hero is hurt.
+tempo 180
+low 58 100
+  v100 [d2 g#2]:2 c#2:3
+drums drums 90
+  v96 36:3

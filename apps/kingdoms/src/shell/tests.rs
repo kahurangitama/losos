@@ -1,4 +1,5 @@
 use super::*;
+use crate::sound::{Before, Effect, Mode, Tune};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[derive(Default)]
@@ -9,6 +10,11 @@ struct World {
     no_card: bool,
     ukrainian: bool,
     screen: Vec<u16>,
+    synth: bool,
+    /// What was played, and when the sound was last kept going.
+    heard: Vec<String>,
+    pumped: u32,
+    longest: u32,
 }
 #[derive(Clone)]
 struct Bench(Rc<RefCell<World>>);
@@ -48,6 +54,33 @@ impl Os for Bench {
     fn make_dir(&mut self, _: &str) {}
     fn language(&self) -> [u8; 4] {
         if self.0.borrow().ukrainian { *b"uk\0\0" } else { *b"en\0\0" }
+    }
+    fn has_sound(&self) -> bool {
+        self.0.borrow().synth
+    }
+    fn music(&mut self, tune: Option<Tune>) {
+        self.0.borrow_mut().heard.push(format!("{tune:?}"));
+    }
+    fn fade_music(&mut self) {
+        self.0.borrow_mut().heard.push("fade".into());
+    }
+    fn effect(&mut self, effect: Effect) {
+        self.0.borrow_mut().heard.push(format!("{effect:?}"));
+    }
+    fn pump(&mut self) -> bool {
+        let mut w = self.0.borrow_mut();
+        if w.pumped != 0 {
+            w.longest = w.longest.max(w.now - w.pumped);
+        }
+        w.pumped = w.now;
+        true
+    }
+    fn quiet(&mut self) {
+        let mut w = self.0.borrow_mut();
+        if w.pumped != 0 {
+            w.heard.push("quiet".into());
+        }
+        w.pumped = 0;
     }
 }
 
@@ -211,5 +244,67 @@ fn shots() {
             }
             std::fs::write(format!("{folder}/{name}.ppm"), ppm).unwrap();
         });
+    }
+}
+
+fn with_synth() -> Bench {
+    let b = bench();
+    b.0.borrow_mut().synth = true;
+    b
+}
+
+#[test]
+fn music_follows_the_game_and_the_menu_switches_it_off() {
+    let b = with_synth();
+    play(&b, &[D + 1, D + 1, key::RIGHT], |a| assert_eq!((a.tune, a.ctl.sound), (Some(Tune::Peace), 0)));
+    assert_eq!(b.0.borrow_mut().heard.drain(..).collect::<Vec<_>>(), ["Some(Peace)", "City"]);
+    // war with the first neighbour
+    play(&b, &[key::SOFT_L, D + 3, D + 1, D + 2, key::RIGHT], |a| assert_eq!(a.tune, Some(Tune::War)));
+    assert_eq!(b.0.borrow_mut().heard.drain(..).collect::<Vec<_>>(), ["Some(Peace)", "WarDeclared", "fade", "Some(War)"]);
+    assert!(b.0.borrow().longest <= 60, "{} ms without a pump", b.0.borrow().longest);
+    // only effects, then nothing; it is remembered
+    play(&b, &[key::SOFT_L, D + 9, D + 7, D + 7], |a| assert_eq!(a.sound, Mode::Off));
+    assert_eq!(b.0.borrow_mut().heard.drain(..).collect::<Vec<_>>(), ["Some(War)", "Select", "fade", "None", "None", "quiet"]);
+    play(&b, &[D, key::POUND], |a| assert_eq!((a.sound, a.ctl.sound), (Mode::Off, 2)));
+    assert!(b.0.borrow().heard.is_empty());
+}
+
+#[test]
+fn the_music_rests_with_the_picture() {
+    let b = with_synth();
+    play(&b, &[D + 1, D + 1], |_| {});
+    let t = b.0.borrow().now;
+    b.0.borrow_mut().heard.clear();
+    b.0.borrow_mut().script = vec![(t + 90_000, EV_KEY_DOWN, key::RIGHT), (t + 90_100, EV_KEY_UP, key::RIGHT), (t + 91_000, EV_QUIT, 0)];
+    let (mut scene, mut pixels) = (Box::new(Scene::new()), Box::new([0; STRIP]));
+    App::new(b.clone(), &mut scene, &mut pixels).run();
+    assert_eq!(b.0.borrow().heard, ["Some(Peace)", "quiet"]);
+    assert!(b.0.borrow().pumped > t + 90_000, "a key brings it back");
+}
+
+#[test]
+fn without_a_synthesizer_the_menu_says_where_it_is() {
+    let b = bench();
+    play(&b, &[D + 1, D + 1, D, key::SOFT_L, D + 9, D + 7], |a| {
+        assert_eq!((a.ctl.sound, a.status), (3, "Get the synthesizer in Caviar"));
+    });
+    assert!(b.0.borrow().heard.is_empty());
+}
+
+#[test]
+fn a_long_game_has_every_kind_of_sound() {
+    use std::collections::BTreeSet;
+    let mut heard = BTreeSet::new();
+    for seed in 0..24 {
+        let mut g = Game::campaign(seed, (seed % 4) as u8, (seed % 6) as u8);
+        g.observer = true; // the computer plays for us
+        for _ in 0..150 {
+            let b = Before::new(&g);
+            g.end_turn();
+            heard.extend(b.heard(&g).map(|e| format!("{e:?}")));
+        }
+    }
+    for e in ["Turn", "Built", "Research", "Treaty", "Trouble", "Victory", "Loss", "City", "WarDeclared", "Defeat", "Triumph"] {
+        assert!(heard.contains(e), "{e} not in {heard:?}");
     }
 }

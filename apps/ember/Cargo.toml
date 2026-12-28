@@ -1,0 +1,17 @@
+[package]
+name = "app-ember"
+version.workspace = true
+edition.workspace = true
+description = "Emberdeep: a dungeon crawler with loot on the sc-3d engine"
+
+[dependencies]
+sc-sdk.workspace = true
+sc-3d.workspace = true
+
+[features]
+device = []
+
+[[bin]]
+name = "ember"
+path = "src/bin/ember.rs"
+required-features = ["device"]

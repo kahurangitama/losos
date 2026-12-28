@@ -1,0 +1,6 @@
+# Peace or an alliance.
+tempo 110
+flute 73 96
+  v76 a4:2 d5:2 f#5:4 e5:2 d5:6
+harp 46 90
+  v64 [d4 f#4]:4 [a3 d4]:4 [d4 f#4 a4]:8

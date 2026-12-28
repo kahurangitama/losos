@@ -6,7 +6,9 @@ use crate::clock::DateTime;
 use sc_gsm::tpdu::{Concat, Deliver};
 use sc_hal::{records::crc32, Error, Storage};
 
-const FILES: [&str; 2] = ["/SMS1.BIN", "/SMS2.BIN"];
+const FILES: [&str; 2] = ["/.losos/cellular/SMS1.BIN", "/.losos/cellular/SMS2.BIN"];
+/// Where older systems kept them. `sc_hal::card::arrange` moves these files, unless there are new ones already.
+const OLD_FILES: [&str; 2] = ["/SMS1.BIN", "/SMS2.BIN"];
 const MAGIC: u32 = u32::from_le_bytes(*b"SMS1");
 /// Magic, counter, length, CRC-32 of the counter, the length and the records.
 const HEAD: usize = 16;
@@ -321,7 +323,26 @@ impl Messages {
             }
         }
         self.loaded = true;
-        let Some((counter, i)) = best else { return };
+        if let Some((counter, i)) = best {
+            self.take_in(card, buf, counter, i);
+        }
+        // an older system ran in between: what it received is added
+        let mut old = false;
+        for path in OLD_FILES {
+            if let Some((_, len)) = read(card, path, buf) {
+                self.merge(&buf[HEAD..HEAD + len]);
+                old = true;
+            }
+        }
+        if old && self.has_room() && (!self.changed || self.save(card).is_ok()) {
+            for path in OLD_FILES {
+                let _ = card.remove(path);
+            }
+        }
+        self.none_leaves();
+    }
+
+    fn take_in(&mut self, card: &mut dyn Storage, buf: &mut [u8], counter: u32, i: usize) {
         let Some((_, len)) = read(card, FILES[i], buf) else { return };
         // the card's come first, being older
         let mine = self.len;
@@ -329,7 +350,6 @@ impl Messages {
         self.data[mine..len.max(mine)].copy_from_slice(&buf[HEAD + mine..HEAD + len.max(mine)]);
         (self.len, self.counter, self.changed) = (len, counter, false);
         self.merge(&buf[HEAD..HEAD + mine]);
-        self.none_leaves();
     }
 
     /// Add records that may be here already.
@@ -480,6 +500,9 @@ mod tests {
             buf[..n].copy_from_slice(&f[..n]);
             Ok(n)
         }
+        fn remove(&mut self, path: &str) -> Result<(), Error> {
+            self.0.remove(path).map(|_| ()).ok_or(Error::NotFound)
+        }
         fn write_file_parts(&mut self, path: &str, head: &[u8], data: &[u8]) -> Result<(), Error> {
             let mut f = head.to_vec();
             f.extend(data);
@@ -547,6 +570,30 @@ mod tests {
         m.delete_talk("lifecell");
         assert_eq!(ids(&m), vec![e, c, a]);
         assert!(m.first(b).is_none());
+    }
+
+    #[test]
+    fn what_an_older_system_received_meanwhile_is_added() {
+        let (mut card, mut buf) = (Card::default(), vec![0; Messages::FILE]);
+        let one = Concat { reference: 0, part: 1, parts: 1 };
+        let mut m = Messages::new();
+        m.load(&mut card, &mut buf);
+        m.add(State::Read, T, one, "lifecell", "first").unwrap();
+        m.save(&mut card).unwrap();
+        // the older one began with an empty list, in its own place
+        let mut old = Messages::new();
+        old.load(&mut Card::default(), &mut buf);
+        old.add(State::New, [27, 1, 1, 1, 1], one, "+380", "second").unwrap();
+        let mut apart = Card::default();
+        old.save(&mut apart).unwrap();
+        let (_, file) = apart.0.into_iter().next().unwrap();
+        card.0.insert(OLD_FILES[0].into(), file);
+        for _ in 0..2 {
+            let mut n = Messages::new();
+            n.load(&mut card, &mut buf);
+            assert_eq!(ids(&n).iter().map(|&i| whole(&n, i)).collect::<Vec<_>>(), ["second", "first"]);
+            assert!(!card.0.contains_key(OLD_FILES[0]), "it is needed only once");
+        }
     }
 
     #[test]

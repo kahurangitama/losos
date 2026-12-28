@@ -16,9 +16,13 @@ canon_ref: docs/canon.ai.md
 
 `soc:all` unless marked.
 
-- **List** (`en.txt`, `uk.txt`; other languages use `en.txt`): `CAVIAR 1 <CRC-32 of icons.bin, hex>`, rows, `end\n`. Tab-separated: `id version min_os size permissions(hex) name about`; extra columns are skipped. One bad row, a duplicate id or a missing `end` rejects the whole list.
-- **Limits**: 46 apps, list 12 KiB, id and name 1..=47 bytes, id `[a-z0-9._-]` (it goes into the URL).
+- **List** (`en.txt`, `uk.txt`; other languages use `en.txt`): `CAVIAR 2 <CRC-32 of icons.bin, hex>`, rows, `end\n`. Tab-separated: `id version min_os size permissions(hex) kind category languages displays shots author name about`; extra columns are skipped, a row of an unknown kind too. One bad row, a duplicate id or a missing `end` rejects the whole list. Languages like `en,uk`, displays like `240x320,128x160`, both may be empty.
+- **Version 1** (`CAVIAR 1`, no columns between permissions and name) stays in the root of the repository for OS before 0.9.3; version 2 is in the folder `2/`.
+- **Limits**: 46 entries, list 12 KiB, 4 pictures each, id and name 1..=47 bytes, id `[a-z0-9._-]` (it goes into the URL).
 - **`icons.bin`**: 24x24 icons in list order, one LZMA stream; the CRC covers the packed bytes.
+- **Pictures**: `media/<id>-<version>.bin` = 48x48 icon and thumbnails of 120x160, `media/<id>-<version>-<n>.bin` = picture n, 240x320 RGB565; each one LZMA stream, unsigned (only shown). Fetched when the page or the picture is open, kept in `/.losos/cache/store/<CRC>.MED` and `.S<n>` until the list loses the version. Unpacked in the idle arena.
+- Apps and extensions go to `/.losos/apps`; the kind in the package must be that of the list.
+- **Display**: an entry that names displays, but not this one, cannot be installed.
 - **Package**: `apps/<id>-<version>.cvr`. The last 64 bytes are Ed25519 (`verify_strict`) over SHA-256(`"caviar app 1\0"` + all bytes before the signature). Either key in `os/store/keys` is valid.
 - **Trust**: the list is unsigned; HTTPS protects it in transit. Package id, version, permissions and size must match the list, then the signature is checked.
 - **HTTP**: `http_poll` never blocks; `End` and `Failed` end the download. A resume needs `206` with the matching `Content-Range`. No redirects, no chunked bodies; `Content-Length` is required.
@@ -27,8 +31,9 @@ canon_ref: docs/canon.ai.md
 ## Entrypoints & Refs
 
 - List parser -> `os/store/src/list.rs` (`List::parse`, `Entry::fits`)
+- Pictures -> `os/store/src/media.rs`; `mkapp store` makes them from `"shots"` in `metadata.json`
 - Install state machine -> `os/store/src/job.rs` (`Job::step`, `Job::replace`, `clean`)
-- Pages and pump -> `os/shell/src/caviar.rs` (`serve`), called from `os/shell/src/runner.rs`
+- Pages (tabs by category, app, pictures), status of the list and pump -> `os/shell/src/caviar.rs` (`Tab`, `Status`, `serve`), called from `os/shell/src/runner.rs`
 - HAL seam -> `os/hal/src/lib.rs` (`http_get`, `http_poll`, `http_stop`, `tell_time`)
 - `soc:sc6531e` transport -> `os/platform/sc6531/src/net.rs` (`Load`), `os/https`
 - Device URL and keys -> `vendor/ergo/e281/src/main.rs` (`store:`)
@@ -39,7 +44,7 @@ canon_ref: docs/canon.ai.md
 
 - Cargo feature `store` is not a default. `make fw` enables it; `make fw-emu` and `make fw-debug` do not, so those images have no Caviar.
 - Work runs only while a Caviar page is open. Back, End or a call stops it.
-- Only packages resume (`/apps/<CRC>.PRT`, CRC of id + version + size). The list and icons restart from byte 0.
+- Only packages resume (`/.losos/cache/parts/<CRC>.PRT`, CRC of id + version + size). The list and icons restart from byte 0.
 - A damaged package is deleted; after a network failure the `.PRT` stays. Unlisted `.PRT` files are removed after a good list load.
 - `replace` removes the target before the rename: after power loss the old version, the new one or the whole `.PRT` remains. Keep that order.
 - Never open the camera and keep a download: they share memory; `camera_open` stops it. `soc:sc6531e`

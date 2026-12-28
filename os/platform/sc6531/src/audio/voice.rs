@@ -9,9 +9,29 @@ use core::ptr::{read_volatile, write_volatile};
 /// Codes of 8000 Hz: the DAC's (stock 0x46d58), the ADC's in units of 4000 Hz.
 const DAC_8K: u32 = 10;
 const ADC_8K: u32 = 2;
-/// The earpiece's mixer in `B+0x20` (stock 0x48bd0) and the DAC's own switch there (stock 0x48876). It is an output of its own, without
-/// the loudspeaker's amplifier: stock's "Handset" mode turns on nothing else.
-const EAR: u32 = 1 << 8 | 1 << 9 | 1 << 12;
+/// The DAC's own switch in `B+0x20` (stock 0x48876).
+const DAC: u32 = 1 << 12;
+/// The earpiece's mixer there: stock's mode "Handset" is output 2, mask 0x40 of the table at 0xa4c20, 0x78b3c, 0x488f0. Its drivers in
+/// `B+0x1c` (bits 1, 2, 5) are on since `codec_on`. No amplifier of its own; `B+0x24` 11:8 only mutes it (15), its gain is [`EAR_GAIN`].
+pub(super) const EAR: u32 = 1 << 2 | 1 << 7 | DAC;
+/// The headphones' mixer, left and right: "Headset", output 4, mask 0x10, 0x7829c, 0x48bd0. Calls used it for the earpiece until 0.9.2.
+pub(super) const HEADSET: u32 = 1 << 8 | 1 << 9 | DAC;
+// three outputs, nothing in common but the DAC's switch
+const _: () = assert!(EAR & HEADSET == DAC && EAR & SPEAKER_MIX == DAC && HEADSET & SPEAKER_MIX == DAC);
+/// How often a call looks whether a headset is plugged in.
+const JACK_MS: u32 = 500;
+/// `B+0x24` bits 7:4 and 3:0, the gain of what goes to the earpiece: 0 is 19 dB louder than the 4 that everything else plays with
+/// (measured from outside with a tone, docs/refs/GSM.all.md, E-154).
+const EAR_GAIN: u32 = 0;
+/// How much louder the earpiece gets the voice on top, in quarters (`sc_gsm::loud`): not at all.
+const EAR_BOOST: u8 = sc_gsm::loud::PLAIN;
+static mut BOOST: u8 = sc_gsm::loud::PLAIN;
+
+/// For the job.
+pub fn boost() -> u8 {
+    // SAFETY: a byte, written by the main program only.
+    unsafe { read_volatile(&raw const BOOST) }
+}
 /// The VBC's channels DA0, DA1, AD0, AD1 in `AUDIO_CTL`.
 const CHANNELS: u32 = 0x78;
 const ACCESS: u32 = 1 << 8;
@@ -34,6 +54,8 @@ static mut SPEAKS: bool = false;
 static mut LOUD: bool = false;
 /// What it is heard from.
 static mut OUT: Out = Out::Off;
+/// A headset is plugged in, and when that was looked at.
+static mut PLUGGED: (bool, u32) = (false, 0);
 /// The user wants the loudspeaker, and since when that is so.
 static mut WANTED: (bool, u32) = (false, 0);
 /// For the DSP to take the loudness of the loudspeaker before that is switched on.
@@ -43,7 +65,13 @@ const QUIET_MS: u32 = 300;
 enum Out {
     Off,
     Ear,
+    Headset,
     Speaker,
+}
+
+/// The analog die's input 21 is the headset detector, in either of the two readings.
+pub(super) fn plugged(jack: [u8; 4]) -> bool {
+    (jack[1] | jack[3]) & 1 << 5 != 0
 }
 
 fn output(to: Out) {
@@ -52,9 +80,20 @@ fn output(to: Out) {
     if *out == to {
         return;
     }
+    // SAFETY: as above; the job only reads it.
+    unsafe { write_volatile(&raw mut BOOST, if to == Out::Ear { EAR_BOOST } else { sc_gsm::loud::PLAIN }) }
+    if to == Out::Ear {
+        // before the output is on
+        rmw(B + 0x24, !0xff, EAR_GAIN * 0x11);
+    }
     match core::mem::replace(out, to) {
         Out::Off => {}
-        Out::Ear => fld(false, B + 0x20, EAR),
+        Out::Ear => {
+            fld(false, B + 0x20, EAR);
+            apply_tune_analog();
+            mic::amplify(GAIN);
+        }
+        Out::Headset => fld(false, B + 0x20, HEADSET),
         Out::Speaker => {
             speaker(false);
             speaker_cut();
@@ -63,6 +102,7 @@ fn output(to: Out) {
     match to {
         Out::Off => {}
         Out::Ear => fld(true, B + 0x20, EAR),
+        Out::Headset => fld(true, B + 0x20, HEADSET),
         Out::Speaker => {
             fld(true, B + 0x20, SPEAKER_MIX);
             speaker(true);
@@ -91,6 +131,47 @@ fn look() {
     hw::delay_ms(10);
     played(ear);
     loop_back(false);
+}
+
+/// The sound of the call that goes on, for the console: what it is heard from, its loudness 1-9, the largest swing from the microphone and
+/// from the far side since the last look, the largest sample that lies ready for the DSP to play, `B+0x18`, `+0x1c`, `+0x20`, `+0x24`,
+/// VBC `+0x40`, `+0x44`, `+0x48`. `ask`: 0x100 | gain sets the earpiece's analog gain first, only one step at a time and never the mute;
+/// 0x400 | quarters sets the boost of the voice, 1 to 8 times;
+/// 0x200 takes the largest samples that really go to the DAC as the last value, the other side misses a quarter of a second.
+#[cfg(feature = "usb-debug")]
+pub fn measure(ask: u32) -> Option<[u32; 13]> {
+    // SAFETY: only the main program is here.
+    if !ready() || unsafe { OUT == Out::Off } {
+        return None;
+    }
+    if ask & 0x100 != 0 {
+        let (want, is) = (ask & 0xf, hw::adi_read(B + 0x24) & 0xf);
+        if want == 15 || want.abs_diff(is) > 1 {
+            return None;
+        }
+        rmw(B + 0x24, !0xff, want * 0x11);
+    }
+    if ask & 0x400 != 0 {
+        // SAFETY: as in `output`.
+        unsafe { write_volatile(&raw mut BOOST, (ask as u8).clamp(4, 32)) }
+    }
+    let mut dac = 0;
+    if ask & 0x200 != 0 {
+        look();
+        dac = seen().1[4..].iter().flatten().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+    }
+    let vbc = crate::irq::masked(|| {
+        hw::set(AUDIO_CTL, ARM_WORKS);
+        let v = [0x40, 0x44, 0x48].map(|r| hw::rd((VBC + r) as usize));
+        hw::clr(AUDIO_CTL, ARM_WORKS);
+        v
+    });
+    let [mic, far] = crate::dsp::service::swings();
+    let a = [0x18, 0x1c, 0x20, 0x24].map(|r| hw::adi_read(B + r));
+    // SAFETY: as above
+    let out = unsafe { OUT as u32 };
+    let ready = crate::dsp::shared_sound()[0] as u32;
+    Some([out, crate::dsp::service::net().call.volume as u32, mic as u32, far as u32, ready, a[0], a[1], a[2], a[3], vbc[0], vbc[1], vbc[2], dac as u32])
 }
 
 /// The codec belongs to a call.
@@ -138,8 +219,14 @@ pub fn follow(call: bool, aloud: bool) {
     if wanted.0 != aloud {
         *wanted = (aloud, hw::millis());
     }
+    // SAFETY: as above
+    let headset = unsafe { &mut *(&raw mut PLUGGED) };
+    if speaks && (unsafe { OUT == Out::Off } || hw::millis().wrapping_sub(headset.1) >= JACK_MS) {
+        *headset = (plugged(crate::power::jack_raw()), hw::millis());
+    }
     output(match speaks {
         false => Out::Off,
+        true if !aloud && headset.0 => Out::Headset,
         true if !aloud => Out::Ear,
         true if hw::millis().wrapping_sub(wanted.1) < QUIET_MS => Out::Off,
         true => Out::Speaker,
@@ -283,7 +370,7 @@ pub fn played(out: &mut [[i16; 20]]) {
     }
 }
 
-fn end() {
+pub(super) fn end() {
     unsafe { write_volatile(&raw mut READY, false) }
     hw::set(AUDIO_CTL, ACCESS | ARM_WORKS);
     hw::clr(SWITCHES, 0xf800);

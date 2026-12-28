@@ -1,0 +1,8 @@
+# A new city, or one taken.
+tempo 144
+trumpet 56 92
+  v88 g4:2 c5:2 e5:2 g5:4 e5:2 g5:8
+brass 61 80
+  v78 e4:2 g4:2 c5:2 [c4 e4 g4]:4 [c4 e4 g4]:2 [c4 e4 c5]:8
+bells 14 70
+  r:12 v70 c5:12

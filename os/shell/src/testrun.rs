@@ -24,6 +24,7 @@ fn index_of(name: &str) -> usize {
 /// Make the list's switch rows show the real state.
 pub fn refresh_switches<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell) {
     shell.set_test_value(index_of("Light sleep"), if sys.platform.sleep_on() { "On" } else { "Off" });
+    shell.set_test_value(index_of("Loudspeaker"), if shell.speaker_off { "Off" } else { "On" });
     shell.set_test_value(index_of("Torch"), if sys.platform.torch_on() { "On" } else { "Off" });
     shell.set_test_value(index_of("Keypad light"), if sys.platform.keypad_light_on() { "On" } else { "Off" });
     #[cfg(feature = "watchdog")]
@@ -152,6 +153,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         "Light sleep" => {
             let want = !sys.platform.sleep_on();
             sys.platform.set_sleep(want);
+            false
+        }
+        "Loudspeaker" => {
+            shell.speaker_off = !shell.speaker_off;
             false
         }
         "Torch" => {

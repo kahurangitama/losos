@@ -4,7 +4,7 @@
 //! windows at 0x6000_0000 (index 0 = command, index 1 = data at +0x2_0000), LCDC at 0x20d0_0000.
 use crate::hw::*;
 use sc_hal::layer::{Blend, Layer, Pixels};
-use sc_hal::{ramp_rgb565, ramp_rgb666, ColorMode, Display, LcdBus, McuTiming, Rows};
+use sc_hal::{ramp_rgb565, ramp_rgb666, ColorMode, Display, LcdBus, McuTiming, Picture, Rows};
 
 const LCM_REG: usize = 0x2080_0000;
 const LCDC: usize = 0x20d0_0000;
@@ -190,9 +190,16 @@ pub struct LcdcDisplay {
     mode: ColorMode,
     /// Which scratch buffer the next RGB666 chunk goes to.
     flip: u8,
+    /// How the panel driver sets its voltages and curves, if it can.
+    tune: Option<fn(&mut Lcm, Picture)>,
 }
 
 impl LcdcDisplay {
+    /// Let `set_picture` reach the panel driver.
+    pub fn on_picture(&mut self, tune: fn(&mut Lcm, Picture)) {
+        self.tune = Some(tune);
+    }
+
     /// `lcm` must already have the panel initialised and RAMWR issued (see the panel driver).
     /// `fb.len()` must be `w*h`.
     pub fn new(lcm: &Lcm, fb: &'static mut [u16], w: u16, h: u16) -> Self {
@@ -227,7 +234,7 @@ impl LcdcDisplay {
         let mut d = LcdcDisplay {
             #[cfg(feature = "usb-debug")]
             console: crate::usb::debug::Console::default(),
-            front: own, own, changed, stale: Rows::NONE, partial: true, guard: true, w, h, cx: 0, cy: 0, win: (0, 0, w - 1, h - 1), dirty: true, busy: false, cs: lcm.cs, mode: ColorMode::Rgb565, flip: 0 };
+            front: own, own, changed, stale: Rows::NONE, partial: true, guard: true, w, h, cx: 0, cy: 0, win: (0, 0, w - 1, h - 1), dirty: true, busy: false, cs: lcm.cs, mode: ColorMode::Rgb565, flip: 0, tune: None };
         d.flush();
         d
     }
@@ -447,6 +454,15 @@ impl Display for LcdcDisplay {
         self.changed.add(0, self.h - 1);
         self.dirty = true;
         self.flush();
+    }
+    fn set_picture(&mut self, picture: Picture) {
+        let Some(tune) = self.tune else { return };
+        self.wait_done();
+        let mut lcm = Lcm { cs: self.cs };
+        lcm.set_mode(1);
+        tune(&mut lcm, picture);
+        lcm.send(0, 0x2c);
+        lcm.set_mode(0x28);
     }
     fn color_ramp(&mut self, y0: u16, h: u16, channel: u8, mode: ColorMode) {
         self.wait_done();

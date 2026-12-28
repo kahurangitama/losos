@@ -1,0 +1,17 @@
+[package]
+name = "app-mail"
+version.workspace = true
+edition.workspace = true
+description = "E-mail: IMAP and SMTP over the phone's own TLS"
+
+[dependencies]
+sc-sdk.workspace = true
+losos-mail = { path = "core" }
+
+[features]
+device = []
+
+[[bin]]
+name = "mail"
+path = "src/bin/mail.rs"
+required-features = ["device"]

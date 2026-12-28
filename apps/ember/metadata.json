@@ -1,0 +1,17 @@
+{
+  "id": "com.sc6531e.ember",
+  "name": "Emberdeep",
+  "vendor": "LOSOS",
+  "version": "1.1.0",
+  "min_os": "0.9.3",
+  "about": {
+    "en": "A 3D dungeon crawler: endless dungeons, warrior or mage, monsters, loot and one ember between you and the dark.",
+    "uk": "Підземелля в 3D: щоразу нові глибини, воїн або маг, монстри, лут і одна жарина між вами й темрявою."
+  },
+  "category": "games",
+  "languages": ["en", "uk"],
+  "screens": ["240x320"],
+  "shots": "shots",
+  "icons": "icons",
+  "permissions": ["display.direct"]
+}

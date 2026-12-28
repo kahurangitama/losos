@@ -116,7 +116,27 @@ pub(crate) fn logo() -> Option<(u16, u16, &'static [u8])> {
             i += 1;
         }
     });
-    whole.then_some((w, h, buf))
+    if !whole {
+        return None;
+    }
+    // Half as wide and high, or it would not leave room for the lines under it. The small picture goes to the start of the large one: first
+    // all colours, then the opacity, whose source lies behind.
+    let (w2, h2) = (w as usize / 2, h as usize / 2);
+    let (w, m) = (w as usize, w2 * h2);
+    let four = |x: usize, y: usize| [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| (y * 2 + j) * w + x * 2 + i);
+    for i in 0..m {
+        let at = four(i % w2, i / w2);
+        // colours count as much as they can be seen
+        let sum: u32 = at.iter().map(|&p| buf[n * 2 + p] as u32).sum::<u32>().max(1);
+        let mean = |shift: u32, mask: u32| at.iter().map(|&p| (u16::from_le_bytes([buf[p * 2], buf[p * 2 + 1]]) as u32 >> shift & mask) * buf[n * 2 + p] as u32).sum::<u32>() / sum;
+        let c = (mean(11, 31) << 11 | mean(5, 63) << 5 | mean(0, 31)) as u16;
+        buf[i * 2..i * 2 + 2].copy_from_slice(&c.to_le_bytes());
+    }
+    for i in 0..m {
+        let sum: u32 = four(i % w2, i / w2).iter().map(|&p| buf[n * 2 + p] as u32).sum();
+        buf[m * 2 + i] = (sum / 4) as u8;
+    }
+    Some((w2 as u16, h2 as u16, &buf[..m * 3]))
 }
 
 /// The tiles a new phone starts with, on the keys 1 to 9, *, 0 and #. The others follow.
@@ -233,7 +253,7 @@ impl Shell {
     }
 
     /// The icon of a tile at (x, y): its own, or the first letter of the name on a colour.
-    fn tile_icon<H: Host>(&self, host: &H, p: Obj, tile: &Tile, slot: usize, side: i32, x: i32, y: i32) -> Obj {
+    pub(crate) fn tile_icon<H: Host>(&self, host: &H, p: Obj, tile: &Tile, slot: usize, side: i32, x: i32, y: i32) -> Obj {
         if let Some(px) = app_icon(host, tile, slot, side as usize) {
             let icon = p.icon_image(side as u16, side as u16, px);
             icon.set_pos(x, y);
@@ -407,10 +427,12 @@ impl Shell {
 
     pub(crate) fn menu_options_screen(&mut self, root: Obj) {
         title(root, "Options");
-        for (i, t) in ["Move", "Info"].into_iter().enumerate() {
-            self.rows[i] = Some(row(root, 42 + i as i32 * ROW, None, tr(t)));
+        // what is in the firmware cannot go
+        let all = if self.info_tile.as_ref().is_some_and(|t| t.kind() == Kind::Card) { &["Move", "Info", "Delete"][..] } else { &["Move", "Info"] };
+        for (i, &t) in all.iter().enumerate() {
+            self.rows[i] = Some(row(root, 42 + i as i32 * row_h(), None, tr(t)));
         }
-        self.count = 2;
+        self.count = all.len();
         softkeys(root, "Select", "Back");
     }
 

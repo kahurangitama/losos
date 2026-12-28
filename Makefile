@@ -30,10 +30,13 @@ EMU         ?= emu/sc6531/target/release/sc6531efm
 KEYS        ?= 8:60000000:300000,15:62000000:300000,8:64000000:300000
 STOP_US     ?= 70000000
 BRINGUP_STOP_US ?= 120000000
-APPS         = books browser calculator calendar clock keys files radio
-FAST_APPS    = nes gb music gallery video demo3d racer kingdoms camera recorder
+APPS         = books browser mail calculator calendar clock keys files radio
+FAST_APPS    = nes gb music gallery video demo3d racer kingdoms ember camera recorder
 
-.PHONY: bundled store store-sim store-serve lang input fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot
+# Files of the languages, named by their code; used by several rules below
+LANGS        = $(basename $(notdir $(wildcard lang/*.txt)))
+INPUTS       = $(basename $(notdir $(wildcard lang/input/*.txt)))
+.PHONY: exts bundled store store-sim store-serve lang input fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot
 test:
 	$(CARGO) test
 
@@ -61,18 +64,40 @@ apps:
 	  $(CARGO) run -q -p mkapp -- elf --meta apps/$$a/metadata.json build/apps/$$a.elf -o build/apps/$$a.cvr || exit 1; \
 	done
 
+# Extensions (docs/dist/CAVIAR.ai.md): code like apps, or a package around a file of `make lang` and `make input`.
+CODE_EXTS    = wallpapers
+# the same, built for speed
+FAST_EXTS    = synth
+DATA_EXTS    = $(LANGS:%=lang-%) $(INPUTS:%=input-%)
+exts: lang input
+	mkdir -p build/exts
+	for a in $(CODE_EXTS); do \
+	  RUSTFLAGS="-C target-cpu=arm926ej-s -C relocation-model=pic" $(CARGO) build -p ext-$$a --features device --bin $$a \
+	    --release --target $(TARGET) $(BUILD_STD) --target-dir build/target/app || exit 1; \
+	  cp build/target/app/$(TARGET)/release/$$a build/exts/$$a.elf; \
+	  $(CARGO) run -q -p mkapp -- elf --meta ext/$$a/metadata.json build/exts/$$a.elf -o build/exts/$$a.cvr || exit 1; \
+	done
+	for a in $(FAST_EXTS); do \
+	  RUSTFLAGS="-C target-cpu=arm926ej-s -C relocation-model=pic -C target-feature=-thumb-mode" $(CARGO) build -p ext-$$a --features device --bin $$a \
+	    --profile fast --target $(TARGET) $(BUILD_STD) --target-dir build/target/appfast || exit 1; \
+	  cp build/target/appfast/$(TARGET)/fast/$$a build/exts/$$a.elf; \
+	  $(CARGO) run -q -p mkapp -- elf --meta ext/$$a/metadata.json build/exts/$$a.elf -o build/exts/$$a.cvr || exit 1; \
+	done
+	for l in $(LANGS); do $(CARGO) run -q -p mkapp -- data --meta ext/lang-$$l/metadata.json build/lang/$$l.lng -o build/exts/lang-$$l.cvr || exit 1; done
+	for l in $(INPUTS); do $(CARGO) run -q -p mkapp -- data --meta ext/input-$$l/metadata.json build/input/$$l.inp -o build/exts/input-$$l.cvr || exit 1; done
+
 # The apps that are in the firmware itself (vendor/ergo/e281/build.rs) and work without a card.
-BUNDLED      = files
+BUNDLED      =
 bundled:
-	$(MAKE) apps APPS="$(BUNDLED)" FAST_APPS=
+	$(if $(BUNDLED),$(MAKE) apps APPS="$(BUNDLED)" FAST_APPS=)
 
 # The app store (docs/STORE.md). The key stays outside the repository.
 CAVIAR_KEY  ?= $(HOME)/.config/caviar/main.pem
 STORE       ?= build/store-sim
 store:
-	$(CARGO) run -q -p mkapp -- store --key $(CAVIAR_KEY) --meta apps $(foreach a,$(APPS) $(FAST_APPS),build/apps/$(a).cvr) -o build/store
+	$(CARGO) run -q -p mkapp -- store --key $(CAVIAR_KEY) --meta apps --meta ext $(foreach a,$(APPS) $(FAST_APPS),build/apps/$(a).cvr) $(foreach e,$(CODE_EXTS) $(FAST_EXTS) $(DATA_EXTS),build/exts/$(e).cvr) -o build/store/2
 # app=its place in NATIVE_APPS of the simulator
-SIM_APPS     = keys=0 radio=2 files=3 recorder=5 video=6 camera=7 browser=9
+SIM_APPS     = keys=0 radio=2 files=3 recorder=5 video=6 camera=7 browser=9 mail=12 ember=13
 store-sim:
 	mkdir -p build/store-sim/cvr
 	for a in $(SIM_APPS); do \
@@ -82,21 +107,19 @@ store-sim:
 store-serve:
 	$(CARGO) run -q -p mkapp -- serve $(STORE)
 
-# Interface languages: every lang/*.txt becomes a pack for /lang on the card (docs/LANGUAGES.md).
-LANGS        = $(basename $(notdir $(wildcard lang/*.txt)))
+# Interface languages: every lang/*.txt becomes a pack for an extension (docs/LANGUAGES.md).
 lang:
 	mkdir -p build/lang
 	for l in $(LANGS); do $(CARGO) run -q -p mkapp -- lang lang/$$l.txt -o build/lang/$$l.lng || exit 1; done
 
-# Text entry: every lang/input/*.txt becomes a module for /input on the card. T9 needs the words from tools/fetch_words.py.
-INPUTS       = $(basename $(notdir $(wildcard lang/input/*.txt)))
+# Text entry: every lang/input/*.txt becomes a module for an extension. T9 needs the words from tools/fetch_words.py.
 input:
 	mkdir -p build/input
 	for l in $(INPUTS); do w=lang/words/$$l.txt; [ -f $$w ] || { echo "$$w is missing (tools/fetch_words.py): no T9"; w=/dev/null; }; \
 	  $(CARGO) run -q -p mkapp -- input lang/input/$$l.txt -w $$w -o build/input/$$l.inp || exit 1; done
 
-sdimg: apps lang input
-	$(CARGO) run -q -p mkapp -- image -o build/sd.img $(foreach l,$(LANGS),--pic build/lang/$(l).lng=LANG/$(l).lng) $(foreach l,$(INPUTS),--pic build/input/$(l).inp=INPUT/$(l).inp) $(foreach a,$(APPS) $(FAST_APPS),build/apps/$(a).cvr) $(foreach r,$(ROMS),--rom $(r))
+sdimg: apps exts
+	$(CARGO) run -q -p mkapp -- image -o build/sd.img $(foreach e,$(CODE_EXTS) $(FAST_EXTS) $(DATA_EXTS),--pic build/exts/$(e).cvr=EXT/$(e).cvr) $(foreach a,$(APPS) $(FAST_APPS),build/apps/$(a).cvr) $(foreach r,$(ROMS),--rom $(r))
 
 pinmap: vendor/ergo/e281/src/pinmap.rs
 vendor/ergo/e281/src/pinmap.rs:

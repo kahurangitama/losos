@@ -9,7 +9,7 @@ use core::fmt::Write;
 use sc_hal::dsp::PhoneCall;
 use sc_hal::{records::crc32, Error, Storage};
 
-const PATH: &str = "/CALLS.BIN";
+const PATH: &str = "/.losos/cellular/CALLS.BIN";
 const MAGIC: [u8; 4] = *b"CAL2";
 /// Without the totals and the lengths of the calls: entries of `OLD_ENTRY` bytes.
 const OLD_MAGIC: [u8; 4] = *b"CAL1";

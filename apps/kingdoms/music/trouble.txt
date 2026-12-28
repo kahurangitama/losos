@@ -1,0 +1,6 @@
+# Trouble: a revolt or a disaster.
+tempo 120
+strings 44 104
+  v84 [c4 eb4 gb4]:6 [b3 d4 f4]:8
+drum 47 100
+  v80 c2:2 c2:4 b1:8

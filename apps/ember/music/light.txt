@@ -1,0 +1,6 @@
+# Fire catches.
+tempo 170
+bells 9 76
+  v66 a5:1 e6:1 a6:5
+warm 89 76
+  v70 [a3 e4]:7

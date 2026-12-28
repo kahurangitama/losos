@@ -1,0 +1,20 @@
+# Below: steps in the dark. D phrygian, few notes and much room.
+tempo 84
+low 43 84 pan 60
+  v76
+  ( d2:6 r:2 d2:2 r:2 eb2:4 | d2:6 r:2 a1:4 c2:4 | )x4
+  ( g1:6 r:2 g1:2 r:2 ab1:4 | g1:6 r:2 d2:4 eb2:4 | a1:6 r:2 a1:2 r:2 bb1:4 | a1:8 c2:4 eb2:4 | )x2
+drops 11 66 pan 84
+  r:32 |
+  v58 a5:2 r:6 eb5:2 r:6 | r:4 d5:2 r:10 | r:8 g5:2 f5:2 r:4 | eb5:2 r:14 |
+  a5:2 r:6 bb5:2 r:6 | r:12 d5:4 |
+  d5:2 r:6 g5:2 r:6 | r:4 bb5:2 a5:2 r:8 | c5:2 r:6 eb5:2 r:6 | r:16 |
+  d6:2 r:6 bb5:2 r:6 | g5:2 r:14 | a5:2 c6:2 r:12 | bb5:4 a5:4 r:8 |
+choir 52 58 pan 40
+  r:64 |
+  v54 [d3 a3]:16 | [eb3 bb3] | [d3 a3] | [c3 g3] |
+  ( [g2 d3 bb3]:16 | [g2 d3 a3] | [a2 e3 c4] | [a2 eb3 c4] | )x2
+drums drums 74
+  v64
+  ( 41:2 r:6 41:1 41:1 r:6 | 41:2 r:10 v44 76:1 r:1 v64 45:2 | )x4
+  ( 41:2 r:4 45:2 41:1 41:1 r:6 | 41:2 r:6 45:2 r:4 v44 77:1 77:1 v64 | )x4

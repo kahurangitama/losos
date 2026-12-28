@@ -71,6 +71,15 @@ impl Ui {
     pub fn screen(&self) -> Obj {
         Obj { api: self.0, raw: (self.0.screen)() }
     }
+    /// Width of `text` as one line of a label in `font`, and the height of a line. `None` on a system that does not tell (before 0.9.5).
+    pub fn text_size(&self, font: u32, text: &str) -> Option<(i32, i32)> {
+        let api = self.0;
+        if (api.size as usize) < core::mem::offset_of!(UiApi, text_size) + core::mem::size_of::<usize>() {
+            return None;
+        }
+        let n = (api.text_size)(font, text.as_ptr(), text.len());
+        Some(((n & 0xffff) as i32, (n >> 16) as i32))
+    }
     /// Clear the screen and draw the standard page: status bar, title, soft-key labels.
     pub fn page(&self, title: &str, left: &str, right: &str) -> Obj {
         let s = self.screen();

@@ -1,0 +1,4 @@
+# Somebody falls to dust.
+tempo 180
+drums drums 92
+  v96 [36 41]:1 v80 38:1 v60 70:2

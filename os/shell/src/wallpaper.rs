@@ -1,23 +1,65 @@
-//! The wallpapers the firmware brings along. The `losos-wallpaper` styles are computed pixel by pixel, too slow for every
-//! redraw, so they are painted into a frame like a photo, again and again if they are to move; the gradients are drawn straight into the display's frame.
+//! The wallpapers: gradients the shell draws itself, and those an extension computes (`sc_kernel::ext::Engine`). The latter are too
+//! slow for every redraw, so they are painted into a frame like a photo, again and again if they are to move.
 use crate::draw::Text;
 use core::fmt::Write;
-use losos_wallpaper::{Config, Palette, Renderer, Rgb, Style, Work};
+use core::ptr::{addr_of, addr_of_mut};
+use sc_abi::{wallpaper as ask, WallpaperCall};
+use sc_hal::{Display, Keypad, Platform, Storage};
 use sc_image::{Frame, H, W};
+use sc_kernel::{ext::STYLES, System};
 use sc_nui::Obj;
 
-pub const BUILT_IN: [&str; 8] = ["Aurora", "Ocean", "Plasma", "Orbs", "Crystal", "Sunset", "Midnight", "Twilight"];
-/// The one of a new phone: the gradient of the design (56:971).
-pub const DEFAULT: usize = BUILT_IN.len() - 1;
-/// How the settings name them; the numbers are saved, so they never change their meaning. `#0` was a picture that is gone:
-/// whoever had it gets the first one.
-pub const TAGS: [&str; 8] = ["#1", "#3", "#5", "#6", "#7", "#2", "#4", "#8"];
-const STYLES: usize = Style::ALL.len();
+/// Those of the shell, after the ones of the extension.
+const OWN: [&str; 3] = ["Sunset", "Midnight", "Twilight"];
+/// How the settings name the shell's own. The numbers are saved, so they never change their meaning: the others were styles when they
+/// were part of the firmware (`OLD`), and #0 was a picture that is gone.
+const TAGS: [&str; OWN.len()] = ["#2", "#4", "#8"];
+const OLD: [(&str, &str); 5] = [("#1", "Aurora"), ("#3", "Ocean"), ("#5", "Plasma"), ("#6", "Orbs"), ("#7", "Crystal")];
 /// The look of a wallpaper nobody chose.
 const FIRST_LOOK: u32 = 42;
 
-/// Top, middle and bottom colour of the entries after the styles.
-const GRADIENTS: [[u32; 3]; DEFAULT - STYLES] = [[0x2b1b4e, 0xb3486b, 0xe8935c], [0x05070f, 0x141c33, 0x2b3152]];
+/// Top, middle and bottom colour of the first of `OWN`; the last one, that of a new phone, is the gradient of the design (56:971).
+const GRADIENTS: [[u32; 3]; OWN.len() - 1] = [[0x2b1b4e, 0xb3486b, 0xe8935c], [0x05070f, 0x141c33, 0x2b3152]];
+
+/// Names of the wallpapers of the extension, and how many there are.
+static mut NAMES: ([Text; STYLES], usize) = ([const { Text::new() }; STYLES], 0);
+
+fn names() -> &'static [Text] {
+    // SAFETY: the UI runs on one thread; `set_styles` is called between two screens.
+    let n = unsafe { &*addr_of!(NAMES) };
+    &n.0[..n.1]
+}
+
+/// The extension has these wallpapers; none without one.
+pub fn set_styles<'a>(all: impl Iterator<Item = &'a str>) {
+    // SAFETY: as above.
+    let n = unsafe { &mut *addr_of_mut!(NAMES) };
+    n.1 = 0;
+    for (to, name) in n.0.iter_mut().zip(all) {
+        *to = Text::new();
+        let _ = to.write_str(name);
+        n.1 += 1;
+    }
+}
+
+/// Wallpapers of the extension.
+pub fn styles() -> usize {
+    names().len()
+}
+/// All that are no pictures.
+pub fn count() -> usize {
+    styles() + OWN.len()
+}
+/// The one of a new phone.
+pub fn default() -> usize {
+    count() - 1
+}
+pub const DEFAULT_NAME: &str = OWN[OWN.len() - 1];
+
+/// The name of wallpaper `n` in English.
+pub fn name(n: usize) -> Option<&'static str> {
+    names().get(n).map(|t| t.as_str()).or_else(|| OWN.get(n.checked_sub(styles())?).copied())
+}
 
 #[derive(Clone, Copy)]
 pub enum Wallpaper {
@@ -33,12 +75,10 @@ impl Wallpaper {
     /// What is shown until the runner has painted or loaded the chosen one.
     pub(crate) const PLAIN: Wallpaper = Wallpaper::Theme;
 
-    /// The built-in wallpaper `n`, if it needs no frame.
+    /// Wallpaper `n`, if it needs no frame.
     pub fn gradient(n: usize) -> Option<Wallpaper> {
-        if n == DEFAULT {
-            return Some(Wallpaper::Theme);
-        }
-        GRADIENTS.get(n.checked_sub(STYLES)?).map(|&g| Wallpaper::Gradient(g))
+        let own = n.checked_sub(styles()).filter(|&i| i < OWN.len())?;
+        Some(GRADIENTS.get(own).map_or(Wallpaper::Theme, |&g| Wallpaper::Gradient(g)))
     }
 
     pub(crate) fn show(self, root: Obj) {
@@ -59,21 +99,22 @@ impl Wallpaper {
 
 /// Colour themes for the styles. The numbers are saved, so new ones go to the end; the first one leaves each style its own.
 pub const COLORS: [&str; 9] = ["Original", "Aurora", "Ocean", "Plasma", "Orbs", "Crystal", "Sunset", "Jade", "Ice"];
-const PALETTES: [Palette; COLORS.len() - 1] = [
-    Palette::AURORA,
-    Palette::OCEAN,
-    Palette::PLASMA,
-    Palette::ORBS,
-    Palette::CRYSTAL,
-    Palette::SUNSET,
-    Palette::JADE,
-    Palette::ICE,
+/// Base, shadow, body, accent and light of the themes after the first.
+const PALETTES: [[u32; 5]; COLORS.len() - 1] = [
+    [0x05091c, 0x1a1658, 0x3836be, 0x0de2ae, 0xa9ffe0],
+    [0x070d2d, 0x132170, 0x1259c6, 0x0cc2cc, 0xa6fbe2],
+    [0x0f062a, 0x311483, 0x7326e1, 0xf03d9f, 0xffac6c],
+    [0x060c1d, 0x21146a, 0x6d45e2, 0x0cd3d9, 0xdcf0ff],
+    [0x090e27, 0x262274, 0x3757c8, 0x0cc9bf, 0xb9f6e7],
+    [0x19082e, 0x551a6f, 0xcc306c, 0xff7143, 0xffe099],
+    [0x041216, 0x083a45, 0x127574, 0x3fd688, 0xe0fea6],
+    [0x091127, 0x1c2e72, 0x3579da, 0x5dcdf7, 0xe8faff],
 ];
 
 /// The main colours of a theme, to show it in a list.
 pub fn swatch(colors: usize) -> Option<[u32; 4]> {
-    let p = PALETTES.get(colors.checked_sub(1)?)?;
-    Some([p.shadow, p.body, p.accent, p.light].map(|Rgb { r, g, b }| (r as u32) << 16 | (g as u32) << 8 | b as u32))
+    let [_, shadow, body, accent, light] = *PALETTES.get(colors.checked_sub(1)?)?;
+    Some([shadow, body, accent, light])
 }
 
 /// Time between two frames of a moving wallpaper: painting takes 15-45 ms, sending it to the display 19 ms.
@@ -91,20 +132,23 @@ pub fn new_look(last: u32, noise: u32) -> u32 {
     x ^ x >> 13
 }
 
-/// The built-in wallpaper `n` as it is saved: its tag and its look.
+/// Wallpaper `n` as it is saved: its tag, or for one of the extension its name, and its look.
 pub fn source(n: usize, look: u32) -> Text {
     let mut out = Text::new();
-    let _ = match n < STYLES {
-        true => write!(out, "{}:{look:08x}", TAGS[n]),
-        false => write!(out, "{}", TAGS[n]),
+    let _ = match names().get(n) {
+        Some(name) => write!(out, "#{}:{look:08x}", name.as_str()),
+        None => write!(out, "{}", TAGS[(n - styles()).min(TAGS.len() - 1)]),
     };
     out
 }
 
-/// What [`source`] was made of. Saves of older versions have no look.
-pub fn parse(source: &str) -> (usize, u32) {
+/// What [`source`] was made of. `None` for the wallpaper of an extension that is not there (now). Saves of older versions have no look.
+pub fn parse(source: &str) -> (Option<usize>, u32) {
     let (tag, look) = source.split_once(':').unwrap_or((source, ""));
-    (TAGS.iter().position(|&t| t == tag).unwrap_or(0), u32::from_str_radix(look, 16).unwrap_or(FIRST_LOOK << 16))
+    let look = u32::from_str_radix(look, 16).unwrap_or(FIRST_LOOK << 16);
+    let own = TAGS.iter().position(|&t| t == tag).map(|i| styles() + i);
+    let named = OLD.iter().find(|o| o.0 == tag).map_or(tag.trim_start_matches('#'), |o| o.1);
+    (own.or_else(|| style(named)), look)
 }
 
 /// Where the movement of the wallpaper is.
@@ -133,23 +177,20 @@ impl Motion {
     }
 }
 
-/// The style that is the built-in wallpaper `name`. Files are listed with their extension.
+/// The wallpaper `name` of the extension. Files are listed with their extension.
 pub fn style(name: &str) -> Option<usize> {
-    BUILT_IN[..STYLES].iter().position(|&n| n == name)
+    names().iter().position(|n| n.as_str() == name)
 }
 
-/// Paint the built-in wallpaper `n`, one of the styles, into `frame`.
-pub fn paint(n: usize, colors: usize, look: u32, phase: u16, frame: &mut Frame, work: &mut [u8]) {
-    let mut config = Config::new(Style::ALL[n], look >> 16);
-    if let Some(&p) = colors.checked_sub(1).and_then(|i| PALETTES.get(i)) {
-        config.palette = p;
-    }
-    let Ok(mut renderer) = Renderer::new(config, W, H) else { return };
-    renderer.set_phase(phase);
-    // SAFETY: `Work` is only integers, valid for any contents; `align_to_mut` takes care of the alignment.
-    if let (_, [work, ..], _) = unsafe { work.align_to_mut::<Work>() } {
-        let _ = renderer.frame565(work, frame);
-    }
+/// Let the extension paint its wallpaper `n` into `frame`. False if it did not.
+pub fn paint<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, n: usize, colors: usize, look: u32, phase: u16, frame: &mut Frame, work: &mut [u8]) -> bool {
+    let colors = colors.checked_sub(1).and_then(|i| PALETTES.get(i)).copied().unwrap_or([ask::OWN; 5]);
+    let skip = work.as_ptr().align_offset(8).min(work.len());
+    let work = &mut work[skip..];
+    sys.call_engine(&mut WallpaperCall {
+        op: ask::PAINT, index: n as u32, name: [0; 24], colors, seed: look >> 16, phase: phase as u32,
+        width: W as u32, height: H as u32, frame: frame.as_mut_ptr(), work: work.as_mut_ptr(), work_len: work.len() as u32,
+    })
 }
 
 /// Darken a photo a little, so that the white clock and labels stay readable on it.
@@ -181,33 +222,21 @@ mod tests {
     }
 
     #[test]
-    fn looks_are_saved() {
+    fn choices_are_saved_and_outlive_the_extension() {
         let look = new_look(1, 2);
         assert_ne!(look, new_look(look, 2));
-        for n in 0..BUILT_IN.len() {
-            assert_eq!(parse(source(n, look).as_str()), (n, if n < STYLES { look } else { FIRST_LOOK << 16 }));
+        set_styles(["Aurora", "Ocean"].into_iter());
+        assert_eq!((count(), name(1), name(2), name(4), name(5)), (5, Some("Ocean"), Some("Sunset"), Some(DEFAULT_NAME), None));
+        for n in 0..count() {
+            assert_eq!(parse(source(n, look).as_str()), (Some(n), if n < 2 { look } else { FIRST_LOOK << 16 }));
+            assert_eq!(Wallpaper::gradient(n).is_some(), n >= 2);
         }
-        assert_eq!(parse("#3"), (1, FIRST_LOOK << 16));
-        assert_eq!(parse("#0"), (0, FIRST_LOOK << 16));
-        assert_eq!(parse("#3:x"), (1, FIRST_LOOK << 16));
-    }
-
-    #[test]
-    fn styles_paint_in_the_decoders_memory() {
-        let mut work = [0xffu8; 65536];
-        let mut frame = [0u16; W * H];
-        for n in 0..STYLES {
-            assert_eq!(style(BUILT_IN[n]), Some(n));
-            frame.fill(0);
-            paint(n, 0, n as u32 * 0x1234_5678, 0x8000, &mut frame, &mut work[1..]);
-            assert!(frame.iter().filter(|&&p| p != 0).count() > W * H / 2, "{}", BUILT_IN[n]);
-        }
-        assert_eq!(style("Sunset"), None);
-        let mut other = [0u16; W * H];
-        paint(0, 1, 7, 0, &mut frame, &mut work);
-        paint(0, 0, 7, 0, &mut other, &mut work);
-        assert!(frame == other); // its own colours
-        paint(0, 6, 7, 0, &mut other, &mut work);
-        assert!(frame != other);
+        // saves of the firmware that had them built in
+        assert_eq!((parse("#3"), parse("#1:0000002a"), parse("#3:x").0), ((Some(1), FIRST_LOOK << 16), (Some(0), 42), Some(1)));
+        assert_eq!((parse("#0").0, parse("#5").0, parse("").0), (None, None, None));
+        let saved = source(1, look);
+        set_styles(core::iter::empty());
+        assert_eq!((count(), name(default()), parse(saved.as_str()), parse("#8").0), (3, Some(DEFAULT_NAME), (None, look), Some(2)));
+        assert!(Wallpaper::gradient(3).is_none());
     }
 }

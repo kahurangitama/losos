@@ -287,6 +287,33 @@ impl Console {
                 }
                 None => reply[5] = 1,
             },
+            // The sound of the call that goes on, see `audio::voice::measure`.
+            #[cfg(feature = "usb-debug")]
+            22 => match crate::audio::voice::measure(arg) {
+                Some(v) => {
+                    for (out, v) in reply[8..60].chunks_exact_mut(4).zip(v) {
+                        out.copy_from_slice(&v.to_le_bytes());
+                    }
+                }
+                None => reply[5] = 1,
+            },
+            // A tone on the earpiece, see `audio::bench`.
+            #[cfg(feature = "usb-debug")]
+            23 => match crate::audio::bench::set(arg) {
+                Some(v) => {
+                    for (out, v) in reply[8..40].chunks_exact_mut(4).zip(v) {
+                        out.copy_from_slice(&v.to_le_bytes());
+                    }
+                }
+                None => reply[5] = 1,
+            },
+            // How well the sound is kept going, see `audio::meter`.
+            #[cfg(feature = "usb-debug")]
+            24 if arg <= 100 => {
+                for (out, v) in reply[8..56].chunks_exact_mut(4).zip(crate::audio::meter::ask(arg as usize)) {
+                    out.copy_from_slice(&v.to_le_bytes());
+                }
+            }
             // When the start got where, see `cpu::marks`.
             #[cfg(feature = "usb-debug")]
             20 => {

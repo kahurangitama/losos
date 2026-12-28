@@ -155,6 +155,7 @@ pub extern "C" fn __main() -> ! {
     // SAFETY: single-threaded, taken once.
     let fb: &'static mut [u16] = unsafe { &mut *core::ptr::addr_of_mut!(FRAMEBUF) };
     let mut lcd = LcdcDisplay::new(&lcm, fb, FB_W as u16, FB_H as u16);
+    panel::tunable(&mut lcd, kind);
     // Boot splash: drawn before the backlight comes on, so no half-drawn frame is ever seen. It stays up while the card is
     // mounted and the shell starts.
     sc_gfx::splash::show(&mut lcd, env!("OS_VERSION"));
@@ -185,7 +186,7 @@ pub extern "C" fn __main() -> ! {
     soc::cpu::mark(4);
     sc_shell::run(&mut sys, sc_shell::Hooks { backlight: set_lights, ram_exec: |_| true, cpu_info, version: env!("OS_VERSION"), bundled: BUNDLED,
         #[cfg(feature = "store")]
-        store: sc_store::Source { url: "https://kahurangitama.github.io/caviar/", keys: &sc_store::KEYS },
+        store: sc_store::Source { url: "https://kahurangitama.github.io/caviar/2/", keys: &sc_store::KEYS },
     })
 }
 

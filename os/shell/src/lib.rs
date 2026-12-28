@@ -4,10 +4,16 @@
 #[cfg(feature = "store")]
 mod caviar;
 mod appui;
+mod battery;
 mod book;
 mod call;
 mod bluetooth;
 mod clock;
+/// For simulations: it is so many seconds after the beginning of 2000.
+#[cfg(feature = "dev")]
+pub fn simulate_clock(seconds: i64) {
+    clock::restore(seconds, 0)
+}
 mod contacts;
 #[cfg(feature = "dev")]
 mod cpuinfo;
@@ -23,8 +29,11 @@ mod motion;
 mod online;
 mod options;
 mod launcher;
+mod uninstall;
+mod palettes;
 mod personal;
 mod charge;
+mod picture;
 mod pictures;
 mod ringer;
 mod runner;
@@ -96,6 +105,13 @@ pub trait Host {
     fn picture_name(&self, _index: usize) -> &str {
         ""
     }
+    /// MIDI files that can be a tone of the phone; `None` without a synthesizer.
+    fn tone_count(&self) -> Option<usize> {
+        None
+    }
+    fn tone_path(&self, _index: usize) -> &str {
+        ""
+    }
     /// Give a key to the text entry of the OS, which reads its dictionaries from the card.
     fn type_key(&self, k: u16, text: &mut [u8], len: &mut usize, now: u32) -> Used {
         input::get().key(&mut input::NoCard, k, text, len, now)
@@ -116,9 +132,15 @@ pub struct Info {
 
 const BACKLIGHT_TIMES: [(u32, &str); 5] = [(15, "15 s"), (30, "30 s"), (60, "1 min"), (300, "5 min"), (0, "Never")];
 const LOCK_TIMES: [(u32, &str); 4] = [(0, "Never"), (30, "after 30 s"), (60, "after 1 min"), (300, "after 5 min")];
-/// Name and initial number of volume bars.
-const PROFILES: [(&str, usize); 3] = [("General", 4), ("Quiet", 3), ("Silent", 0)];
-const FONT_SIZES: [&str; 2] = ["Normal", "Large"];
+const PROFILES: [&str; 3] = ["General", "Quiet", "Silent"];
+/// The levels of the mixer (`Shell::levels`): programs, calls and messages that come in, the voice in a call.
+const PROGRAMS: usize = 0;
+const RING: usize = 1;
+const VOICE: usize = 2;
+const LEVELS: [u8; 3] = [10, 12, 7];
+const LOUDEST: u8 = sc_hal::mixer::STEPS;
+/// Steps of the brightness, those the backlight has.
+const BRIGHTEST: u32 = 16;
 const MENU_LAYOUTS: [&str; 2] = ["Grid 3x4", "List"];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -135,12 +157,16 @@ pub enum Action {
     DisplayTest,
     /// Load wallpaper choice `n` and show it with [`Shell::preview_wallpaper`].
     PreviewWallpaper(usize),
+    /// Look for MIDI files and choose the tone for calls (0) or messages (1).
+    Tones(usize),
     /// Paint the built-in wallpaper a reset goes back to.
     DefaultWallpaper,
     /// Keep the previewed wallpaper, which is choice `n`.
     SetWallpaper(usize),
     /// Switch the interface to language `n` of [`Shell::languages`].
     SetLanguage(usize),
+    /// Remove the app the question was about, and its data if that was marked.
+    Uninstall,
     /// Store what [`Shell::edited_contact`] returns.
     SaveContact,
     DeleteContact(usize),
@@ -238,8 +264,10 @@ pub enum Screen {
     /// A page of rows: entry `settings_sel` of `menus::GROUPS`.
     Group,
     SimPin,
+    Battery,
     Brightness,
-    Volume,
+    Picture,
+    Mixer,
     Dial,
     /// The phone call there is, or how the last one ended.
     Call,
@@ -250,8 +278,10 @@ pub enum Screen {
     WallpaperPreview,
     WallpaperColors,
     Theme,
+    Hue,
     FontSize,
     Profiles,
+    Tones,
     DateTime,
     Reset,
     Language,
@@ -260,6 +290,7 @@ pub enum Screen {
     Results,
     /// Hold OK on a launcher entry: Move / Info.
     MenuOptions,
+    DeleteApp,
     AppInfo,
     Usb,
     #[cfg(feature = "dev")]
@@ -286,6 +317,9 @@ pub enum Screen {
     CaviarApp,
     #[cfg(feature = "store")]
     CaviarRemove,
+    /// A picture of the app, on the whole display.
+    #[cfg(feature = "store")]
+    CaviarShot,
 }
 
 /// Outcome of the last attempt to load or save settings and contacts.
@@ -361,6 +395,14 @@ pub struct Shell {
     pub bt: bluetooth::BtUi,
     /// Where the wallpaper came from: `#2` or `#1:` and its look for a built-in one, a path for a picture, empty if none was chosen.
     wallpaper_source: settings::Source,
+    /// The MIDI files for a call and for a message; empty = the phone's own tune.
+    pub(crate) ring_tones: [settings::Source; 2],
+    /// The key for the secrets of apps (`System::vault`); after a reset it is to be forgotten there too.
+    pub(crate) vault: Option<[u8; 32]>,
+    pub(crate) vault_gone: bool,
+    /// Which of them is being chosen, and the row to be heard, since when.
+    tone_of: usize,
+    tone_try: Option<(usize, u32)>,
     /// Wall-clock seconds minus RTC seconds, and the RTC reading when that was established.
     clock_offset: Option<(i64, u32)>,
     /// OK was pressed once on Power off.
@@ -387,21 +429,41 @@ pub struct Shell {
     settings_sel: usize,
     group_sel: usize,
     brightness: u32,
-    /// Volume bars of each profile.
-    volumes: [usize; PROFILES.len()],
+    /// The mixer, 0..=`LOUDEST` each.
+    pub(crate) mixer: [u8; 3],
+    /// The level that was just changed is to be heard, since when.
+    level_try: Option<(usize, u32)>,
     profile: usize,
     backlight_time: usize,
     /// The loudspeaker amplifier stays off (a broken speaker; headset only)
     speaker_off: bool,
     /// Panel pixel format. Not saved: it starts as RGB565 at every boot, so a bad 666 path can never lock the user out.
     color_mode: sc_hal::ColorMode,
+    /// The voltages and curves of the panel.
+    picture: sc_hal::Picture,
     /// The languages on the card, and the chosen one. The choice is kept while its pack is missing.
     pub languages: lang::Languages,
     pub(crate) language: lang::Code,
     /// The chosen text entry layout (`sc_kernel::input`), for the saved settings.
     pub(crate) input_method: input::Code,
     lock_time: usize,
-    font_size: usize,
+    /// Size of the texts of lists and messages, one of `sc_nui::TEXT_SIZES`.
+    font_size: u8,
+    /// Save power now; do it by itself when the battery is low.
+    saving: bool,
+    saving_low: bool,
+    /// Whether power was saved when the shell last looked.
+    saved_power: bool,
+    history: battery::History,
+    pub(crate) power: sc_kernel::Power,
+    /// Charge to 80 % only.
+    charge_limit: bool,
+    /// Belongs to the kernel; kept here to be saved with the settings.
+    pub(crate) bond: Option<sc_kernel::bluetooth::Bond>,
+    pub(crate) grants: settings::Grants,
+    templates: write::Templates,
+    /// The screen the templates were opened from.
+    templates_for: Screen,
     /// Index into `MENU_LAYOUTS`: 0 = grid 3x4, 1 = list
     menu_layout: usize,
     /// The saved launcher order as name hashes (`tile_hash`); tiles that are not in it follow in the default order.
@@ -430,6 +492,8 @@ pub struct Shell {
     alarm_ring: bool,
     /// What Info shows.
     info_tile: Option<Tile>,
+    /// The app or extension that may be removed.
+    removal: uninstall::Removal,
     wallpaper: Wallpaper,
     wallpaper_name: Text,
     wallpaper_moves: bool,
@@ -480,7 +544,7 @@ pub struct Shell {
     /// 1: the next page of the launcher is shown, -1: the one before.
     page_turn: i32,
     /// The bars on the screen as last drawn, see `level_change`.
-    levels: [Option<usize>; 2],
+    levels: [Option<usize>; 3],
     /// Digits of the dialled number as last drawn.
     dial_shown: usize,
     /// The next clock face, notice or lock card drawn moves.
@@ -583,6 +647,11 @@ impl Shell {
             version: env!("CARGO_PKG_VERSION"),
             bt: bluetooth::BtUi::default(),
             wallpaper_source: settings::Source::NONE,
+            ring_tones: [settings::Source::NONE; 2],
+            vault: None,
+            vault_gone: false,
+            tone_of: 0,
+            tone_try: None,
             clock_offset: None,
             power_off_armed: false,
             torch: false,
@@ -600,17 +669,29 @@ impl Shell {
             unlocking: false,
             settings_sel: 0,
             group_sel: 0,
-            brightness: 8,
-            volumes: PROFILES.map(|p| p.1),
+            brightness: BRIGHTEST,
+            mixer: LEVELS,
+            level_try: None,
             profile: 0,
             backlight_time: 1,
             speaker_off: false,
             color_mode: sc_hal::ColorMode::Rgb565,
+            picture: sc_hal::Picture::default(),
             languages: lang::Languages::new(),
             language: lang::ENGLISH,
             input_method: [0; 4],
             lock_time: 2,
-            font_size: 0,
+            font_size: sc_nui::TEXT_SIZE,
+            saving: false,
+            saving_low: false,
+            saved_power: false,
+            history: battery::History::new(),
+            power: sc_kernel::Power::Battery,
+            charge_limit: false,
+            bond: None,
+            grants: settings::Grants::NONE,
+            templates: write::Templates::new(),
+            templates_for: Screen::Folders,
             menu_layout: 0,
             saved_order: [0; MAX_TILES],
             saved_len: 0,
@@ -630,10 +711,11 @@ impl Shell {
             alarm_last: None,
             alarm_ring: false,
             info_tile: None,
+            removal: Default::default(),
             wallpaper: Wallpaper::PLAIN,
             wallpaper_name: {
                 let mut t = Text::new();
-                let _ = t.write_str(wallpaper::BUILT_IN[wallpaper::DEFAULT]);
+                let _ = t.write_str(wallpaper::DEFAULT_NAME);
                 t
             },
             wallpaper_moves: false,
@@ -668,7 +750,7 @@ impl Shell {
             mark: None,
             back: false,
             page_turn: 0,
-            levels: [None; 2],
+            levels: [None; 3],
             dial_shown: 0,
             minute_new: false,
             notice_new: false,
@@ -747,12 +829,12 @@ impl Shell {
     }
 
     pub fn backlight_percent(&self) -> u32 {
-        self.brightness * 100 / 8
+        self.light().0 * 100 / BRIGHTEST
     }
 
     /// 0 = never.
     pub fn backlight_timeout_ms(&self) -> u32 {
-        BACKLIGHT_TIMES[self.backlight_time].0 * 1000
+        self.light().1
     }
 
     /// 0 = never.
@@ -802,9 +884,10 @@ impl Shell {
             headset: self.headset_plugged(),
             bluetooth: self.hardware.bt_sign,
             alarm: self.alarm_on,
-            silent: self.volume() == 0,
+            silent: self.ring_volume() == 0,
             messages: host.messages().is_some_and(|m| m.count_new() > 0),
             missed: host.calls().is_some_and(|c| c.missed() > 0),
+            saving: self.saves_power(),
             locked: matches!(self.screen, Screen::Lock | Screen::SimPin),
             plain: !card && matches!(self.screen, Screen::Lock | Screen::Messages | Screen::Message | Screen::MessageMenu | Screen::DeleteMessage | Screen::WriteMessage | Screen::Folders | Screen::Drafts | Screen::Marks | Screen::MessageInfo | Screen::Symbols | Screen::Templates | Screen::Whom),
             time: card || !matches!(self.screen, Screen::Home | Screen::Lock) || self.screen == Screen::Home && (self.faves.is_some() || self.notice_target() == Some(home::NoticeKind::Calls)),
@@ -812,13 +895,33 @@ impl Shell {
         }
     }
 
-    /// 0..=`VOLUME_MAX`, of the profile in use.
+    /// Of programs, 0..=`LOUDEST`. No profile changes it.
     pub fn volume(&self) -> u8 {
-        self.volumes[self.profile] as u8
+        self.mixer[PROGRAMS]
     }
 
     pub fn set_volume(&mut self, volume: u8) {
-        self.volumes[self.profile] = volume as usize;
+        self.mixer[PROGRAMS] = volume.min(LOUDEST);
+    }
+
+    /// Of calls and messages that come in, with the profile in use.
+    pub fn ring_volume(&self) -> u8 {
+        match PROFILES[self.profile] {
+            "Silent" => 0,
+            // 8 dB
+            "Quiet" => self.mixer[RING].saturating_sub(4).max((self.mixer[RING] > 0) as u8),
+            _ => self.mixer[RING],
+        }
+    }
+
+    /// Of the voice in a call, in the nine steps of the modem.
+    pub fn call_volume(&self) -> u8 {
+        ((self.mixer[VOICE] * 9 + 8) / 16).clamp(1, 9)
+    }
+
+    /// One of those steps in ours.
+    pub(crate) fn call_level(step: u8) -> u8 {
+        (step.min(9) * 16 + 4) / 9
     }
 
     pub fn show<H: Host>(&mut self, ui: &mut Ui, host: &H, screen: Screen, sel: usize) {
@@ -850,7 +953,7 @@ impl Shell {
         self.mark = None;
         self.call_dots = None;
         if from != screen {
-            self.levels = [None; 2];
+            self.levels = [None; 3];
             self.dial_shown = 0;
         }
         draw::begin_switches(from == screen && self.animate);
@@ -895,7 +998,7 @@ impl Shell {
             Screen::Hardware => self.hardware_screen(root),
             Screen::BtSettings => self.bt_settings_screen(root),
             Screen::BtSend => self.bt_send_screen(root, host),
-            Screen::Volume => self.volume_screen(root),
+            Screen::Mixer => self.mixer_screen(root),
             Screen::Dial => self.dial(root, host),
             Screen::Call => self.call_screen(root, host),
             Screen::Code => self.code_screen(root),
@@ -904,19 +1007,24 @@ impl Shell {
             Screen::WallpaperPreview => self.wallpaper_preview(root, host),
             Screen::WallpaperColors => self.wallpaper_colors_screen(root),
             Screen::Theme => self.theme_screen(root),
+            Screen::Hue => self.hue_screen(root),
             Screen::FontSize => self.font_screen(root),
             Screen::Profiles => self.profiles_screen(root),
+            Screen::Tones => self.tones_screen(root, host),
             Screen::DateTime => self.date_time(root),
             Screen::Reset => self.reset_screen(root),
             Screen::Language => self.language_screen(root),
             Screen::Settings => self.settings(root),
             Screen::Group => self.group_screen(root),
             Screen::SimPin => self.sim_pin_screen(root),
+            Screen::Battery => self.battery_screen(root),
             Screen::Brightness => self.brightness_screen(root),
+            Screen::Picture => self.picture_screen(root),
             Screen::About => self.about(root, host),
             #[cfg(feature = "dev")]
             Screen::Results => self.results(root),
             Screen::MenuOptions => self.menu_options_screen(root),
+            Screen::DeleteApp => self.delete_app_screen(root, host),
             Screen::AppInfo => self.app_info_screen(root),
             Screen::Usb => self.usb_screen(root),
             #[cfg(feature = "dev")]
@@ -933,11 +1041,17 @@ impl Shell {
             Screen::CaviarApp => self.caviar_app_screen(root, host),
             #[cfg(feature = "store")]
             Screen::CaviarRemove => self.caviar_remove_screen(root),
+            #[cfg(feature = "store")]
+            Screen::CaviarShot => self.caviar_shot_screen(root),
         }
         self.mark = self.row_obj(self.sel).filter(|_| self.count > 0).map(|r| r.under().fill(draw::sel(), 6).border(draw::sel_line(), 1));
         let content = root.child_count();
         // a dialog stands above a screen that has its own
-        if self.dialog.is_none() {
+        #[cfg(feature = "store")]
+        let bare = screen == Screen::CaviarShot;
+        #[cfg(not(feature = "store"))]
+        let bare = false;
+        if self.dialog.is_none() && !bare {
             status_bar(root);
         }
         for i in 0..self.count.min(MAX_ROWS) {
@@ -968,6 +1082,7 @@ impl Shell {
             r.recolor_icon(ink(), to);
         }
         r.recolor(from, to);
+        r.slide_texts(on);
     }
 
     /// Scroll the list so that the selected row is fully visible.
@@ -1046,6 +1161,10 @@ impl Shell {
                 self.fill_talk(host, i);
                 continue;
             }
+            #[cfg(feature = "store")]
+            if self.screen == Screen::Caviar {
+                self.fill_app(i);
+            }
             if self.screen == Screen::Menu {
                 r.clear();
                 self.menu_row(host, r, i, slot);
@@ -1094,6 +1213,10 @@ impl Shell {
     /// Call regularly: expires the toast and keeps the clock current.
     pub fn tick<H: Host>(&mut self, ui: &mut Ui, host: &H, now_ms: u32) {
         self.now = now_ms;
+        if self.saves_power() != self.saved_power {
+            self.saved_power = !self.saved_power;
+            self.animate = !self.saved_power;
+        }
         draw::charge_animation(now_ms);
         self.update_notices(ui, host);
         self.check_alarm(ui, host);
@@ -1246,7 +1369,7 @@ impl Shell {
                 _ => {}
             },
             Widgets => return self.widgets_key(ui, host, k),
-            Control => return self.control_key(ui, host, k),
+            Control => return self.control_key(ui, host, k, power_off_armed),
             Recents => match k {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
@@ -1299,6 +1422,8 @@ impl Shell {
             CaviarApp => return self.caviar_app_key(ui, host, k),
             #[cfg(feature = "store")]
             CaviarRemove => return self.caviar_remove_key(ui, host, k),
+            #[cfg(feature = "store")]
+            CaviarShot => return self.caviar_shot_key(ui, host, k),
             Dial => match dial_char(k) {
                 Some(b'*') if self.number_len == 1 && self.number[0] == b'*' && self.now.wrapping_sub(self.star_at) < 1500 => {
                     self.number[0] = b'+';
@@ -1382,17 +1507,23 @@ impl Shell {
             }
             Calls | CallCard | CallMenu | AskCalls | ClearCalls | CallMarks | CallTimes | QuickSms => return self.calls_key(ui, host, k),
             Messages | Message | MessageMenu | DeleteMessage | WriteMessage | Folders | Drafts | Marks | MessageInfo | Symbols | Templates | Whom => return self.messages_key(ui, host, k),
+            DeleteApp => return self.delete_app_key(ui, host, k),
             MenuOptions => match k {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
                 _ if back => self.show(ui, host, Menu, self.menu_sel),
                 _ if ok => {
-                    if self.sel == 0 {
-                        self.moving = true;
-                        self.show(ui, host, Menu, self.menu_sel);
-                        self.toast(ui, "Arrows move it, OK drops it");
-                    } else {
-                        self.show(ui, host, AppInfo, 0)
+                    match self.sel {
+                        0 => {
+                            self.moving = true;
+                            self.show(ui, host, Menu, self.menu_sel);
+                            self.toast(ui, "Arrows move it, OK drops it");
+                        }
+                        1 => self.show(ui, host, AppInfo, 0),
+                        _ => {
+                            self.removal = uninstall::Removal::of(self.info_tile.as_ref().map_or("", |t| t.id()), false);
+                            self.show(ui, host, DeleteApp, 0)
+                        }
                     }
                 }
                 _ => {}
@@ -1410,17 +1541,21 @@ impl Shell {
                 key::UP => self.step(host, -1),
                 key::DOWN => self.step(host, 1),
                 _ if back => self.show(ui, host, Menu, self.menu_sel),
-                _ if ok => return self.open_group(ui, host, power_off_armed),
+                _ if ok => self.open_group(ui, host),
                 _ => {}
             },
             Group => return self.group_key(ui, host, k),
             SimPin => return self.sim_pin_key(ui, host, k),
-            Volume => match k {
-                key::LEFT | key::DOWN | key::RIGHT | key::UP => {
-                    let up = k == key::RIGHT || k == key::UP;
-                    let v = &mut self.volumes[self.profile];
-                    *v = if up { (*v + 1).min(8) } else { v.saturating_sub(1) };
-                    self.show(ui, host, Volume, 0);
+            Mixer => match k {
+                key::UP => self.step(host, -1),
+                key::DOWN => self.step(host, 1),
+                key::LEFT | key::RIGHT => {
+                    let v = &mut self.mixer[self.sel];
+                    // a voice is never silent
+                    let least = (self.sel == VOICE) as u8;
+                    *v = if k == key::RIGHT { (*v + 1).min(LOUDEST) } else { v.saturating_sub(1).max(least) };
+                    self.level_try = (self.sel != VOICE).then_some((self.sel, self.now));
+                    self.show(ui, host, Mixer, self.sel);
                 }
                 _ if ok || back => self.show_group(ui, host),
                 _ => {}
@@ -1428,13 +1563,15 @@ impl Shell {
             Brightness => match k {
                 key::LEFT | key::DOWN | key::RIGHT | key::UP => {
                     let up = k == key::RIGHT || k == key::UP;
-                    self.brightness = if up { (self.brightness + 1).min(8) } else { (self.brightness - 1).max(1) };
+                    self.brightness = if up { (self.brightness + 1).min(BRIGHTEST) } else { (self.brightness - 1).max(1) };
                     self.show(ui, host, Brightness, 0);
                 }
                 _ if ok || back => self.show_group(ui, host),
                 _ => {}
             },
-            Wallpapers | WallpaperPreview | WallpaperColors | Theme | FontSize | Profiles | DateTime | Reset | Language => {
+            Picture => self.picture_key(ui, host, k),
+            Battery => self.battery_key(ui, host, k),
+            Wallpapers | WallpaperPreview | WallpaperColors | Theme | Hue | FontSize | Profiles | Tones | DateTime | Reset | Language => {
                 return self.personal_key(ui, host, k);
             }
             #[cfg(feature = "dev")]
@@ -1555,7 +1692,7 @@ impl Shell {
         title(root, "Brightness");
         let icon = root.icon(104, 82, &icons::BRIGHTNESS_32, accent());
         let d = self.level_change(0, self.brightness as usize);
-        level_blocks(root, icon, self.brightness as i32, d);
+        level_blocks16(root, icon, self.brightness as i32, d);
         for (x, s) in [(32, sym::MINUS), (148, sym::PLUS)] {
             let b = root.rect(x, 206, 60, 34).fill(card(), 10);
             b.label(0, 9, 60, Font::S16, ink(), Align::Center, s);
@@ -1563,28 +1700,46 @@ impl Shell {
         softkeys(root, "OK", "Back");
     }
 
-    fn volume_screen(&mut self, root: Obj) {
-        title(root, "Volume");
-        let volume = self.volumes[self.profile];
-        root.label(0, 126, 240, Font::S12, ink2(), Align::Center, tr(PROFILES[self.profile].0));
-        let icon = root.icon(104, 82, &icons::VOLUME_32, accent());
-        let d = self.level_change(0, volume);
-        level_blocks(root, icon, volume as i32, d);
-        for (x, s) in [(32, sym::MINUS), (148, sym::PLUS)] {
-            let b = root.rect(x, 206, 60, 34).fill(card(), 10);
-            b.label(0, 9, 60, Font::S16, ink(), Align::Center, s);
+    /// Three levels on one scale.
+    fn mixer_screen(&mut self, root: Obj) {
+        title(root, "Mixer");
+        let text = sc_nui::line_height(Font::Row).max(17);
+        let high = text + 41;
+        let l = self.make_list(root, 42, 252, high);
+        for (i, (icon, name)) in [(&icons::VOLUME_14, "Music and apps"), (&icons::BELL_14, "Calls and messages"), (&icons::USERS_14, "Voice in a call")].into_iter().enumerate() {
+            let level = self.mixer[i];
+            let r = l.rect(4, i as i32 * high + 1, 232, high - 2);
+            r.icon(8, 6 + (text - 14) / 2, icon, accent());
+            r.label(28, 6, 168, Font::Row, ink(), Align::Left, tr(name)).ellipsis(text);
+            let mut t = Text::new();
+            t.say("{}", &[&level]);
+            r.label(196, 6, 28, Font::RowValue, ink2(), Align::Right, t.as_str());
+            let d = self.level_change(i, level as usize);
+            segments16(r, 8, text + 13, 14, level as i32, d);
+            self.rows[i] = Some(r);
         }
-        if volume == 0 {
-            root.label(0, 260, 240, Font::S12, ink2(), Align::Center, tr("Muted"));
+        self.count = 3;
+        if self.ring_volume() < self.mixer[RING] {
+            let text = if self.ring_volume() == 0 { "Profile Silent: calls are not heard" } else { "Profile Quiet: calls are quieter" };
+            root.label(8, 48 + 3 * high, 224, Font::S12, ink2(), Align::Center, tr(text));
         }
         softkeys(root, "OK", "Back");
+    }
+
+    /// The level that was changed last is to be heard now.
+    pub(crate) fn level_to_try(&mut self, now: u32) -> Option<bool> {
+        let (row, since) = self.level_try.filter(|_| self.screen == Screen::Mixer)?;
+        (now.wrapping_sub(since) >= 250).then(|| {
+            self.level_try = None;
+            row == PROGRAMS
+        })
     }
 
     fn about<H: Host>(&mut self, root: Obj, host: &H) {
         // The logo stands in for a title.
         match launcher::logo() {
             Some((w, h, px)) => {
-                root.icon_image(w, h, px).set_pos(120 - w as i32 / 2, 25);
+                root.icon_image(w, h, px).set_pos(120 - w as i32 / 2, 36);
             }
             None => {
                 title(root, "About phone");

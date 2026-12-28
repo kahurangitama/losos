@@ -1,4 +1,4 @@
-//! Text entry modules: `/input/*.inp` on the card, one file per language (made by `mkapp input`, see docs/LANGUAGES.md).
+//! Text entry modules: the data of a `Kind::Input` extension, one per language (made by `mkapp input`, see docs/LANGUAGES.md).
 //!
 //! Header (512 bytes, little endian): `SINP`, u16 version, u16 index depth, code (4 bytes, zero padded), the language's own
 //! name (32), what the keys 0-9 type in order of presses (10 x 24, UTF-8), the alphabet of the words (64 x u16 code points),

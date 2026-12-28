@@ -49,5 +49,5 @@ Then a diagnostics page: panel id, chip id (`6562000x`), SD signature `55aa`, `/
 
 ## Open Hypotheses
 
-- GC9307 gamma and voltages come from fpdoom, not from this module. Check: A, B, C side by side; see `../refs/LCD.all.md`.
+- GC9307 gamma and voltages are the stock ones since 2026-12-27, not yet compared on the glass. Check: Settings > Screen picture, set Factory against Softer; see `../refs/LCD.all.md`.
 - `KEYMAP` follows the vendor `keymap.bin`; another board revision may differ. Check: press every key on the diagnostics page.

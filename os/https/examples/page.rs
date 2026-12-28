@@ -1,6 +1,6 @@
 //! Fetch web pages from this computer with the phone's own HTTPS code: `cargo run -p sc-https --example page -- https://example.org/ ...`
-use sc_hal::{Http, HttpProblem};
-use sc_https::{parts, Download, Link, Memory};
+use sc_hal::{Http, HttpProblem, Want};
+use sc_https::{page_parts, Download, Link, Memory};
 use std::io::{ErrorKind, Read, Write};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -24,14 +24,14 @@ impl Link for Socket {
 
 fn main() {
     for url in std::env::args().skip(1) {
-        let Some((host, _)) = parts(&url) else { println!("{url}: not an address"); continue };
-        let Ok(s) = std::net::TcpStream::connect((host, 443)) else { println!("{url}: no connection"); continue };
+        let Some((host, _, port)) = page_parts(&url) else { println!("{url}: not an address"); continue };
+        let Ok(s) = std::net::TcpStream::connect((host, port)) else { println!("{url}: no connection"); continue };
         s.set_nonblocking(true).unwrap();
         let mut seed = [0; 32];
         std::fs::File::open("/dev/urandom").unwrap().read_exact(&mut seed).unwrap();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
         let mut memory = Memory::new();
-        let mut d = Download::page_over(&mut memory, Socket(s), &url, now, seed).unwrap();
+        let mut d = Download::page_over(&mut memory, Socket(s), &url, Want::Page, now, seed).unwrap();
         let (mut page, mut buf, start) = (vec![], [0; 2048], Instant::now());
         let end = loop {
             match d.poll(&mut buf) {

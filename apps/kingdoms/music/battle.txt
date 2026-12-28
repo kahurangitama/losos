@@ -1,0 +1,6 @@
+# Blades and a drum.
+tempo 150
+steel drums 104
+  v100 [41 49]:2 v78 38:1 38:1 v96 [41 38]:4
+brass 61 84
+  v88 [d3 a3]:2 r:2 [d3 g#3]:4

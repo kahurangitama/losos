@@ -35,6 +35,10 @@ impl Shell {
     /// Take over the state of the call. True if there is something new to draw; a call that begins opens its screen.
     pub fn follow_call(&mut self, now: PhoneCall) -> bool {
         let was = core::mem::replace(&mut self.call, now);
+        // made louder or quieter at the ear: the mixer keeps it for the next call
+        if now.alive() && was.alive() && !now.speaker && !was.speaker && now.volume != was.volume && now.volume > 0 {
+            self.mixer[crate::VOICE] = Self::call_level(now.volume);
+        }
         if now.alive() && !was.alive() && self.screen != Screen::Call {
             self.call_back = (self.screen, self.sel);
         }
@@ -230,7 +234,7 @@ impl Shell {
                 key_chip(root, x, 272, false).icon(2, 2, icon, ink());
             }
             let mut t = Text::new();
-            t.say("volume {} ·", &[&c.volume]);
+            t.say("volume {} ·", &[&Shell::call_level(c.volume)]);
             root.label(76, 273, 72, Font::Caption, ink2(), Align::Left, t.as_str());
             key_chip(root, 146, 272, false).icon(2, 2, &icons::PHONE_END_10, bad());
             root.label(165, 273, 74, Font::Caption, ink2(), Align::Left, tr("ends"));

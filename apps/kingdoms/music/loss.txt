@@ -1,0 +1,6 @@
+# A loss of ours.
+tempo 110
+low 60 104
+  v84 f4:3 e4:1 d4:4 a3:8
+timpani 47 104
+  v80 r:4 d2:4 d2:8

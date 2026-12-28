@@ -1,0 +1,17 @@
+{
+  "id": "com.sc6531e.mail",
+  "name": "Mail",
+  "vendor": "LOSOS",
+  "version": "1.0.0",
+  "min_os": "0.9.7",
+  "about": {
+    "en": "E-mail over IMAP and SMTP: reading, answering, writing, mailboxes. For Gmail, ukr.net, Yahoo, Fastmail, Zoho and others, with a password for apps.",
+    "uk": "Електронна пошта через IMAP і SMTP: читання, відповіді, нові листи, папки. Для Gmail, ukr.net, Yahoo, Fastmail, Zoho та інших, з паролем для програм."
+  },
+  "category": "internet",
+  "languages": ["en", "uk"],
+  "screens": ["240x320"],
+  "permissions": ["internet"],
+  "shots": "shots",
+  "icons": "icons"
+}

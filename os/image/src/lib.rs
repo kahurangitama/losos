@@ -1,4 +1,4 @@
-//! JPEG (baseline), PNG (8-bit, non-interlaced) and BMP (uncompressed 24/32-bit) -> a screen-sized RGB565 frame. All
+//! JPEG (baseline), PNG (up to 8 bits a sample, non-interlaced) and BMP (uncompressed 24/32-bit) -> a screen-sized RGB565 frame. All
 //! three are decoded as a stream, so the size of the file does not matter.
 #![cfg_attr(not(test), no_std)]
 use core::ffi::c_void;
@@ -129,21 +129,54 @@ pub fn decode<S: Src>(s: &mut S, mode: Mode, out: &mut Frame, scratch: &mut Scra
 
 /// Like [`decode`], into a `tw` x `th` picture (`out.len() >= tw * th`): thumbnails, or a viewer smaller than the screen.
 pub fn decode_to<S: Src>(s: &mut S, mode: Mode, tw: usize, th: usize, out: &mut [u16], scratch: &mut Scratch) -> bool {
+    decode_on(s, mode, tw, th, 0, out, scratch)
+}
+
+/// Like [`decode_to`], on a ground of this colour, which shows through where the picture is transparent.
+pub fn decode_on<S: Src>(s: &mut S, mode: Mode, tw: usize, th: usize, ground: u16, out: &mut [u16], scratch: &mut Scratch) -> bool {
     if tw == 0 || th == 0 || out.len() < tw * th {
         return false;
     }
     let out = &mut out[..tw * th];
-    out.fill(0);
+    out.fill(ground);
     let mut magic = [0u8; 4];
     if !s.exact(0, &mut magic) {
         return false;
     }
     match magic {
         [0xff, 0xd8, ..] => jpeg(s, mode, out, tw, th),
-        [0x89, b'P', b'N', b'G'] => png(s, mode, out, tw, th, scratch).is_some(),
+        [0x89, b'P', b'N', b'G'] => png(s, mode, out, tw, th, ground, scratch).is_some(),
         [b'B', b'M', ..] => bmp(s, mode, out, tw, th, scratch).is_some(),
         _ => false,
     }
+}
+
+/// Width and height of a picture, from its first bytes. `None` if it is none we know.
+pub fn size<S: Src>(s: &mut S) -> Option<(usize, usize)> {
+    let mut b = [0u8; 26];
+    s.exact(0, &mut b).then_some(())?;
+    let big = |o: usize| u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as usize;
+    let little = |o: usize| i32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]).unsigned_abs() as usize;
+    let (w, h) = match b {
+        [0x89, b'P', b'N', b'G', ..] => (big(16), big(20)),
+        [b'B', b'M', ..] => (little(18), little(22)),
+        [0xff, 0xd8, ..] => {
+            let mut at = 2u32;
+            loop {
+                let mut m = [0u8; 9];
+                s.exact(at, &mut m).then_some(())?;
+                match m {
+                    [0xff, 0xff, ..] => at += 1,
+                    [0xff, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb, ..] => break (usize::from(m[7]) << 8 | usize::from(m[8]), usize::from(m[5]) << 8 | usize::from(m[6])),
+                    [0xff, 0xd9 | 0xda, ..] => return None,
+                    [0xff, ..] => at = at.checked_add(2 + (u32::from(m[2]) << 8 | u32::from(m[3])))?,
+                    _ => return None,
+                }
+            }
+        }
+        _ => return None,
+    };
+    (w > 0 && h > 0 && w <= 20_000 && h <= 20_000).then_some((w, h))
 }
 
 // ------------------------------------------------------------------ JPEG
@@ -381,7 +414,7 @@ fn bmp<S: Src>(s: &mut S, mode: Mode, out: &mut [u16], tw: usize, th: usize, scr
 
 // ------------------------------------------------------------------ PNG
 
-fn png<S: Src>(s: &mut S, mode: Mode, out: &mut [u16], tw: usize, th: usize, scratch: &mut Scratch) -> Option<()> {
+fn png<S: Src>(s: &mut S, mode: Mode, out: &mut [u16], tw: usize, th: usize, ground: u16, scratch: &mut Scratch) -> Option<()> {
     let Scratch { rows, dict } = scratch;
     let mut at = 8u32;
     let mut ihdr = [0u8; 13];
@@ -398,12 +431,15 @@ fn png<S: Src>(s: &mut S, mode: Mode, out: &mut [u16], tw: usize, th: usize, scr
         6 => 4,
         _ => return None,
     };
-    if depth != 8 || interlace != 0 || w == 0 || h == 0 || w > MAX_W || h > 16384 {
+    let small = matches!(depth, 1 | 2 | 4) && matches!(color, 0 | 3);
+    if !(depth == 8 || small) || interlace != 0 || w == 0 || h == 0 || w > MAX_W || h > 16384 {
         return None;
     }
     let fit = Fit::new(w, h, mode, tw, th);
-    let stride = w * bpp;
+    let stride = if small { (w * depth as usize).div_ceil(8) } else { w * bpp };
     let mut palette = [0u8; 768];
+    let mut clear = [255u8; 256];
+    let under = [(ground >> 8 & 0xf8) as u8, (ground >> 3 & 0xfc) as u8, (ground << 3 & 0xf8) as u8];
     let mut inf = DecompressorOxide::new();
     let mut dict_pos = 0usize;
     let (mut y, mut x, mut cur) = (0usize, 0usize, 0usize);
@@ -420,6 +456,9 @@ fn png<S: Src>(s: &mut S, mode: Mode, out: &mut [u16], tw: usize, th: usize, scr
         match &hd[4..] {
             b"PLTE" => {
                 s.read_at(body, &mut palette[..(len as usize).min(768)]);
+            }
+            b"tRNS" if color == 3 => {
+                s.read_at(body, &mut clear[..(len as usize).min(256)]);
             }
             b"IEND" => return None,
             b"IDAT" => {
@@ -449,20 +488,25 @@ fn png<S: Src>(s: &mut S, mode: Mode, out: &mut [u16], tw: usize, th: usize, scr
                                 unfilter(row[0], &mut row[1..stride + 1], &prev[1..stride + 1], bpp)?;
                                 for ty in fit.rows(y, y + 1) {
                                     for tx in 0..fit.dw {
-                                        let p = 1 + fit.sx(tx) * bpp;
+                                        let sx = fit.sx(tx);
+                                        let p = if small { 1 + sx * depth as usize / 8 } else { 1 + sx * bpp };
+                                        // a sample of less than a byte
+                                        let one = if small { row[p] >> (8 - depth as usize - sx * depth as usize % 8) & ((1 << depth) - 1) } else { row[p] };
                                         let (r, g, b, alpha) = match color {
-                                            0 => (row[p], row[p], row[p], 255),
+                                            0 => {
+                                                let v = if small { (one as u16 * 255 / ((1 << depth) - 1)) as u8 } else { one };
+                                                (v, v, v, 255)
+                                            }
                                             4 => (row[p], row[p], row[p], row[p + 1]),
                                             3 => {
-                                                let i = row[p] as usize * 3;
-                                                (palette[i], palette[i + 1], palette[i + 2], 255)
+                                                let i = one as usize * 3;
+                                                (palette[i], palette[i + 1], palette[i + 2], clear[one as usize])
                                             }
                                             2 => (row[p], row[p + 1], row[p + 2], 255),
                                             _ => (row[p], row[p + 1], row[p + 2], row[p + 3]),
                                         };
-                                        // over black
-                                        let m = |c: u8| (c as u16 * alpha as u16 / 255) as u8;
-                                        out[fit.at(tx, ty)] = rgb(m(r), m(g), m(b));
+                                        let m = |c: u8, u: u8| ((c as u16 * alpha as u16 + u as u16 * (255 - alpha as u16)) / 255) as u8;
+                                        out[fit.at(tx, ty)] = rgb(m(r, under[0]), m(g, under[1]), m(b, under[2]));
                                     }
                                 }
                                 (x, y, cur) = (0, y + 1, cur ^ 1);
@@ -721,6 +765,48 @@ mod tests {
         assert_eq!(f[5 * W + 120], RED);
         assert_eq!(f[315 * W + 120], BLUE);
         assert_eq!(f[5 * W + 5], 0);
+    }
+
+    /// A PNG with these rows, each beginning with its filter.
+    fn small_png(w: u32, h: u32, depth: u8, color: u8, more: &[(&[u8], &[u8])], raw: &[u8]) -> Vec<u8> {
+        let mut file = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut chunk = |t: &[u8], d: &[u8]| {
+            file.extend_from_slice(&(d.len() as u32).to_be_bytes());
+            file.extend_from_slice(t);
+            file.extend_from_slice(d);
+            file.extend_from_slice(&[0; 4]);
+        };
+        chunk(b"IHDR", &[&w.to_be_bytes()[..], &h.to_be_bytes(), &[depth, color, 0, 0, 0]].concat());
+        more.iter().for_each(|(t, d)| chunk(t, d));
+        let (a, b) = raw.iter().fold((1u32, 0u32), |(a, b), &v| ((a + v as u32) % 65521, (b + (a + v as u32) % 65521) % 65521));
+        let n = raw.len() as u16;
+        chunk(b"IDAT", &[&[0x78, 1, 1][..], &n.to_le_bytes(), &(!n).to_le_bytes(), raw, &(b << 16 | a).to_be_bytes()].concat());
+        chunk(b"IEND", &[]);
+        file
+    }
+
+    #[test]
+    fn small_and_transparent_pictures_on_a_ground() {
+        let white = 0xffff;
+        // 4 bits a pixel, of three colours the first is clear
+        let palette = [9, 9, 9, 255, 0, 0, 0, 0, 255];
+        let file = small_png(3, 1, 4, 3, &[(b"PLTE", &palette), (b"tRNS", &[0])], &[0, 0x01, 0x20]);
+        let mut out = [1u16; 3];
+        assert_eq!(size(&mut &file[..]), Some((3, 1)));
+        assert!(decode_on(&mut &file[..], Mode::Contain, 3, 1, white, &mut out, &mut Scratch::new()));
+        assert_eq!(out, [white, RED, BLUE]);
+        // one bit
+        let file = small_png(9, 1, 1, 0, &[], &[0, 0b1010_0000, 0x80]);
+        let mut out = [1u16; 9];
+        assert!(decode_on(&mut &file[..], Mode::Contain, 9, 1, white, &mut out, &mut Scratch::new()));
+        assert_eq!(out, [white, 0, white, 0, 0, 0, 0, 0, white]);
+        // half clear
+        let file = small_png(1, 1, 8, 6, &[], &[0, 0, 0, 0, 128]);
+        let mut out = [1u16; 1];
+        assert!(decode_on(&mut &file[..], Mode::Contain, 1, 1, white, &mut out, &mut Scratch::new()));
+        assert!((out[0] >> 11).abs_diff(16) <= 1);
+        assert_eq!(size(&mut &[0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 1, 0xff, 0xc0, 0, 17, 8, 0, 90, 1, 44, 3, 0, 0, 0, 0, 0, 0, 0, 0][..]), Some((300, 90)));
+        assert_eq!(size(&mut &[7u8; 40][..]), None);
     }
 
     #[test]

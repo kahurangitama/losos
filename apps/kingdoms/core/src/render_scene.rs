@@ -86,9 +86,15 @@ impl Scene {
     }
     /// Call after any change of the game or the view, then `move_units`.
     pub fn update(&mut self, game: &Game, view: View) {
+        self.update_with(game, view, &mut || {});
+    }
+
+    /// `between` is called every few rows of cells, for what cannot wait half a second.
+    pub fn update_with(&mut self, game: &Game, view: View, between: &mut dyn FnMut()) {
         let old = self.view;
         let seed = (game.seed ^ (game.seed >> 32)) as u32;
         let flags = visibility(game, &view);
+        between();
         let mut cities = 0;
         for c in &game.cities {
             if c.owner != NONE && flags[c.pos as usize] & 24 == 24 {
@@ -121,6 +127,7 @@ impl Scene {
                 let (x, y) = xy(p as u16);
                 self.fog[p] = unknown_around(&self.flags, x, y);
             }
+            between();
         }
         self.seed = seed;
         self.cities = cities;
@@ -146,6 +153,7 @@ impl Scene {
         let mut layers = Layers::NONE;
         let (w, h) = (MAP_W as i32, MAP_H as i32);
         for cy in 0..(h + n - 1) / n {
+            between();
             for cx in 0..(w + n - 1) / n {
                 let (x0, y0) = (cx * n, cy * n);
                 let (x1, y1) = ((x0 + n).min(w), (y0 + n).min(h));

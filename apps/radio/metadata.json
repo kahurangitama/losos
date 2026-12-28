@@ -1,13 +1,16 @@
 {
   "id": "com.sc6531e.radio",
   "name": "Радіо",
-  "vendor": "sc6531e",
-  "version": "1.0.0",
-  "min_os": "0.4.0",
+  "vendor": "LOSOS",
+  "version": "1.0.2",
+  "min_os": "0.9.3",
   "about": {
     "en": "FM radio.",
     "uk": "FM-радіо."
   },
+  "category": "media",
+  "languages": ["uk"],
+  "screens": ["240x320"],
   "icons": "icons",
   "permissions": []
 }

@@ -241,6 +241,14 @@ class Console:
                     row["connections"].append(w)
                     at = "  ".join(f"{n} {(t - w[0]) / 1000:.1f}" for n, t in zip(names, w[1:9]) if t)
                     print(f"seconds: {at}  | own work {w[9] / 1000:.1f}{', kept stay' if w[10] else ''}")
+            elif op == "voice":
+                # The sound of the call that goes on (opcode 22). voice:N sets the earpiece's analog gain, one step at a time;
+                # voice:look also takes what goes to the DAC, the other side misses a quarter of a second.
+                ask = 0 if not args else 0x200 if args[0] == "look" else 0x100 | int(args[0])
+                v = struct.unpack_from("<13I", self.request(22, ask))
+                row["voice"] = v
+                print(f"{('off', 'earpiece', 'headset', 'speaker')[v[0]]} level {v[1]}  swing mic {v[2]} far {v[3]}, to play {v[4]}, dac {v[12]}"
+                      f"  | B+18 {v[5]:04x} +1c {v[6]:04x} +20 {v[7]:04x} +24 {v[8]:04x}  | VBC+40 {v[9]:04x} +44 {v[10]:04x} +48 {v[11]:04x}", flush=True)
             elif op == "flash":
                 # Every way to read the flash (opcode 19), fastest first; nothing is written. flash:qpi (RAM trial) stays in QPI, for a
                 # look at what a reset makes of it.
@@ -315,6 +323,8 @@ def validate(steps):
         if op == "regs" and len(a) == 1 and a[0] in GROUPS:
             continue
         if op in ("shot", "snap", "msclog", "btlast", "flash", "boot", "net") and not a or op == "flash" and a == ["qpi"]:
+            continue
+        if op == "voice" and (not a or a == ["look"] or len(a) == 1 and a[0].isdigit() and int(a[0]) <= 14):
             continue
         if op == "key" and len(a) in (1, 2) and a[0] in KEYS and (len(a) == 1 or 20 <= int(a[1]) <= 5000):
             continue

@@ -1,5 +1,7 @@
 //! Outline text: the SVF v1 font `fonts/ui.svf` drawn at any size when a glyph is first needed, then kept in a small cache.
+//! The interface icons (`icon.rs`) are drawn the same way.
 //! Integers only: coordinates are 1/64 pixel, coverage is the exact area under the outline, reduced to 16 levels.
+use crate::icon::Icon;
 use core::ptr::addr_of_mut;
 
 static UI: &[u8] = include_bytes!("../fonts/ui.svf");
@@ -13,10 +15,18 @@ const EM: i32 = {
 const SIDE: usize = 64;
 const CELLS: usize = 64 * 52;
 /// Sizes the cache tells apart (`Font::slot`).
-const SLOTS: usize = 15;
+const SLOTS: usize = 16;
 const MAX_GLYPHS: usize = 336;
-const POOL: usize = 16 * 1024;
+const POOL: usize = 20 * 1024;
 const ENTRIES: usize = 250;
+/// The largest icon: `CELLS` has to hold its rows.
+const MOST_ICON: u8 = 48;
+const _: () = assert!((MOST_ICON as usize + 2) * MOST_ICON as usize <= CELLS);
+/// Icons that are kept, each in one size.
+const ICONS: usize = 48;
+/// Bytes of an icon's outline to a pixel of its 16 px cell, and where the cell begins (`packed` in tools/icons.swift).
+const UNIT: i32 = 13;
+const EDGE: i32 = 2 * UNIT;
 /// Area of a fully covered pixel: 64 rows of 64 columns, doubled.
 const FULL: i32 = 2 * 64 * 64;
 
@@ -38,6 +48,9 @@ struct Cache {
     at: [[u8; MAX_GLYPHS]; SLOTS],
     entries: [Bitmap; ENTRIES],
     count: usize,
+    /// Outline, side and size of an icon, and its entry.
+    icons: [(*const u8, u8, u8, u8); ICONS],
+    nicons: usize,
     pool: [u8; POOL],
     used: usize,
     cells: [i16; CELLS],
@@ -45,7 +58,15 @@ struct Cache {
     scale: Scale,
 }
 
-static mut CACHE: Cache = Cache { at: [[0; MAX_GLYPHS]; SLOTS], entries: [NONE; ENTRIES], count: 0, pool: [0; POOL], used: 0, cells: [0; CELLS], scale: Scale { ppem: 0, k: 0, xh: 0, cap: 0, xh_px: 0, cap_px: 0, k_low: 0, k_mid: 0 } };
+impl Cache {
+    /// Full: start over. What is on the screen comes back one by one.
+    fn empty(&mut self) {
+        self.at = [[0; MAX_GLYPHS]; SLOTS];
+        (self.count, self.used, self.nicons) = (0, 0, 0);
+    }
+}
+
+static mut CACHE: Cache = Cache { at: [[0; MAX_GLYPHS]; SLOTS], entries: [NONE; ENTRIES], count: 0, icons: [(core::ptr::null(), 0, 0, 0); ICONS], nicons: 0, pool: [0; POOL], used: 0, cells: [0; CELLS], scale: Scale { ppem: 0, k: 0, xh: 0, cap: 0, xh_px: 0, cap_px: 0, k_low: 0, k_mid: 0 } };
 
 fn u16_at(d: &[u8], i: usize) -> u16 {
     d.get(i..i + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))
@@ -240,6 +261,20 @@ impl Area<'_> {
         }
     }
 
+    /// The rows, `w` px of each, as 4 bits of opacity a pixel.
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+    fn levels(&self, w: usize, out: &mut [u8]) {
+        for (row, line) in self.cells.chunks_exact(self.w).zip(out.chunks_exact_mut(w.div_ceil(2))) {
+            let mut sum = 0i16;
+            line.fill(0);
+            for (x, d) in row[..w].iter().enumerate() {
+                sum = sum.wrapping_add(*d);
+                let level = ((sum as i32).abs().min(FULL) * 15 + FULL / 2) / FULL;
+                line[x / 2] |= (level as u8) << (4 - 4 * (x & 1));
+            }
+        }
+    }
+
     #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
     fn curve(&mut self, a: P, c: P, b: P) {
         let bend = (a.0 - 2 * c.0 + b.0).abs().max((a.1 - 2 * c.1 + b.1).abs());
@@ -258,6 +293,51 @@ impl Area<'_> {
             from = to;
         }
     }
+}
+
+/// Draw the outline of an icon, whose cell is `size` px, into a square of `side` px.
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+fn draw_icon(shape: &[u8], side: usize, size: i32, odd: bool, cells: &mut [i16; CELLS], out: &mut [u8]) -> Option<Bitmap> {
+    let (stride, bytes) = (side + 2, side.div_ceil(2));
+    let out = out.get_mut(..bytes * side)?;
+    let cells = cells.get_mut(..stride * side)?;
+    cells.fill(0);
+    let mut area = Area { cells, w: stride, h: side };
+    // 1/64 pixel for a unit of the outline, 16.16; the cell is in the middle
+    let k = (size << 18) / UNIT;
+    let mid = (side as i32 - size) * 32;
+    // what lies outside of the canvas is cut at its edges
+    let most = side as i32 * 64;
+    let at = |i: usize| -> P {
+        let one = |i: usize, from: i32| (mul(shape.get(i).map_or(0, |&b| b as i32) - EDGE, k) + from).clamp(0, most);
+        (one(i, if odd { 0 } else { mid }), one(i + 1, mid))
+    };
+    let (mut i, mut first, mut cur) = (0, (0, 0), (0, 0));
+    loop {
+        let op = shape.get(i).copied().unwrap_or(0);
+        if op < 2 {
+            area.line(cur, first);
+        }
+        match op {
+            1 => {
+                (first, cur) = (at(i + 1), at(i + 1));
+                i += 3;
+            }
+            2 => {
+                area.line(cur, at(i + 1));
+                cur = at(i + 1);
+                i += 3;
+            }
+            3 => {
+                area.curve(cur, at(i + 1), at(i + 3));
+                cur = at(i + 3);
+                i += 5;
+            }
+            _ => break,
+        }
+    }
+    area.levels(side, out);
+    Some(Bitmap { bits: out.as_ptr(), w: side as u8, h: side as u8, x: 0, top: 0 })
 }
 
 /// Draw glyph `g` into `out`; `None` if it does not fit there.
@@ -295,15 +375,7 @@ fn draw(s: &Scale, g: usize, cells: &mut [i16; CELLS], out: &mut [u8]) -> Option
         Some(c) => area.curve(place(a), place(c), place(b)),
         None => area.line(place(a), place(b)),
     });
-    for (row, line) in area.cells.chunks_exact(stride).zip(out.chunks_exact_mut(bytes)) {
-        let mut sum = 0i16;
-        line.fill(0);
-        for (x, d) in row[..w as usize].iter().enumerate() {
-            sum = sum.wrapping_add(*d);
-            let level = ((sum as i32).abs().min(FULL) * 15 + FULL / 2) / FULL;
-            line[x / 2] |= (level as u8) << (4 - 4 * (x & 1));
-        }
-    }
+    area.levels(w as usize, out);
     Some(Bitmap { bits: out.as_ptr(), w: w as u8, h: h as u8, x: x0 as i8, top: top as i8 })
 }
 
@@ -330,9 +402,35 @@ pub fn bitmap(slot: usize, ppem: u8, g: usize) -> Bitmap {
                 return b;
             }
         }
-        // Full: start over. What is on the screen comes back glyph by glyph.
-        c.at = [[0; MAX_GLYPHS]; SLOTS];
-        (c.count, c.used) = (0, 0);
+        c.empty();
+    }
+    NONE
+}
+
+/// `icon` in a square of `side` pixels: its own size, or another one. The bits are good until the next call.
+pub fn icon(icon: &'static Icon, side: u8) -> Bitmap {
+    // SAFETY: as in `bitmap`.
+    let c = unsafe { &mut *addr_of_mut!(CACHE) };
+    // at its own size as it was designed, else the cell takes the whole square
+    let (size, odd) = if side == icon.side { (icon.size, icon.odd) } else { (side, false) };
+    let key = (icon.shape.as_ptr(), side, size);
+    if let Some(e) = c.icons[..c.nicons].iter().find(|e| (e.0, e.1, e.2) == key) {
+        return c.entries[e.3 as usize];
+    }
+    if side > MOST_ICON {
+        return NONE;
+    }
+    for _ in 0..2 {
+        if c.count < ENTRIES && c.nicons < ICONS {
+            if let Some(b) = draw_icon(icon.shape, side as usize, size as i32, odd, &mut c.cells, &mut c.pool[c.used..]) {
+                c.used += (b.w as usize).div_ceil(2) * b.h as usize;
+                c.entries[c.count] = b;
+                c.icons[c.nicons] = (key.0, key.1, key.2, c.count as u8);
+                (c.count, c.nicons) = (c.count + 1, c.nicons + 1);
+                return b;
+            }
+        }
+        c.empty();
     }
     NONE
 }
@@ -341,8 +439,8 @@ pub fn bitmap(slot: usize, ppem: u8, g: usize) -> Bitmap {
 pub fn forget() {
     // SAFETY: as in `bitmap`; nothing is being drawn.
     let c = unsafe { &mut *addr_of_mut!(CACHE) };
-    c.at = [[0; MAX_GLYPHS]; SLOTS];
-    (c.count, c.used, c.scale.ppem) = (0, 0, 0);
+    c.empty();
+    c.scale.ppem = 0;
 }
 
 #[cfg(test)]
@@ -432,8 +530,12 @@ mod tests {
         }
     }
 
+    /// The cache is global: a test that uses it holds this.
+    static CACHED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn a_full_cache_starts_over() {
+        let _cache = CACHED.lock();
         let _g = crate::tests::LOCK.lock().unwrap_or_else(|e| e.into_inner());
         for round in 0..3 {
             for (slot, ppem) in [12, 14, 16, 18, 28, 48].into_iter().enumerate() {
@@ -447,6 +549,37 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn icons_are_drawn_in_any_size_and_kept() {
+        let _cache = CACHED.lock();
+        use crate::icons::{CLOCK_SOLID_13, LOCK_BODY_16, PHONE_END_24, STAR_14, TRI_L_7};
+        let icons = [&STAR_14, &LOCK_BODY_16, &CLOCK_SOLID_13, &TRI_L_7, &PHONE_END_24];
+        for side in 7..=MOST_ICON {
+            for i in icons {
+                let b = icon(i, side);
+                assert_eq!((b.w, b.h), (side, side));
+                let ink: u32 = pixels(&b).iter().flatten().map(|&v| v as u32).sum();
+                // more than a trace, less than the whole square
+                let part = ink * 100 / (side as u32 * side as u32 * 15);
+                assert!((2..95).contains(&part), "{side}: {part} %");
+            }
+        }
+        // the body of the lock is a rounded box from 2.8 to 13.2 and from 6.8 to 15.2
+        let b = pixels(&icon(&LOCK_BODY_16, 16));
+        assert_eq!((b[10][8], b[10][1], b[10][14], b[4][8]), (15, 0, 0, 0));
+        assert!((2..=4).contains(&b[10][2]) && (2..=4).contains(&b[10][13]) && (2..=4).contains(&b[6][8]), "{b:?}");
+        // the same is not drawn again; letters and icons share the room
+        let c = icon(&STAR_14, 14).bits;
+        assert_eq!(icon(&STAR_14, 14).bits, c);
+        bitmap(1, 14, gid('A' as u32));
+        assert_eq!(icon(&STAR_14, 14).bits, c);
+        // an outline that ends too early is drawn as far as it goes
+        let mut out = [0; 128];
+        for n in 0..STAR_14.shape.len() {
+            assert!(draw_icon(&STAR_14.shape[..n], 14, 14, false, &mut [0; CELLS], &mut out).is_some());
         }
     }
 }

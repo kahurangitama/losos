@@ -1,0 +1,6 @@
+# War is declared.
+tempo 118
+horn 60 112
+  v96 d4:3 d4:1 a4:6 g#4:2 a4:8
+timpani 47 110
+  v64 d2:1 d2 d2 d2 v80 d2 d2 d2 d2 v96 d2 d2 d2 d2 d2:8

@@ -37,9 +37,24 @@ pub fn last_frame() -> Option<*const u16> {
     (!p.is_null()).then_some(p)
 }
 
-/// Draw labels created from now on with larger text, the OS's and apps' alike.
-pub fn set_large_text(on: bool) {
-    tree().large = on;
+/// The sizes [`Font::Row`] can have, and the one of the design.
+pub const TEXT_SIZES: core::ops::RangeInclusive<u8> = 11..=18;
+pub const TEXT_SIZE: u8 = 13;
+
+/// The size of the texts of lists and messages created from now on, in pixels per em. Everything else, that of apps too, is one
+/// step larger above the size of the design.
+pub fn set_text_size(px: u8) {
+    tree().larger = px.clamp(*TEXT_SIZES.start(), *TEXT_SIZES.end()) as i8 - TEXT_SIZE as i8;
+}
+
+/// The size set last.
+pub fn text_size() -> u8 {
+    (TEXT_SIZE as i8 + tree().larger) as u8
+}
+
+/// Height of a line of text in pixels, at the chosen size.
+pub fn line_height(f: Font) -> i32 {
+    tree::FONTS[tree::sized(f as u8)].line as i32
 }
 
 /// The colours of all scroll bars: the track and the thumb.
@@ -96,21 +111,31 @@ pub enum Font {
     Splash,
     /// 40/44
     Clock,
+    /// As Body, Caption and Small, for texts whose place grows with them: they take any of [`TEXT_SIZES`].
+    Row,
+    RowSub,
+    RowValue,
 }
 
 /// Width in pixels of the one line `s`.
 pub fn text_width(f: Font, s: &[u8]) -> i32 {
-    font::text_width(tree::FONTS[f as usize], s)
+    font::text_width(tree::FONTS[tree::sized(f as u8)], s)
+}
+
+/// [`text_width`] and the height of a line.
+pub fn line_size(f: Font, s: &[u8]) -> (i32, i32) {
+    let f = tree::FONTS[tree::sized(f as u8)];
+    (font::text_width(f, s), f.line as i32)
 }
 
 /// How many lines `s` takes when it is wrapped at `w`, and the width of the longest.
 pub fn text_block(f: Font, s: &[u8], w: i32) -> (i32, i32) {
-    tree::text_block(tree::FONTS[f as usize], s, w)
+    tree::text_block(tree::FONTS[tree::sized(f as u8)], s, w)
 }
 
 /// Calls `cb(number, line)` for each line of `s` wrapped at `w`; the lines are parts of `s`.
 pub fn wrap_lines(f: Font, s: &[u8], w: i32, cb: &mut dyn FnMut(usize, &[u8])) {
-    tree::wrap_lines(tree::FONTS[f as usize], s, w, cb)
+    tree::wrap_lines(tree::FONTS[tree::sized(f as u8)], s, w, cb)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -283,6 +308,22 @@ impl Obj {
     pub fn label(self, x: i32, y: i32, w: i32, font: Font, rgb: u32, align: Align, text: &str) -> Obj {
         Obj(tree().label(self.0, x, y, w, font as u8, rgb, align as u8, text))
     }
+    /// A text of a list in the size `px`, whatever size is chosen.
+    pub fn label_of(self, x: i32, y: i32, w: i32, px: u8, rgb: u32, text: &str) -> Obj {
+        Obj(tree().label_of(self.0, x, y, w, px as i32, rgb, text))
+    }
+    /// Let the texts in this row that are cut with dots move, so that all of them can be read; or cut them again.
+    pub fn slide_texts(self, on: bool) {
+        tree().slide(self.0, on)
+    }
+    /// Where the longest text in this row would end if nothing cut it.
+    pub fn texts_end(self) -> i32 {
+        tree().labels_end(self.0)
+    }
+    /// End the texts that are here now left of `x`: something else comes there.
+    pub fn texts_until(self, x: i32) {
+        tree().labels_until(self.0, x)
+    }
     pub fn set_text(self, text: &str) {
         tree().set_text(self.0, text)
     }
@@ -298,10 +339,18 @@ impl Obj {
     }
     /// An interface icon at (`x`, `y`) in colour `rgb`.
     pub fn icon(self, x: i32, y: i32, icon: &'static Icon, rgb: u32) -> Obj {
-        let o = self.picture(MASK, icon.side as u16, icon.side as u16, icon.px);
-        o.set_pos(x, y);
-        tree().set_color(o.0, rgb);
-        o
+        self.icon_of(x, y, icon, icon.side, rgb)
+    }
+    /// The same in another size.
+    pub fn icon_of(self, x: i32, y: i32, icon: &'static Icon, side: u8, rgb: u32) -> Obj {
+        let t = tree();
+        let id = t.alloc(self.0, MASK);
+        let n = t.node(id);
+        n.set_geom(x, y, side as i32, side as i32);
+        n.set_src(icon as *const Icon as *const u8);
+        t.set_color(id, rgb);
+        t.invalidate(id);
+        Obj(id)
     }
     fn picture(self, kind: u8, w: u16, h: u16, px: &'static [u8]) -> Obj {
         let t = tree();
@@ -339,6 +388,7 @@ impl Ui {
     /// Remove every widget from the screen.
     pub fn clear(&mut self) -> Obj {
         tree().clear(tree::SCREEN);
+        tree().set_plain(tree::SCREEN);
         self.screen()
     }
     /// Redraw everything on the next run (e.g. after an app drew over the screen).

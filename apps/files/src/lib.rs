@@ -1,4 +1,4 @@
-//! File browser for the SD card: folders, sizes, hex viewer. Read-only (files are changed from a PC).
+//! File browser for the SD card: move, copy, rename, delete, install.
 //! On firmware with the widget toolkit the UI is in `modern.rs`; the code here is the fallback for firmware without it.
 //! Keys: Up/Down select, OK open, Left/Soft-R parent folder, End exit. Viewer: Up/Down line, Left/Right page.
 #![cfg_attr(not(test), no_std)]
@@ -6,9 +6,7 @@
 use sc_sdk::*;
 
 mod modern;
-#[path = "../../music/src/text.rs"]
-#[allow(dead_code)]
-mod text;
+mod ops;
 
 const MAX: usize = 128;
 const NAME: usize = 13;

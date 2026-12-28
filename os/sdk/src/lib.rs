@@ -2,9 +2,10 @@
 //! kernel, HAL or any driver.
 #![no_std]
 
+pub mod synth;
 pub mod ui;
 
-pub use sc_abi::{bt_send, net, text_entry, key, AUDIO_RATES, MIC_RATES, Event, RadioStatus, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_MEDIA, EV_NONE, EV_QUIT, EV_TIMER, RADIO_VOLUME_MAX, VOLUME_MAX};
+pub use sc_abi::{SEALED, install, bt_send, net, text_entry, key, AUDIO_RATES, MIC_RATES, Event, RadioStatus, ScreenInfo, SysApi, EV_KEY_DOWN, EV_KEY_UP, EV_MEDIA, EV_NONE, EV_QUIT, EV_TIMER, RADIO_VOLUME_MAX, VOLUME_MAX};
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> u16 {
     ((r as u16 & 0xF8) << 8) | ((g as u16 & 0xFC) << 3) | (b as u16 >> 3)
@@ -107,7 +108,11 @@ impl<'a> Sys<'a> {
     /// Move the volume of the phone, the one for all apps, by `change` steps (0: only read it). Returns it, 0 to `VOLUME_MAX`; None:
     /// this OS does not let apps ask.
     pub fn system_volume(&self, change: i32) -> Option<u8> {
-        self.has(core::mem::offset_of!(SysApi, system_volume) + core::mem::size_of::<usize>()).then(|| (self.0.system_volume)(self.0.ctx, change) as u8)
+        if self.has(core::mem::offset_of!(SysApi, mixer_level) + core::mem::size_of::<usize>()) {
+            return Some((self.0.mixer_level)(self.0.ctx, change) as u8);
+        }
+        // eight steps before OS 0.9.6
+        self.has(core::mem::offset_of!(SysApi, system_volume) + core::mem::size_of::<usize>()).then(|| (self.0.system_volume)(self.0.ctx, change.signum()) as u8 * 2)
     }
 
     pub fn audio_close(&self) {
@@ -381,6 +386,21 @@ impl<'a> Sys<'a> {
         self.has_recording() && (self.0.file_rename)(self.0.ctx, path.as_ptr(), path.len(), name.as_ptr(), name.len()) == 0
     }
 
+    /// The OS can move files and install packages.
+    pub fn has_move(&self) -> bool {
+        self.has(core::mem::offset_of!(SysApi, package_install) + core::mem::size_of::<usize>())
+    }
+
+    /// Move a file or folder to the path `to`, which ends in its name there. Nothing is replaced.
+    pub fn move_file(&self, path: &str, to: &str) -> bool {
+        self.has_move() && (self.0.file_move)(self.0.ctx, path.as_ptr(), path.len(), to.as_ptr(), to.len()) == 0
+    }
+
+    /// Install a package: its kind, or one of `sc_abi::install::*`.
+    pub fn install(&self, path: &str) -> i32 {
+        if self.has_move() { (self.0.package_install)(self.0.ctx, path.as_ptr(), path.len()) } else { sc_abi::install::CARD }
+    }
+
     /// Size of the card and, if known, free space on it, in KiB.
     pub fn card_space(&self) -> Option<(u32, Option<u32>)> {
         let mut out = [0; 2];
@@ -452,6 +472,17 @@ impl<'a> Sys<'a> {
         usize::try_from(n).map_err(|_| n)
     }
 
+    /// Start a download of a picture (`net_get` is for pages); `http://` works too.
+    pub fn net_picture(&self, url: &str) -> Result<(), i32> {
+        if !self.has(core::mem::offset_of!(SysApi, net_picture) + core::mem::size_of::<usize>()) {
+            return Err(net::UNSUPPORTED);
+        }
+        match (self.0.net_picture)(self.0.ctx, url.as_ptr(), url.len()) {
+            0 => Ok(()),
+            e => Err(e),
+        }
+    }
+
     /// What the download waits for, `net::STEP_*`; 0 = this system does not say.
     pub fn net_step(&self) -> u32 {
         if self.has(core::mem::offset_of!(SysApi, net_step) + core::mem::size_of::<usize>()) { (self.0.net_step)(self.0.ctx) } else { 0 }
@@ -467,6 +498,45 @@ impl<'a> Sys<'a> {
         if self.has_net() {
             (self.0.net_stop)(self.0.ctx)
         }
+    }
+
+    /// Connect to `host` over TLS; it must prove who it is. `Err`: one of `net::*`. Needs the `internet` permission.
+    pub fn secure_open(&self, host: &str, port: u16) -> Result<(), i32> {
+        if !self.has(core::mem::offset_of!(SysApi, secure_recv) + core::mem::size_of::<usize>()) {
+            return Err(net::UNSUPPORTED);
+        }
+        match (self.0.secure_open)(self.0.ctx, host.as_ptr(), host.len(), port as u32) {
+            0 => Ok(()),
+            e => Err(e),
+        }
+    }
+
+    /// How many bytes were taken; 0 = no room yet. They leave with the next `secure_recv`. Only after `secure_open`.
+    pub fn secure_send(&self, data: &[u8]) -> Result<usize, i32> {
+        let n = (self.0.secure_send)(self.0.ctx, data.as_ptr(), data.len());
+        usize::try_from(n).map_err(|_| n)
+    }
+
+    /// What the server says, 0 bytes = nothing yet. Only when it is its turn. `Err`: it is over, `net::END` = closed by the server.
+    pub fn secure_recv(&self, buf: &mut [u8]) -> Result<usize, i32> {
+        let n = (self.0.secure_recv)(self.0.ctx, buf.as_mut_ptr(), buf.len());
+        usize::try_from(n).map_err(|_| n)
+    }
+
+    /// Seal the first `len` bytes of `data` for the card (`SEALED` more). Only this app on this phone opens them. The new length.
+    pub fn seal(&self, data: &mut [u8], len: usize) -> Option<usize> {
+        if !self.has(core::mem::offset_of!(SysApi, secret_open) + core::mem::size_of::<usize>()) || len > data.len() {
+            return None;
+        }
+        usize::try_from((self.0.secret_seal)(self.0.ctx, data.as_mut_ptr(), len, data.len())).ok()
+    }
+
+    /// Open it again. `None`: it cannot be opened any more, ask the user anew.
+    pub fn unseal(&self, data: &mut [u8]) -> Option<usize> {
+        if !self.has(core::mem::offset_of!(SysApi, secret_open) + core::mem::size_of::<usize>()) {
+            return None;
+        }
+        usize::try_from((self.0.secret_open)(self.0.ctx, data.as_mut_ptr(), data.len())).ok()
     }
 
     pub fn read_file(&self, path: &str, offset: u32, buf: &mut [u8]) -> Option<usize> {

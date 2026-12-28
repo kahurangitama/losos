@@ -1,5 +1,5 @@
 //! Connects the shell to a real [`System`]: keys, display, app launching, the benchmark.
-use crate::pictures::Pictures;
+use crate::pictures::{Pictures, Tones};
 #[cfg(feature = "dev")]
 use crate::sweep::{self, sine, Sweep};
 use crate::{contacts::ENCODED_MAX as BOOK_MAX, draw, settings, wallpaper, Wallpaper, Action, Contacts, Host, Info, Saving, Screen, Shell};
@@ -85,6 +85,12 @@ impl<S: Storage> Host for Board<'_, S> {
     fn picture_name(&self, index: usize) -> &str {
         self.pictures.name(index)
     }
+    fn tone_count(&self) -> Option<usize> {
+        sc_kernel::ext::installed().of(sc_abi::Kind::Synth).next().map(|_| tones().len())
+    }
+    fn tone_path(&self, index: usize) -> &str {
+        tones().path(index)
+    }
     fn type_key(&self, k: u16, text: &mut [u8], len: &mut usize, now: u32) -> input::Used {
         match &self.storage {
             Some(st) => input::get().key(&mut **st.borrow_mut(), k, text, len, now),
@@ -105,10 +111,6 @@ static mut CALLS: Calls = Calls::new();
 static mut PICTURES: Pictures = Pictures::new();
 /// The wallpaper in use, unless it is the one in flash.
 static mut WALLPAPER: Frame = [0; W * H];
-/// Scratch for reading the vCard files when contacts are imported, and stand-ins for the contact-list timings, so that they do
-/// not depend on what is on the card.
-static mut IMPORTED: Contacts = Contacts::new();
-
 /// The app the FM side key opens.
 const RADIO_ID: &str = "com.sc6531e.radio";
 const REPEAT_DELAY_MS: u32 = 400;
@@ -124,6 +126,7 @@ const LONG_PRESS_MS: u32 = 600;
 pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, hooks: Hooks) -> ! {
     let mut mgr = AppManager::new(&crate::BUILTIN, hooks.bundled);
     let mut saving = Saving::Ready;
+    arrange_card(sys);
     // Contacts that were ever edited are the saved book; until then they are whatever the vCard files say.
     // SAFETY: `run` is entered once, single-threaded, and this reference ends before any other is made.
     let book = unsafe { &mut *core::ptr::addr_of_mut!(CONTACTS) };
@@ -151,26 +154,32 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     render_fast(sys, &mut ui);
     let mut shell = Shell::new();
     sys.ui = Some(crate::appui::provider());
-    let mut record = [0; settings::ENCODED_MAX];
+    let (mut record, mut recorded) = ([0; settings::ENCODED_MAX], 0);
     match sys.platform.load_record(store::SETTINGS, &mut record) {
-        Ok(n) => shell.decode_settings(&record[..n]),
+        Ok(n) => {
+            shell.decode_settings(&record[..n]);
+            recorded = n;
+        }
         Err(e) => saving = saving_after(Err(e)),
     }
+    take_over(sys, &mut shell);
     rescan(sys, &mut mgr, &shell);
-    sc_nui::set_large_text(shell.font_is_large());
+    find_extensions(sys, &mgr);
+    sc_nui::set_text_size(shell.font_size);
     shell.version = hooks.version;
     input::get().want(shell.input_method);
     load_language(sys, &mut shell);
     restore_wallpaper(sys, &mut shell, pictures);
     shell.restore_clock(sys.platform.rtc_seconds(), sys.platform.millis());
     shell.hardware.saving = saving;
+    sys.release_charger();
     measure(sys, &mut shell);
     shell.set_power_bank_supported(sys.platform.power_bank_supported());
     let mut measured_at = sys.platform.millis();
     let mut jack_at = measured_at;
     #[cfg(feature = "dev")]
     let mut online_at = measured_at;
-    let mut saver = Saver::new(&shell);
+    let mut saver = Saver::new(&shell, &record[..recorded]);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
     shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Home, 0);
     // the page of the menu whose neighbours are in memory
@@ -180,6 +189,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     #[cfg(feature = "autobench")]
     let mut autobench_done = false;
     let mut applied_mode = sc_hal::ColorMode::Rgb565;
+    let mut applied_picture = sc_hal::Picture::default();
     // `*` is held back until its release so that `*` + another key can be a system shortcut: None = up, Some(used)
     let mut star: Option<bool> = None;
     // a key pressed before `*` was released, handled in the next pass, after the `*`
@@ -201,8 +211,16 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             applied_mode = shell.color_mode();
             sys.display.set_color_mode(applied_mode);
         }
+        if shell.picture != applied_picture {
+            applied_picture = shell.picture;
+            sys.display.set_picture(applied_picture);
+        }
         sys.set_backlight_policy(hooks.backlight, shell.backlight_percent(), shell.backlight_timeout_ms());
         sys.set_volume(shell.volume());
+        sys.set_ring_volume(shell.ring_volume());
+        if !shell.call_alive() {
+            sys.platform.call_volume(shell.call_volume());
+        }
         sys.platform.audio_speaker(!shell.speaker_off());
         if shell.screen() != Screen::Lock && !shell.call_alive() && shell.lock_after_ms() != 0 && sys.idle_ms() >= shell.lock_after_ms() {
             held = None;
@@ -263,9 +281,16 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             shell.toast(&ui, t);
         }
         match post.sound.take() {
-            Some(Some((tune, again))) => ringer.start(sys, tune, again),
+            Some(Some((tune, again))) => ringer.start(sys, tune, shell.ring_tones[!again as usize].as_str(), again, false),
             Some(None) => ringer.stop(sys),
             None => {}
+        }
+        if let Some(row) = shell.tone_to_try(now) {
+            let file = row.checked_sub(1).map_or("", |i| tones().path(i));
+            ringer.start(sys, [ringer::CALL, ringer::MESSAGE][shell.tone_of()], file, false, false);
+        }
+        if let Some(program) = shell.level_to_try(now) {
+            ringer.start(sys, ringer::MESSAGE, "", false, program);
         }
         ringer.tick(sys);
         if let Some(event) = sys.bt_step() {
@@ -338,7 +363,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         if now.wrapping_sub(measured_at) >= if hardware_page { 1000 } else { BATTERY_MS } {
             measured_at = now;
             let changed = measure(sys, &mut shell);
-            if hardware_page || (changed && matches!(shell.screen(), Screen::Home | Screen::Lock | Screen::Menu)) {
+            if changed && shell.screen() == Screen::Battery {
+                let sel = shell.sel;
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Battery, sel);
+            } else if hardware_page || (changed && matches!(shell.screen(), Screen::Home | Screen::Lock | Screen::Menu)) {
                 shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), shell.screen(), shell.redraw_sel());
             }
         }
@@ -365,7 +393,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         if let Some((n, phase)) = moving.and_then(|n| Some((n, motion.next(now, sys.idle_ms(), shell.wallpaper_speed)?))) {
             if shell.screen() == Screen::WallpaperPreview {
                 let (frame, work) = scratch(sys);
-                wallpaper::paint(n, colors, next_look, phase, frame, work.bytes());
+                wallpaper::paint(sys, n, colors, next_look, phase, frame, work.bytes());
             } else {
                 paint_wallpaper(sys, n, colors, look, phase);
             }
@@ -378,6 +406,12 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 Outcome::Nothing => {}
                 Outcome::Progress => shell.caviar_progress(),
                 Outcome::Show(toast) => shell.caviar_again(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), toast),
+                Outcome::Extensions(toast) => {
+                    rescan(sys, &mut mgr, &shell);
+                    extensions_changed(sys, &mgr, &mut shell);
+                    shell.info.card = sys.storage.space("/");
+                    shell.caviar_again(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), toast);
+                }
                 Outcome::Rescan(toast) => {
                     rescan(sys, &mut mgr, &shell);
                     shell.info.card = sys.storage.space("/");
@@ -389,6 +423,8 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         let loading = shell.caviar_busy();
         #[cfg(not(feature = "store"))]
         let loading = false;
+        #[cfg(feature = "store")]
+        shell.caviar_motion(now);
         ui.run(&mut sys.display, now);
         // `next_event` presents what was just drawn.
         let ev = after_star.take().or_else(|| sys.next_event(if loading || ui.animating() || held.is_some() || shell.bt.state.sending.is_some() { 4 } else if moving.is_some() { 10 } else { 30 }));
@@ -457,7 +493,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 } else {
                     pressed = Some(e.key);
                     // Up/Down repeat everywhere; Left/Right only where they move a selection (the launcher)
-                    let repeats = matches!(e.key, key::UP | key::DOWN) || (matches!(e.key, key::LEFT | key::RIGHT) && shell.screen() == Screen::Menu);
+                    let repeats = matches!(e.key, key::UP | key::DOWN) || (matches!(e.key, key::LEFT | key::RIGHT) && matches!(shell.screen(), Screen::Menu | Screen::Mixer));
                     held = repeats.then_some((e.key, now.wrapping_add(REPEAT_DELAY_MS)));
                 }
             }
@@ -507,8 +543,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
         if pressed.is_none() && !autobench_done && now > 3000 {
             // emulator measurements: run the UI benchmark once, a few seconds after boot, without driving the menus by key
             autobench_done = true;
-            // SAFETY: single-threaded, only used here and in `Action::Benchmark`.
-            let fake = unsafe { &mut *core::ptr::addr_of_mut!(IMPORTED) };
+            let fake = spare_book(sys);
             for _ in 0..40 {
                 fake.add("Benchmark contact", "5550100");
             }
@@ -575,7 +610,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 };
                 let wanted = tile.permissions();
                 if wanted != 0 {
-                    let granted = permission_check(sys, &mut ui, tile.id(), tile.name(), wanted);
+                    let granted = permission_check(sys, &mut ui, &mut shell, tile.id(), tile.name(), wanted);
                     // the question took the place of the shell's page
                     shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), shell.screen(), shell.redraw_sel());
                     sys.grant_next_app(granted);
@@ -587,6 +622,11 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                     sys.log("launch failed");
                 }
                 shell.set_volume(sys.volume());
+                if sys.take_installed() {
+                    rescan(sys, &mut mgr, &shell);
+                    extensions_changed(sys, &mgr, &mut shell);
+                    shell.info.card = sys.storage.space("/");
+                }
                 // the app may have drawn into either frame
                 sys.display.flush();
                 sys.display.wait_idle();
@@ -597,6 +637,15 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 shell.zoom_out(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)));
                 ui.invalidate();
             }
+            Action::Uninstall => {
+                let Some(tile) = shell.info_tile else { continue };
+                let gone = uninstall(sys, &mut shell, tile.id());
+                rescan(sys, &mut mgr, &shell);
+                shell.info.card = sys.storage.space("/");
+                let at = shell.menu_sel.min(mgr.count().saturating_sub(1));
+                shell.show(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), Screen::Menu, at);
+                shell.toast(&ui, if gone { "Deleted" } else { "Card error" });
+            }
             Action::MoveTile(from, to) => {
                 let moved = mgr.swap(&mut sys.storage, from, to);
                 shell.tile_moved(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), to, moved);
@@ -604,26 +653,29 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             #[cfg(feature = "dev")]
             Action::Benchmark => {
                 held = None;
-                // SAFETY: single-threaded, only used here.
-                let fake = unsafe { &mut *core::ptr::addr_of_mut!(IMPORTED) };
-                fake.clear();
+                let fake = spare_book(sys);
                 for _ in 0..40 {
                     fake.add("Benchmark contact", "5550100");
                 }
                 benchmark(sys, &mut ui, &mut shell, &mut Board::<S>::new(&mgr, fake, pictures, None), hooks);
                 sys.touch();
             }
+            Action::Tones(of) => {
+                held = None;
+                // SAFETY: single-threaded, and no `Board` is in use.
+                unsafe { (*core::ptr::addr_of_mut!(TONES)).scan(&mut sys.storage) };
+                shell.choose_tone(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), of);
+            }
             Action::PreviewWallpaper(n) => {
                 held = None;
                 let host = Board::<S>::new(&mgr, book_ref(), pictures, None);
                 let paper = Wallpaper::gradient(n).or_else(|| {
-                    let frame = match n.checked_sub(wallpaper::BUILT_IN.len()) {
+                    let frame = match n.checked_sub(wallpaper::count()) {
                         None => {
                             next_look = wallpaper::new_look(next_look, sys.platform.millis() ^ sys.platform.rtc_seconds().unwrap_or(0) << 12);
                             motion.start(next_look);
                             let (frame, work) = scratch(sys);
-                            wallpaper::paint(n, colors, next_look, next_look as u16, frame, work.bytes());
-                            Some(frame)
+                            wallpaper::paint(sys, n, colors, next_look, next_look as u16, frame, work.bytes()).then_some(frame)
                         }
                         Some(i) => {
                             // decoding takes a moment on the phone
@@ -647,18 +699,18 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             Action::DefaultWallpaper => {
                 look = wallpaper::parse("").1;
                 motion.start(look);
-                built_in_wallpaper(sys, &mut shell, wallpaper::DEFAULT, look);
+                built_in_wallpaper(sys, &mut shell, wallpaper::default(), look);
                 // the settings were reset: the tiles go back to their first places
                 mgr.forget(&mut sys.storage);
                 rescan(sys, &mut mgr, &shell);
             }
             Action::SetWallpaper(n) => {
                 held = None;
-                match n.checked_sub(wallpaper::BUILT_IN.len()) {
+                match n.checked_sub(wallpaper::count()) {
                     None => {
                         // the preview has painted it
                         let paper = Wallpaper::gradient(n).unwrap_or_else(|| Wallpaper::Picture(copy_to_wallpaper(scratch(sys).0)));
-                        shell.set_wallpaper(paper, wallpaper::BUILT_IN[n]);
+                        shell.set_wallpaper(paper, wallpaper::name(n).unwrap_or(""));
                         shell.wallpaper_source = settings::Source::new(wallpaper::source(n, next_look).as_str());
                         look = next_look;
                     }
@@ -822,12 +874,10 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
             }
             Action::ImportContacts => {
                 held = None;
-                // SAFETY: as above; IMPORTED is only used here.
-                let added = unsafe {
-                    let found = &mut *core::ptr::addr_of_mut!(IMPORTED);
-                    found.load(&mut sys.storage);
-                    (*core::ptr::addr_of_mut!(CONTACTS)).merge(found)
-                };
+                let found = spare_book(sys);
+                found.load(&mut sys.storage);
+                // SAFETY: single-threaded; nothing holds the book here.
+                let added = unsafe { (*core::ptr::addr_of_mut!(CONTACTS)).merge(found) };
                 let message = if added == 0 { "No new contacts found" } else { save_book(sys, &mut shell).unwrap_or("Contacts imported") };
                 shell.toast(&ui, message);
                 sys.touch();
@@ -854,6 +904,7 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                     let _ = sys.set_power_bank(false);
                     shell.set_power_bank(sys.power_bank_on());
                 }
+                sys.release_charger();
                 sys.platform.power_off();
                 // still here: this board cannot
                 (hooks.backlight)(shell.backlight_percent());
@@ -990,6 +1041,14 @@ fn favourite_key(k: u16) -> Option<u8> {
     book_ref().favourite(digit).map(|_| digit)
 }
 
+/// The MIDI files on the card, as they were when the user last chose a tone.
+static mut TONES: Tones = Tones::new();
+
+fn tones() -> &'static Tones {
+    // SAFETY: single-threaded; only `Action::Tones` changes it, between two screens.
+    unsafe { &*core::ptr::addr_of!(TONES) }
+}
+
 fn book_ref() -> &'static Contacts {
     // SAFETY: single-threaded; see above.
     unsafe { &*core::ptr::addr_of!(CONTACTS) }
@@ -1052,8 +1111,12 @@ struct Saver {
 }
 
 impl Saver {
-    fn new(shell: &Shell) -> Self {
+    /// `was`: what the phone's memory holds. If that lacks what came from the card, it is written soon.
+    fn new(shell: &Shell, was: &[u8]) -> Self {
         let now = Self::encode(shell);
+        if (shell.bond.is_some() || !shell.grants.is_empty()) && was != &now.0[..now.1] {
+            return Saver { saved: ([0; settings::ENCODED_MAX], 0), seen: now, changed_at: 0, warned: false };
+        }
         Saver { saved: now, seen: now, changed_at: 0, warned: false }
     }
 
@@ -1065,6 +1128,11 @@ impl Saver {
 
     fn tick<D: Display, K: Keypad, S: Storage, P: Platform>(&mut self, sys: &mut System<D, K, S, P>, shell: &mut Shell, now: u32) -> Option<&'static str> {
         shell.input_method = input::get().code(); // an app may have changed it
+        shell.bond = sys.bt_bond();
+        if core::mem::take(&mut shell.vault_gone) {
+            sys.vault = None;
+        }
+        shell.vault = sys.vault;
         let current = Self::encode(shell);
         if current != self.seen {
             (self.seen, self.changed_at) = (current, now);
@@ -1099,6 +1167,15 @@ impl Saver {
     }
 }
 
+/// Remove an app or extension with everything the phone knows about it, and its files if the user marked that.
+pub(crate) fn uninstall<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell, id: &str) -> bool {
+    let gone = sys.uninstall(id);
+    if gone {
+        shell.grants.forget(id_hash(id));
+    }
+    gone && (!shell.removal.data || sc_hal::card::remove_data(&mut sys.storage, id))
+}
+
 /// Look for the apps again, in the firmware and on the card. No app may be running: its memory is used.
 fn rescan<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, mgr: &mut AppManager, shell: &Shell) {
     let (st, scratch) = sys.storage_and_scratch();
@@ -1107,11 +1184,73 @@ fn rescan<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K,
 
 /// A card was inserted after boot: list its apps and pictures and tell the Info screens about it.
 fn card_appeared<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, mgr: &mut AppManager, shell: &mut Shell) {
+    arrange_card(sys);
     rescan(sys, mgr, shell);
     // SAFETY: single-threaded; nothing holds the list while the shell loop calls this.
     unsafe { (*core::ptr::addr_of_mut!(PICTURES)).scan(&mut sys.storage) };
-    load_language(sys, shell);
+    extensions_changed(sys, mgr, shell);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
+}
+
+/// Bring the card into the order of this system.
+fn arrange_card<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>) {
+    let platform = &mut sys.platform;
+    sc_hal::card::arrange(&mut sys.storage, &mut || platform.watchdog_feed());
+}
+
+/// What older systems kept on the card and this one keeps with the settings: the paired device and the permissions of the apps. The
+/// files go at the first start that finds them in the phone's own memory.
+fn take_over<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell) {
+    const BOND: &str = "/BTBOND.BIN";
+    const PERMS: &str = "/saves/PERMS.DAT";
+    let (mut bond, mut perms) = ([0; core::mem::size_of::<sc_kernel::bluetooth::Bond>()], [0; settings::Grants::MOST * 8]);
+    if let Ok(n) = sys.storage.read(BOND, 0, &mut bond) {
+        if shell.bond.is_some() {
+            let _ = sys.storage.remove(BOND);
+        } else if n == bond.len() {
+            shell.bond = Some(bond);
+        }
+    }
+    if let Ok(n) = sys.storage.read(PERMS, 0, &mut perms) {
+        if !shell.grants.is_empty() {
+            let _ = sys.storage.remove(PERMS);
+            let _ = sys.storage.remove("/saves"); // if nothing else is in it
+        } else {
+            shell.grants = settings::Grants::read(&perms[..n]);
+        }
+    }
+    sys.set_bt_bond(shell.bond);
+    sys.vault = shell.vault;
+}
+
+/// Look for extensions on the card and load the wallpaper engine. Overwrites the arena.
+fn find_extensions<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, mgr: &AppManager) {
+    use sc_kernel::ext::{installed, Place, DIR, MAX};
+    // the index knows which packages are extensions
+    let (mut files, mut n) = ([Place::NONE; 2 * MAX], 0);
+    let known = mgr.extensions(&mut sys.storage, &mut |name, size| {
+        if let Some((to, p)) = files.get_mut(n).zip(Place::new(DIR, name, 0, size)) {
+            (*to, n) = (p, n + 1);
+        }
+    });
+    if known {
+        installed().clear();
+        files[..n].iter().for_each(|f| installed().add(&mut sys.storage, *f));
+    } else {
+        installed().scan(&mut sys.storage);
+    }
+    sys.load_engine();
+    wallpaper::set_styles(sys.engine().names());
+}
+
+/// The extensions on the card may be other ones: use what is there now.
+fn extensions_changed<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, mgr: &AppManager, shell: &mut Shell) {
+    find_extensions(sys, mgr);
+    load_language(sys, shell);
+    if shell.wallpaper_source.as_str().starts_with('#') {
+        // SAFETY: single-threaded, and `PICTURES` changes only between two screens.
+        restore_wallpaper(sys, shell, unsafe { &*core::ptr::addr_of!(PICTURES) });
+    }
 }
 
 /// Find the language packs and text entry modules on the card and load the chosen ones.
@@ -1123,8 +1262,9 @@ fn load_language<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut Syste
 
 /// Read the battery and the RTC. Returns whether the status bar has something new to show.
 fn measure<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell) -> bool {
-    shell.hardware.battery = sys.platform.battery();
-    shell.hardware.charge.update(shell.hardware.battery);
+    sys.set_charge_limit(shell.charge_limit);
+    let reading = sys.battery();
+    let other = shell.battery_read(sys.platform.millis(), reading, sys.power());
     shell.hardware.battery_registers = if shell.hardware.battery.is_none() { sys.platform.battery_registers() } else { None };
     shell.hardware.rtc = sys.platform.rtc_seconds();
     #[cfg(feature = "dev")]
@@ -1135,7 +1275,7 @@ fn measure<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     if shell.hardware.dma_full.is_none() {
         shell.hardware.dma_full = sys.platform.dma_full_channels();
     }
-    draw::set_battery(shell.hardware.battery.map(|b| (shell.hardware.charge.percent(), b.charging)))
+    draw::set_battery(shell.hardware.battery.map(|_| (shell.hardware.charge.percent(), shell.power == sc_kernel::Power::Charging))) || other
 }
 
 /// The wallpaper to start with: the saved choice, or else a `/wallpaper.*` picture on the card.
@@ -1143,8 +1283,9 @@ fn restore_wallpaper<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut S
     let source = shell.wallpaper_source;
     let path = source.as_str();
     if path.starts_with('#') {
+        // while its extension is away the choice is kept, and the first wallpaper shown
         let (n, look) = wallpaper::parse(path);
-        built_in_wallpaper(sys, shell, n, look);
+        built_in_wallpaper(sys, shell, n.unwrap_or(wallpaper::default()), look);
         return;
     }
     if !path.is_empty() {
@@ -1160,19 +1301,20 @@ fn restore_wallpaper<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut S
             return;
         }
     }
-    built_in_wallpaper(sys, shell, wallpaper::DEFAULT, wallpaper::parse("").1);
+    built_in_wallpaper(sys, shell, wallpaper::default(), wallpaper::parse("").1);
 }
 
 fn built_in_wallpaper<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, shell: &mut Shell, n: usize, look: u32) {
     let paper = Wallpaper::gradient(n).unwrap_or_else(|| Wallpaper::Picture(paint_wallpaper(sys, n, shell.wallpaper_colors, look, look as u16)));
-    shell.set_wallpaper(paper, wallpaper::BUILT_IN[n]);
+    shell.set_wallpaper(paper, wallpaper::name(n).unwrap_or(""));
 }
 
 /// Paint one of the styles into the frame of the wallpaper in use. No app may be running.
 fn paint_wallpaper<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, n: usize, colors: usize, look: u32, phase: u16) -> &'static [u8] {
     // SAFETY: single-threaded, and no UI image is drawn meanwhile.
     let frame = unsafe { &mut *core::ptr::addr_of_mut!(WALLPAPER) };
-    wallpaper::paint(n, colors, look, phase, frame, scratch(sys).1.bytes());
+    let work = scratch(sys).1.bytes();
+    wallpaper::paint(sys, n, colors, look, phase, frame, work);
     bytes(frame)
 }
 
@@ -1185,6 +1327,23 @@ fn scratch<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
     // SAFETY: the arena is large enough and word aligned, both types are plain arrays valid for any contents, and no
     // app is running. The references are only used until the next launch: the preview screen cannot launch apps.
     unsafe { (&mut *(base as *mut Frame), &mut *(base.add(core::mem::size_of::<Frame>()) as *mut Scratch)) }
+}
+
+/// An empty book at the end of the idle arena, for the moment: contacts that are imported, and stand-ins for the contact-list timings, so
+/// that they do not depend on what is on the card. Good until something else is done at the end of the arena.
+fn spare_book<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>) -> &'static mut Contacts {
+    let (_, arena) = sys.storage_and_scratch();
+    // a word more than it takes, for its alignment
+    let words = core::mem::size_of::<Contacts>().div_ceil(4) + core::mem::align_of::<Contacts>().div_ceil(4);
+    let from = arena.len() - words;
+    let start = arena[from..].as_mut_ptr() as *mut u8;
+    let book = start.wrapping_add(start.align_offset(core::mem::align_of::<Contacts>())) as *mut Contacts;
+    // SAFETY: inside the arena, aligned, and written before it is used; no app is running, and what the shell does meanwhile (reading vCards,
+    // drawing) does not touch the end of the arena.
+    unsafe {
+        book.write(Contacts::new());
+        &mut *book
+    }
 }
 
 struct File<'a, S> {
@@ -1432,17 +1591,19 @@ fn color_test<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D
     }
 }
 
-/// Save the frame on screen as `/SHOTnnnn.BMP` (16-bit, top-down). Returns the text for the toast.
+/// Save the frame on screen as `/Screenshots/SHOTnnnn.BMP` (16-bit, top-down). Returns the text for the toast.
 fn screenshot<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>) -> &'static str {
     let Some(fb) = sc_nui::last_frame() else { return "No screenshot here" };
     let (w, h) = (sys.display.width() as usize, sys.display.height() as usize);
-    let mut name = *b"/SHOT0000.BMP";
+    let mut name = *b"/Screenshots/SHOT0000.BMP";
+    let digits = name.len() - 8;
+    let _ = sys.storage.mkdir(sc_hal::card::SCREENSHOTS);
     let mut n = 0u32;
     loop {
         for i in 0..4 {
-            name[5 + i] = b'0' + (n / 10u32.pow(3 - i as u32) % 10) as u8;
+            name[digits + i] = b'0' + (n / 10u32.pow(3 - i as u32) % 10) as u8;
         }
-        let path = core::str::from_utf8(&name).unwrap_or("/SHOT0000.BMP");
+        let path = core::str::from_utf8(&name).unwrap_or("");
         let mut one = [0u8; 1];
         if sys.storage.read(path, 0, &mut one).is_err() {
             break;
@@ -1452,7 +1613,7 @@ fn screenshot<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D
             return "Too many screenshots";
         }
     }
-    let path = core::str::from_utf8(&name).unwrap_or("/SHOT0000.BMP");
+    let path = core::str::from_utf8(&name).unwrap_or("");
     let mut hd = [0u8; 70];
     let size = 70 + w * h * 2;
     hd[0..2].copy_from_slice(b"BM");
@@ -1517,8 +1678,9 @@ fn usb_session<D: Display, K: Keypad, S: Storage, P: Platform>(
     sys.platform.usb_close();
     // the host may have changed anything: start over with the card
     sys.storage.remount();
+    arrange_card(sys);
     rescan(sys, mgr, shell);
-    load_language(sys, shell);
+    extensions_changed(sys, mgr, shell);
     shell.info = Info { card: sys.storage.space("/"), phone: sys.storage.space("/Phone memory") };
     shell.show_group(ui, &Board::<S>::new(mgr, book_ref(), pictures, None));
 }
@@ -1679,45 +1841,20 @@ fn audio_session<D: Display, K: Keypad, S: Storage, P: Platform>(
     shell.show_tests(ui, &Board::<S>::new(mgr, book_ref(), pictures, None), 8);
 }
 
-const PERMS_FILE: &str = "/saves/PERMS.DAT";
-const PERMS_MAX: usize = 32;
-
 fn id_hash(id: &str) -> u32 {
     id.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
 }
 
-/// Records of `(id hash, granted bits)`, 8 bytes each, little endian.
-fn perms_load<S: Storage>(st: &mut S, buf: &mut [u8; PERMS_MAX * 8]) -> usize {
-    st.read(PERMS_FILE, 0, buf).map_or(0, |n| n / 8 * 8)
-}
-
-/// What the app may use out of `wanted`: the answer remembered on the card, else the user is asked (Allow is remembered when
-/// the card can be written; Deny is not, so the next launch asks again).
-fn permission_check<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui, id: &str, name: &str, wanted: u32) -> u32 {
+/// What the app may use out of `wanted`: the answer given before, else the user is asked (Allow is remembered; Deny is not, so the
+/// next launch asks again).
+fn permission_check<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K, S, P>, ui: &mut Ui, shell: &mut Shell, id: &str, name: &str, wanted: u32) -> u32 {
     let h = id_hash(id);
-    let mut buf = [0u8; PERMS_MAX * 8];
-    let n = perms_load(&mut sys.storage, &mut buf);
-    let mut at = None;
-    for (k, r) in buf[..n].chunks_exact(8).enumerate() {
-        if u32::from_le_bytes([r[0], r[1], r[2], r[3]]) == h {
-            at = Some(k);
-            let have = u32::from_le_bytes([r[4], r[5], r[6], r[7]]);
-            if have & wanted == wanted {
-                return wanted;
-            }
+    if shell.grants.of(h) & wanted != wanted {
+        if !permission_prompt(sys, ui, name, wanted) {
+            return 0;
         }
+        shell.grants.allow(h, wanted);
     }
-    if !permission_prompt(sys, ui, name, wanted) {
-        return 0;
-    }
-    let (k, len) = match at {
-        Some(k) => (k, n),
-        None if n / 8 < PERMS_MAX => (n / 8, n + 8),
-        None => return wanted, // table full: allowed for this launch only
-    };
-    buf[k * 8..k * 8 + 4].copy_from_slice(&h.to_le_bytes());
-    buf[k * 8 + 4..k * 8 + 8].copy_from_slice(&wanted.to_le_bytes());
-    let _ = sys.storage.write_file(PERMS_FILE, &buf[..len]);
     wanted
 }
 

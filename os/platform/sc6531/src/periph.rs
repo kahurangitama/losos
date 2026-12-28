@@ -25,6 +25,8 @@ pub struct Sc6531ePlatform {
     /// Lives in the camera's memory: gone before a camera opens.
     #[cfg(feature = "https")]
     load: Option<crate::net::Load>,
+    #[cfg(feature = "https")]
+    talk: Option<crate::net::Talk>,
 }
 static mut TORCH: bool = false;
 static mut USB: crate::usb::UsbMsc = crate::usb::UsbMsc::new();
@@ -200,15 +202,15 @@ impl Platform for Sc6531ePlatform {
     fn http_get(&mut self, url: &str, from: u32) -> bool {
         self.http_stop();
         if self.preview.is_none() {
-            self.load = crate::net::Load::start(url, Some(from));
+            self.load = crate::net::Load::file(url, from);
         }
         self.load.is_some()
     }
     #[cfg(feature = "https")]
-    fn http_page(&mut self, url: &str) -> bool {
+    fn http_page(&mut self, url: &str, want: sc_hal::Want) -> bool {
         self.http_stop();
         if self.preview.is_none() {
-            self.load = crate::net::Load::start(url, None);
+            self.load = crate::net::Load::page(url, want);
         }
         self.load.is_some()
     }
@@ -223,11 +225,44 @@ impl Platform for Sc6531ePlatform {
     }
     #[cfg(feature = "https")]
     fn http_step(&self) -> u32 {
-        if self.load.is_some() { crate::net::step() } else { 0 }
+        if self.load.is_some() || self.talk.is_some() { crate::net::step() } else { 0 }
     }
     #[cfg(feature = "https")]
     fn http_stop(&mut self) {
-        self.load = None;
+        (self.load, self.talk) = (None, None);
+    }
+    #[cfg(feature = "https")]
+    fn secure_open(&mut self, host: &str, port: u16) -> bool {
+        self.http_stop();
+        if self.preview.is_none() {
+            self.talk = crate::net::Talk::to(host, port);
+        }
+        self.talk.is_some()
+    }
+    #[cfg(feature = "https")]
+    fn secure_send(&mut self, data: &[u8]) -> usize {
+        self.talk.as_mut().map_or(0, |t| t.send(data))
+    }
+    #[cfg(feature = "https")]
+    fn secure_recv(&mut self, buf: &mut [u8]) -> sc_hal::Http {
+        use sc_hal::{Http, HttpProblem};
+        let r = self.talk.as_mut().map_or(Http::Failed(HttpProblem::Network), |t| t.recv(buf));
+        if matches!(r, Http::End | Http::Failed(_)) {
+            self.talk = None;
+        }
+        r
+    }
+    #[cfg(feature = "https")]
+    fn new_key(&mut self) -> Option<[u8; 32]> {
+        Some(crate::net::new_key())
+    }
+    #[cfg(feature = "https")]
+    fn seal(&mut self, key: &[u8; 32], whose: &[u8], data: &mut [u8], len: usize) -> Option<usize> {
+        crate::net::seal(key, whose, data, len)
+    }
+    #[cfg(feature = "https")]
+    fn unseal(&mut self, key: &[u8; 32], whose: &[u8], data: &mut [u8], len: usize) -> Option<usize> {
+        sc_https::open(key, whose, data, len)
     }
     #[cfg(feature = "https")]
     fn tell_time(&mut self, seconds: u64) {
@@ -414,6 +449,9 @@ impl Platform for Sc6531ePlatform {
         crate::board::gpio_out(crate::board::POWER_BANK_GPIO, on);
         true
     }
+    fn charger_stop(&mut self, stop: bool) -> bool {
+        crate::power::charger_stop(stop)
+    }
     fn battery(&mut self) -> Option<Battery> {
         crate::power::battery()
     }
@@ -530,6 +568,9 @@ impl Platform for Sc6531ePlatform {
             return crate::bt::sound::dry();
         }
         crate::audio::dry()
+    }
+    fn call_volume(&mut self, level: u8) {
+        crate::dsp::service::set_volume(level)
     }
     fn audio_speaker(&mut self, on: bool) {
         crate::audio::set_speaker_allowed(on)

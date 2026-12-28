@@ -637,7 +637,7 @@ fn play(v: &mut V, a: &App) {
     let (steps, volume) = (VOLUME_MAX as i32, a.sys.system_volume(0).unwrap_or(VOLUME_MAX) as i32);
     for i in 0..steps {
         let on = i < volume;
-        v.c.rect(161 + i * 70 / steps, 262, 6, 12, if on { TEXT } else { 0x33383e }, 256);
+        v.c.rect(161 + i * 70 / steps, 262, 3, 12, if on { TEXT } else { 0x33383e }, 256);
     }
     v.keys("Опції", if p.playing { "u" } else { "Слухати" }, "Назад");
 }

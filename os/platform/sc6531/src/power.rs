@@ -151,20 +151,27 @@ const CHARGER_STATUS: u32 = 0x8200_155c;
 /// later, so bit 3 (not bit 2) comes first and the two descriptions in the datasheet are probably the other way round.
 const CHARGER_PRESENT: u32 = 0b1_1100;
 
-/// CHGR_STATUS bit 4: the charger has reached its constant output voltage.
+/// CHGR_STATUS bit 4: the charger has reached its constant output voltage, 4.06 V as we leave it set. It says that a battery is nearly full,
+/// or that there is none, and nothing we can read tells which: both gave status 0x1c, 4062 mV and 167 on the detection pin, which only
+/// follows the voltage (148 at 3.80 V). The chip's own flag (MIXED_CTRL1 0x82001564 bit 9, BATDET_OK) is 1 in both cases too. `present`
+/// is therefore always true here; `os/kernel/src/charger.rs` tells the cases apart by what happens over time.
 const CHARGER_CV: u32 = 1 << 4;
-/// Converter channel of the battery detection pin.
-const BATDET_CHANNEL: u32 = 0;
-/// The pin reads above this without a battery. Measured on USB power: 166-167 without, 148 with one at 3.8 V. The chip's own flag
-/// (MIXED_CTRL1 0x82001564 bit 9, BATDET_OK) is 1 in both cases on this board.
-const BATDET_ABSENT: u16 = 157;
+/// CHGR_CTRL0 (datasheet 13.1.1.85) bit 0, CHGR_PD: the charger is powered down. The vendor firmware stops charging with it (0x454ee) and
+/// starts it again (0x45506). The phone then runs from the battery, with the cable in.
+const CHARGER_CTRL: u32 = 0x8200_1550;
+const CHARGER_DOWN: u32 = 1;
 
-/// Whether a battery is in. Without one the charger holds its output voltage, which reads like a charge of 67 %; a nearly full
-/// battery brings the charger to the same state, so the pin has to agree.
-fn battery_present(status: u32, pin: u16) -> bool {
-    status & CHARGER_CV == 0 || pin <= BATDET_ABSENT
+/// Returns whether the charger does as it was told.
+pub fn charger_stop(stop: bool) -> bool {
+    match stop {
+        true => adi_write_or(CHARGER_CTRL, CHARGER_DOWN),
+        false => adi_write_clr(CHARGER_CTRL, CHARGER_DOWN),
+    }
+    (adi_read(CHARGER_CTRL) & CHARGER_DOWN != 0) == stop
 }
 
+/// Converter channel of the battery detection pin, for the Hardware page.
+const BATDET_CHANNEL: u32 = 0;
 /// One conversion: the register sequence of the vendor firmware's routine at 0x1139c, called with (2, 0).
 fn convert() -> Option<u16> {
     convert_channel(VBAT_CHANNEL, false)
@@ -413,9 +420,10 @@ pub fn battery() -> Option<Battery> {
     let status = adi_read(CHARGER_STATUS);
     let charging = status & CHARGER_PRESENT != 0;
     let detect = convert_channel(BATDET_CHANNEL, false).unwrap_or(0);
-    let present = battery_present(status, detect);
-    let percent = percent(millivolts, if charging { &CHARGING } else { &DISCHARGING });
-    Some(Battery { percent, millivolts, raw, calibration: (calibration.at_4200, calibration.at_3600), charging, charger: status as u16, detect, present })
+    // Without a current the cell has the voltage that is read, as when discharging. At the constant voltage hardly any flows.
+    let raised = charging && status & CHARGER_CV == 0 && adi_read(CHARGER_CTRL) & CHARGER_DOWN == 0;
+    let percent = percent(millivolts, if raised { &CHARGING } else { &DISCHARGING });
+    Some(Battery { percent, millivolts, raw, calibration: (calibration.at_4200, calibration.at_3600), charging, charger: status as u16, detect, present: true })
 }
 
 /// The reading stock uses at boot to decide which speaker amplifier this board has (vendor 0x486f6): channel 6,

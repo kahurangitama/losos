@@ -12,6 +12,8 @@ use crate::hw;
 pub mod fm;
 pub mod mic;
 pub mod voice;
+#[cfg(feature = "usb-debug")]
+pub mod bench;
 
 const VBC: u32 = 0x8200_3000;
 const AUD: u32 = 0x8a00_2000;
@@ -73,18 +75,9 @@ pub fn set_speaker_allowed(on: bool) {
         if SPEAKER_OK == on {
             return;
         }
-        let playing = S.rate != 0;
-        if playing && !on {
-            speaker(false);
-        }
         SPEAKER_OK = on;
-        if !on {
-            speaker_cut();
-        }
-        if playing && on {
-            // the loudspeaker mixer bits were taken away while it was off
-            fld(true, B + 0x20, SPEAKER_MIX);
-            speaker(true);
+        if WAY != Way::Off {
+            set_way(best_way());
         }
     }
 }
@@ -105,9 +98,73 @@ fn speaker_cut() {
     fld(false, B, 0x580);
 }
 
-/// Whether an enable of either amplifier variant is on (reads only). A call's own sound does not count.
-pub fn speaker_enabled() -> bool {
-    !voice::active() && (hw::adi_read(B + 0x20) & 3 != 0 || hw::adi_read(B) & 0x580 != 0)
+/// What the phone's own sound comes out of, whoever makes it: programs, the radio, the ringer. Calls have theirs (`voice`).
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Off,
+    /// Only while the loudspeaker is switched off in the settings.
+    Ear,
+    /// Plugged in; the loudspeaker is silent then.
+    Headset,
+    Speaker,
+}
+static mut WAY: Way = Way::Off;
+/// When was looked for a headset.
+static mut WAY_AT: u32 = 0;
+const WAY_MS: u32 = 500;
+
+fn best_way() -> Way {
+    if voice::plugged(crate::power::jack_raw()) {
+        Way::Headset
+    } else if speaker_allowed() {
+        Way::Speaker
+    } else {
+        Way::Ear
+    }
+}
+
+fn set_way(to: Way) {
+    // SAFETY: single-threaded.
+    let way = unsafe { &mut *(&raw mut WAY) };
+    if *way == to {
+        return;
+    }
+    match core::mem::replace(way, to) {
+        Way::Off => {}
+        Way::Ear => fld(false, B + 0x20, voice::EAR),
+        Way::Headset => fld(false, B + 0x20, voice::HEADSET),
+        Way::Speaker => {
+            speaker(false);
+            speaker_cut();
+        }
+    }
+    match to {
+        Way::Off => {}
+        Way::Ear => fld(true, B + 0x20, voice::EAR),
+        Way::Headset => fld(true, B + 0x20, voice::HEADSET),
+        Way::Speaker => {
+            fld(true, B + 0x20, SPEAKER_MIX);
+            speaker(true);
+        }
+    }
+    // SAFETY: as above
+    unsafe { WAY_AT = hw::millis() }
+}
+
+/// The outputs were all taken away by somebody who set the codec up anew.
+fn no_way() {
+    // SAFETY: as above
+    unsafe { WAY = Way::Off }
+}
+
+/// While something is heard: a headset may have come or gone. Often called.
+fn follow_way() {
+    // SAFETY: as above
+    if unsafe { WAY != Way::Off && hw::millis().wrapping_sub(WAY_AT) >= WAY_MS } {
+        // SAFETY: as above
+        unsafe { WAY_AT = hw::millis() }
+        set_way(best_way());
+    }
 }
 
 fn speaker(on: bool) {
@@ -334,7 +391,9 @@ pub fn probe_dma_full() -> u32 {
 /// Amplifier choice: 0 = like stock (ADC), 1 = A, 2 = B. B by default: the ADC reading was 2650 on one boot and 4095 on another, so the stock rule flipped the amplifier between boots.
 static mut T_PA: u8 = 2;
 /// Analog gain fields (see docs/_reference/AUDIO.md): left/right nibbles, the muted-with-15 nibble, 2-bit, 3-bit.
-static mut T_GAIN: [u8; 4] = [4, 4, 0, 4];
+/// The first is the earpiece's and the headphones', the third the loudspeaker's: 0, +2.7, +4.2, +7 dB (measured from outside). All of it, the
+/// user's decision of 2026-12-27: the level of the mixer holds it down.
+static mut T_GAIN: [u8; 4] = [4, 4, 3, 4];
 /// `DAHPCTL` choice: 0 = 24-bit, filter bypassed (driver default), 1 = stock's 0xd7f (6-band IIR and ALC on), 2 = 16-bit.
 static mut T_OUT: u8 = 0;
 /// 0..=2 = software shift 10, 9, 8; 3 = shift 8 and +6 dB in the VBC.
@@ -505,6 +564,8 @@ const BUF: usize = QUEUE + TAIL + 4 * FRAGMENT;
 
 /// (channel registers, FIFO it feeds, request-map register, channel id). Both DAC channels get the same samples.
 const DMA: [(usize, u32, usize, u32); 2] = [(0x2010_10c0, VBC, 0x2010_2028, 4), (0x2010_1080, VBC + 4, 0x2010_202c, 3)];
+/// Bit 0 asks for a pause, bit 16 says that the fragment is over and the channel stands (datasheet 5.7.4.2.10).
+const PAUSE: usize = 0x00;
 const CFG: usize = 0x08;
 const INT: usize = 0x0c;
 const SRC: usize = 0x10;
@@ -548,8 +609,69 @@ static mut S: State =
 /// Input samples collected before a push (the volume is applied when they are pushed).
 const STAGE: usize = 2048;
 static mut STAGE_BUF: [i16; STAGE] = [0; STAGE];
-/// Push whatever is collected when less than this (15 ms at the DAC rate) is left to play, so that collecting never starves the DAC.
-const LOW: usize = 1_440;
+/// Push whatever is collected when less than this is left to play (at the DAC rate): 60 ms. Samples only move when the app calls, and one
+/// that draws calls every 40 ms or so. With 15 ms the queue ran dry between two calls, with sound waiting in the stage.
+const LOW: usize = 5_760;
+#[cfg(feature = "usb-debug")]
+pub mod meter {
+    //! How well the queue is kept filled, for the console.
+    use super::*;
+    pub static mut LOW_NOW: usize = LOW;
+    /// The longest time between two calls, the longest write, calls; ms.
+    pub static mut SEEN: [u32; 3] = [0; 3];
+    static mut LAST: u32 = 0;
+    /// When the DMA was last aimed anew, and how much it was given (at the DAC rate).
+    pub static mut PUSHED: (u32, usize) = (0, 0);
+    /// The last time it ran dry: ms since that, what it was given, the channels' `INT` and `SRC` (from the start of the buffer).
+    pub static mut AT_DRY: [u32; 7] = [0; 7];
+
+    static mut STUCK: u32 = 0;
+    pub fn stuck() {
+        // SAFETY: single-threaded.
+        unsafe { STUCK += 1 }
+    }
+
+    pub fn dry(s: &State, staged: usize) {
+        // SAFETY: single-threaded.
+        unsafe {
+            let [a, b] = DMA.map(|d| (hw::rd(d.0 + INT), position(d.0, s.cur) as u32));
+            AT_DRY = [hw::millis().wrapping_sub(PUSHED.0), PUSHED.1 as u32, a.0, b.0, a.1, b.1, staged as u32];
+        }
+    }
+
+    pub fn call() {
+        // SAFETY: single-threaded.
+        unsafe {
+            let now = hw::millis();
+            if LAST != 0 {
+                SEEN[0] = SEEN[0].max(now.wrapping_sub(LAST));
+            }
+            (LAST, SEEN[2]) = (now, SEEN[2] + 1);
+        }
+    }
+    /// Since the last question: times it ran dry, `SEEN`, the rate. `low`: the new limit in ms, 0 = leave it.
+    pub fn ask(low: usize) -> [u32; 12] {
+        // SAFETY: single-threaded.
+        unsafe {
+            if low != 0 {
+                LOW_NOW = low * DAC_RATE as usize / 1000;
+            }
+            LAST = 0;
+            let [gap, write, calls] = core::mem::take(&mut *(&raw mut SEEN));
+            let d = AT_DRY;
+            [core::mem::take(&mut *(&raw mut DRY)), gap, write, calls, S.rate, d[0], d[1], d[2], d[3], d[4], d[5], core::mem::take(&mut *(&raw mut STUCK))]
+        }
+    }
+}
+#[cfg(feature = "usb-debug")]
+fn low() -> usize {
+    // SAFETY: single-threaded.
+    unsafe { meter::LOW_NOW }
+}
+#[cfg(not(feature = "usb-debug"))]
+fn low() -> usize {
+    LOW
+}
 
 fn base(i: usize) -> usize {
     unsafe { BUFS.0[i].as_ptr() as usize }
@@ -560,12 +682,35 @@ fn position(ch: usize, buf: usize) -> usize {
     (hw::rd(ch + SRC) as usize).saturating_sub(base(buf)) / 2
 }
 
+/// Stop both channels where they are. One that is switched off within a fragment sometimes does not start again: then it stood still, the
+/// queue looked full for as long, and there was a gap (seen on the phone, 2026-12-27).
+fn halt() {
+    for (ch, ..) in DMA {
+        hw::wr(ch + PAUSE, 1);
+    }
+    for (ch, ..) in DMA {
+        // a fragment is over in a moment; one that waits for the DAC takes up to 1.7 ms
+        let t = hw::millis();
+        while hw::rd(ch + CFG) & 1 != 0 && hw::rd(ch + PAUSE) & 1 << 16 == 0 && hw::millis().wrapping_sub(t) < 4 {}
+        hw::wr(ch + CFG, 0);
+        hw::wr(ch + PAUSE, 0);
+    }
+}
+
 /// Samples of real data not played yet.
 fn unplayed(s: &State) -> usize {
     if !s.running || DMA.iter().all(|d| hw::rd(d.0 + INT) & BLOCK_DONE != 0) {
         return 0;
     }
-    let p = DMA.iter().map(|d| position(d.0, s.cur)).min().unwrap_or(0);
+    let [a, b] = DMA.map(|d| position(d.0, s.cur));
+    // they go together; if one stands still all the same, the other tells how far it is
+    let p = if a.abs_diff(b) > 4 * FRAGMENT {
+        #[cfg(feature = "usb-debug")]
+        meter::stuck();
+        a.max(b)
+    } else {
+        a.min(b)
+    };
     s.data.saturating_sub(p)
 }
 
@@ -577,11 +722,14 @@ pub fn open(rate_hz: u32) -> bool {
     fm::close();
     close();
     if !s.powered {
-        power_on(false);
+        power_on(true);
         s.powered = true;
     }
-    codec_on(false);
-    speaker(true);
+    // nothing is connected while the codec starts, or it would be heard
+    codec_on(true);
+    speaker_cut();
+    no_way();
+    set_way(best_way());
     (s.rate, s.data, s.running, s.phase, s.prev) = (rate_hz, 0, false, 0, 0);
     (s.staged, s.staged_at) = (0, 0);
     // SAFETY: single-threaded.
@@ -599,10 +747,10 @@ pub fn close() {
     if s.rate == 0 {
         return;
     }
-    speaker(false);
+    set_way(Way::Off);
     hw::wr((VBC + 0x18) as usize, 0);
+    halt();
     for (ch, ..) in DMA {
-        hw::wr(ch + CFG, 0);
         hw::wr(ch + INT, 0x1f00_0000);
     }
     (s.rate, s.data, s.running) = (0, 0, false);
@@ -636,7 +784,7 @@ fn maybe_push(s: &mut State, left: usize) {
     let min = coalesce_min(s);
     // SAFETY: single-threaded.
     let waited = hw::millis().wrapping_sub(s.staged_at) >= COAL_MS[unsafe { T_COAL } as usize & 3];
-    if min == 0 || s.staged >= min || waited || (s.running && left < LOW) {
+    if min == 0 || s.staged >= min || waited || (s.running && left < low()) {
         flush(s);
     }
 }
@@ -658,6 +806,9 @@ pub fn space() -> usize {
     if s.rate == 0 {
         return 0;
     }
+    follow_way();
+    #[cfg(feature = "usb-debug")]
+    meter::call();
     let left = unplayed(s);
     maybe_push(s, left);
     room(s, left).saturating_sub(s.staged).min(STAGE - s.staged)
@@ -706,6 +857,8 @@ fn push(s: &mut State, left: usize, data: &[i16]) {
     if s.running && left == 0 {
         // SAFETY: single-threaded.
         unsafe { DRY += 1 };
+        #[cfg(feature = "usb-debug")]
+        meter::dry(s, data.len());
     }
     let (old, new) = (s.cur, s.cur ^ 1);
     // Where the unplayed rest begins in the old buffer; it becomes the start of the new one.
@@ -741,9 +894,7 @@ fn push(s: &mut State, left: usize, data: &[i16]) {
     crate::cpu::clean_dcache(out.as_ptr() as *const u8, BUF * 2);
 
     // Move the channels over. They kept playing while we copied, so each continues at its own position.
-    for (ch, ..) in DMA {
-        hw::wr(ch + CFG, 0);
-    }
+    halt();
     for (ch, fifo, map, id) in DMA {
         let skip = if left == 0 { 0 } else { position(ch, old).saturating_sub(from).min(n) };
         let len = (n + TAIL - skip).div_ceil(FRAGMENT) * FRAGMENT;
@@ -762,4 +913,9 @@ fn push(s: &mut State, left: usize, data: &[i16]) {
         hw::wr((VBC + 0x18) as usize, 0xe000);
     }
     (s.cur, s.data, s.running) = (new, n, true);
+    #[cfg(feature = "usb-debug")]
+    // SAFETY: single-threaded.
+    unsafe {
+        meter::PUSHED = (hw::millis(), n)
+    };
 }

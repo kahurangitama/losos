@@ -1310,6 +1310,46 @@ mod tests {
         -1
     }
 
+    extern "C" fn secure_open(_: *mut c_void, _: *const u8, _: usize, _: u32) -> i32 {
+        -9
+    }
+    extern "C" fn secure_send(_: *mut c_void, _: *const u8, _: usize) -> i32 {
+        -9
+    }
+    extern "C" fn secure_recv(_: *mut c_void, _: *mut u8, _: usize) -> i32 {
+        -9
+    }
+    extern "C" fn secret_seal(_: *mut c_void, _: *mut u8, _: usize, _: usize) -> i32 {
+        -1
+    }
+    extern "C" fn secret_open(_: *mut c_void, _: *mut u8, _: usize) -> i32 {
+        -1
+    }
+    extern "C" fn mixer_level(_: *mut c_void, _: i32) -> i32 {
+        8
+    }
+    extern "C" fn synth_open(_: *mut c_void, _: u32) -> i32 {
+        -1
+    }
+    extern "C" fn synth_close(_: *mut c_void) {}
+    extern "C" fn synth_play(_: *mut c_void, _: u32, _: *const u8, _: usize, _: u32) -> i32 {
+        -1
+    }
+    extern "C" fn synth_send(_: *mut c_void, _: u32) -> i32 {
+        -1
+    }
+    extern "C" fn synth_volume(_: *mut c_void, _: u32, _: u32) -> i32 {
+        -1
+    }
+    extern "C" fn synth_seek(_: *mut c_void, _: u32, _: u32) -> i32 {
+        -1
+    }
+    extern "C" fn synth_position(_: *mut c_void, _: u32) -> i32 {
+        -1
+    }
+    extern "C" fn synth_render(_: *mut c_void, _: *mut i16, _: usize) -> i32 {
+        -1
+    }
     extern "C" fn system_volume(_: *mut c_void, _: i32) -> i32 {
         4
     }
@@ -1323,6 +1363,15 @@ mod tests {
     extern "C" fn net_stop(_: *mut c_void) {}
     extern "C" fn language(_: *mut c_void) -> u32 {
         u32::from_le_bytes(*b"en\0\0")
+    }
+    extern "C" fn file_move(_: *mut c_void, _: *const u8, _: usize, _: *const u8, _: usize) -> i32 {
+        -1
+    }
+    extern "C" fn net_picture(_: *mut c_void, _: *const u8, _: usize) -> i32 {
+        -1
+    }
+    extern "C" fn package_install(_: *mut c_void, _: *const u8, _: usize) -> i32 {
+        -1
     }
     extern "C" fn net_step(_: *mut c_void) -> u32 {
         0
@@ -1392,6 +1441,23 @@ mod tests {
             net_stop,
             net_step,
             language,
+            file_move,
+            package_install,
+            net_picture,
+            synth_open,
+            synth_close,
+            synth_play,
+            synth_send,
+            synth_volume,
+            synth_seek,
+            synth_position,
+            synth_render,
+            mixer_level,
+            secure_open,
+            secure_send,
+            secure_recv,
+            secret_seal,
+            secret_open,
         }))
     }
 

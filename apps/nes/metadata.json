@@ -1,12 +1,15 @@
 {
   "id": "com.sc6531e.nes",
   "name": "NES",
-  "vendor": "sc6531e",
-  "version": "1.0.0",
-  "min_os": "0.4.0",
+  "vendor": "LOSOS",
+  "version": "1.0.1",
+  "min_os": "0.9.3",
   "about": {
     "en": "Plays NES games from the card.",
     "uk": "Запускає ігри NES з картки."
   },
+  "category": "games",
+  "languages": ["en"],
+  "screens": ["240x320"],
   "icons": "icons"
 }

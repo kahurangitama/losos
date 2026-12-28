@@ -1,3 +1,6 @@
+/// Apps inside the firmware, for a phone without a card. Also in the Makefile.
+const BUNDLED: [&str; 0] = [];
+
 use std::{env, fs, path::{Path, PathBuf}};
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -9,7 +12,7 @@ fn main() {
     fs::write(out.join("memory.x"), memory).unwrap();
     // The packages of the apps that are in the firmware (`make bundled`), and the list of them for `main.rs`.
     let (mut code, mut list) = (String::new(), String::new());
-    for (i, app) in ["files"].iter().enumerate() {
+    for (i, app) in BUNDLED.iter().enumerate() {
         let from = Path::new("../../../build/apps").join(format!("{app}.cvr"));
         let from = fs::canonicalize(&from).unwrap_or_else(|_| panic!("{} is missing: run `make bundled`", from.display()));
         println!("cargo:rerun-if-changed={}", from.display());
