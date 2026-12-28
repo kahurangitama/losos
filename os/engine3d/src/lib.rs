@@ -523,6 +523,11 @@ impl Engine {
         rgb(ch(0), ch(1), ch(2))
     }
 
+    /// A point of the world as the camera sees it (Q16): x to the right, y up, z ahead, as the fog counts the distance.
+    pub fn eye(&self, p: [i32; 3]) -> [i32; 3] {
+        self.view.apply(p)
+    }
+
     /// Where a point of the world is in a picture of 240x320. `None`: behind the camera.
     pub fn to_screen(&self, p: [i32; 3]) -> Option<(i32, i32)> {
         let v = self.view.apply(p);
@@ -726,6 +731,26 @@ pub(crate) mod tests {
         e.draw_decal(&strip, &Mat::IDENT, &PAL);
         let px: std::collections::HashSet<u16> = e.fb[..e.w * e.h].iter().copied().collect();
         assert!(px.len() >= 3, "ground, strip and sky expected, got {}", px.len());
+    }
+
+    #[test]
+    fn a_biased_surface_wins_against_the_same_plane() {
+        use crate::lit::{Corner, Lum, Relief, Tones, LEVEL};
+        let mut e = engine();
+        let px = [0u16; 128 * 32];
+        let tex = Relief { px: &px, wide: 7, high: 5 };
+        let mut tones: Vec<Tones> = (0..2).map(|_| Tones([0; 128 * 32])).collect();
+        tones[0].0.fill(rgb(200, 0, 0));
+        tones[1].0.fill(rgb(0, 0, 200));
+        let c = |x: i32, z: i32| Corner { p: [x << 16, 0, z << 16], u: (x + 8) << 20, v: (z & 1) << 20, light: Lum { l: 40 * LEVEL, u: 0, v: 0 } };
+        let quad = [c(-8, 2), c(-8, 30), c(8, 30), c(8, 2)];
+        e.begin_frame(&Camera { pos: [0, 2 << 16, 0], yaw: 0, pitch: -100 });
+        e.surface(&quad, &tex, &tones[0]);
+        let red = e.fb[..e.w * e.h].iter().filter(|&&p| p == rgb(200, 0, 0)).count();
+        assert!(red > 1000, "the land is seen from above: {red} pixels");
+        e.surface_biased(&quad, &tex, &tones[1], 8);
+        let blue = e.fb[..e.w * e.h].iter().filter(|&&p| p == rgb(0, 0, 200)).count();
+        assert!(blue * 100 >= red * 99, "{blue} of {red} pixels are covered");
     }
 
     #[test]

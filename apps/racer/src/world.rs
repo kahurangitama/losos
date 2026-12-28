@@ -3,6 +3,8 @@
 use crate::car::{self, CarMeshes};
 use crate::lights::{self, Lights};
 use crate::shapes::*;
+use crate::skin::{self, Land, Skin, CLASSES};
+use sc_3d::lit::{Corner, Lum};
 use crate::track::{heading_of, Track, HALF_W, KERB, MAX_N};
 use crate::tracks::{Prop, Theme, TRACKS};
 use sc_3d::mesh::mulq;
@@ -106,7 +108,22 @@ pub struct World {
     /// Track outline for the minimap, in 0..255 of a square around the track.
     pub mini: [[u8; 2]; MAX_N],
     mini_box: [i32; 3],
+    /// Draw the road and the land with textures (slower), or with flat colours.
+    pub textured: bool,
+    pub skin: Skin,
+    /// Corner 0 of the land and how many corners it has across and down.
+    g0: [i32; 2],
+    gn: [usize; 2],
+    /// Each square of the land: light class (bits 0..2, `CLASSES`), rock (bit 2), split along the other diagonal (bit 3), rock texture
+    /// runs along z (bit 4).
+    tiles: [u8; MAX_GV * MAX_GV],
 }
+
+const ROCK: u8 = 4;
+const OTHER: u8 = 8;
+const ALONG_Z: u8 = 16;
+/// Texels of the land for one unit.
+const TEXELS: i32 = 16;
 
 fn theme(k: usize) -> &'static Theme {
     &TRACKS[k].theme
@@ -144,6 +161,7 @@ impl World {
         self.build_meshes(e);
         self.place_props(e);
         self.set_palettes();
+        self.make_skin();
         self.apply_light(e);
         // minimap
         let t = &self.track;
@@ -184,6 +202,8 @@ impl World {
         let ncx = (((t.bbox[2] + MARGIN - x0) / TILE) as usize).div_ceil(CT).min(MAX_GC);
         let ncz = (((t.bbox[3] + MARGIN - z0) / TILE) as usize).div_ceil(CT).min(MAX_GC);
         let (nvx, nvz) = (ncx * CT + 1, ncz * CT + 1);
+        self.g0 = [x0, z0];
+        self.gn = [nvx, nvz];
         for gz in 0..MAX_GV {
             for gx in 0..MAX_GV {
                 let h = if gx < nvx && gz < nvz {
@@ -570,7 +590,7 @@ impl World {
     }
 
     /// Sky, light and fog for the place, the time of day and the weather.
-    pub fn apply_light(&self, e: &mut Engine) {
+    pub fn apply_light(&mut self, e: &mut Engine) {
         let th = theme(self.kind);
         let mut sky = Sky {
             ridges: [Ridge { h: [0; 32], col: [0; 3], cap: [0; 3], cap_at: 0 }; 2],
@@ -704,16 +724,73 @@ impl World {
         let (sx, sz) = (e.trig.sin(sky.sun_yaw), e.trig.cos(sky.sun_yaw));
         e.light = [mulq(sx, cy), sy, mulq(sz, cy)];
         e.sky = sky;
+        self.light_skin(e);
+    }
+
+    /// Textures for the place and the weather.
+    fn make_skin(&mut self) {
+        let land = if self.weather == Weather::Snow { Land::Snow } else { [Land::Grass, Land::Sand, Land::Slabs, Land::Snow][self.kind % 4] };
+        let half = HALF_W + KERB;
+        let texels = |w: i32| (w as i64 * skin::WIDE as i64 / half as i64) as i32;
+        let (kerb, line) = (texels(KERB), texels(KERB + q(0.22)));
+        self.skin.make(land, self.ground_pal, self.road_pal, self.weather == Weather::Rain, kerb, line, 0x51c0 + self.kind as u32 * 977);
+    }
+
+    /// How much light each square of the land gets, in `CLASSES` classes, and the colour tables for them.
+    fn light_skin(&mut self, e: &Engine) {
+        let [nx, nz] = self.gn;
+        let shade = |lit: i32| e.ambient + ((lit.max(0) * (256 - e.ambient)) >> 14);
+        let mut f = [0i32; MAX_GV * MAX_GV];
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for j in 0..nz.saturating_sub(1) {
+            for i in 0..nx.saturating_sub(1) {
+                let h = |a: usize, b: usize| self.hgrid[(j + b) * MAX_GV + i + a] as i64;
+                // slope along x and z, Q16, and the light on the normal (-dx, 1, -dz)
+                let dx = ((h(1, 0) - h(0, 0)) + (h(1, 1) - h(0, 1))) * 32768 / TILE as i64;
+                let dz = ((h(0, 1) - h(0, 0)) + (h(1, 1) - h(1, 0))) * 32768 / TILE as i64;
+                let len = sc_3d::isqrt((dx * dx + dz * dz + (1 << 32)) as u64).max(1) as i64;
+                let l = e.light.map(|c| c as i64);
+                let lit = ((-dx * l[0] + 65536 * l[1] - dz * l[2]) / len) as i32;
+                let v = shade(lit);
+                f[j * MAX_GV + i] = v;
+                lo = lo.min(v);
+                hi = hi.max(v);
+                let rise = [h(0, 0), h(1, 0), h(0, 1), h(1, 1)];
+                let rise = rise.iter().max().unwrap() - rise.iter().min().unwrap();
+                let mut bits = if rise > 3 << 16 { ROCK } else { 0 };
+                if (h(0, 0) - h(1, 1)).abs() > (h(1, 0) - h(0, 1)).abs() {
+                    bits |= OTHER;
+                }
+                if dx.abs() > dz.abs() {
+                    bits |= ALONG_Z;
+                }
+                self.tiles[j * MAX_GV + i] = bits;
+            }
+        }
+        if lo > hi {
+            (lo, hi) = (256, 256);
+        }
+        let levels: [i32; CLASSES] = core::array::from_fn(|k| lo + (hi - lo) * (2 * k as i32 + 1) / (2 * CLASSES as i32));
+        for (t, &v) in self.tiles.iter_mut().zip(&f) {
+            let k = if hi > lo { (((v - lo) as i64 * CLASSES as i64) / ((hi - lo) as i64 + 1)) as u8 } else { 0 };
+            *t |= k.min(CLASSES as u8 - 1);
+        }
+        let road = shade(e.light[1]);
+        self.skin.light(road, levels, e.tint, e.sky_horizon);
     }
 
     /// Draw the land, the road, the start and the scenery near `cam` (x, z). `lights`: how many start lights are
     /// red (1..3), 4 = green, 0 = off.
     pub fn draw(&self, e: &mut Engine, cam: [i32; 3], lights: u8) {
-        for m in &self.ground[..self.ng] {
-            e.draw(m, &Mat::IDENT, &self.ground_pal);
-        }
-        for m in &self.road[..self.nch] {
-            e.draw_decal(m, &Mat::IDENT, &self.road_pal);
+        if self.textured {
+            self.draw_textured(e, cam);
+        } else {
+            for m in &self.ground[..self.ng] {
+                e.draw(m, &Mat::IDENT, &self.ground_pal);
+            }
+            for m in &self.road[..self.nch] {
+                e.draw_decal(m, &Mat::IDENT, &self.road_pal);
+            }
         }
         e.draw_decal(&self.start, &Mat::IDENT, &[[240, 240, 240], [24, 24, 24], [240, 240, 240], [24, 24, 24]]);
         let t = &self.track;
@@ -754,6 +831,81 @@ impl World {
             for o in self.props[..self.np].iter().filter(|o| o.mesh == M_LAMP && near(o)) {
                 let head = o.mat().apply([q(1.75), q(4.7), 0]);
                 self.lights.spot(e, cam, head, q(1.1), lights::WARM, 0);
+            }
+        }
+    }
+
+    /// The land and the road with textures: each square of the land and each piece of road on its own, near ones only.
+    fn draw_textured(&self, e: &mut Engine, cam: [i32; 3]) {
+        // the depth goes evenly over the world: from three points the depth of any
+        let d0 = e.eye([0; 3])[2] as i64;
+        let per = [[1 << 16, 0, 0], [0, 1 << 16, 0], [0, 0, 1 << 16]].map(|p| e.eye(p)[2] as i64 - d0);
+        let depth = |p: [i32; 3]| (d0 + ((per[0] * p[0] as i64 + per[1] * p[1] as i64 + per[2] * p[2] as i64) >> 16)) as i32;
+        let (near, far) = (e.fog_near, e.fog_far);
+        let (w, focal) = (e.w as i64, e.focal().max(1) as i64);
+        let seen = |e: &Engine, at: [i32; 3], r: i32| {
+            let v = e.eye(at);
+            v[2] + r > 0 && v[2] - r < far && (v[0].abs() as i64 - r as i64) * focal <= (v[2] as i64 + r as i64) * w / 2
+        };
+        let corner = |p: [i32; 3], u: i32, v: i32| Corner { p, u, v, light: Lum { l: skin::fog_light(depth(p), near, far), u: 0, v: 0 } };
+        let up = |c: [Corner; 4]| {
+            let (a, b, d) = (c[0].p, c[1].p, c[3].p);
+            let (e0, e2, f0, f2) = ((b[0] - a[0]) as i64, (b[2] - a[2]) as i64, (d[0] - a[0]) as i64, (d[2] - a[2]) as i64);
+            if e2 * f0 - e0 * f2 >= 0 { c } else { [c[0], c[3], c[2], c[1]] }
+        };
+        // the land
+        let [x0, z0] = self.g0;
+        let [nx, nz] = self.gn;
+        let reach = far + TILE;
+        let cell = |c: i32, o: i32, n: usize| (((c - o) / TILE).clamp(0, n as i32 - 1)) as usize;
+        let (i0, i1) = (cell(cam[0] - reach, x0, nx), cell(cam[0] + reach, x0, nx));
+        let (j0, j1) = (cell(cam[2] - reach, z0, nz), cell(cam[2] + reach, z0, nz));
+        let (ground, rock) = (self.skin.ground_relief(), self.skin.rock_relief());
+        for j in j0..j1.min(nz.saturating_sub(1)) {
+            for i in i0..i1.min(nx.saturating_sub(1)) {
+                let at = |a: usize, b: usize| [x0 + (i + a) as i32 * TILE, self.hgrid[(j + b) * MAX_GV + i + a], z0 + (j + b) as i32 * TILE];
+                let p = [at(0, 0), at(0, 1), at(1, 1), at(1, 0)];
+                let mid = [p[0][0] + TILE / 2, (p[0][1] + p[2][1]) / 2, p[0][2] + TILE / 2];
+                if !seen(e, mid, TILE * 3 / 4 + (p[0][1] - p[2][1]).abs()) {
+                    continue;
+                }
+                let bits = self.tiles[j * MAX_GV + i];
+                let class = (bits & 3) as usize;
+                let c = if bits & ROCK != 0 {
+                    let along = if bits & ALONG_Z != 0 { 2 } else { 0 };
+                    p.map(|q| corner(q, q[along] * TEXELS, q[1] * TEXELS))
+                } else {
+                    p.map(|q| corner(q, q[0] * TEXELS, q[2] * TEXELS))
+                };
+                // the same diagonal as the land the cars drive on
+                let c = if bits & OTHER != 0 { [c[1], c[2], c[3], c[0]] } else { c };
+                if bits & ROCK != 0 {
+                    e.surface(&c, &rock, &self.skin.rock_t[class]);
+                } else {
+                    e.surface(&c, &ground, &self.skin.ground_t[class]);
+                }
+            }
+        }
+        // the road, in two halves: u runs from the outside of the kerb to the middle
+        let t = &self.track;
+        let road = self.skin.road_relief();
+        let side = HALF_W + KERB;
+        let full = (skin::WIDE as i32) << 16;
+        for i in 0..t.n {
+            let k = (i + 1) % t.n;
+            let at = |s: usize, o: i32| {
+                let b = t.beside(s, o);
+                [b[0], t.y[s] + LIFT, b[1]]
+            };
+            let mid = [(t.p[i][0] + t.p[k][0]) / 2, (t.y[i] + t.y[k]) / 2 + LIFT, (t.p[i][1] + t.p[k][1]) / 2];
+            let len = (t.p[k][0] - t.p[i][0]).abs().max((t.p[k][1] - t.p[i][1]).abs());
+            if !seen(e, mid, side + len / 2 + (t.y[i] - t.y[k]).abs()) {
+                continue;
+            }
+            let (v0, v1) = (((i & 1) as i32 * 64) << 16, ((i & 1) as i32 * 64 + 64) << 16);
+            for o in [-side, side] {
+                let c = [corner(at(i, o), 0, v0), corner(at(i, 0), full, v0), corner(at(k, 0), full, v1), corner(at(k, o), 0, v1)];
+                e.surface_biased(&up(c), &road, &self.skin.road_t, 8);
             }
         }
     }

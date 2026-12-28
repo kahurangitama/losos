@@ -6,7 +6,7 @@ use crate::game::{Ghost, GhostPt, GHOST_MAX, MAX_CARS};
 pub const LAYOUTS: usize = 8; // 4 tracks, both ways
 pub const SAVE_PATH: &str = "/RACER.SAV";
 const MAGIC: u32 = 0x5243_5232; // "RCR2"
-const SIZE: usize = 4 + 1 + LAYOUTS * 20 + 5 * 4 + 13 + 4 + MAX_CARS * 2 + 4;
+const SIZE: usize = 4 + 1 + LAYOUTS * 20 + 5 * 4 + 14 + 4 + MAX_CARS * 2 + 4;
 
 /// Records of one layout (track and direction).
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -67,6 +67,8 @@ pub struct Save {
     pub reverse: u8,
     /// 0 music and effects, 1 effects, 2 off.
     pub sound: u8,
+    /// 1: the road and the land have textures, 0: flat colours (faster).
+    pub textures: u8,
     pub cup: Cup,
 }
 
@@ -92,6 +94,7 @@ impl Default for Save {
             weather: 0,
             reverse: 0,
             sound: 0,
+            textures: 1,
             cup: Cup::default(),
         }
     }
@@ -153,7 +156,7 @@ impl Save {
         for v in [self.unlocked, self.races, self.wins, self.podiums, self.distance] {
             w.put(v, 4);
         }
-        for v in [self.car, self.paint, self.quality, self.view, self.fps, self.level, self.laps, self.opponents, self.track, self.time, self.weather, self.reverse, self.sound] {
+        for v in [self.car, self.paint, self.quality, self.view, self.fps, self.level, self.laps, self.opponents, self.track, self.time, self.weather, self.reverse, self.sound, self.textures] {
             w.put(v as u32, 1);
         }
         w.put(self.cup.active as u32 | (self.cup.gold as u32) << 1 | (self.cup.round as u32) << 8 | (self.cup.seed as u32) << 16, 4);
@@ -195,11 +198,11 @@ impl Save {
         s.wins = r.get(4);
         s.podiums = r.get(4);
         s.distance = r.get(4);
-        let mut set = [0u8; 13];
+        let mut set = [0u8; 14];
         for v in set.iter_mut() {
             *v = r.get(1) as u8;
         }
-        [s.car, s.paint, s.quality, s.view, s.fps, s.level, s.laps, s.opponents, s.track, s.time, s.weather, s.reverse, s.sound] = set;
+        [s.car, s.paint, s.quality, s.view, s.fps, s.level, s.laps, s.opponents, s.track, s.time, s.weather, s.reverse, s.sound, s.textures] = set;
         let c = r.get(4);
         s.cup.active = c & 1 != 0;
         s.cup.gold = c & 2 != 0;
@@ -222,6 +225,7 @@ impl Save {
         s.weather %= 5;
         s.reverse &= 1;
         s.sound %= 3;
+        s.textures &= 1;
         s.cup.round = s.cup.round.min(3);
         s
     }
@@ -289,6 +293,7 @@ mod tests {
         s.distance = 123456;
         s.car = 1;
         s.paint = 5;
+        s.textures = 0;
         s.cup = Cup { active: true, gold: false, round: 2, seed: 777, points: [17, 12, 10, 5, 3, 1] };
         let mut b = [0u8; Save::BYTES];
         s.encode(&mut b);

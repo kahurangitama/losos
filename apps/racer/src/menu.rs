@@ -64,6 +64,7 @@ enum Row {
     View,
     Fps,
     Sound,
+    Textures,
     Resume,
     Restart,
     Camera,
@@ -160,7 +161,7 @@ impl Ui {
                 }
             }
             Screen::Garage => &[Row::Car, Row::Paint],
-            Screen::Options => &[Row::Sound, Row::Quality, Row::View, Row::Fps],
+            Screen::Options => &[Row::Sound, Row::Quality, Row::Textures, Row::View, Row::Fps],
             Screen::Pause => &[Row::Resume, Row::Restart, Row::Camera, Row::QuitRace],
             Screen::Results => {
                 if self.mode == Mode::Cup {
@@ -205,6 +206,7 @@ impl Ui {
             Row::View => ("CAMERA", Txt::new().s(VIEW_NAMES[s.view as usize % 3]), true),
             Row::Fps => ("FRAME RATE", Txt::new().s(if s.fps != 0 { "SHOWN" } else { "HIDDEN" }), true),
             Row::Sound => ("SOUND", Txt::new().s(crate::sound::MODES[s.sound as usize % 3]), true),
+            Row::Textures => ("TEXTURES", Txt::new().s(if s.textures != 0 { "ON" } else { "OFF (FASTER)" }), true),
             Row::Resume => ("RESUME", Txt::new(), true),
             Row::Restart => ("RESTART", Txt::new(), true),
             Row::Camera => ("CAMERA", Txt::new().s(VIEW_NAMES[g.cam_view as usize % 3]), true),
@@ -336,6 +338,7 @@ impl Ui {
                 Row::View => s.view = wrap(s.view as i32, 3, d) as u8,
                 Row::Fps => s.fps ^= 1,
                 Row::Sound => s.sound = wrap(s.sound as i32, 3, d) as u8,
+                Row::Textures => s.textures ^= 1,
                 Row::Camera => {
                     g.cam_view = wrap(g.cam_view as i32, 3, d) as u8;
                     s.view = g.cam_view;
@@ -371,7 +374,7 @@ impl Ui {
                 }
                 self.say(Txt::new().s(car_need(self.setup.car)));
             }
-            Row::Paint | Row::Quality | Row::View | Row::Fps | Row::Sound => {
+            Row::Paint | Row::Quality | Row::Textures | Row::View | Row::Fps | Row::Sound => {
                 let at = if self.screen == Screen::Garage { 5 } else { 7 };
                 self.go(Screen::Title, at);
                 return Act::Save;

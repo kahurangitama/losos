@@ -5,8 +5,8 @@
   "version": "2.0.0",
   "min_os": "0.9.3",
   "about": {
-    "en": "A 3D racing game: four places both ways round, day, sunset and night, rain, fog and snow, three cars, a championship, time trials against your ghost, elimination and checkpoint races.",
-    "uk": "Гра: перегони в 3D. Чотири траси в обидва боки, день, захід і ніч, дощ, туман і сніг, три машини, чемпіонат, заїзд на час проти свого привида, вибування і чекпоінти."
+    "en": "A 3D racing game with textured roads and land: four places both ways round, day, sunset and night, rain, fog and snow, three cars, a championship, time trials against your ghost, elimination and checkpoint races.",
+    "uk": "Гра: перегони в 3D з текстурами дороги й землі. Чотири траси в обидва боки, день, захід і ніч, дощ, туман і сніг, три машини, чемпіонат, заїзд на час проти свого привида, вибування і чекпоінти."
   },
   "category": "games",
   "languages": ["en"],

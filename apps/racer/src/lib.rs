@@ -14,6 +14,7 @@ mod lights;
 mod menu;
 mod save;
 mod shapes;
+mod skin;
 mod sound;
 mod track;
 mod tracks;
@@ -391,6 +392,7 @@ pub extern "C" fn app_main(api: *const SysApi) -> i32 {
         let dt = (now.wrapping_sub(last) as i32).clamp(1, 50);
         last = now;
         let race = app.ui.screen == Screen::Race;
+        app.game.w.textured = app.save.textures != 0;
         match app.ui.screen {
             Screen::Race => {
                 app.game.update(Input::from_keys(held), dt);

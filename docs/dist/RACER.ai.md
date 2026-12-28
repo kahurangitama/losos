@@ -18,6 +18,7 @@ status: active
 - **Files on the card**: `/RACER.SAV` (records, unlocks, settings, the championship; versioned, checksummed, damage = defaults), `/RACERG0.DAT`..`7` (ghosts: 10 samples a second, 1/8 unit).
 - **Sound** (`sound.rs`): music and effects from `music/*.txt` (`tools/score.rs` in `build.rs`); the engine is a held sawtooth note on channel 12, pitch bend over ±12 semitones from the revs; tyres and gravel are drum hits on channel 9. No extension = silence.
 - **Picture**: AUTO drops to 120x160 below 20 FPS and goes back above 48 FPS after 8 s. Menus always draw at 240x320.
+- **Textures** (`skin.rs`, Options > Textures, on by default, kept in the save): road, land and rock are drawn square by square with `Engine::surface` (the road with `surface_biased`, 1/256 nearer) instead of the flat meshes, which stay in the pool for Off. Made at build: road half 128x128 (kerb to the middle, two samples high), land 128x128 (grass, sand, slabs or snow; 16 texels a unit, from world x and z), rock 128x32 (rows go up, for squares that rise more than 3 units). The rows of a `Tones` table are the fog (63 = none, from the depth of each corner); the sun is in the colours, three tables by how much a square faces it.
 
 ## Entrypoints & Refs
 
@@ -26,9 +27,11 @@ status: active
 
 ## Hard Constraints
 
+- Memory: `racer` 2.0.0 image + BSS 1090736 bytes; the textures and their tables are about 135 KB of it. With the synthesizer (about 355 KB) it fits the 1.4 MiB of a build tried from RAM by little.
 - Pool use of the largest track: about 5100 vertices, 6800 triangles; `frames_render_within_the_engine_limits_on_every_track_and_weather` checks the margin.
 - A changed track shape must keep `every_circuit_is_closed_smooth_wide_enough_and_does_not_cross_itself`: segments 2..9.5 units, radius > 11, parts far apart along the lap at least 38 units apart.
 
 ## Open Hypotheses
 
 - Frame rate, sound load and feel are not measured on the phone, nor in the emulator. Check: Options > Frame rate on the phone, on NEON CITY at night in the rain (the most triangles and lights).
+- Textures cost about 1.6 times the frame of flat colours on a computer (Rust pixel loops, not the assembly). On the phone it is not measured. Check: Options > Frame rate with Textures on and off on the same track.

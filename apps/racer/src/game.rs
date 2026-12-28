@@ -1359,6 +1359,7 @@ pub mod tests {
             let (mut e, mut g) = rig(Setup { track, time, weather, ..Setup::default() });
             e.set_size(half);
             g.cam_view = view;
+            g.w.textured = std::env::var("RACER_FLAT").is_err();
             for _ in 0..frames {
                 let inp = drive(&g);
                 g.update(inp, 20);
