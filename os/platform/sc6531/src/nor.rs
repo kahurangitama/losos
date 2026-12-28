@@ -138,9 +138,9 @@ fn mapped(addr: usize) -> [u8; 4] {
     unsafe { core::ptr::read_volatile(addr as *const u32) }.to_le_bytes()
 }
 
-/// Addresses used to check that commands reach the same chip the mapping shows: the start of the bootloader and the
-/// patched jump into this firmware. Neither is remapped, and neither ever changes while we run.
-const SAMPLES: [usize; 4] = [0x0, 0x4, 0x9_0bd0, 0x9_0bd4];
+/// Addresses used to check that commands reach the same chip the mapping shows: the first sector, which is there on every phone, with the
+/// vendor's start or our own. It is not remapped and never changes while we run.
+const SAMPLES: [usize; 4] = [0x0, 0x4, 0x20, 0x24];
 
 /// Run `f` with the controller in command mode, after the safety checks, and put the controller back the way it was.
 /// Returns the JEDEC id and status register as first read, and the outcome.

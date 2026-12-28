@@ -8,6 +8,8 @@ pub mod audio;
 pub mod bt;
 pub mod board;
 mod boot;
+#[cfg(all(feature = "start-check", target_os = "none"))]
+pub use boot::entry::start;
 pub mod bf30a2;
 pub mod camera;
 pub mod camrec;

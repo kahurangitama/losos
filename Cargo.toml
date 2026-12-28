@@ -8,11 +8,11 @@ members = ["os/bluetooth", "os/gsm", "os/https", "os/lzma", "os/ramboot", "os/st
   "os/drivers/lcd/st7789", "os/drivers/lcd/gc9307",
   "tools/sim", "vendor/ergo/e281", "vendor/ergo/e281-hook",
   "apps/browser", "apps/mail/core", "apps/mail", "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/books", "apps/music", "apps/gallery", "apps/video", "apps/camera", "apps/paint", "apps/radio", "apps/recorder",
-  "tools/mkapp",
+  "tools/mkapp", "tools/profile", "tools/installer/check",
 ]
 exclude = ["emu/sc6531"]  # a host program with its own lock file
 # Firmware crates cross-compile; host tools/tests use the host target.
-default-members = ["os/bluetooth", "os/gsm", "os/https", "os/lzma", "os/store", "ext/wallpapers/engine", "ext/wallpapers", "ext/synth/engine", "ext/synth", "os/image", "os/nui", "os/shell", "os/image", "os/shell", "os/fat", "os/usb-msc", "apps/nes/core", "apps/gb/core", "apps/gb", "apps/demo3d", "apps/racer", "apps/kingdoms/core", "apps/kingdoms", "apps/ember", "os/engine3d", "apps/nes", "apps/files", "os/abi", "os/sdk", "apps/browser", "apps/mail/core", "apps/mail", "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/books", "apps/music", "apps/gallery", "apps/video", "apps/camera", "apps/paint", "apps/radio", "apps/recorder", "os/hal", "os/gfx", "os/kernel", "os/appmgr", "tools/sim", "tools/mkapp"]
+default-members = ["os/bluetooth", "os/gsm", "os/https", "os/lzma", "os/store", "ext/wallpapers/engine", "ext/wallpapers", "ext/synth/engine", "ext/synth", "os/image", "os/nui", "os/shell", "os/image", "os/shell", "os/fat", "os/usb-msc", "apps/nes/core", "apps/gb/core", "apps/gb", "apps/demo3d", "apps/racer", "apps/kingdoms/core", "apps/kingdoms", "apps/ember", "os/engine3d", "apps/nes", "apps/files", "os/abi", "os/sdk", "apps/browser", "apps/mail/core", "apps/mail", "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/books", "apps/music", "apps/gallery", "apps/video", "apps/camera", "apps/paint", "apps/radio", "apps/recorder", "os/hal", "os/gfx", "os/kernel", "os/appmgr", "tools/sim", "tools/mkapp", "tools/profile"]
 
 [workspace.package]
 edition = "2021"

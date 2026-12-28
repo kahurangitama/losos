@@ -1,0 +1,24 @@
+#!/bin/sh
+# Puts the installer together in build/installer: the page, the reader for the phone and the analyser as WebAssembly.
+set -eu
+cd "$(dirname "$0")/../.."
+r=tools/installer/reader; out=build/installer
+mkdir -p "$out"
+t=thumbv5te-none-eabi
+cargo build -q --release -p phone-check --target $t -Z build-std=core -Z build-std-features=compiler-builtins-mem
+# one object with all of the platform in it: where both have a name, the small one of `usb` counts; what is not called is left out
+arm-none-eabi-objcopy --weaken-symbol=_start --weaken-symbol=memcpy --weaken-symbol=memset --weaken-symbol=memmove --weaken-symbol=memcmp \
+    "${CARGO_TARGET_DIR:-build/target}/$t/release/libphone_check.a" "$out/check.a"
+arm-none-eabi-gcc -Os -march=armv5te -mthumb -ffreestanding -fno-delete-null-pointer-checks -fno-strict-aliasing -funsigned-char \
+    -ffunction-sections -fdata-sections -nostdlib -Wall -DCHIP=1 -I"$r/usb" -Wl,--gc-sections -T"$r/usb/reader.ld" \
+    "$r/usb/start.s" "$r/usb/usbio.c" "$r/usb/common.c" "$r/reader.c" \
+    "$out/check.a" -Wl,-z,noexecstack -lgcc -o "$out/reader.elf"
+arm-none-eabi-objcopy -O binary -j .text "$out/reader.elf" "$out/reader.bin"
+CARGO_PROFILE_RELEASE_STRIP=symbols cargo build -q --release -p phone-profile --lib --target wasm32-unknown-unknown
+cp "${CARGO_TARGET_DIR:-build/target}/wasm32-unknown-unknown/release/phone_profile.wasm" "$out/profile.wasm"
+cp tools/installer/web/* "$out/"
+# the promise of the page
+if arm-none-eabi-nm -C "$out/reader.elf" | grep -iE '::nor::|erase|program'; then echo "the reader has code for the flash" >&2; exit 1; fi
+arm-none-eabi-size "$out/reader.elf" | tail -1
+cp "$out/reader.elf" "$out/../reader.elf"; rm -f "$out/reader.elf" "$out/check.a"
+ls -l "$out" | awk 'NR > 1 {print $5, $9}'

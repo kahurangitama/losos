@@ -36,9 +36,18 @@ FAST_APPS    = nes gb music gallery video demo3d racer kingdoms ember camera rec
 # Files of the languages, named by their code; used by several rules below
 LANGS        = $(basename $(notdir $(wildcard lang/*.txt)))
 INPUTS       = $(basename $(notdir $(wildcard lang/input/*.txt)))
-.PHONY: exts bundled store store-sim store-serve lang input fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot
+.PHONY: installer installer-test exts bundled store store-sim store-serve lang input fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot
 test:
 	$(CARGO) test
+
+# The web installer (it only reads): build/installer on http://localhost:8765 - browsers allow USB there and on https only.
+installer:
+	sh tools/installer/build.sh
+	@echo "Open http://localhost:8765 in Chrome or Edge. Ctrl+C stops it."
+	python3 -m http.server 8765 --bind 127.0.0.1 --directory build/installer
+installer-test:
+	sh tools/installer/build.sh
+	node --test tools/installer/test/phone.test.mjs
 
 sim:
 	mkdir -p build/sim build/sdcard/apps

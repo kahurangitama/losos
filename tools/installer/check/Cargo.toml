@@ -1,0 +1,12 @@
+[package]
+name = "phone-check"
+version.workspace = true
+edition.workspace = true
+description = "Part of the installer's program for a phone: our own start, the panel and the keys, tried without writing to the flash"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+soc-sc6531e = { path = "../../../os/platform/sc6531", features = ["start-check"] }
+sc-hal.workspace = true

@@ -1,0 +1,53 @@
+---
+status: active
+canon_ref: docs/guides/CANON.all.md
+---
+
+# Phone profile and web installer
+
+## Scope & Layer
+
+- `BUILD_OPS`, `soc:sc6531e`: what a phone is made of, read from its own firmware (`tools/profile`), and a page that copies a phone over WebUSB and shows it (`tools/installer`). The page **only reads**. Nothing installs yet.
+
+## Contracts
+
+- `mkapp profile --orig dump.bin -o profile.json`; the same code as WebAssembly is `profile.wasm`. No model is known to it. What is not found is listed in `missing`, never guessed.
+
+| Part | How it is found |
+|---|---|
+| Size | a dump that repeats itself is halved |
+| Start of the vendor's software | word at `0x24`, behind the header `0x36353632` |
+| Pins | longest run of `(pin register, value)` from `0x8c000004` to two words of ones |
+| Lines at the start | two words of ones, then 12-byte entries: GPIO, level (halfwords), 0 = output, kind; `0xffff` ends it. Without them the Sigma has no light |
+| Light of two panels | table of 16-byte entries: number, kind, polarity and GPIO, function. Number 3 = light; the entry with the same function = that of the second panel |
+| Keys | 40 halfwords with each digit, `*`, `#`, Call once, a zero behind; place 0 is the key that the boot ROM asks for |
+| Panels | structure: width, height, 1, 0, 2, times, functions. `init` and `sleep` are run (`thumb.rs`); sleep tells which function sends commands and which waits. Two panels on one bus: the function that asks for the id sets two GPIOs (`lines`), the other panel has them the other way round |
+
+- **Program for the phone** (`reader/reader.c` + `check/`, 5.9 KB): loaded to `0x40004000` by the boot ROM. Reads `0..0x16000` and `0x10000000..0x11000000`, sums, tells the chip id. From request 16 on (table in `check/src/lib.rs`): our own start (`boot.rs`) with a test of all 4 MiB of PSRAM, pins, panel, test picture, light, keys. No write or erase code for the flash: `build.sh` fails if there is any.
+- **Trial** (page): only a panel that answers with a known id gets commands (`recognise` in `phone.js`). The result is `phone-check.json`.
+- **Flash without the vendor's code**: `mkapp flash --own`. Sector 0 becomes ours: a jump to `sc_boot_entry`, and `0x36353632` at `0x20` for the boot ROM. Works on the dump of any phone, but the firmware in it is still that of the E281. `make flash` and `tools/debug/loader.py` keep the old way.
+- **Copy**: 4 KiB blocks with a sum each; then the phone sums the flash once more, 256 KiB at a time. A difference = no copy is given.
+
+## Entrypoints & Refs
+
+- `make installer` -> http://localhost:8765; `make installer-test`; with `STOCK_FLASH`, `SIGMA_FLASH` real dumps too
+- `tools/installer/test/reader_emu.py <dump>`: the real `reader.bin` on Unicorn
+- `tools/profile/tests/e281.rs`: with `STOCK_FLASH`, the found GC9307 commands equal `os/drivers/lcd/gc9307`
+
+## Hard Constraints
+
+- WebUSB: Chrome and Edge, https or localhost. Windows needs the WinUSB driver for `1782:4d00`.
+- One stage on purpose: the permission for a device without a serial number ends when it disconnects.
+- Dumps hold IMEI and contacts: they never leave the computer. A profile holds neither.
+- `usb/` is public domain code of `spreadtrum_flash`, unchanged. The vendor's FDLs are not used and must not be shipped.
+
+## Open Hypotheses
+
+- Emulator, 2026-12-28: with `--own` and the vendor's 2.7 MB erased the OS starts, same picture as before, no sampled instruction below `0x100000`. Not on a phone yet.
+- **Sigma X-style 281, real phone, 2026-12-28**: the page copied it; `boot.rs` started from internal RAM; PSRAM id 6, 4 MiB without an error; 20 named keys and 2 extra ones at the places of the profile (0x1f, 0x2b, 0x2c never pressed). Main panel `0x9307` (GC9307), **picture seen**; second `0x9106` (GC9106) answers, its light is GPIO 24 (main: GPIO 1; the vendor lights only one, by the lid at GPIO 0), picture not seen yet. Volume keys `0x24` up, `0x25` down.
+- **E281, real phone, the same day**: the whole trial passed, picture included; the right one of its five panels was chosen.
+- The copy differs from the UniFlash dump in 5 sectors (`0x3dd000..0x3df000`, `0x3e7000`, `0x3ff000`): probably what the vendor's software writes when it runs in between. Check: two copies without a start in between.
+- Seen on one phone: `1782:4d00` with `bcdDevice` 0x0001 for some seconds does not answer the handshake, 0x0202 does.
+- Which panel is really built in must be asked from the panel (its id); the firmware lists those of other phones too: E281 five of 240x320, Sigma X-style 281 three of 240x320 (main), two of 128x160 (second).
+- Camera names in the firmware are a hint: the E281 names GC6153 and has a BF30A2.
+- Two phones are too few. Missing for installing: pins, keys and panel read from a profile by the OS instead of built in, where calibration and settings lie, PSRAM kinds, a table-driven panel driver, 128x160 screens.

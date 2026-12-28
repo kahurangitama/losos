@@ -1,0 +1,12 @@
+[package]
+name = "phone-profile"
+version.workspace = true
+edition.workspace = true
+description = "What a phone is made of, read from its own firmware: pins, keys, panels. Runs on a computer and in a browser"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dev-dependencies]
+drv-lcd-gc9307 = { path = "../../os/drivers/lcd/gc9307" }
+sc-hal.workspace = true

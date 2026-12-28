@@ -15,6 +15,8 @@ sc-hal.workspace = true
 sc-usb-msc.workspace = true
 
 [features]
+# the start as a function, for the installer's check of a phone (tools/installer/check)
+start-check = []
 # downloads over the packet network
 https = ["dep:sc-https"]
 ram-resident = ["usb-debug", "dep:sc-ramboot"]

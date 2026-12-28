@@ -81,3 +81,22 @@ fn own_start_replaces_the_reset_handler_only() {
     stock[RESET] = 0;
     assert!(patch(&stock, &fw(0x100030), 0x100000).is_err());
 }
+
+#[test]
+fn a_flash_of_our_own_needs_nothing_of_the_vendor() {
+    use mkapp::flash::standalone;
+    let mut dump: Vec<u8> = (0..4usize << 20).map(|i| (i / 7) as u8).collect();
+    dump[0x20..0x24].copy_from_slice(&0x3635_3632u32.to_le_bytes());
+    let mut fw = vec![0x55u8; 0x2000];
+    fw[0x24..0x28].copy_from_slice(b"BOOT");
+    fw[0x28..0x2c].copy_from_slice(&0x10_0100u32.to_le_bytes());
+    let o = standalone(&dump, &fw, 0x10_0000).unwrap();
+    let word = |a: usize| u32::from_le_bytes(o[a..a + 4].try_into().unwrap());
+    assert_eq!((word(0) >> 24, 8 + (word(0) & 0xff_ffff) * 4, word(0x20)), (0xea, 0x10_0100, 0x3635_3632));
+    assert!(o[0x1000..0x10_0000] == dump[0x1000..0x10_0000] && o[0x10_2000..] == dump[0x10_2000..] && o[0x10_0000..0x10_2000] == fw);
+    assert!(standalone(&dump, &fw, 0x10_0004).is_err());
+    fw[0x28..0x2c].fill(0);
+    assert!(standalone(&dump, &fw, 0x10_0000).is_err(), "a firmware that wants the vendor's start");
+    dump[0x20] = 0;
+    assert!(standalone(&dump, &fw, 0x10_0000).is_err());
+}
