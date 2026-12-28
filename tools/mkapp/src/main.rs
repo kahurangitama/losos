@@ -11,6 +11,7 @@ const USAGE: &str = "usage:
   mkapp input lang/input/uk.txt [-w words.txt] -o uk.inp   (text entry and T9, docs/LANGUAGES.md)
   mkapp pinmap --orig flash.bin -o pinmap.rs
   mkapp profile --orig flash.bin -o profile.json   what the phone is made of, read from its own firmware
+  mkapp passport --orig flash.bin --fw fw.bin -o fw.bin   the firmware with the passport of that phone in it
   mkapp plan --orig stock.bin --new patched.bin -o outdir   (range files + checklist; flashes nothing)
   mkapp flash --orig flash.bin --fw fw.bin [--at 0x100000] [--own] [--adi-hook-stub 0xADDR] -o out.bin";
 
@@ -143,6 +144,10 @@ fn main() {
                 println!("missing for our system: {:?}", p.missing());
                 p.json().into_bytes()
             })
+        }
+        "passport" => {
+            let (o, f) = (get("--orig").unwrap_or_else(|| die(USAGE)), get("--fw").unwrap_or_else(|| die(USAGE)));
+            phone_profile::read(&read(&o)).and_then(|p| p.passport()).and_then(|w| mkapp::flash::with_passport(&read(&f), &w))
         }
         "flash" => {
             let at = get("--at").map(|s| usize::from_str_radix(s.trim_start_matches("0x"), 16).unwrap_or_else(|_| die("bad --at"))).unwrap_or(0x100000);

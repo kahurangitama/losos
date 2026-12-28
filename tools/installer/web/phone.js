@@ -87,8 +87,11 @@ export class Phone {
     if (id[1] !== 0x53433635 || id[0] >>> 16 !== 0x3632) throw new Trouble('chip', [...id].map(x => x.toString(16)).join(' '));
   }
 
-  async #ask(what, at, n, bytes, ms = 5000) {
-    await this.#send(new Uint8Array(new Uint32Array([MAGIC, what, at, n]).buffer));
+  async #ask(what, at, n, bytes, ms = 5000, more = new Uint8Array(0)) {
+    const all_ = new Uint8Array(16 + more.length);
+    all_.set(new Uint8Array(new Uint32Array([MAGIC, what, at, n]).buffer));
+    all_.set(more, 16);
+    await this.#send(all_);
     const all = new Uint8Array(16 + bytes);
     let have = 0;
     while (have < all.length) {
@@ -172,6 +175,23 @@ export class Phone {
     for (let a = 0x82001400; a < 0x82001600; a += 4) all[a.toString(16)] = (await this.#ask(24, a, 0, 4))[0];
     return all;
   }
+  /** Our system from the phone's external RAM: nothing of it goes to the flash, and without power it is gone. After `trial`. */
+  async run(image, told = () => {}) {
+    const len = image.length, stays = new DataView(image.buffer, image.byteOffset).getUint32(0x2c, true) - 0x100000;
+    await this.#ask(32, len, stays, 0);
+    for (let at = 0; at < len; at += BLOCK) {
+      const part = new Uint8Array(Math.min(BLOCK, len - at + 3 & ~3));
+      part.set(image.subarray(at, at + BLOCK));
+      const good = sum(new Uint32Array(part.buffer)).sum;
+      for (let i = 0; ; i++) {
+        await this.#ask(33, at, part.length, 0, 5000, part);
+        if (this.told === good) break;
+        if (i === 2) throw new Trouble('noise', 'part');
+      }
+      told((at + part.length) / len);
+    }
+    await this.#ask(34, 0, 0, 0);
+  }
   async light(percent) { await this.#ask(21, percent, 0, 0); }
   /** `places`: those of the profile. Gives the place pressed last, or null, and how often one was pressed. */
   async keys(places) {
@@ -193,13 +213,22 @@ export function recognise(panels, select, answers) {
   return kind && panels.find(p => p.init && p.select === select && (p.name?.startsWith(kind[0]) || !p.name && kind[2](sends(p))));
 }
 
-/** What the phone is made of: the analyser in WebAssembly. */
-export async function profile(wasm, dump) {
+async function analyser(wasm, dump, what) {
   const { instance: { exports: x } } = await WebAssembly.instantiate(wasm, {});
   const at = x.buffer(dump.length);
   new Uint8Array(x.memory.buffer, at, dump.length).set(dump);
-  const r = x.profile(at, dump.length), [n, good] = new Uint32Array(x.memory.buffer.slice(r, r + 8));
-  const text = new TextDecoder().decode(new Uint8Array(x.memory.buffer, r + 8, n));
-  if (!good) throw new Trouble('strange', text);
-  return JSON.parse(text);
+  const r = x[what](at, dump.length), [n, good] = new Uint32Array(x.memory.buffer.slice(r, r + 8));
+  const out = new Uint8Array(x.memory.buffer, r + 8, n).slice();
+  if (!good) throw new Trouble('strange', new TextDecoder().decode(out));
+  return out;
+}
+/** What the phone is made of: the analyser in WebAssembly. */
+export async function profile(wasm, dump) { return JSON.parse(new TextDecoder().decode(await analyser(wasm, dump, 'profile'))); }
+/** Our system made ready for that phone: its passport goes to the place that the image names at 0x30. */
+export async function ready(wasm, dump, image) {
+  const pass = await analyser(wasm, dump, 'passport'), v = new DataView(image.buffer, image.byteOffset), at = v.getUint32(0x30, true) - 0x100000;
+  if (v.getUint32(0x24, true) !== 0x544f4f42 || at < 0 || at + 4096 > image.length || image.subarray(at, at + 4096).some(b => b)) throw new Trouble('other', 'image');
+  const out = image.slice();
+  out.set(pass, at);
+  return out;
 }

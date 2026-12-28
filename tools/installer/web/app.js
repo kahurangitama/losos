@@ -1,4 +1,4 @@
-import { IDS, Phone, Trouble, profile, recognise } from './phone.js';
+import { IDS, Phone, Trouble, profile, ready, recognise } from './phone.js';
 
 const T = {
   uk: {
@@ -22,6 +22,8 @@ const T = {
     ram_bad: 'читається з помилками', ram_new: 'незнайома мікросхема', panel_new: 'не впізнано, тому ми його не вмикали', see: 'Що зараз на головному екрані телефона?', see2: 'А на другому, малому екрані? Він може бути зовні, на кришці.',
     see_yes: 'Кольорові смуги', see_odd: 'Щось, але не так', see_glow: 'Світиться, але порожній', see_no: 'Зовсім чорний', seeagain: 'Пробую ввімкнути світло інакше. А тепер?', glows: 'світиться, але без картинки', odd: 'вмикається, але картинка неправильна', dark: 'не ввімкнувся',
     press: 'Натисни на телефоні кожну клавішу, також бокові та ввімкнення (коротко). Натиснуті світяться на малюнку.', pressed: 'натиснуто', which: 'Цієї клавіші ми не знаємо. Що це?', volume_up: 'Гучність +', volume_down: 'Гучність −', camera: 'Камера', torch: 'Ліхтарик', lid: 'Кришка', another: 'Інша', enough: 'Це всі клавіші', stop: 'завершено',
+    run: 'Запустити LOSOS′ зараз', runwhy: 'Без встановлення: система працює лише з оперативної пам’яті. Вийми батарею, і телефон стане таким, як був. Перед запуском вийми SIM-карту.',
+    sending: 'Передаю LOSOS′ у телефон', ran: 'LOSOS′ запускається', rantext: 'Подивися на телефон: за кілька секунд з’явиться заставка. Від’єднай кабель, якщо хочеш. Дзвінки, камера, звук і Bluetooth на цій моделі поки вимкнені: їх ще ніхто не перевіряв.', ranend: 'Щоб повернути рідну систему, вийми й постав батарею.',
     trialend: 'Перевірку закінчено', trialsave: 'Збережи результат і надішли його нам: за ним ми додамо цей телефон. Особистих даних у ньому немає.', trialbtn: 'Зберегти результат',
     e_browser: 'Цей браузер не вміє працювати з USB', e_browser_t: 'Відкрий сторінку в Chrome або Edge на комп’ютері.',
     e_none: 'Телефон не вибрано', e_none_t: 'Якщо він не з’явився у вікні, вийми батарею на 5 секунд і спробуй наступну клавішу: вона вже світиться на малюнку.',
@@ -53,6 +55,8 @@ const T = {
     ram_bad: 'reads with errors', ram_new: 'an unknown chip', panel_new: 'not recognised, so we did not switch it on', see: 'What is on the phone’s main screen now?', see2: 'And on the second, small screen? It may be outside, on the lid.',
     see_yes: 'Coloured bars', see_odd: 'Something, but wrong', see_glow: 'It glows, but is empty', see_no: 'All black', seeagain: 'Trying another way to switch the light on. And now?', glows: 'glows, but shows no picture', odd: 'comes on, but the picture is wrong', dark: 'did not come on',
     press: 'Press every key on the phone, those on the side and the power key (briefly) too. The ones you pressed glow in the picture.', pressed: 'pressed', which: 'We do not know this key. What is it?', volume_up: 'Volume +', volume_down: 'Volume −', camera: 'Camera', torch: 'Torch', lid: 'The lid', another: 'Another one', enough: 'That is all the keys', stop: 'finished',
+    run: 'Start LOSOS′ now', runwhy: 'Nothing is installed: the system runs from working memory only. Take the battery out and the phone is as it was. Take the SIM card out before you start.',
+    sending: 'Sending LOSOS′ to the phone', ran: 'LOSOS′ is starting', rantext: 'Look at the phone: the start picture comes in a few seconds. You may unplug the cable. Calls, camera, sound and Bluetooth are off on this model for now: nobody has tried them yet.', ranend: 'To get the original system back, take the battery out and put it back.',
     trialend: 'The check is finished', trialsave: 'Save the result and send it to us: with it we can add this phone. It holds nothing personal.', trialbtn: 'Save the result',
     e_browser: 'This browser cannot use USB', e_browser_t: 'Open the page in Chrome or Edge on a computer.',
     e_none: 'No phone was chosen', e_none_t: 'If it did not show up in the window, take the battery out for 5 seconds and try the next key: it glows in the picture already.',
@@ -89,7 +93,7 @@ function glow(k) {
 // ---- pages: start, work, end
 let last = () => {};
 function show(page) {
-  for (const p of ['start', 'work', 'end', 'trial']) $(p).hidden = p !== page;
+  for (const p of ['start', 'work', 'end', 'trial', 'ran']) $(p).hidden = p !== page;
   document.body.dataset.page = page;
   document.querySelectorAll('.done').forEach(g => g.classList.remove('done'));
   $('picker').hidden = page !== 'start';
@@ -110,8 +114,8 @@ function save(name, data, type) {
   const a = el('a'); a.href = URL.createObjectURL(new Blob([data], { type })); a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
-function result(p, saved) {
-  last = () => result(p, saved);
+function result(p, saved, dump) {
+  last = () => result(p, saved, dump);
   show('end');
   glow(p.boot_key);
   const good = !p.missing.length;
@@ -127,18 +131,18 @@ function result(p, saved) {
   $('facts').replaceChildren(...rows.flatMap(([a, b]) => [el('dt', a), el('dd', b)]));
   $('saved').hidden = $('ended').hidden = !saved;
   $('trying').hidden = !live;
-  $('try').onclick = () => trial(p);
+  $('try').onclick = () => trial(p, dump);
   $('save').onclick = () => save('phone-profile.json', JSON.stringify({ ...p, pins: p.pins }, null, 1), 'application/json');
 }
 
 const get = async f => { const r = await fetch(f); if (!r.ok) throw new Trouble('other', f); return new Uint8Array(await r.arrayBuffer()); };
-const files = { reader: get('reader.bin'), wasm: get('profile.wasm') };
+const files = { reader: get('reader.bin'), wasm: get('profile.wasm'), system: get('losos.bin') };
 Object.values(files).forEach(f => f.catch(() => {}));
 
 let live = null; // the phone while it still listens
 async function analyse(dump, saved) {
   progress(1, t('look'), '');
-  result(await profile(await files.wasm, dump), saved);
+  result(await profile(await files.wasm, dump), saved, dump);
 }
 function told(e) {
   console.error(e);
@@ -149,17 +153,18 @@ function told(e) {
 }
 
 // ---- the trial: memory, screen, keys
-async function trial(p) {
+async function trial(p, dump) {
   const phone = live, report = { profile: p, trial: {} };
   live = null;
   const state = { t_ram: 't_wait', t_panel: '', t_keys: '' };
-  let note = '', done = false;
+  let note = '', done = false, mainWorks = false, keep = false;
   const draw = () => {
     show('trial');
     $('states').replaceChildren(...Object.entries(state).flatMap(([k, v]) => [el('dt', t(k)), el('dd', (Array.isArray(v) ? v : [v]).map(t).join(' '))]));
     $('trialnote').textContent = t(note);
     $('trialtitle').textContent = t(done ? 'trialend' : 'trial');
     $('trialsave').hidden = $('trialagain').hidden = !done;
+    $('running').hidden = !(done && keep);
   };
   last = () => { draw(); marks(); };
   const seen = new Set();
@@ -193,6 +198,7 @@ async function trial(p) {
         note = 'seeagain'; draw();
         found.again = await seen();
       }
+      if (found.select === 0) mainWorks = (found.again ?? found.seen) === 'see_yes';
       state[row] = { see_yes: ['t_ok', mine.width + '×' + mine.height], see_odd: 'odd', see_glow: 'glows', see_no: 'dark' }[found.again ?? found.seen];
       note = ''; draw();
       if (!two) break;
@@ -225,10 +231,24 @@ async function trial(p) {
     }
     $('answers').replaceChildren();
     await phone.light(0);
+    const system = ram.ok && mainWorks && await files.system.catch(() => null);
+    keep = !!system;
+    if (keep) live = phone;
+    $('run').onclick = () => start(phone, dump, system);
     note = 'trialsave'; done = true; draw(); marks();
     $('trialsave').onclick = () => save('phone-check.json', JSON.stringify(report, null, 1), 'application/json');
+  } catch (e) { keep = false; live = null; told(e); } finally { if (!keep) await phone.close(); }
+}
+async function start(phone, dump, system) {
+  live = null;
+  last = () => {};
+  try {
+    show('work'); progress(0, t('sending'), t('runwhy'));
+    await phone.run(await ready(await files.wasm, dump, system), x => progress(x, t('sending'), t('runwhy')));
+    show('ran');
   } catch (e) { told(e); } finally { await phone.close(); }
 }
+$('ranagain').onclick = () => $('back').click();
 $('trialagain').onclick = () => $('back').click();
 
 $('go').onclick = async () => {

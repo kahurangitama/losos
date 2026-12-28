@@ -11,9 +11,13 @@
 //! | 21 light | percent, 0; or 1000 + the bare value, as the vendor writes it | |
 //! | 24 analog | register of the analog die, 0 | its value: only read |
 //! | 23 line | GPIO, level | |
+//! | 32 image | bytes, how many of them stay in use | |
+//! | 33 part | offset, bytes (multiple of 4) | the bytes come behind the request; the answer has their sum |
+//! | 34 go | | then the image runs, and this program is gone |
 //! | 22 keys | rows << 8 + columns, 0 | place of the last key pressed + 1, how many presses there were, 1 while the power key is held |
 #![no_std]
 #![cfg(target_os = "none")]
+mod launch;
 use sc_hal::{Keypad, LcdBus};
 use soc_sc6531e::{hw, lcd, periph::SprdKeypad};
 
@@ -70,6 +74,7 @@ fn picture(p: &mut lcd::Lcm, w: u32, h: u32) {
 /// `to` has room for 8 words. Called from one place only, with no interrupts.
 #[no_mangle]
 pub unsafe extern "C" fn check(what: u32, at: u32, n: u32, to: *mut u32) -> i32 {
+    let from = to as *const u32;
     // SAFETY: the only user, see above.
     let (s, to) = unsafe { (&mut *core::ptr::addr_of_mut!(STATE), core::slice::from_raw_parts_mut(to, 8)) };
     if what != 16 && !s.started {
@@ -128,6 +133,10 @@ pub unsafe extern "C" fn check(what: u32, at: u32, n: u32, to: *mut u32) -> i32 
             to[0] = hw::adi_read_checked(at).unwrap_or(u32::MAX);
             1
         }
+        32 => if launch::room(at as usize, n as usize) { 0 } else { -1 },
+        // SAFETY: the caller has `n` bytes at `to`, it took them in just now.
+        33 => if unsafe { launch::put(at as usize, from, n as usize / 4) } { 0 } else { -1 },
+        34 => if launch::whole() { 0 } else { -1 },
         22 if at < 0x10000 => {
             let k = s.keys.get_or_insert_with(|| SprdKeypad::new(&PLACES, at >> 8, at & 0xff, POWER));
             for _ in 0..8 {

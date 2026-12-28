@@ -100,7 +100,14 @@ dt{color:var(--soft);padding-right:24px}dd{font-weight:650;text-align:right}
       <dl id="states"></dl>
       <p id="trialnote" aria-live="polite"></p>
       <div id="answers" class="row"></div>
-      <div class="row"><button id="trialsave" class="big" type="button" data-t="trialbtn" hidden></button><button id="trialagain" class="plain" type="button" data-t="again" hidden></button></div>
+      <div id="running" hidden><button id="run" class="big" type="button" data-t="run"></button><p class="note" data-t="runwhy"></p></div>
+      <div class="row"><button id="trialsave" class="plain" type="button" data-t="trialbtn" hidden></button><button id="trialagain" class="plain" type="button" data-t="again" hidden></button></div>
+    </section>
+    <section id="ran" hidden>
+      <h2 data-t="ran"></h2>
+      <p data-t="rantext"></p>
+      <div class="kept"><strong data-t="ranend"></strong></div>
+      <button id="ranagain" class="plain" type="button" data-t="again"></button>
     </section>
   </div>
   <aside class="art">

@@ -29,6 +29,22 @@ pub struct Panel {
     pub name: Option<String>,
 }
 
+/// Controllers that are told apart: name, what they answer to 04h (24 bits), and commands that only this one of those here gets.
+const KINDS: [(&str, u32, &[u8]); 4] = [("GC9307", 0x00_9307, &[0xfe, 0xc3, 0xc9]), ("ST7789", 0x85_8552, &[0xb7, 0xbb, 0xc4]), ("GC9106", 0x00_9106, &[]), ("ST7735", 0x7c_89f0, &[])];
+
+impl Panel {
+    /// What this panel answers when it is asked who it is; None if its controller is not known here. Only a panel that gave this answer may
+    /// get its commands: those of another could harm it.
+    pub fn id(&self) -> Option<u32> {
+        let steps = self.init.as_ref().ok()?;
+        let sends = |c: &u8| steps.iter().any(|s| matches!(s, Step::Send(x, _) if x == c));
+        KINDS.iter().find(|k| match &self.name {
+            Some(n) => n.starts_with(k.0),
+            None => !k.2.is_empty() && k.2.iter().all(sends),
+        }).map(|k| k.1)
+    }
+}
+
 const INIT: usize = 0;
 const SLEEP: usize = 1;
 const ASK: usize = 11;

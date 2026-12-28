@@ -139,7 +139,7 @@ pub extern "C" fn __main() -> ! {
     show_variant(&mut lcd, b"B: default init");
     hw::delay_ms(6000);
     // Variant C (GC9307 only): the alternative module's init.
-    if kind == panel::Panel::Gc9307 {
+    if matches!(kind, panel::Panel::Gc9307) {
         lcm.command_mode();
         gc9307::init_alt(&mut lcm, gc9307::MADCTL);
         lcm.pixel_mode();

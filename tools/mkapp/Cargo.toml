@@ -9,6 +9,7 @@ png = "0.17"
 serde_json = "1"
 sc-abi = { workspace = true, features = ["std"] }
 sc-lzma = { path = "../../os/lzma" }
+sc-hal.workspace = true
 phone-profile = { path = "../profile" }
 sc-nui = { path = "../../os/nui" }
 sc-store = { path = "../../os/store" }
@@ -17,4 +18,3 @@ sha2 = { version = "0.10", default-features = false }
 
 [dev-dependencies]
 sc-fat = { path = "../../os/fat" }
-sc-hal.workspace = true

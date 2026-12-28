@@ -13,6 +13,7 @@ extern dl_channel_t dl_usb_channel;
 #define MOST 4096u
 // Gives the number of words it left in `to`, or -1.
 int check(uint32_t what, uint32_t at, uint32_t n, uint32_t *to);
+void launch(void);
 
 extern uint32_t __bss_start, __bss_end;
 static uint32_t out[4 + MOST / 4];
@@ -48,11 +49,21 @@ void entry_main(void) {
             }
             if (what == 1) words = n / 4;
         } else {
+            // the bytes of a part come behind the request, and have to be taken in whatever they are for
+            if (what == 33 && n && n <= MOST && !(n & 3)) {
+                for (uint32_t i = 0; i < n / 4; i++) {
+                    uint32_t v = 0;
+                    for (int k = 0; k < 32; k += 8) v |= (uint32_t)ch->getchar(ch, 1) << k;
+                    out[4 + i] = v;
+                    a += v; b += a;
+                }
+            } else if (what == 33) n = 0;
             int k = what < 16 ? -1 : check(what, at, n, out + 4);
             if (k < 0) what = 0xffffffff; // refused
             else words = k;
         }
         out[0] = a ^ (b << 16 | b >> 16); out[1] = what; out[2] = at; out[3] = n;
         ch->write(ch, out, 16 + words * 4);
+        if (what == 34) launch();
     }
 }

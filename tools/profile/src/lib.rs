@@ -1,5 +1,6 @@
 //! What a phone with an SC6531E is made of, read from its own firmware: a dump of 4 to 16 MiB goes in, a `Profile` comes out. Nothing in here
 //! knows a model; whatever is not found is said so, never guessed. The same code runs in `mkapp profile` and, as WebAssembly, in the installer.
+//! `Profile::passport` packs it for our system (`sc_hal::phone`).
 pub mod keys;
 pub mod panels;
 pub mod pins;
@@ -100,6 +101,52 @@ impl Profile {
         m
     }
 
+    /// What our system has to know of this phone, for the place in its image. No part is allowed that nobody has tried on such a board: that is
+    /// not to be read from the firmware.
+    pub fn passport(&self) -> Result<Vec<u32>, String> {
+        use sc_hal::phone;
+        let (Some((_, pins)), Some((_, keys))) = (&self.pins, &self.keys) else { return Err(format!("not known of this phone: {}", self.missing().join(", "))) };
+        // no torch, no power bank: the numbers of the vendor's table mean other things on other boards
+        let mut w = vec![phone::MAGIC, 0, 0, 0, u32::MAX, pins.len() as u32];
+        w.extend(pins.iter().flat_map(|p| [p.0, p.1]));
+        // the main one only, chosen and with the light on it
+        let main: Vec<(&Panel, u32, &Vec<Step>)> = self.panels.iter().filter(|p| p.select == 0 && SCREENS.contains(&(p.width, p.height)))
+            .filter_map(|p| Some((p, p.id()?, p.init.as_ref().ok()?))).collect();
+        let Some((first, ..)) = main.first() else { return Err("none of its panels is known".into()) };
+        let mut own = first.lines.clone();
+        if let Some(l) = first.light {
+            own.extend(self.panels.iter().filter_map(|p| p.light).filter(|o| *o != l).map(|o| (o, 0)).take(1));
+            own.push((l, 1));
+        }
+        let all = self.lines.iter().filter(|l| l.0 < 80 && !own.iter().any(|o| o.0 == l.0)).chain(&own);
+        let lines: Vec<u32> = all.map(|l| l.0 | l.1 << 8).collect();
+        w.push(lines.len() as u32);
+        w.extend(lines);
+        w.extend(keys.chunks(2).map(|k| k[0] as u32 | (k[1] as u32) << 16));
+        w.push(main.len() as u32);
+        for (p, id, steps) in main {
+            let t = p.times;
+            w.extend([id, p.width | p.height << 16, p.select, t[0] | t[1] << 16, t[2] | t[3] << 16, t[4] | t[5] << 16]);
+            let mut b: Vec<u8> = vec![];
+            for s in steps {
+                match s {
+                    Step::Wait(ms) => b.extend([0, *ms as u8, (*ms >> 8) as u8]),
+                    Step::Send(c, d) => { b.extend([d.len() as u8 + 1, *c]); b.extend(d) }
+                }
+            }
+            w.push(b.len() as u32);
+            b.resize(b.len().next_multiple_of(4), 0);
+            w.extend(b.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())));
+        }
+        if w.len() > phone::WORDS {
+            return Err("this phone's description is too long".into());
+        }
+        w[1] = w.len() as u32;
+        w[2] = phone::sum(&w[3..]);
+        phone::Phone::new(&w).ok_or("this phone's description does not read back")?;
+        Ok(w)
+    }
+
     pub fn json(&self) -> String {
         let mut s = String::from("{\n");
         let text = |t: &Option<String>| t.as_ref().map_or("null".into(), |t| format!("{t:?}"));
@@ -116,7 +163,7 @@ impl Profile {
         let _ = writeln!(s, "  \"lines\": {},", format!("{:?}", self.lines).replace('(', "[").replace(')', "]"));
         s.push_str("  \"panels\": [");
         for (i, p) in self.panels.iter().enumerate() {
-            let _ = write!(s, "{}\n    {{\"at\": \"{:#x}\", \"name\": {}, \"width\": {}, \"height\": {}, \"times\": {:?}, \"select\": {}, \"lines\": {}, \"light\": {}, ", if i > 0 { "," } else { "" }, p.at, text(&p.name), p.width, p.height, p.times, p.select, format!("{:?}", p.lines).replace('(', "[").replace(')', "]"), p.light.map_or("null".into(), |l| l.to_string()));
+            let _ = write!(s, "{}\n    {{\"at\": \"{:#x}\", \"name\": {}, \"width\": {}, \"height\": {}, \"times\": {:?}, \"select\": {}, \"id\": {}, \"lines\": {}, \"light\": {}, ", if i > 0 { "," } else { "" }, p.at, text(&p.name), p.width, p.height, p.times, p.select, p.id().map_or("null".into(), |i| i.to_string()), format!("{:?}", p.lines).replace('(', "[").replace(')', "]"), p.light.map_or("null".into(), |l| l.to_string()));
             match &p.init {
                 Ok(steps) => {
                     let steps: Vec<String> = steps.iter().map(|s| match s {
@@ -141,17 +188,30 @@ mod web {
     pub extern "C" fn buffer(n: usize) -> *mut u8 {
         Box::into_raw(vec![0u8; n].into_boxed_slice()) as *mut u8
     }
+    fn told(r: Result<Vec<u8>, String>) -> *const u8 {
+        let (good, s) = match r { Ok(b) => (1u32, b), Err(e) => (0, e.into_bytes()) };
+        let mut out = (s.len() as u32).to_le_bytes().to_vec();
+        out.extend(good.to_le_bytes());
+        out.extend(s);
+        Box::leak(out.into_boxed_slice()).as_ptr()
+    }
     /// # Safety
     /// `at` comes from `buffer(n)` and is not used again.
     #[no_mangle]
     pub unsafe extern "C" fn profile(at: *mut u8, n: usize) -> *const u8 {
         // SAFETY: the box that `buffer` gave away.
         let dump = unsafe { Box::from_raw(core::ptr::slice_from_raw_parts_mut(at, n)) };
-        let (good, s) = match crate::read(&dump) { Ok(p) => (1u32, p.json()), Err(e) => (0, e) };
-        let mut out = (s.len() as u32).to_le_bytes().to_vec();
-        out.extend(good.to_le_bytes());
-        out.extend(s.as_bytes());
-        Box::leak(out.into_boxed_slice()).as_ptr()
+        told(crate::read(&dump).map(|p| p.json().into_bytes()))
+    }
+    /// The same for the passport.
+    ///
+    /// # Safety
+    /// As `profile`.
+    #[no_mangle]
+    pub unsafe extern "C" fn passport(at: *mut u8, n: usize) -> *const u8 {
+        // SAFETY: the box that `buffer` gave away.
+        let dump = unsafe { Box::from_raw(core::ptr::slice_from_raw_parts_mut(at, n)) };
+        told(crate::read(&dump).and_then(|p| p.passport()).map(|w| w.iter().flat_map(|w| w.to_le_bytes()).collect()))
     }
 }
 
@@ -249,6 +309,24 @@ mod tests {
         let told: Vec<_> = p.panels.iter().map(|p| (p.width, p.select, p.lines.clone())).collect();
         assert_eq!(told, [(128, 1, vec![(22, 0), (28, 1)]), (240, 0, vec![(22, 1), (28, 0)])]);
         assert!(p.missing().is_empty(), "the main one fits");
+        // its controller is not known: no passport. With commands of a known one there is
+        assert!(p.passport().is_err());
+        let mut p = p;
+        p.panels[1].init = Ok(vec![Step::Wait(300), Step::Send(0xfe, vec![]), Step::Send(0xc3, vec![1]), Step::Send(0xc9, vec![2, 3])]);
+        let w = p.passport().unwrap();
+        let q = sc_hal::phone::Phone::new(&w).unwrap();
+        assert_eq!((q.pins().count(), q.pins().nth(3), q.lines().collect::<Vec<_>>()), (40, Some((0x8c00_0010, 0x2003)), vec![(3, false), (22, true), (28, false), (24, false), (1, true)]));
+        assert_eq!((q.key(0), q.key(20), q.key(30), q.matrix()), (Some(0x0d), Some(0x2c), None, (0x1f, 0x17)));
+        struct Heard(Vec<Step>);
+        impl sc_hal::LcdBus for Heard {
+            fn write_cmd(&mut self, c: u8) { self.0.push(Step::Send(c, vec![])) }
+            fn write_data(&mut self, d: &[u8]) { if let Some(Step::Send(_, all)) = self.0.last_mut() { all.extend(d) } }
+            fn read(&mut self, _: u8, _: u8) -> u32 { 0 }
+            fn delay_ms(&mut self, ms: u32) { self.0.push(Step::Wait(ms)) }
+        }
+        let (mut heard, panel) = (Heard(vec![]), q.panels().next().unwrap());
+        panel.init(&mut heard);
+        assert_eq!((panel.id, panel.width, panel.timing.rlpw, &heard.0), (0x9307, 240, 120, p.panels[1].init.as_ref().unwrap()));
         assert!(p.json().contains("\"lines\": [[22, 1], [28, 0]]"));
     }
 

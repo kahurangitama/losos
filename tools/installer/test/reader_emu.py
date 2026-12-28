@@ -3,7 +3,7 @@
 import struct, sys
 from pathlib import Path
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_HOOK_MEM_INVALID
-from unicorn.arm_const import UC_ARM_REG_CPSR
+from unicorn.arm_const import UC_ARM_REG_CPSR, UC_CPU_ARM_926
 
 root = Path(__file__).resolve().parents[3]
 flash = (Path(sys.argv[1]).read_bytes())[:4 << 20]
@@ -11,13 +11,14 @@ rom = bytes(i * 7 & 255 for i in range(0x16000))
 USB, ASK = 0x90000000, []
 MAGIC = 0x3144524C
 u = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+u.ctl_set_cpu_model(UC_CPU_ARM_926)  # its page tables are not those of later ones
 u.mem_map(0x40000000, 0x10000)
 u.mem_map(0, 0x16000 + 0xA000); u.mem_write(0, rom)
 u.mem_map(0x10000000, 4 << 20); u.mem_write(0x10000000, flash)
 for a in (0x80001000, 0x8B000000, USB, USB + 0x80000): u.mem_map(a, 0x1000)
 # for our own start, the panel and the keys: plain memory in place of the registers, but for what has to answer
 for a, n in ((0x20000000, 0x1000), (0x20500000, 0x3000), (0x20800000, 0x1000), (0x20A00000, 0x1000), (0x8D200000, 0x1000), (0x82000000, 0x2000), (0x81003000, 0x1000),
-             (0x87000000, 0x1000), (0x8C000000, 0x1000), (0x8A000000, 0x1000), (0x60000000, 0x40000), (0x04000000, 4 << 20), (0x8B001000, 0x2000)): u.mem_map(a, n)
+             (0x87000000, 0x1000), (0x00100000, 0x1000), (0x8C000000, 0x1000), (0x8A000000, 0x1000), (0x60000000, 0x40000), (0x04000000, 4 << 20), (0x8B001000, 0x2000)): u.mem_map(a, n)
 bus, ram, clock = [], dict(id=6, stuck=None), [0]
 for a, v in ((0x8B00035C, 0x36320000), (0x8B000360, 0x53433635), (0x8B000364, 1)): u.mem_write(a, struct.pack("<I", v))
 u.mem_write(0x40004000, (root / "build/installer/reader.bin").read_bytes())
@@ -107,5 +108,34 @@ assert ask(23, 64, 0)[0][1] == 0xFFFFFFFF
 h, d = ask(22, 0x1F1F, 0); assert words(d)[:2] == (0, 0)
 put(0x87000008, 1); put(0x8700002C, 0x21); h, d = ask(22, 0x1F1F, 0); assert words(d)[0] == 1 * 5 + 2 + 1, words(d)
 assert not any(a >> 12 == 0x20A00 and a != 0x20A00200 for a in (int(a, 16) for a, _ in writes)), "the flash controller"
+# ---- our system from RAM: an image with a page more than what stays, sent through the USB
+image = bytearray((i * 37 ^ i >> 9) & 255 for i in range(5 * 4096 - 100)); image[:4] = b"\xfe\xff\xff\xea"; image[0x24:0x28] = b"BOOT"; stays = 2 * 4096 - 50
+def part(at, d):
+    sent.clear(); state["last"] = -1; m = struct.pack("<4I", MAGIC, 33, at, len(d)) + d
+    packets.extend(m[i:i + 64] for i in range(0, len(m), 64))
+    for _ in range(60):
+        u.emu_start(pc[0], 0xFFFFFFF0, count=200000); pc[0] = u.reg_read(UC_ARM_REG_PC) | (u.reg_read(UC_ARM_REG_CPSR) >> 5 & 1)
+        if not packets and len(sent) >= 16 and len(sent) == state["last"]: break
+        state["last"] = len(sent)
+    return struct.unpack("<4I", sent[:16])
+assert part(0, bytes(64))[1] == 0xFFFFFFFF, "a part before the image is told"
+assert ask(34, 0, 0)[0][1] == 0xFFFFFFFF and ask(32, 100, 200)[0][1] == 0xFFFFFFFF
+assert ask(32, len(image), stays)[0][1] == 32
+padded = bytes(image) + bytes(-len(image) % 4)
+assert part(8192, padded[8192:12288])[1] == 0xFFFFFFFF, "out of order"
+for at in range(0, len(padded), 4096):
+    assert ask(34, 0, 0)[0][1] == 0xFFFFFFFF, "not whole yet"
+    assert part(at, padded[at:at + 4096])[:2] == (total(padded[at:at + 4096]), 33)
+sent.clear(); packets.append(struct.pack("<4I", MAGIC, 34, 0, 0))
+for _ in range(200):
+    u.emu_start(pc[0], 0xFFFFFFF0, count=200000); pc[0] = u.reg_read(UC_ARM_REG_PC) | (u.reg_read(UC_ARM_REG_CPSR) >> 5 & 1)
+    if u.reg_read(UC_ARM_REG_PC) < 0x40000000: break
+word = lambda a: struct.unpack("<I", u.mem_read(a, 4))[0]
+first = word(0x04004000 + 4); assert first & 0x3FF == 0x11, hex(first)
+seen = b"".join(bytes(u.mem_read(word((first & ~0x3FF) + i * 4) & ~0xFFF, 4096)) for i in range(5))
+assert seen[:len(image)] == image, "the pages show another image"
+assert word((first & ~0x3FF) + 5 * 4) == 0x00105000 | 0xFFA and word(0x04004000 + 0x400 * 4) >> 20 == 0x400
+assert u.reg_read(UC_ARM_REG_PC) == 0x00100000 and not u.mem_read(USB, 1)[0] & 1, hex(u.reg_read(UC_ARM_REG_PC))
+print("an image sent in parts lies where the pages show it, and it is started")
 print("our start, a bad RAM and an unknown one, pins, panel, picture, light and keys: as they should; the flash controller got no command")
 print("the reader reads, sums, refuses what is not allowed, and wrote to nothing but its own RAM and the USB")

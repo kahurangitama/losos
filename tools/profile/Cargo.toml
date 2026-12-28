@@ -7,6 +7,8 @@ description = "What a phone is made of, read from its own firmware: pins, keys, 
 [lib]
 crate-type = ["rlib", "cdylib"]
 
+[dependencies]
+sc-hal.workspace = true
+
 [dev-dependencies]
 drv-lcd-gc9307 = { path = "../../os/drivers/lcd/gc9307" }
-sc-hal.workspace = true

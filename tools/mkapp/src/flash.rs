@@ -47,6 +47,16 @@ pub fn patch(orig: &[u8], fw: &[u8], load_addr: usize) -> Result<Vec<u8>, String
 const ROM_WORD: [u8; 4] = 0x3635_3632u32.to_le_bytes();
 const SECTOR: usize = 0x1000;
 
+/// Put the passport of a phone (`sc_hal::phone`) in its place in a firmware for `0x100000`. The image says at 0x30 where that is.
+pub fn with_passport(fw: &[u8], passport: &[u32]) -> Result<Vec<u8>, String> {
+    let at = fw.get(0x24..0x34).filter(|h| h[..4] == *b"BOOT").map(|h| u32::from_le_bytes(h[12..].try_into().unwrap()) as usize).and_then(|a| a.checked_sub(0x10_0000));
+    let place = at.and_then(|a| Some(a..a.checked_add(sc_hal::phone::WORDS * 4)?)).filter(|r| fw.get(r.clone()).is_some_and(|b| b.iter().all(|b| *b == 0)));
+    let place = place.ok_or("this firmware has no empty place for the passport of a phone")?;
+    let mut o = fw.to_vec();
+    o[place].chunks_exact_mut(4).zip(passport).for_each(|(b, w)| b.copy_from_slice(&w.to_le_bytes()));
+    Ok(o)
+}
+
 /// Like [`patch`] for any phone: the first sector becomes ours, so the boot ROM comes straight to our start and not one instruction of the
 /// vendor runs. Nothing is expected of the old software but that it is one. All outside of the first sector and the firmware stays.
 pub fn standalone(orig: &[u8], fw: &[u8], load_addr: usize) -> Result<Vec<u8>, String> {

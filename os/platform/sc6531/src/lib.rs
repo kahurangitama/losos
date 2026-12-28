@@ -64,6 +64,7 @@ reset:                         @ stays at 0x20: the RAM loader knows an image by
     .ascii "BOOT"              @ 0x24, for `mkapp flash`: where the boot ROM goes, see boot.rs; 0: the vendor's start comes first
     .word _boot
     .word _stays               @ 0x2c, for `cpu::launch`: the end of what is still used in the flash after the start
+    .word SC_PHONE             @ 0x30, for `mkapp passport` and the installer
 3:  msr cpsr_c, #0xD3          @ SVC mode, IRQ+FIQ masked
     ldr sp, =_stack_top
     ldr r0, =_sbss
@@ -84,6 +85,28 @@ reset:                         @ stays at 0x20: the RAM loader knows an image by
     .pool
 "#
 );
+
+/// The place in the image for the passport of a phone. Empty in an image for the board it was built for.
+#[no_mangle]
+#[link_section = ".rodata.phone"]
+static SC_PHONE: [u32; sc_hal::phone::WORDS] = [0; sc_hal::phone::WORDS];
+
+/// The phone this image was made ready for; None = the board it was built for.
+pub fn phone() -> Option<sc_hal::phone::Phone<'static>> {
+    static mut KNOWN: Option<Option<sc_hal::phone::Phone<'static>>> = None;
+    // SAFETY: read as it lies in the image, not as the compiler saw it (it was filled in later); one core, and it never changes.
+    unsafe {
+        let known = &mut *core::ptr::addr_of_mut!(KNOWN);
+        *known.get_or_insert_with(|| {
+            let at = core::ptr::read_volatile(&(core::ptr::addr_of!(SC_PHONE) as *const u32));
+            sc_hal::phone::Phone::new(core::slice::from_raw_parts(core::hint::black_box(at), sc_hal::phone::WORDS))
+        })
+    }
+}
+/// Whether a part may be used: always on the board this was built for, on others only what was tried there.
+pub fn allowed(part: sc_hal::phone::Part) -> bool {
+    phone().is_none_or(|p| p.has(part))
+}
 
 /// RAM region apps are loaded into: what the linker script leaves over, less what stands for the flash in a trial.
 ///

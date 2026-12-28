@@ -13,6 +13,7 @@
 //! | RTC (analog die) | 0x8200_1180  | second, minute, hour, day counters |
 //! | AUXADC (ana. die)| 0x8200_1300  | channel 2 = battery voltage |
 use crate::hw::*;
+use sc_hal::phone::Part;
 use sc_hal::{Battery, BlockDevice, Error, KeyEvent, Keypad, Platform};
 
 const UART0_TX: usize = 0x8300_0000;
@@ -113,7 +114,8 @@ impl Platform for Sc6531ePlatform {
     /// The torch LED is GPIO 1 (bank 0, bit 1), active high: the stock firmware's board table entry 89 is
     /// `{type GPIO, active high, pin 1}` and its `Torchlight` code calls the driver with id 89 (docs/TORCH.md).
     fn set_torch(&mut self, on: bool) -> bool {
-        crate::board::gpio_out(crate::board::TORCH_GPIO, on);
+        let Some(line) = crate::phone().map_or(Some(crate::board::TORCH_GPIO), |p| p.torch()) else { return false };
+        crate::board::gpio_out(line, on);
         unsafe { TORCH = on };
         true
     }
@@ -124,6 +126,9 @@ impl Platform for Sc6531ePlatform {
         use sc_hal::camera::{CameraInfo, SRC_H, SRC_W};
         self.http_stop();
         self.camera_close();
+        if !crate::allowed(Part::Camera) {
+            return None;
+        }
         self.preview = Some(crate::camera::Preview::open()?);
         // the sensor's portrait frame; `camera_frame` also gives 4:3 views cut from its middle
         Some(CameraInfo::named(SRC_W as u16, SRC_H as u16, "BF30A2", false))
@@ -163,12 +168,15 @@ impl Platform for Sc6531ePlatform {
         crate::deep::sleep(stage, ms)
     }
     fn sim_probe(&mut self, slot: u8, pin: &str) -> sc_hal::sim::SimProbe {
-        if crate::task::running() {
+        if crate::task::running() || !crate::allowed(Part::Modem) {
             return Default::default();
         }
         crate::sim::probe(slot as usize, pin)
     }
     fn dsp_probe(&mut self, ask: bool) -> sc_hal::dsp::DspProbe {
+        if !crate::allowed(Part::Modem) {
+            return Default::default();
+        }
         if crate::task::running() {
             return if !ask { crate::dsp::service::rehearse() } else { Default::default() };
         }
@@ -178,12 +186,15 @@ impl Platform for Sc6531ePlatform {
         p
     }
     fn gsm_attach(&mut self, slot: u8, pin: &str, job: sc_hal::dsp::Job) -> sc_hal::dsp::Attach {
-        if crate::task::running() {
+        if crate::task::running() || !crate::allowed(Part::Modem) {
             return Default::default();
         }
         crate::dsp::attach::attach(slot as usize, pin, job)
     }
     fn gsm_on(&mut self, slot: u8, pin: &str) -> bool {
+        if !crate::allowed(Part::Modem) {
+            return false;
+        }
         if !crate::task::running() {
             crate::audio::voice::prepare();
         }
@@ -300,10 +311,16 @@ impl Platform for Sc6531ePlatform {
         crate::dsp::service::message()
     }
     fn camera_probe(&mut self) -> sc_hal::camera::CameraProbe {
+        if !crate::allowed(Part::Camera) {
+            return Default::default();
+        }
         self.camera_close();
         crate::camera::probe(0, &mut |_| {})
     }
     fn camera_capture_test(&mut self, step: &mut dyn FnMut(u8)) -> sc_hal::camera::CaptureProbe {
+        if !crate::allowed(Part::Camera) {
+            return Default::default();
+        }
         self.camera_close();
         crate::camera::capture(step)
     }
@@ -311,6 +328,9 @@ impl Platform for Sc6531ePlatform {
         crate::camera::test_frame()
     }
     fn camera_probe_stage(&mut self, stage: u8, step: &mut dyn FnMut(u8)) -> sc_hal::camera::CameraProbe {
+        if !crate::allowed(Part::Camera) {
+            return Default::default();
+        }
         self.camera_close();
         crate::camera::probe(stage, step)
     }
@@ -353,7 +373,7 @@ impl Platform for Sc6531ePlatform {
         Some(crate::power::jack_raw())
     }
     fn bt_start(&mut self) -> Option<[u32; 4]> {
-        Some(crate::bt::start())
+        crate::allowed(Part::Bluetooth).then(crate::bt::start)
     }
     fn bt_status(&mut self) -> Option<sc_hal::BtStatus> {
         Some(crate::bt::status())
@@ -443,10 +463,11 @@ impl Platform for Sc6531ePlatform {
         crate::audio::tune_set(i, v)
     }
     fn power_bank_supported(&self) -> bool {
-        true
+        crate::phone().is_none_or(|p| p.power_bank().is_some())
     }
     fn power_bank_set(&mut self, on: bool) -> bool {
-        crate::board::gpio_out(crate::board::POWER_BANK_GPIO, on);
+        let Some(line) = crate::phone().map_or(Some(crate::board::POWER_BANK_GPIO), |p| p.power_bank()) else { return false };
+        crate::board::gpio_out(line, on);
         true
     }
     fn charger_stop(&mut self, stop: bool) -> bool {
@@ -506,7 +527,7 @@ impl Platform for Sc6531ePlatform {
         crate::cpu::sync_code(start, len)
     }
     fn radio_open(&mut self) -> bool {
-        crate::fm::open()
+        crate::allowed(Part::Sound) && crate::fm::open()
     }
     fn radio_start(&mut self, khz: u32, seek: i32) -> bool {
         crate::fm::start(khz, seek)
@@ -522,7 +543,7 @@ impl Platform for Sc6531ePlatform {
     }
     fn mic_open(&mut self, rate_hz: u32, gain: u8) -> bool {
         self.audio_close();
-        crate::audio::mic::open(rate_hz, gain)
+        crate::allowed(Part::Sound) && crate::audio::mic::open(rate_hz, gain)
     }
     fn mic_read(&mut self, pcm: &mut [i16]) -> Option<usize> {
         crate::audio::mic::read(pcm)
@@ -535,6 +556,9 @@ impl Platform for Sc6531ePlatform {
     }
     fn audio_open(&mut self, rate_hz: u32) -> bool {
         crate::audio::mic::close();
+        if !crate::allowed(Part::Sound) {
+            return false;
+        }
         if crate::bt::sound::open(rate_hz) {
             return true;
         }

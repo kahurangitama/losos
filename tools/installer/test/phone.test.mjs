@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { Phone, Trouble, frame, unframe, sum, profile, recognise } from '../web/phone.js';
+import { Phone, Trouble, frame, unframe, sum, profile, ready, recognise } from '../web/phone.js';
 
 const reader = new Uint8Array(readFileSync(new URL('../../../build/installer/reader.bin', import.meta.url)));
 const wasm = readFileSync(new URL('../../../build/installer/profile.wasm', import.meta.url));
@@ -33,6 +33,14 @@ export function played(flash, spoil = {}) {
         }
       } else {
         const [magic, what, at, n] = new Uint32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + 16));
+        if (what === 33) { // a part of an image
+          const part = bytes.slice(16);
+          assert.equal(part.length, n);
+          const bad = spoil.part && !this.spoiled && (this.spoiled = true);
+          if (!bad) { this.image ??= []; this.image[at / 4096] = part; }
+          out.push(new Uint8Array(new Uint32Array([bad ? 7 : sum(new Uint32Array(part.buffer)).sum, what, at, n]).buffer));
+          return { status: 'ok', bytesWritten: bytes.length };
+        }
         assert.equal(magic, 0x3144524c);
         if (what >= 16) { // the trial
           this.log.push([what, at, n]);
@@ -115,10 +123,24 @@ test('the trial tells what it saw, and sends commands only to a panel it knows',
   assert.deepEqual([(await q.keys([0, 23])).place, (await q.keys([0, 23])).place], [23, 0]);
   assert.equal(q.dev.log.at(-1)[1], 0b1001 << 8 | 0b10001);
 });
+test('our system is sent whole, with the passport in its place', { skip: !process.env.SIGMA_FLASH }, async () => {
+  const image = new Uint8Array(20001), v = new DataView(image.buffer), dump = new Uint8Array(readFileSync(process.env.SIGMA_FLASH));
+  image.forEach((_, i) => { if (i < 4096 || i > 12288) image[i] = i * 7; });
+  v.setUint32(0x24, 0x544f4f42, true); v.setUint32(0x2c, 0x100000 + 12288, true); v.setUint32(0x30, 0x100000 + 8192, true);
+  image.fill(0, 8192, 12288);
+  const made = await ready(wasm, dump, image);
+  assert.equal(Buffer.from(made.subarray(8192, 8196)).toString(), 'LPHN');
+  assert.ok(made.every((b, i) => (i >= 8192 && i < 12288) || b === image[i]));
+  await assert.rejects(ready(wasm, dump, made), fails('other'), 'not twice');
+  const p = await met({ part: true }), heard = [];
+  await p.run(made, x => heard.push(x));
+  assert.ok(Buffer.concat(p.dev.image).subarray(0, made.length).equals(Buffer.from(made)));
+  assert.deepEqual([p.dev.log.at(-2), p.dev.log.at(-1), heard.at(-1) >= 1], [[32, 20001, 12288], [34, 0, 0], true]);
+});
 test('the page can only ask for reading', () => {
   const s = readFileSync(new URL('../web/phone.js', import.meta.url), 'utf8');
   assert.ok(![...s.matchAll(/packet\((\d+)/g)].some(m => ![0, 1, 2, 3, 4].includes(+m[1])));
-  assert.ok([...s.matchAll(/#ask\((\d+)/g)].every(m => +m[1] <= 2 || +m[1] >= 16 && +m[1] <= 24));
+  assert.ok([...s.matchAll(/#ask\((\d+)/g)].every(m => +m[1] <= 2 || +m[1] >= 16 && +m[1] <= 24 || +m[1] >= 32 && +m[1] <= 34));
 });
 test('what is no firmware is refused', async () => { await assert.rejects(profile(wasm, flash), fails('strange')); });
 for (const [name, path, missing] of [['E281', process.env.STOCK_FLASH, []], ['Sigma', process.env.SIGMA_FLASH, []]]) {
