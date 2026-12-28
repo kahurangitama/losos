@@ -1,0 +1,3 @@
+tempo 200
+crash drums 110
+  v120 [36 49]:2 v90 38:2

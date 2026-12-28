@@ -1,0 +1,6 @@
+# Fanfare.
+tempo 150
+brass 61 110
+  v100 [c4 e4 g4]:2 [c4 e4 g4]:2 [c4 e4 g4]:2 [c4 f4 a4]:6 [d4 g4 b4]:4 [e4 g4 c5]:12
+beat drums 100
+  v110 49:2 r:6 38:2 38:2 r:2 49:4 r:12

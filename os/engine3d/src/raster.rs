@@ -56,6 +56,12 @@ fn row_of(y: i32) -> i32 {
 
 /// Fill one triangle. Returns false if nothing could be drawn (degenerate or entirely off screen).
 pub fn tri(t: &mut Target, p: [Pt; 3], col: u16) -> bool {
+    tri_ex(t, p, col, 0)
+}
+
+/// Like `tri`; `dither` 1 or 2 fills only every other pixel in a checker pattern (the two phases complement each
+/// other): a cheap see-through look for ghosts. Skipped pixels keep their depth too.
+pub fn tri_ex(t: &mut Target, p: [Pt; 3], col: u16, dither: u8) -> bool {
     let (a, b, c) = (p[0], p[1], p[2]);
     let (w, h) = (t.w as i32, t.h as i32);
     let (miny, maxy) = (a.y.min(b.y).min(c.y), a.y.max(b.y).max(c.y));
@@ -113,11 +119,26 @@ pub fn tri(t: &mut Target, p: [Pt; 3], col: u16) -> bool {
                 let xr = ((x0 as i64) << 16) + 0x8000;
                 let d0 = a.d as i64 + ((ddx * (xr - a.x as i64) + ddy * (yr - a.y as i64)) >> 16);
                 let base = r as usize * t.w;
-                let zr = t.z[base + x0 as usize..base + x1 as usize].as_mut_ptr();
-                let fr = t.fb[base + x0 as usize..base + x1 as usize].as_mut_ptr_range();
-                let run = Run { at: fr.start, end: fr.end, d: d0 as i32, dd: ddx as i32, ..Run::NONE };
-                // SAFETY: both rows were cut out of the buffers above and are equally long.
-                unsafe { span::flat(&run, col, (zr as usize).wrapping_sub(fr.start as usize)) };
+                if dither == 0 {
+                    let zr = t.z[base + x0 as usize..base + x1 as usize].as_mut_ptr();
+                    let fr = t.fb[base + x0 as usize..base + x1 as usize].as_mut_ptr_range();
+                    let run = Run { at: fr.start, end: fr.end, d: d0 as i32, dd: ddx as i32, ..Run::NONE };
+                    // SAFETY: both rows were cut out of the buffers above and are equally long.
+                    unsafe { span::flat(&run, col, (zr as usize).wrapping_sub(fr.start as usize)) };
+                } else {
+                    let zr = &mut t.z[base + x0 as usize..base + x1 as usize];
+                    let fr = &mut t.fb[base + x0 as usize..base + x1 as usize];
+                    let (mut d, step) = (d0 as i32, ddx as i32);
+                    let mut on = ((x0 + r) as u32).wrapping_add(dither as u32) & 1 == 0;
+                    for (zp, fp) in zr.iter_mut().zip(fr.iter_mut()) {
+                        let v = d >> 12;
+                        if on && v > *zp as i32 {
+                            *fp = col;
+                        }
+                        on = !on;
+                        d = d.wrapping_add(step);
+                    }
+                }
             }
             xe += sl;
             xl += sl_long;
@@ -197,6 +218,17 @@ mod tests {
         });
         assert!(z[0] > 950, "{}", z[0]);
         assert!(z[10] < z[2]);
+    }
+
+    #[test]
+    fn dithered_triangle_fills_half_and_writes_no_depth() {
+        let (fb, z) = run(16, 16, |t| {
+            assert!(tri_ex(t, [pt(-1.0, -1.0, 100), pt(40.0, -1.0, 100), pt(-1.0, 40.0, 100)], 9, 1));
+        });
+        let n = fb.iter().filter(|&&p| p == 9).count();
+        assert_eq!(n, 128);
+        assert!(z.iter().all(|&d| d == 0));
+        assert_ne!(fb[0] == 9, fb[1] == 9);
     }
 
     #[test]

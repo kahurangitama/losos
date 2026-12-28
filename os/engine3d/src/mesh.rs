@@ -3,8 +3,15 @@
 //! so their stored normal faces away from a point you give (a point inside a solid, or far behind a surface).
 use crate::math::{isqrt, Trig, HALF, ONE, TURN};
 
+/// Pool sizes; the feature `big-pool` doubles them for apps with large worlds (it costs 115 KB more RAM).
+#[cfg(not(feature = "big-pool"))]
 pub const MAXV: usize = 4096;
+#[cfg(not(feature = "big-pool"))]
 pub const MAXT: usize = 5120;
+#[cfg(feature = "big-pool")]
+pub const MAXV: usize = 8192;
+#[cfg(feature = "big-pool")]
+pub const MAXT: usize = 10240;
 /// Largest vertex count of one mesh that can be drawn (the per-draw transform buffers are this big).
 pub const MAX_MESH_V: usize = 512;
 

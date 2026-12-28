@@ -1,0 +1,3 @@
+tempo 240
+tick drums 90
+  v80 76:1

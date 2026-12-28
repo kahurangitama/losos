@@ -1,0 +1,15 @@
+# Menu: a bright synth groove in A minor, eight bars that go round.
+tempo 128
+bass 38 96 pan 60
+  v92
+  ( a1:2 a2:2 a1:2 a2:2 a1:2 a2:2 g1:2 g2:2 | f1:2 f2:2 f1:2 f2:2 g1:2 g2:2 e1:2 e2:2 | )x4
+lead 81 70 pan 76
+  v74
+  r:16 | r:16 |
+  e5:4 a5:4 c6:2 b5:2 a5:4 | g5:6 e5:2 d5:4 e5:4 |
+  e5:4 a5:4 c6:2 d6:2 e6:4 | d6:6 c6:2 b5:4 g5:4 |
+  a5:16 | r:16 |
+pad 89 56 pan 40
+  ( [a3 c4 e4]:16 | [f3 a3 c4]:8 [g3 b3 d4]:8 | )x4
+beat drums 92
+  ( v100 36:4 v80 42:2 42:2 v96 38:4 v80 42:2 42:2 | v100 36:4 v80 42:2 36:2 v96 38:4 v80 42:2 46:2 | )x4
