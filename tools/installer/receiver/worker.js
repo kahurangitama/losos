@@ -20,11 +20,12 @@ async function take(request, bucket) {
   if (what === 'firmware' && request.method === 'PUT') {
     if (!(length > 0) || length > MOST) return 413;
     if (await bucket.head(`firmware/${sum}.bin`)) return 200;
-    if ((await bucket.list({ prefix: 'firmware/', limit: LIMITS.all })).objects.length >= LIMITS.all) return 507;
-    if ((await bucket.list({ prefix: `days/${today()}/`, limit: LIMITS.day })).objects.length >= LIMITS.day) return 429;
     const d = await request.arrayBuffer();
     // whole sectors, the word that the boot ROM wants, and shorter than the chip: the owner's part has to be gone
     if (d.byteLength !== length || length < MIB || length % 4096 || (length & (length - 1)) === 0 || new DataView(d).getUint32(0x20, true) !== 0x36353632) return 400;
+    // lists are what R2 counts as dear: only for what looks right, and one alone on a day that is full
+    if ((await bucket.list({ prefix: `days/${today()}/`, limit: LIMITS.day })).objects.length >= LIMITS.day) return 429;
+    if ((await bucket.list({ prefix: 'firmware/', limit: LIMITS.all })).objects.length >= LIMITS.all) return 507;
     try {
       await bucket.put(`firmware/${sum}.bin`, d, { sha256: sum }); // R2 refuses it if the sum is another
     } catch { return 400; }

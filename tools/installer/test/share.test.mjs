@@ -95,6 +95,6 @@ test('the receiver refuses the rest', async () => {
   assert.equal(b.all.size, 0);
   for (let i = 0; i < LIMITS.day; i++) b.all.set(`days/${new Date().toISOString().slice(0, 10)}/${i}`, '');
   assert.equal(await status('PUT', `/firmware/${s}`, f), 429);
-  for (let i = 0; i < LIMITS.all; i++) b.all.set(`firmware/${i}`, '');
+  b.all.clear(); for (let i = 0; i < LIMITS.all; i++) b.all.set(`firmware/${i}`, '');
   assert.equal(await status('PUT', `/firmware/${s}`, f), 507);
 });

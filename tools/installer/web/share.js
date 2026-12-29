@@ -1,7 +1,7 @@
 // Gives the firmware of a phone to the developers, if its owner wants that. What is the owner's is cut off here, before anything is sent.
 import { ours } from './phone.js';
 /** Where it goes; empty = the page does not offer it. The Content-Security-Policy in index.html has to name it too. */
-export const RECEIVER = '';
+export const RECEIVER = 'https://losos-firmware.losos.workers.dev';
 const MIB = 1 << 20;
 
 /** The records at the line: number and place of each. */
