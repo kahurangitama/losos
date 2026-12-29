@@ -101,7 +101,21 @@ dt{color:var(--soft);padding-right:24px}dd{font-weight:650;text-align:right}
       <p id="trialnote" aria-live="polite"></p>
       <div id="answers" class="row"></div>
       <div id="running" hidden><button id="run" class="big" type="button" data-t="run"></button><p class="note" data-t="runwhy"></p></div>
+      <div id="installing" hidden><button id="install" class="big" type="button" data-t="install"></button><p class="note" data-t="installwhy"></p></div>
       <div class="row"><button id="trialsave" class="plain" type="button" data-t="trialbtn" hidden></button><button id="trialagain" class="plain" type="button" data-t="again" hidden></button></div>
+    </section>
+    <section id="ours" hidden>
+      <h2 data-t="ours"></h2>
+      <p data-t="ourstext"></p>
+      <label class="pick"><input id="old" type="file" accept=".bin"><span data-t="oldfile"></span></label>
+      <p id="oldnote" role="alert"></p>
+      <div id="returning" hidden><button id="restore" class="big" type="button" data-t="restore"></button><p class="note" data-t="restorewhy"></p></div>
+      <button id="oursagain" class="plain" type="button" data-t="again"></button>
+    </section>
+    <section id="written" hidden>
+      <h2 id="writtentitle"></h2>
+      <p id="writtentext"></p>
+      <button id="writtenagain" class="plain" type="button" data-t="again"></button>
     </section>
     <section id="ran" hidden>
       <h2 data-t="ran"></h2>

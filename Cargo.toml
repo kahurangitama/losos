@@ -8,7 +8,7 @@ members = ["os/bluetooth", "os/gsm", "os/https", "os/lzma", "os/ramboot", "os/st
   "os/drivers/lcd/st7789", "os/drivers/lcd/gc9307",
   "tools/sim", "vendor/ergo/e281", "vendor/ergo/e281-hook",
   "apps/browser", "apps/mail/core", "apps/mail", "apps/keys", "apps/calendar", "apps/calculator", "apps/clock", "apps/books", "apps/music", "apps/gallery", "apps/video", "apps/camera", "apps/paint", "apps/radio", "apps/recorder",
-  "tools/mkapp", "tools/profile", "tools/installer/check",
+  "tools/mkapp", "tools/profile", "tools/installer/check", "tools/installer/write",
 ]
 exclude = ["emu/sc6531"]  # a host program with its own lock file
 # Firmware crates cross-compile; host tools/tests use the host target.

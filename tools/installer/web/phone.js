@@ -1,5 +1,5 @@
 // The phone on the cable: the boot ROM takes our program into internal RAM; it gives the flash and tries our start, the panel and the keys.
-// Nothing here can write to a phone's flash.
+// The reader cannot write to the flash. The writer is a program of its own; it goes to the phone only for `Phone.writer`.
 export const IDS = { vendorId: 0x1782, productId: 0x4d00 };
 const READER_AT = 0x40004000, FLASH = 0x10000000, MAGIC = 0x3144524c, BLOCK = 4096, MIB = 1 << 20;
 const ACK = 0x80, VERSION = 0x81;
@@ -190,6 +190,11 @@ export class Phone {
   async run(image, told = () => {}) {
     const len = image.length, stays = new DataView(image.buffer, image.byteOffset).getUint32(0x2c, true) - 0x100000;
     await this.#ask(32, len, stays, 0);
+    await this.#parts(image, told);
+    await this.#ask(34, 0, 0, 0);
+  }
+  async #parts(image, told = () => {}) {
+    const len = image.length;
     for (let at = 0; at < len; at += BLOCK) {
       const part = new Uint8Array(Math.min(BLOCK, len - at + 3 & ~3));
       part.set(image.subarray(at, at + BLOCK));
@@ -201,7 +206,36 @@ export class Phone {
       }
       told((at + part.length) / len);
     }
-    await this.#ask(34, 0, 0, 0);
+  }
+  // ---- writing: after `trial`, with a program that is sent to the external RAM for it
+
+  /** The writer in place, and the phone's own opinion of `line`, the first byte that must stay. Nothing is written yet. */
+  async writer(program, line, size) {
+    await this.#ask(32, program.length, program.length, 0);
+    await this.#parts(program);
+    const [problem, id, status, battery] = await this.#ask(48, line, size, 16, 20000);
+    if (problem) throw new Trouble('locked', `${problem} ${id.toString(16)} ${status.toString(16)}`);
+    return { id, status, battery };
+  }
+  async #flash(at, bytes) { return (await this.#ask(51, at, bytes, 4, 20000))[0]; }
+  /** Whether the flash holds exactly this. */
+  async holds(image, from = 0) { return await this.#flash(from, image.length - from) === sum(new Uint32Array(image.buffer, image.byteOffset + from, (image.length - from) / 4)).sum; }
+  /** Make the flash below `line` be `image`: `order` gives the sectors, those that are right already are left alone. */
+  async write(image, line, order, told = () => {}) {
+    let done = 0;
+    for (const at of order) {
+      if (at >= line || at % BLOCK) throw new Trouble('other', 'behind the line');
+      const part = image.slice(at, at + BLOCK), good = sum(new Uint32Array(part.buffer)).sum;
+      if (await this.#flash(at, BLOCK) !== good) {
+        for (let i = 0; ; i++) {
+          const [problem] = await this.#ask(50, at, BLOCK, 8, 20000, part);
+          if (this.told !== good) { /* it came broken: the phone has written that, so it is sent again */ } else if (problem && problem !== 10) throw new Trouble('locked', problem + ' at ' + at.toString(16));
+          else if (!problem && await this.#flash(at, BLOCK) === good) break;
+          if (i === 3) throw new Trouble('worn', at.toString(16));
+        }
+      }
+      told(++done / order.length);
+    }
   }
   async light(percent) { await this.#ask(21, percent, 0, 0); }
   /** `places`: those of the profile. Gives the place pressed last, or null, and how often one was pressed. */
@@ -250,4 +284,35 @@ export async function ready(wasm, dump, image, parts = []) {
   const out = image.slice();
   out.set(pass, at);
   return out;
+}
+
+// ---- what goes where in the flash
+const IMAGE = 0x100000, SETTINGS = 0x390000, SETTINGS_END = 0x3a0000, SIZE = 4 * MIB;
+const word = (d, at) => d[at] | d[at + 1] << 8 | d[at + 2] << 16 | d[at + 3] << 24 >>> 0;
+const text = (d, at, s) => [...s].every((c, i) => d[at + i] === c.charCodeAt(0));
+/** Whether our system is in this copy, whole or begun: then it is no backup of the phone as it was. */
+export function ours(d) { return text(d, 0x24, 'LOSOS') || text(d, IMAGE + 0x24, 'BOOT') || d.subarray(0, 0x1000).every(b => b === 255) || d.subarray(IMAGE, IMAGE + 0x1000).every(b => b === 255); }
+/** Whether a backup is of this very phone: `records` is where its calibration and numbers begin, which are never the same on two. */
+export function same(backup, now, records) { return backup.length === now.length && backup.subarray(records, records + 0x7000).every((b, i) => b === now[records + i]); }
+const sectors = (from, to) => Array.from({ length: Math.ceil((to - from) / BLOCK) }, (_, i) => from + i * BLOCK);
+
+/** The flash with our system in it, and the order of the sectors: the first one, with which the phone starts, comes last. `image` is `ready`. */
+export function installed(backup, image, line) {
+  const boot = word(image, 0x28);
+  if (backup.length !== SIZE || ours(backup) || line < SETTINGS_END || IMAGE + image.length > SETTINGS) throw new Trouble('room');
+  if (!text(image, 0x24, 'BOOT') || boot % 4 || boot < IMAGE || boot >= IMAGE + image.length) throw new Trouble('other', 'image');
+  const d = backup.slice(), v = new DataView(d.buffer);
+  d.fill(255, 0, BLOCK);
+  // the boot ROM wants its word at 0x20 and calls address 0 in ARM state; the other vectors are never used
+  v.setUint32(0, 0xea000000 + (boot - 8) / 4, true);
+  for (let at = 4; at < 0x20; at += 4) v.setUint32(at, 0xeafffffe, true);
+  v.setUint32(0x20, 0x36353632, true);
+  d.set(new TextEncoder().encode('LOSOS\0\0\x01'), 0x24);
+  d.set(image, IMAGE);
+  return { image: d, order: [...sectors(IMAGE, IMAGE + image.length), 0] };
+}
+/** Back to how it was. Our mark goes away second to last, so a restoration that broke off is known as one. */
+export function restored(backup, line) {
+  if (backup.length !== SIZE || ours(backup) || !line) throw new Trouble('room');
+  return { image: backup, order: [...sectors(BLOCK, line).filter(a => a !== IMAGE), IMAGE, 0] };
 }

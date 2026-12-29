@@ -24,7 +24,10 @@ pub mod lzma;
 #[cfg(target_os = "none")]
 pub mod mem;
 #[cfg(not(feature = "camhook"))]
+#[cfg(not(feature = "installer-write"))]
 mod nor;
+#[cfg(feature = "installer-write")]
+pub mod nor;
 #[cfg(feature = "https")]
 mod net;
 #[cfg(feature = "camhook")]

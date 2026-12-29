@@ -1,4 +1,4 @@
-import { IDS, Phone, Trouble, profile, ready, recognise } from './phone.js';
+import { IDS, Phone, Trouble, installed, ours, profile, ready, recognise, restored, same } from './phone.js';
 
 const T = {
   uk: {
@@ -24,6 +24,13 @@ const T = {
     press: 'Натисни на телефоні кожну клавішу, також бокові та ввімкнення (коротко). Натиснуті світяться на малюнку.', pressed: 'натиснуто', which: 'Цієї клавіші ми не знаємо. Що це?', volume_up: 'Гучність +', volume_down: 'Гучність −', camera: 'Камера', torch: 'Ліхтарик', lid: 'Кришка', another: 'Інша', enough: 'Це всі клавіші', hearing: 'Слухай телефон: він тихо пищить тричі. Чуєш?', hear_yes: 'Чую', hear_louder: 'Не чую, гучніше', hear_again: 'Повторити', hear_no: 'Пропустити звук', silent: 'не чути', skipped: 'пропущено', stop: 'завершено',
     run: 'Запустити LOSOS′ зараз', runwhy: 'Без встановлення: система працює лише з оперативної пам’яті. Вийми батарею, і телефон стане таким, як був. Перед запуском вийми SIM-карту.',
     sending: 'Передаю LOSOS′ у телефон', ran: 'LOSOS′ запускається', rantext: 'Подивися на телефон: за кілька секунд з’явиться заставка. Від’єднай кабель, якщо хочеш. Дзвінки, камера й Bluetooth на цій моделі поки вимкнені, а звук працює, якщо ти його почув під час перевірки.', ranend: 'Щоб повернути рідну систему, вийми й постав батарею.',
+    install: 'Встановити LOSOS′', installwhy: 'LOSOS′ замінить рідну систему. IMEI, калібрування та записи телефона лишаться на місці, а файл копії поверне все як було. Не виймай кабель і батарею кілька хвилин.',
+    checking: 'Звіряю копію з телефоном…', writing: 'Записую в телефон', writenote: 'Не виймай кабель і батарею. Якщо зв’язок обірветься, нічого страшного: підключи телефон так само ще раз.', proving: 'Перевіряю записане…',
+    installed: 'LOSOS′ встановлено', installedtext: 'Від’єднай кабель, вийми й постав батарею та ввімкни телефон. Файл копії збережи: з ним ця сторінка поверне рідну систему.', back: 'Рідну систему повернуто', backtext: 'Телефон знову такий, як у копії. Від’єднай кабель, вийми й постав батарею.',
+    ours: 'На цьому телефоні вже є LOSOS′', ourstext: 'Можливо, запис не завершився. Щоб повернути рідну систему, вибери файл копії цього телефона: phone-backup-….bin у «Завантаженнях».', oldfile: 'Вибрати файл копії', restore: 'Повернути рідну систему', restorewhy: 'Налаштування й контакти, збережені в LOSOS′ у пам’яті телефона, зникнуть. Не виймай кабель і батарею кілька хвилин.',
+    old_bad: 'Це не копія рідної системи.', old_other: 'Ця копія з іншого телефона. Записувати її сюди не можна.', old_ok: 'Копія від цього телефона.',
+    e_half: 'Запис обірвався', e_half_t: 'Телефон не зіпсовано: клавіша для підключення працює завжди. Вийми батарею на 5 секунд, підключи його так само й вибери файл копії.', e_locked: 'Пам’ять телефона не дає себе записати', e_locked_t: 'Ми зупинилися й нічого більше не робили. Збережи результат і надішли його нам.', e_worn: 'Одна з ділянок пам’яті не записується', e_worn_t: 'Підключи телефон ще раз і поверни рідну систему з файлу копії.', e_room: 'На цьому телефоні LOSOS′ не вміщується', e_room_t: 'Телефон не змінено.', e_moved: 'Телефон не збігається з копією', e_moved_t: 'Ми нічого не записали. Вийми батарею на 5 секунд і почни спочатку, щоб зробити нову копію.',
+    m_own: 'не знайдено, де лежать його IMEI та калібрування',
     trialend: 'Перевірку закінчено', trialsave: 'Збережи результат і надішли його нам: за ним ми додамо цей телефон. Особистих даних у ньому немає.', trialbtn: 'Зберегти результат',
     e_browser: 'Цей браузер не вміє працювати з USB', e_browser_t: 'Відкрий сторінку в Chrome або Edge на комп’ютері.',
     e_none: 'Телефон не вибрано', e_none_t: 'Якщо він не з’явився у вікні, вийми батарею на 5 секунд і спробуй наступну клавішу: вона вже світиться на малюнку.',
@@ -57,6 +64,13 @@ const T = {
     press: 'Press every key on the phone, those on the side and the power key (briefly) too. The ones you pressed glow in the picture.', pressed: 'pressed', which: 'We do not know this key. What is it?', volume_up: 'Volume +', volume_down: 'Volume −', camera: 'Camera', torch: 'Torch', lid: 'The lid', another: 'Another one', enough: 'That is all the keys', hearing: 'Listen to the phone: it beeps softly three times. Do you hear it?', hear_yes: 'I hear it', hear_louder: 'No, make it louder', hear_again: 'Play it again', hear_no: 'Skip the sound', silent: 'not heard', skipped: 'skipped', stop: 'finished',
     run: 'Start LOSOS′ now', runwhy: 'Nothing is installed: the system runs from working memory only. Take the battery out and the phone is as it was. Take the SIM card out before you start.',
     sending: 'Sending LOSOS′ to the phone', ran: 'LOSOS′ is starting', rantext: 'Look at the phone: the start picture comes in a few seconds. You may unplug the cable. Calls, camera and Bluetooth are off on this model for now; sound works if you heard it during the check.', ranend: 'To get the original system back, take the battery out and put it back.',
+    install: 'Install LOSOS′', installwhy: 'LOSOS′ takes the place of the original system. The IMEI, calibration and records of the phone stay where they are, and the backup file brings everything back. Leave cable and battery in for a few minutes.',
+    checking: 'Comparing the copy with the phone…', writing: 'Writing to the phone', writenote: 'Leave the cable and the battery in. If the connection breaks, no harm is done: connect the phone the same way again.', proving: 'Checking what was written…',
+    installed: 'LOSOS′ is installed', installedtext: 'Unplug the cable, take the battery out and put it back, and switch the phone on. Keep the backup file: with it this page brings the original system back.', back: 'The original system is back', backtext: 'The phone is again as it is in the copy. Unplug the cable, take the battery out and put it back.',
+    ours: 'LOSOS′ is on this phone already', ourstext: 'Perhaps writing was not finished. To get the original system back, choose the backup file of this phone: phone-backup-….bin in your Downloads.', oldfile: 'Choose the backup file', restore: 'Bring the original system back', restorewhy: 'Settings and contacts that LOSOS′ keeps in the phone will be gone. Leave cable and battery in for a few minutes.',
+    old_bad: 'This is not a copy of an original system.', old_other: 'This copy is of another phone. It must not be written to this one.', old_ok: 'The copy is of this phone.',
+    e_half: 'Writing broke off', e_half_t: 'The phone is not broken: the key for connecting always works. Take the battery out for 5 seconds, connect it the same way and choose the backup file.', e_locked: 'The phone’s memory cannot be written', e_locked_t: 'We stopped and did nothing more. Save the result and send it to us.', e_worn: 'One place in the memory cannot be written', e_worn_t: 'Connect the phone again and bring the original system back from the backup file.', e_room: 'LOSOS′ does not fit on this phone', e_room_t: 'The phone was not changed.', e_moved: 'The phone differs from the copy', e_moved_t: 'We wrote nothing. Take the battery out for 5 seconds and start again to make a new copy.',
+    m_own: 'where its IMEI and calibration lie was not found',
     trialend: 'The check is finished', trialsave: 'Save the result and send it to us: with it we can add this phone. It holds nothing personal.', trialbtn: 'Save the result',
     e_browser: 'This browser cannot use USB', e_browser_t: 'Open the page in Chrome or Edge on a computer.',
     e_none: 'No phone was chosen', e_none_t: 'If it did not show up in the window, take the battery out for 5 seconds and try the next key: it glows in the picture already.',
@@ -93,7 +107,7 @@ function glow(k) {
 // ---- pages: start, work, end
 let last = () => {};
 function show(page) {
-  for (const p of ['start', 'work', 'end', 'trial', 'ran']) $(p).hidden = p !== page;
+  for (const p of ['start', 'work', 'end', 'trial', 'ran', 'ours', 'written']) $(p).hidden = p !== page;
   document.body.dataset.page = page;
   document.querySelectorAll('.done').forEach(g => g.classList.remove('done'));
   $('picker').hidden = page !== 'start';
@@ -136,7 +150,9 @@ function result(p, saved, dump) {
 }
 
 const get = async f => { const r = await fetch(f); if (!r.ok) throw new Trouble('other', f); return new Uint8Array(await r.arrayBuffer()); };
-const files = { reader: get('reader.bin'), wasm: get('profile.wasm'), system: get('losos.bin') };
+const files = { reader: get('reader.bin'), wasm: get('profile.wasm'), system: get('losos.bin'), writer: get('writer.bin') };
+// installing is offered only to who asks for it, until it was tried on real phones
+const installs = new URLSearchParams(location.search).has('install');
 Object.values(files).forEach(f => f.catch(() => {}));
 
 let live = null; // the phone while it still listens
@@ -165,6 +181,7 @@ async function trial(p, dump) {
     $('trialtitle').textContent = t(done ? 'trialend' : 'trial');
     $('trialsave').hidden = $('trialagain').hidden = !done;
     $('running').hidden = !(done && keep);
+    $('installing').hidden = !(done && keep && installs && report.trial.flash && !report.trial.flash.problem);
   };
   last = () => { draw(); marks(); };
   const seen = new Set();
@@ -232,10 +249,16 @@ async function trial(p, dump) {
     $('answers').replaceChildren();
     await sound(phone, report.trial, parts, ask, (s, n) => { state.t_sound = s; note = n; draw(); marks(); });
     await phone.light(0);
+    // the writer is asked what it thinks of the flash chip and the line. It writes nothing for that
+    if (p.own) try { report.trial.flash = await phone.writer(await files.writer, p.own[0], dump.length); } catch (e) { if (e.kind !== 'locked') throw e; report.trial.flash = { problem: e.message }; }
     const system = ram.ok && mainWorks && await files.system.catch(() => null);
     keep = !!system;
     if (keep) live = phone;
     $('run').onclick = () => start(phone, dump, system, parts);
+    $('install').onclick = async () => {
+      live = null;
+      try { const [line] = p.own, image = await ready(await files.wasm, dump, system, parts); await put(phone, line, installed(dump, image, line), dump, 'installed'); } catch (e) { told(e); await phone.close(); }
+    };
     note = 'trialsave'; done = true; draw(); marks();
     $('trialsave').onclick = () => save('phone-check.json', JSON.stringify(report, null, 1), 'application/json');
   } catch (e) { keep = false; live = null; told(e); } finally { if (!keep) await phone.close(); }
@@ -264,6 +287,50 @@ async function sound(phone, report, parts, ask, tell) {
   if (heard !== null) { parts.push('sound'); if (!jack.plugged) parts.push('jack'); if (!heard) parts.push('amplifierA'); }
   tell(heard !== null ? 't_ok' : told.tries.at(-1)[2] === 'hear_no' ? 'skipped' : 'silent', '');
 }
+/** `what`: the flash as it shall be and the order of its sectors. `now`: how it was read; it must still be so, or nothing is written. */
+async function put(phone, line, what, now, done) {
+  let begun = false;
+  const leave = e => { e.preventDefault(); };
+  last = () => {};
+  addEventListener('beforeunload', leave);
+  try {
+    show('work'); progress(0, t('checking'), t('writenote'));
+    await phone.writer(await files.writer, line, now.length);
+    if (!await phone.holds(now)) throw new Trouble('moved');
+    begun = true;
+    await phone.write(what.image, line, what.order, x => progress(x * 0.98, t('writing'), t('writenote')));
+    progress(0.99, t('proving'), t('writenote'));
+    // all of it, the phone's own part too
+    if (!await phone.holds(what.image.length === now.length ? join(what.image, now, line) : what.image)) throw new Trouble('worn', 'sum');
+    last = () => { show('written'); $('writtentitle').textContent = t(done); $('writtentext').textContent = t(done + 'text'); };
+    last();
+  } catch (e) { console.error(e); if (begun && e.kind !== 'worn' && e.kind !== 'locked') trouble('half'); else told(e); } finally { removeEventListener('beforeunload', leave); await phone.close(); }
+}
+const join = (image, own, line) => { const d = image.slice(); d.set(own.subarray(line), line); return d; };
+
+// ---- a phone that has our system, or half of it
+function known(now) {
+  const phone = live;
+  $('returning').hidden = true; $('oldnote').textContent = '';
+  last = () => show('ours'); last();
+  $('old').onchange = async e => {
+    const [f] = e.target.files; e.target.value = '';
+    if (!f) return;
+    const say = k => { $('oldnote').textContent = t(k); $('returning').hidden = k !== 'old_ok' || !phone; };
+    try {
+      const d = new Uint8Array(await f.arrayBuffer()), backup = d.length === 2 * now.length && d.subarray(0, now.length).every((b, i) => b === d[now.length + i]) ? d.slice(0, now.length) : d;
+      const { own } = ours(backup) ? {} : await profile(await files.wasm, backup);
+      if (!own) return say('old_bad');
+      if (!same(backup, now, own[1])) return say('old_other');
+      say('old_ok');
+      $('restore').onclick = async () => {
+        live = null;
+        try { show('work'); progress(0, t('checking'), t('writenote')); const ram = await phone.trial(); if (!ram.ok) throw new Trouble('other', 'ram'); await put(phone, own[0], restored(backup, own[0]), now, 'back'); } catch (x) { told(x); await phone.close(); }
+      };
+    } catch (x) { console.error(x); say('old_bad'); }
+  };
+}
+$('oursagain').onclick = $('writtenagain').onclick = () => $('back').click();
 async function start(phone, dump, system, parts) {
   live = null;
   last = () => {};
@@ -289,7 +356,8 @@ $('go').onclick = async () => {
     try { await phone.open(); } catch (e) { throw e.name === 'NetworkError' || e.name === 'SecurityError' ? new Trouble('busy', e.message) : e; }
     await phone.start(reader);
     const dump = await phone.read(await phone.size(), p => progress(p));
-    save(`phone-backup-${new Date().toLocaleDateString('sv')}.bin`, dump, 'application/octet-stream');
+    if (installs && ours(dump)) { live = phone; return known(dump); }
+    save(`phone-${ours(dump) ? 'with-losos' : 'backup'}-${new Date().toLocaleDateString('sv')}.bin`, dump, 'application/octet-stream');
     live = phone;
     await analyse(dump, true);
   } catch (e) { live = null; await phone?.close(); told(e); } finally { removeEventListener('beforeunload', leave); }

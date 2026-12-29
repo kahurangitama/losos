@@ -74,7 +74,7 @@ def total(d):
     return a ^ (b << 16 & 0xFFFFFFFF | b >> 16)
 
 def words(d): return struct.unpack(f"<{len(d) // 4}I", d)
-PARTS = ("read", "start", "sound", "image")  # each starts from nothing: run them side by side, or all in one go without a name
+PARTS = ("read", "start", "sound", "image", "write")  # each starts from nothing: run them side by side, or all in one go without a name
 if len(sys.argv) < 3:
     import subprocess
     sys.exit(max([p.wait() for p in [subprocess.Popen([sys.executable, *sys.argv[:2], n]) for n in PARTS]]))
@@ -169,5 +169,75 @@ if part_ == "image":
     assert word((first & ~0x3FF) + 5 * 4) == 0x00105000 | 0xFFA and word(0x04004000 + 0x400 * 4) >> 20 == 0x400
     assert u.reg_read(UC_ARM_REG_PC) == 0x00100000 and not u.mem_read(USB, 1)[0] & 1, hex(u.reg_read(UC_ARM_REG_PC))
     print("an image sent in parts lies where the pages show it, and it is started")
+if part_ == "write":
+    # the flash chip behind the controller, as in emu/sc6531/src/sfc.rs; what is mapped at 0 is its content
+    ask(16, 0, 0, rounds=60)
+    u.mem_unmap(0, 0x20000); u.mem_unmap(0x100000, 0x1000); u.mem_map(0, 4 << 20); u.mem_write(0, flash)
+    SFC, chip = 0x20A00000, dict(wel=False, status=0, id=b"\xc8\x40\x16", dead=False, did=[], busy=0)
+    reg = lambda o: int.from_bytes(u.mem_read(SFC + o, 4), "little")
+    def run_chip():
+        tx, rx = b"", []
+        for i in range(12):
+            t = u.mem_read(SFC + 0x70 + i, 1)[0]
+            if not t & 1: continue
+            k = (t >> 3 & 3) + 1; w = bytes(u.mem_read(SFC + 0x40 + i * 4, 4))
+            if t >> 5 & 3 == 0: tx += w[:k][::-1] if t & 0x80 else w[:k]
+            else: rx.append((i, k, t & 0x80))
+        c, a = tx[0], int.from_bytes(tx[1:4], "big")
+        if rx:
+            total_ = sum(k for _, k, _ in rx); chip["busy"] = max(0, chip["busy"] - 1)
+            d = {0x9F: chip["id"], 0x05: bytes([chip["status"] | chip["wel"] << 1 | (chip["busy"] > 0)]) * 4, 0x03: bytes(u.mem_read(a, total_)) if c == 3 else b""}[c]
+            for i, k, first in rx:
+                b, d = d[:k], d[k:]; put(SFC + 0x40 + i * 4, int.from_bytes(b.ljust(4, b"\0"), "little" if first else "big"))
+        elif c == 0x06: chip["wel"] = True
+        elif c in (0x20, 0x02):
+            assert chip["wel"] and not chip["busy"], "written while busy or not enabled"
+            assert c != 0x20 or a % 4096 == 0
+            chip["did"].append((c, a)); chip.update(wel=False, busy=3)
+            if chip["dead"]: return
+            if c == 0x20: u.mem_write(a, b"\xff" * 4096)
+            else:
+                assert a >> 8 == a + len(tx) - 5 >> 8, "over a page"
+                u.mem_write(a, bytes(x & y for x, y in zip(u.mem_read(a, len(tx) - 4), tx[4:])))
+        else: raise SystemExit(f"command {c:#x}")
+    def sfc(uc, kind, a, size, value, _):
+        if a == SFC + 4 and value & 1: chip["go"] = True; put(SFC + 0x10, 0); run_chip()
+        elif a == SFC + 8: [put(SFC + 0x70 + i * 4, 0) for i in range(3)]
+    def sfc_read(uc, kind, a, size, value, _): put(a, 1)
+    u.hook_add(UC_HOOK_MEM_WRITE, sfc, begin=SFC, end=SFC + 0x1FF); u.hook_add(UC_HOOK_MEM_READ, sfc_read, begin=SFC + 0x10, end=SFC + 0x13)
+    def with_data(what, at, d):
+        sent.clear(); state["last"] = -1; m = struct.pack("<4I", MAGIC, what, at, len(d)) + d
+        packets.extend(m[i:i + 64] for i in range(0, len(m), 64))
+        for _ in range(200):
+            u.emu_start(pc[0], 0xFFFFFFF0, count=400000); pc[0] = u.reg_read(UC_ARM_REG_PC) | (u.reg_read(UC_ARM_REG_CPSR) >> 5 & 1)
+            if not packets and len(sent) >= 16 and len(sent) == state["last"]: break
+            state["last"] = len(sent)
+        return struct.unpack("<4I", sent[:16]), words(bytes(sent[16:]))
+    writer = (root / "build/installer/writer.bin").read_bytes(); assert len(writer) == 16384
+    assert all(ask(w, 0x3C0000, 4096)[0][1] == 0xFFFFFFFF for w in (48, 49, 51)) and with_data(50, 0x100000, bytes(4096))[0][1] == 0xFFFFFFFF, "a writer nobody has sent"
+    ask(32, 16384, 16384)
+    for at in range(0, 16384, 4096): assert with_data(33, at, writer[at:at + 4096])[0][1] == 33
+    assert with_data(50, 0x100000, bytes(4096))[0][1] == 0xFFFFFFFF, "before the line is told"
+    line = next(a for a in range(0x300000, 4 << 20, 4096) if flash[a + 4:a + 12] == flash[0x3C0004:0x3C000C] or flash[a + 4:a + 8] == struct.pack("<2H", 439, 4))
+    tell = lambda at: words(ask(48, at, 4 << 20, rounds=60)[1])
+    assert tell(line + 4096)[0] == 1 == tell(line - 4096)[0] and with_data(50, 0x100000, bytes(4096))[0][1] == 0xFFFFFFFF, "a wrong line"
+    chip["status"] = 0x1C; assert tell(line)[0] == 3; chip["status"] = 0
+    chip["id"] = b"\0\0\0"; assert tell(line)[0] == 2; chip["id"] = b"\xc8\x40\x16"
+    assert not chip["did"], "asking has written"
+    a = tell(line); assert a[:3] == (0, 0x1640C8, 0) or a[0] == 0, [hex(x) for x in a]
+    print("chip, status, battery:", [hex(x) for x in a])
+    fresh = lambda k: bytes((i * k ^ i >> 8) & 255 for i in range(4096)); now = bytearray(flash)
+    for at, d in ((0x100000, fresh(7)), (line - 4096, fresh(11)), (0x200000, b"\xff" * 4096), (0, fresh(3)[:0x20] + b"\x32\x36\x35\x36" + fresh(5)[0x24:])):
+        chip["did"].clear(); h, r = with_data(50, at, d); assert h[0] == total(d) and r == (0, 1), (hex(at), h, r); now[at:at + 4096] = d
+        assert {a >> 12 for _, a in chip["did"]} == {at >> 12} and [c for c, _ in chip["did"]].count(0x20) == 1
+        chip["did"].clear(); h, r = with_data(50, at, d); assert r == (0, 0) and not chip["did"], "again, though it was right"
+    assert bytes(u.mem_read(0, 4 << 20)) == bytes(now), "something else has changed"
+    assert with_data(50, 0, bytes(4096))[1][0] != 0, "a start that the boot ROM would not take"
+    for at in (line, 0x3FF000, 0x100004, 4 << 20): assert with_data(50, at, fresh(7))[1][0] == 9, hex(at)
+    h, d = ask(49, 0x100000, 4096); assert d == now[0x100000:0x101000]
+    h, d = ask(51, 0x100000, 0x4000, rounds=60); assert words(d)[0] == total(now[0x100000:0x104000])
+    chip["dead"] = True; assert with_data(50, 0x101000, fresh(9))[1][0] == 10; chip["dead"] = False
+    assert bytes(u.mem_read(0, 4 << 20)) == bytes(now)
+    print("the writer writes what it is told, only below the line, and only where something is different; a wrong line, a protected or a dead chip are told")
 deep = next(i for i in range(0, 0x3000, 4) if u.mem_read(0x40009000 - 0x1800 + i, 4) != b"\xa5" * 4)
-print(f"the stack: at most {0x1800 - deep} of {0x1800} bytes used"); assert deep > 0x400 or part_ == "image"
+print(f"the stack: at most {0x1800 - deep} of {0x1800} bytes used"); assert deep > 0x400 or part_ in ("image", "write")

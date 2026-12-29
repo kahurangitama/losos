@@ -2,7 +2,7 @@
 // code in it that writes or erases them. All it asks for from 16 on is in ../check (Rust): our own start, the panel, the keys.
 //
 // A request is four words: "LRD1", what, address, length. "read" (1): the same words back with the sum in place of the magic, then the data.
-// "sum" (2): only the sum, read anew. "who" (0): the three words of the chip id.
+// "sum" (2): only the sum, read anew. From 48 on: the writer, if the page has sent it to the external RAM (../write). "who" (0): the three words of the chip id.
 #include "channel.h"
 extern dl_channel_t dl_usb_channel;
 
@@ -14,6 +14,7 @@ extern dl_channel_t dl_usb_channel;
 // Gives the number of words it left in `to`, or -1.
 int check(uint32_t what, uint32_t at, uint32_t n, uint32_t *to);
 void launch(void);
+uint32_t overlay(void); // where the writer is, once it was sent (../write); 0 before that
 
 extern uint32_t __bss_start, __bss_end;
 static uint32_t out[4 + MOST / 4];
@@ -50,15 +51,16 @@ void entry_main(void) {
             if (what == 1) words = n / 4;
         } else {
             // the bytes of a part come behind the request, and have to be taken in whatever they are for
-            if (what == 33 && n && n <= MOST && !(n & 3)) {
+            if ((what == 33 || what == 50) && n && n <= MOST && !(n & 3)) {
                 for (uint32_t i = 0; i < n / 4; i++) {
                     uint32_t v = 0;
                     for (int k = 0; k < 32; k += 8) v |= (uint32_t)ch->getchar(ch, 1) << k;
                     out[4 + i] = v;
                     a += v; b += a;
                 }
-            } else if (what == 33) n = 0;
-            int k = what < 16 ? -1 : check(what, at, n, out + 4);
+            } else if (what == 33 || what == 50) n = 0;
+            int (*more)(uint32_t, uint32_t, uint32_t, uint32_t *) = what >= 48 ? (int (*)(uint32_t, uint32_t, uint32_t, uint32_t *))overlay() : 0;
+            int k = what < 16 ? -1 : what < 48 ? check(what, at, n, out + 4) : more ? more(what, at, n, out + 4) : -1;
             if (k < 0) what = 0xffffffff; // refused
             else words = k;
         }

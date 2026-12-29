@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { Phone, Trouble, frame, unframe, sum, profile, ready, recognise } from '../web/phone.js';
+import { Phone, Trouble, frame, unframe, sum, profile, ready, recognise, installed, restored, ours, same } from '../web/phone.js';
 
 const reader = new Uint8Array(readFileSync(new URL('../../../build/installer/reader.bin', import.meta.url)));
 const wasm = readFileSync(new URL('../../../build/installer/profile.wasm', import.meta.url));
@@ -42,6 +42,19 @@ export function played(flash, spoil = {}) {
           return { status: 'ok', bytesWritten: bytes.length };
         }
         assert.equal(magic, 0x3144524c);
+        if (what >= 48) { // the writer: `flash` is changed
+          assert.ok(this.image?.length === 4, 'the writer was not sent');
+          const answer = (told, ...a) => { out.push(new Uint8Array(new Uint32Array([told, what, at, n, ...a]).buffer)); return { status: 'ok', bytesWritten: bytes.length }; };
+          if (what === 48) { this.line = at; return answer(0, spoil.locked ? 3 : 0, 0xc84016, 0, 3900); }
+          if (what === 51) return answer(0, sum(new Uint32Array(flash.slice(at, at + n).buffer)).sum);
+          assert.ok(what === 50 && at < this.line && at % 4096 === 0, 'written behind the line');
+          const part = bytes.slice(16);
+          (this.written ??= []).push(at);
+          if (spoil.cut === this.written.length) { flash.fill(255, at, at + 4096); flash.set(part.subarray(0, 1000), at); throw Object.assign(Error('gone'), { name: 'NetworkError' }); }
+          if (spoil.worn !== at) flash.set(part, at);
+          if (spoil.slip && !this.slipped) { this.slipped = true; flash[at + 9] ^= 1; return answer(1, 0, 1); }
+          return answer(sum(new Uint32Array(part.buffer)).sum, 0, 1);
+        }
         if (what >= 16) { // the trial
           this.log.push([what, at, n]);
           if (what === 23 && !n) this.low = at;
@@ -150,10 +163,52 @@ test('our system is sent whole, with the passport in its place', { skip: !proces
   assert.ok(Buffer.concat(p.dev.image).subarray(0, made.length).equals(Buffer.from(made)));
   assert.deepEqual([p.dev.log.at(-2), p.dev.log.at(-1), heard.at(-1) >= 1], [[32, 20001, 12288], [34, 0, 0], true]);
 });
-test('the page can only ask for reading', () => {
+test('the page asks only for what there is, and the boot ROM only to start our reader', () => {
   const s = readFileSync(new URL('../web/phone.js', import.meta.url), 'utf8');
   assert.ok(![...s.matchAll(/packet\((\d+)/g)].some(m => ![0, 1, 2, 3, 4].includes(+m[1])));
-  assert.ok([...s.matchAll(/#ask\((\d+)/g)].every(m => +m[1] <= 2 || +m[1] >= 16 && +m[1] <= 26 || +m[1] >= 32 && +m[1] <= 34));
+  assert.ok([...s.matchAll(/#ask\((\d+)/g)].every(m => +m[1] <= 2 || +m[1] >= 16 && +m[1] <= 26 || +m[1] >= 32 && +m[1] <= 34 || +m[1] >= 48 && +m[1] <= 51));
+});
+// a made-up 4 MB phone
+const LINE = 0x3a8000, old = (() => { let n = 9; return new Uint8Array(4 << 20).map(() => (n = Math.imul(n, 1664525) + 1013904223 >>> 0) >>> 24); })();
+const system = (() => { const i = new Uint8Array(300001).map((_, i) => i * 11), v = new DataView(i.buffer); v.setUint32(0x24, 0x544f4f42, true); v.setUint32(0x28, 0x100400, true); return i; })();
+const program = new Uint8Array(16384);
+const alive = async (f, spoil) => { const p = new Phone(played(f, spoil)); await p.open(); await p.start(reader); await p.writer(program, LINE, f.length); return p; };
+test('our system is written, the first sector last, and nothing of the phone itself', async () => {
+  const f = old.slice(), p = await alive(f, { slip: true }), { image, order } = installed(old, system, LINE), heard = [];
+  assert.deepEqual([order[0], order.at(-1), order.length], [0x100000, 0, 75]);
+  assert.ok(ours(image) && !ours(old) && same(old, image, LINE));
+  await p.write(image, LINE, order, x => heard.push(x));
+  assert.equal(heard.at(-1), 1);
+  assert.ok(await p.holds(image) && Buffer.from(f).equals(Buffer.from(image)));
+  const v = new DataView(f.buffer);
+  assert.deepEqual([v.getUint32(0x20, true), 8 + (v.getUint32(0, true) & 0xffffff) * 4], [0x36353632, 0x100400]);
+  assert.ok(f.every((b, i) => i < 4096 || i >= 0x100000 && i < 0x100000 + 75 * 4096 || b === old[i]));
+  // a second time nothing is left to do
+  p.dev.written.length = 0; await p.write(image, LINE, order); assert.equal(p.dev.written.length, 0);
+});
+test('wherever it breaks off, the phone is known as begun and comes back whole', async () => {
+  const { image, order } = installed(old, system, LINE);
+  for (const cut of [1, 2, 40, 74]) {
+    const f = old.slice();
+    await assert.rejects((await alive(f, { cut })).write(image, LINE, order), e => e.name === 'NetworkError');
+    assert.ok(ours(f), 'cut at ' + cut);
+    assert.deepEqual([...f.subarray(0, 4096)], [...old.subarray(0, 4096)], 'its own start is still there');
+    const back = restored(old, LINE);
+    if (cut === 40) { await assert.rejects((await alive(f, { cut: 20 })).write(back.image, LINE, back.order), e => e.name === 'NetworkError'); assert.ok(ours(f), 'a restoration that broke off'); }
+    const p = await alive(f); await p.write(back.image, LINE, back.order);
+    assert.ok(Buffer.from(f).equals(Buffer.from(old)) && await p.holds(old));
+  }
+});
+test('what must not be written is refused', async () => {
+  const { image, order } = installed(old, system, LINE);
+  assert.throws(() => installed(image, system, LINE), fails('room'), 'over itself');
+  assert.throws(() => restored(image, LINE), fails('room'), 'our system is no backup');
+  assert.throws(() => installed(old, system, 0x398000), fails('room'), 'its own data where our settings go');
+  assert.throws(() => installed(old, new Uint8Array(3 << 20), LINE), fails('room'));
+  const other = old.slice(); other[LINE + 5000] ^= 1; assert.ok(!same(other, old, LINE));
+  await assert.rejects(alive(old.slice(), { locked: true }), fails('locked'));
+  await assert.rejects((await alive(old.slice(), { worn: 0x101000 })).write(image, LINE, order), fails('worn'));
+  const p = await alive(old.slice()); await assert.rejects(p.write(image, LINE, [LINE]), fails('other')); assert.equal(p.dev.written, undefined);
 });
 test('what is no firmware is refused', async () => { await assert.rejects(profile(wasm, flash), fails('strange')); });
 for (const [name, path, missing] of [['E281', process.env.STOCK_FLASH, []], ['Sigma', process.env.SIGMA_FLASH, []]]) {

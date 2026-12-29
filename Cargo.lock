@@ -837,6 +837,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "phone-write"
+version = "0.9.7"
+dependencies = [
+ "soc-sc6531e",
+]
+
+[[package]]
 name = "pkcs1"
 version = "0.7.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

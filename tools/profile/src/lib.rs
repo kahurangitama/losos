@@ -2,6 +2,7 @@
 //! knows a model; whatever is not found is said so, never guessed. The same code runs in `mkapp profile` and, as WebAssembly, in the installer.
 //! `Profile::passport` packs it for our system (`sc_hal::phone`).
 pub mod keys;
+pub mod own;
 pub mod panels;
 pub mod pins;
 pub mod thumb;
@@ -23,6 +24,8 @@ pub struct Profile {
     /// Bytes of the chip; the dump may repeat it.
     pub flash: usize,
     pub chip: Option<String>,
+    /// From the first on the flash holds what is the phone's own, never to be written; at the second begin its calibration and numbers.
+    pub own: Option<(usize, usize)>,
     /// Where the vendor's software begins to run.
     pub start: Option<u32>,
     pub pins: Option<(usize, Vec<(u32, u32)>)>,
@@ -56,6 +59,7 @@ pub fn read(dump: &[u8]) -> Result<Profile, String> {
     Ok(Profile {
         flash,
         chip: text(d, |s| s.find("SC6531").map(|i| s[i..].to_string())).into_iter().next(),
+        own: own::line(d),
         start,
         pins: pins::find(d),
         lines: pins::lines(d),
@@ -89,6 +93,7 @@ impl Profile {
     pub fn missing(&self) -> Vec<&'static str> {
         let mut m = vec![];
         if self.start.is_none() { m.push("start") }
+        if self.own.is_none() { m.push("own") }
         if self.pins.is_none() { m.push("pins") }
         if self.keys.is_none() { m.push("keys") }
         if self.panels.is_empty() { m.push("panel") } else {
@@ -153,6 +158,7 @@ impl Profile {
         let key = |k: u16| keys::name(k).map_or(format!("\"{k:#04x}\""), |n| format!("{n:?}"));
         let _ = writeln!(s, "  \"format\": 1,\n  \"flash_bytes\": {},\n  \"chip\": {},", self.flash, text(&self.chip));
         let _ = writeln!(s, "  \"start\": {},", self.start.map_or("null".into(), |a| format!("\"{a:#x}\"")));
+        let _ = writeln!(s, "  \"own\": {},", self.own.map_or("null".into(), |a| format!("[{}, {}]", a.0, a.1)));
         let _ = writeln!(s, "  \"boot_key\": {},", self.boot_key().map_or("null".into(), key));
         let _ = writeln!(s, "  \"missing\": {:?},", self.missing());
         let _ = writeln!(s, "  \"cameras_named\": {:?},", self.cameras);
@@ -262,6 +268,9 @@ mod tests {
         put(&mut d, 0xa000, &[60, 120, 120, 40, 50, 50, 128, 160, 1, 0, 2, 0xa000, 0xa040]);
         put(&mut d, 0xa040, &[0x9001, 0x9101, 0x9001, 0x9001, 0x9001, 0x9001, 0x9001, 0x9001, 0x9001, 0x9001, 0, 0x9001]);
         d[MIB + 5] = 1; // the halves differ
+        put(&mut d, 0x3d8, &[0x1d_0000, 2 << 20, 0x1c_0000, 0x1c_8000]);
+        (1..=45).for_each(|id| put(&mut d, 0x1c_0004 + (id as usize - 1) * 8, &[id | 4 << 16, 7]));
+        put(&mut d, 0x1c_0004 + 45 * 8, &[u32::MAX]);
         d
     }
 
@@ -270,6 +279,7 @@ mod tests {
         let d = made_up();
         let p = read(&d).unwrap();
         assert_eq!((p.flash, p.chip.as_deref(), p.start), (2 * MIB, Some("SC6531EFM"), Some(0x5000)));
+        assert_eq!(p.own, Some((0x1c_0000, 0x1c_0000)));
         assert_eq!(p.pins.as_ref().map(|p| (p.0, p.1.len(), p.1[3])), Some((0x7000, 40, (0x8c00_0010, 0x2003))));
         assert_eq!(p.lines, [(3, 0), (1, 1)], "only what is an output");
         assert_eq!((p.keys.unwrap().0, p.boot_key()), (0x8002, Some(0x0d)));

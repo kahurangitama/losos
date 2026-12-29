@@ -14,6 +14,13 @@ arm-none-eabi-gcc -Os -march=armv5te -mthumb -ffreestanding -fno-delete-null-poi
     "$r/usb/start.s" "$r/usb/usbio.c" "$r/usb/common.c" "$r/reader.c" \
     "$out/check.a" -Wl,-z,noexecstack -lgcc -o "$out/reader.elf"
 arm-none-eabi-objcopy -O binary -j .text "$out/reader.elf" "$out/reader.bin"
+# the writer, a program of its own: the reader above stays without any code for that
+cargo build -q --release -p phone-write --target $t -Z build-std=core -Z build-std-features=compiler-builtins-mem
+arm-none-eabi-gcc -nostdlib -march=armv5te -mthumb -Wl,--gc-sections -Wl,-z,noexecstack -Ttools/installer/write/write.ld \
+    -Wl,-u,phone_write "${CARGO_TARGET_DIR:-build/target}/$t/release/libphone_write.a" -lgcc -o "$out/writer.elf"
+arm-none-eabi-size "$out/writer.elf" | tail -1
+arm-none-eabi-objcopy -O binary "$out/writer.elf" "$out/writer.bin"; mv "$out/writer.elf" "$out/../writer.elf"
+[ "$(wc -c < "$out/writer.bin")" -eq 16384 ] || { echo "the writer has another size" >&2; exit 1; }
 CARGO_PROFILE_RELEASE_STRIP=symbols cargo build -q --release -p phone-profile --lib --target wasm32-unknown-unknown
 cp "${CARGO_TARGET_DIR:-build/target}/wasm32-unknown-unknown/release/phone_profile.wasm" "$out/profile.wasm"
 cp tools/installer/web/* "$out/"

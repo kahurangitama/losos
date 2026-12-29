@@ -17,6 +17,8 @@ sc-usb-msc.workspace = true
 [features]
 # the start as a function, for the installer's check of a phone (tools/installer/check)
 start-check = []
+# writing any sector below the phone's own data, for the installer's writer (tools/installer/write). Never in the system
+installer-write = ["start-check"]
 # downloads over the packet network
 https = ["dep:sc-https"]
 ram-resident = ["usb-debug", "dep:sc-ramboot"]

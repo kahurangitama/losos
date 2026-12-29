@@ -60,6 +60,14 @@ pub fn whole() -> bool {
     all != 0 && all - unsafe { HAVE } < PAGE && hw::rd(place(0x24)) == u32::from_le_bytes(*b"BOOT")
 }
 
+/// The writer (../write) instead of an image: the same way there, but it is called and comes back. Its entry, if it is there whole.
+#[no_mangle]
+pub extern "C" fn overlay() -> usize {
+    let (all, stays) = size();
+    // SAFETY: as in `size`.
+    if all == 0x4000 && stays == all && unsafe { HAVE } == all && hw::rd(place(0x24)) == u32::from_le_bytes(*b"WRIT") { place(0) } else { 0 }
+}
+
 core::arch::global_asm!(
     r#"
     .section .text.phone_jump,"ax"
