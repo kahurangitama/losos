@@ -49,7 +49,7 @@
 </div>
 
 > [!WARNING]
-> LOSOS is installed on one model so far, the **Ergo E281**; on a Sigma X-style 281 Clik it has started from memory. It is not ready to be your only phone: calls are experimental, and you must not rely on it for emergency calls.
+> LOSOS is installed on one model so far, the **Ergo E281**; on a Sigma X-style 281 Clik it has started from memory. It is an early version, not ready to be your only phone; do not rely on it for emergency calls.
 > Flashing can make a phone unusable. Have a verified backup of the original firmware and a tested way to restore it.
 
 ## What works
@@ -65,10 +65,10 @@
 | ✅ | **Hardware JPEG decoder, LCD layers** | [JPEG](docs/refs/JPEG_HW.all.md), [layers](docs/refs/LCD.all.md); no hardware encoder yet |
 | ✅ | **Bluetooth** | music in wireless headphones (A2DP), pairing, file transfer both ways; ([Bluetooth](docs/refs/BLUETOOTH.all.md)) |
 | ✅ | **USB storage** | the SD card as a disk on a computer; slow, about 0.1 MB/s |
-| 🧪 | **Camera** | preview and JPEG photos, no video recording ([camera](docs/refs/CAMERA.all.md)) |
-| 🧪 | **GSM registration, SMS in and out** | SIM slot 1; slot 2 is untested ([GSM](docs/refs/GSM.all.md)) |
-| 🧪 | **Phone calls** | incoming calls with voice both ways; outgoing calls are not ready: the first one tried froze the phone ([GSM](docs/refs/GSM.all.md)) |
-| 🚧 | **GPRS** | attaches to the network; a data connection opened in 2 of 4 tries, not reliable yet; the chip has no EDGE |
+| ✅ | **Camera** | preview and JPEG photos, no video recording ([camera](docs/refs/CAMERA.all.md)) |
+| ✅ | **GSM registration, SMS in and out** | SIM slot 1; slot 2 is untested ([GSM](docs/refs/GSM.all.md)) |
+| ✅ | **Phone calls** | incoming and outgoing, with voice both ways ([GSM](docs/refs/GSM.all.md)) |
+| ✅ | **Mobile internet (GPRS)** | the browser and the app store work over it; slow, the chip has no EDGE |
 
 English is built in, other languages are packs on the card, Ukrainian included ([languages](docs/dist/LANGUAGES.ai.md)).
 

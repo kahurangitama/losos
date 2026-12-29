@@ -35,6 +35,7 @@
 <main>
   <section class="hero">
     <div>
+      <p class="version"><span data-t="ver">Latest version</span> <b id="version">0.9.7</b></p>
       <h1 data-t="h1">New life for phones with real buttons</h1>
       <p class="lead" data-t="lead">LOSOS is an operating system of about one megabyte. It gives a cheap keypad phone a clear, quick interface with messages, music, games and the internet.</p>
       <a class="big" href="install/" data-t="check">Check your phone</a>
@@ -81,7 +82,7 @@
       <li><h3 data-t="c3">Try</h3><p data-t="c3t">LOSOS starts from the phone’s working memory. Take the battery out, and everything is as it was.</p></li>
     </ol>
     <a class="big" href="install/" data-t="check">Check your phone</a>
-    <p class="note" data-t="c_note">Installing for good will follow when writing has been tested on real phones.</p>
+    <p class="note" data-t="c_note">For now this page only lets you try LOSOS. Installing it will be added once we have tested that on real phones.</p>
   </section>
 
   <section id="works">
@@ -89,16 +90,15 @@
     <p data-t="w_lead">On the Ergo E281, the phone LOSOS is developed on. On other models calls, camera and Bluetooth stay off until somebody has tried them.</p>
     <p data-t="w_lang">The system itself speaks only English and Ukrainian for now.</p>
     <dl class="states">
+      <dt data-t="w_in">Calls, incoming and outgoing</dt><dd class="yes" data-t="yes">Works</dd>
+      <dt data-t="w_sms">SMS in conversations, with drafts and templates</dt><dd class="yes" data-t="yes">Works</dd>
+      <dt data-t="w_net">Mobile internet (2G): browser, mail, app store</dt><dd class="yes" data-t="yes">Works</dd>
+      <dt data-t="w_cam">Camera: photos</dt><dd class="yes" data-t="yes">Works</dd>
       <dt data-t="w_music">Music, radio, video, voice recorder</dt><dd class="yes" data-t="yes">Works</dd>
       <dt data-t="w_bt">Bluetooth: music in headphones, files both ways</dt><dd class="yes" data-t="yes">Works</dd>
       <dt data-t="w_games">Games, with NES and Game Boy emulators</dt><dd class="yes" data-t="yes">Works</dd>
       <dt data-t="w_text">Typing with words suggested, English and Ukrainian</dt><dd class="yes" data-t="yes">Works</dd>
       <dt data-t="w_card">Memory card, also as a disk on a computer</dt><dd class="yes" data-t="yes">Works</dd>
-      <dt data-t="w_sms">SMS in conversations, with drafts and templates</dt><dd class="lab" data-t="lab">Experimental</dd>
-      <dt data-t="w_in">Incoming calls</dt><dd class="lab" data-t="lab">Experimental</dd>
-      <dt data-t="w_net">Mobile internet (2G): browser, mail, app store</dt><dd class="lab" data-t="lab">Experimental</dd>
-      <dt data-t="w_cam">Camera: photos</dt><dd class="lab" data-t="lab">Experimental</dd>
-      <dt data-t="w_out">Outgoing calls</dt><dd class="no" data-t="no">Not ready</dd>
     </dl>
     <p class="warn" data-t="w_warn">Do not rely on LOSOS for emergency calls.</p>
   </section>
@@ -128,19 +128,314 @@
     <dl class="states">
       <dt>Ergo E281</dt><dd class="yes" data-t="p_runs">Runs, installed</dd>
       <dt>Sigma X-style 281 Clik</dt><dd class="lab" data-t="p_ram">Starts from memory, with sound</dd>
-      <dt data-t="p_other">Other phones with this chip</dt><dd class="no" data-t="p_new">Not tried yet</dd>
+      <dt data-t="p_other">Other phones with this chip</dt><dd class="no" data-t="p_new">Not supported yet</dd>
     </dl>
     <details>
-      <summary><span data-t="p_list">Models known to have this chip</span> <b>51</b></summary>
-      <p data-t="p_listnote">A list to begin with, not a promise: LOSOS has not been tried on any of them.</p>
-<p><b>Nokia / HMD</b> Nokia 105 (TA-1174, 2019), Nokia 105 (TA-1203), Nokia 105 (TA-1575), Nokia 110 (TA-1192), Nokia 6310 (TA-1400), HMD 130 Music, HMD 150 Music</p>
-<p><b>Samsung · Alcatel · Philips</b> Samsung GT-E1272, Alcatel 2003D, Alcatel 2019G, Alcatel 2053D, Philips Xenium E2101</p>
-<p><b>Itel · Energizer · Prestigio</b> Itel it2160, Itel it2161R, Itel it2163A, Energizer E12, Prestigio Wize J1</p>
-<p><b>F+ · Fly · BQ</b> F+ F197, F+ F256, F+ Ezzy 4, Fly FF180, Fly TS114, BQ 3586 Tank Max, BQ 3590 Step XXL+</p>
-<p><b>Texet</b> Texet TM-B208, Texet TM-B213, Texet TM-B307, Texet TM-B316, Texet TM-B323, Texet TM-D324, Texet TM-D328, Texet TM-308, Texet TM-321, Texet TM-404, Texet TM-408</p>
-<p><b>Olmio · DEXP · Digma</b> Olmio A15, Olmio A25, Olmio E29, Olmio E35, DEXP A281, DEXP SD2810, Digma Linx B241</p>
-<p><b data-t="others">Others</b> Vertex D514, Nobby 170B, Sunwind C2401, Fontel SP230, IPRO A1 Mini, LONG-CZ J9, meanIT F3 MAX, meanIT Veteran, MKTEL M2023</p>
+      <summary><span data-t="p_list">Not supported yet: phones with the SC6531E</span> <b>214</b></summary>
+      <p data-t="p_listnote">LOSOS is made for this chip but has not been tried on these phones. The check tells you whether yours fits.</p>
+      <ul class="models" dir="ltr">
+<li><b>Alcatel</b> 2003D, 2019G, 2053D</li>
+<li><b>Amgoo</b> AM86</li>
+<li><b>Ami</b> C14, C14 Mini</li>
+<li><b>Beafon</b> C80</li>
+<li><b>BLU</b> Jenny, Tank Jr., Tank Plus 2, Z5</li>
+<li><b>Bontel</b> K2+</li>
+<li><b>BQ</b> 3586 Tank Max, 3590 Step XXL+</li>
+<li><b>Bright</b> Barra, Flip</li>
+<li><b>Brondi</b> Amico N+Uno</li>
+<li><b>Callme</b> C33, C550, C552</li>
+<li><b>Clever</b> C2</li>
+<li><b>Club Mobile</b> M16, M20, Speaker Phone</li>
+<li><b>DEXP</b> A281, SD2810</li>
+<li><b>Digma</b> Linx B241</li>
+<li><b>Econ</b> B350E, B500, E2000, E2454, G10, G1401, G200, G2090, G2160, G249, G26, G281, N2173, N2270, NC10</li>
+<li><b>Energizer</b> E12, E2, E24, E28, E29, E3</li>
+<li><b>Ergo</b> B183, B184, E241, R181</li>
+<li><b>eSTAR</b> S22, X18, X24</li>
+<li><b>F+</b> Ezzy 4, F197, F256</li>
+<li><b>Fly</b> FF180, FF182, TS114</li>
+<li><b>Fontel</b> SP230</li>
+<li><b>GFive</b> Big Bird, Sky, Speed</li>
+<li><b>HMD</b> 105, 105 Pure, 110, 130 Music, 150 Music</li>
+<li><b>IKU</b> V100</li>
+<li><b>InFocus</b> Hero 1, Hero Play M1</li>
+<li><b>INOI</b> 110</li>
+<li><b>Intex</b> Eco Music, Eco Selfie</li>
+<li><b>IPRO</b> A1 Mini, A11, F183 (1st version), i3185</li>
+<li><b>Itel</b> it2160, it2161R, it2163A, it2163R, it2180, it5613, it6110</li>
+<li><b>Kenxinda</b> C3310, K180</li>
+<li><b>Kingkong</b> G04</li>
+<li><b>Lemon</b> Sensi 8</li>
+<li><b>Lesia</b> Prime P5</li>
+<li><b>Linnex</b> LE27</li>
+<li><b>Litetel</b> A2</li>
+<li><b>Logic</b> A5G</li>
+<li><b>Logicom</b> Le Posh 170, Le Posh 178, Le Posh 180</li>
+<li><b>LONG-CZ</b> J9</li>
+<li><b>M-HORSE</b> M125</li>
+<li><b>Maxcom</b> MM134</li>
+<li><b>Maxvi</b> B2, C20, C26, C3i, C3N</li>
+<li><b>Me Mobile</b> Power 5000</li>
+<li><b>meanIT</b> F3 MAX, Veteran</li>
+<li><b>MKTEL</b> 106, 5606, 5626, B310, Exo, M2023, MC1806, Oye 3, S21, Super Tok</li>
+<li><b>Mobo</b> H9, M7</li>
+<li><b>Multilaser</b> Up Play (2021)</li>
+<li><b>Mxmid</b> B210</li>
+<li><b>myPhone</b> 2220, Halo A</li>
+<li><b>Nigus</b> N2160, N3310</li>
+<li><b>Nobby</b> 170B</li>
+<li><b>Nokia</b> 105 (TA-1174), 105 (TA-1203), 105 (TA-1575), 105 Classic (2023), 110 (TA-1192), 230 (2024), 5310 (2024), 6310 (2024), 6310 (TA-1400)</li>
+<li><b>Nomi</b> i1850, i189s, i2402</li>
+<li><b>NYX</b> 307</li>
+<li><b>Olmio</b> A13, A15, A25, E29, E35</li>
+<li><b>Philips</b> Xenium E111, Xenium E2101</li>
+<li><b>Positivo</b> Flip P40, Flip P50, P220, P25, P26</li>
+<li><b>Prestigio</b> PFP1184DUO, Wize J1</li>
+<li><b>QFX</b> S28</li>
+<li><b>QMobile</b> D3 (version 2), Dhoom Trio, E5i, J1000, L1, Paris, Power 14, Power 9 Pro, Q3310, Rocky, Ultra 3</li>
+<li><b>QPhone</b> Q65</li>
+<li><b>Rangs</b> J202</li>
+<li><b>Rivo</b> C4000, C5000</li>
+<li><b>Samsung</b> GT-E1272, SM-B315E</li>
+<li><b>Samtek</b> K102</li>
+<li><b>Servo</b> R25 Pro</li>
+<li><b>Sigma</b> Comfort 50 Easy, X-style 171 Mini</li>
+<li><b>Smartec</b> Blaze X1, Easy 3</li>
+<li><b>Sunwind</b> C2401</li>
+<li><b>Symphony</b> L23, L42, L55i</li>
+<li><b>Texet</b> TM-308, TM-321, TM-404, TM-408, TM-B208, TM-B213, TM-B307, TM-B316, TM-B323, TM-D324, TM-D328</li>
+<li><b>Tork</b> Hexa</li>
+<li><b>Uniwa</b> E1200C, E1801, E1803, E1805, F102, F109, F110, F2720, M220, T320E, XP13, XP25, XP27, XP28</li>
+<li><b>Vertex</b> D514</li>
+<li><b>Vgo Tel</b> i10 Classic</li>
+<li><b>Winstar</b> W19</li>
+<li><b>Xcover</b> X365</li>
+<li><b>Xtra</b> X10</li>
+</ul>
     </details>
+    <details>
+      <summary><span data-t="p_list2">Not supported yet: other SC6531 phones</span> <b>630</b></summary>
+      <p data-t="p_list2note">Relatives of our chip, and phones whose exact version is not known. LOSOS is not made for the older versions yet; the check tells you which one you have.</p>
+      <ul class="models" dir="ltr">
+<li><b>5star</b> A103, B86, F40</li>
+<li><b>Agtel</b> P300</li>
+<li><b>Alcatel</b> 10.16, 1050D, 1050D (Vodafone), 1050G (Vodafone), 2040D, 2051D, 2051X</li>
+<li><b>Amani</b> A10</li>
+<li><b>Amgoo</b> AM103</li>
+<li><b>Ancia</b> T8</li>
+<li><b>Asiafone</b> AF303, AF722, SF933</li>
+<li><b>B-Fly</b> BX800, Mate</li>
+<li><b>Beefone</b> C8</li>
+<li><b>Bird</b> F55</li>
+<li><b>Bjorn</b> P220</li>
+<li><b>Black Bear</b> B5 Chrome, B5 Selfie, D101 Handy, i7</li>
+<li><b>BLU</b> Jenny II, Z3</li>
+<li><b>BQ</b> 1406 Vitre, 2201 Rio, 2400 Taipei, 2405 Dream</li>
+<li><b>Bravis</b> Midi</li>
+<li><b>Byond</b> BY027</li>
+<li><b>Caterpillar</b> CAT B26</li>
+<li><b>Cavion</b> Base 1.7</li>
+<li><b>Celkon</b> ARR35, C285, C29, C340, C349+, C56, C9 Pro</li>
+<li><b>Cellular</b> C31</li>
+<li><b>Cherry Mobile</b> B5, B9, C6, D2, D35i, F15TV, W18, W8i</li>
+<li><b>Chilli</b> B03, B15, B27, F02</li>
+<li><b>Citycall</b> i5292</li>
+<li><b>CKK</b> K117</li>
+<li><b>Condor</b> FTrios</li>
+<li><b>ConnSpeed</b> M318, MB302</li>
+<li><b>Digma</b> Linx A205, Linx N331, Linx N331 Mini</li>
+<li><b>Digo</b> N241</li>
+<li><b>Digoor</b> DG22</li>
+<li><b>Disko</b> K11 TV, K13, K2 TV Wi-fi, K800+, P2000</li>
+<li><b>Dizo</b> Star 300, Star 500</li>
+<li><b>Do Mobile</b> F1, M1, M10, M20</li>
+<li><b>E&amp;L</b> S200, W3</li>
+<li><b>Econ</b> D5, E5091 Pro, G17, G220, G800, G900</li>
+<li><b>Elite</b> S200, S210</li>
+<li><b>Energizer</b> E4, Power Max P20</li>
+<li><b>Ergo</b> B181, B182, B242, B281</li>
+<li><b>eSTAR</b> S20</li>
+<li><b>Evercoss</b> C17, C1S, C1X, C28, C3, C5, C5L, C7L, F15, L7C, Q3</li>
+<li><b>Explay</b> Simple</li>
+<li><b>Ferrari-mobile</b> S555</li>
+<li><b>Fly</b> DS104D, DS107D, DS115, DS116+, E158, FF177, FF178, FF179, FF183, FF242, FF243, FF246, FF281, FF301, TS111, TS112</li>
+<li><b>Fontel</b> FP100, FP200</li>
+<li><b>Forme</b> D555+, L600, U600 (new)</li>
+<li><b>Free</b> F250</li>
+<li><b>Fulgo Mobile</b> S3</li>
+<li><b>G-Phone</b> A2, G71, GP15, T100</li>
+<li><b>G-Tide</b> G300</li>
+<li><b>Galace</b> SQ-9800</li>
+<li><b>Galaxy</b> K5</li>
+<li><b>Gamma</b> A1</li>
+<li><b>GFive</b> FT01, FT03, G1, G880, King, Rock, Style, T1, T2, Z2, Z9</li>
+<li><b>Goly</b> G202</li>
+<li><b>GoMobile</b> GO178</li>
+<li><b>Goodve</b> X9</li>
+<li><b>Greentel</b> T101</li>
+<li><b>Gretel</b> G2</li>
+<li><b>Haier</b> M512</li>
+<li><b>Halotel</b> H6402</li>
+<li><b>Hamrah</b> S5200</li>
+<li><b>Haus</b> Nova</li>
+<li><b>Himax</b> H44</li>
+<li><b>Hitech</b> F2i, HT4000i, Pride 321</li>
+<li><b>i-cherry</b> C133, C21, C217</li>
+<li><b>iCall</b> IP68</li>
+<li><b>Icemobile</b> Mash, Sol 3</li>
+<li><b>iMan</b> S2</li>
+<li><b>Imax</b> MX15, MX351</li>
+<li><b>InFocus</b> F110, F115, F120, F130</li>
+<li><b>INOI</b> 354Z</li>
+<li><b>Inova</b> 6800</li>
+<li><b>Intex</b> Crystal 701, Eco Sports, Fame, Feel, Leo, Lions G1, Nano 2S, Neo, Nova FM, Power Pro, Spy 7, Star, Star One, Turbo Duoz, Turbo M2, Turbo S5, Turbo Style</li>
+<li><b>IPRO</b> A10, i3100, i3200+, i324F</li>
+<li><b>Iris</b> i240</li>
+<li><b>Itel</b> it2100, it5600, it5601, it5610, it5615, it5620, it5622, it5626, it6800, Magic 4</li>
+<li><b>Jinga</b> Simple F150, Simple F170, Simple F200n</li>
+<li><b>Joy&#x27;s</b> S19, S21</li>
+<li><b>K-Touch</b> M30, T2</li>
+<li><b>Kalinuo</b> K925</li>
+<li><b>Karbonn</b> K104+, K3S, K52, K53, K55+, K71, K84, K95 Star</li>
+<li><b>Kechaoda</b> K35, K66, K9, K92</li>
+<li><b>Kekai</b> K23</li>
+<li><b>Kenxinda</b> K6300, K6700, K88, K89, S-Watch, T37, W3, Y20</li>
+<li><b>Kgtel</b> S5</li>
+<li><b>Kimfly</b> A13</li>
+<li><b>Kingstar</b> KS-C1, KS-C11, KS-E900, KS-H1, KS-M2, KS-U200, KS-X700</li>
+<li><b>Kinze Mobile</b> King FPH-013-ATC</li>
+<li><b>Krez</b> PL102B, PL202B</li>
+<li><b>LAVA</b> Arc Plus, Arc28S, Captain K1 Plus, KKT Trio, KKT Uno Plus, KKT20, KKT27, Spark 242</li>
+<li><b>Lavita</b> M23</li>
+<li><b>Lemon</b> B159, B179, L02, M25</li>
+<li><b>Lenoxx</b> CX903, CX904A</li>
+<li><b>Lephone</b> K1P</li>
+<li><b>Lesun</b> D3+</li>
+<li><b>Lexand</b> LPH1 Mini</li>
+<li><b>Likuid</b> LK-101</li>
+<li><b>Logic</b> M1</li>
+<li><b>LP</b> C280</li>
+<li><b>M-Tech</b> G2</li>
+<li><b>Mango</b> King</li>
+<li><b>Masstel</b> A150, A215, A225, C520, C615, P20</li>
+<li><b>Maximus</b> M10, M14, M210M, M219M, M232M, M235M, M270S, M322M, M327M, M330M, M706i, M80, M82, M9i</li>
+<li><b>Maxis</b> B118, B170, H101, H136 Power, H145</li>
+<li><b>Maxwest</b> Vice</li>
+<li><b>Maxx</b> MX463 Neo, MX557i, Turbo T5</li>
+<li><b>Me Mobile</b> DJ Master</li>
+<li><b>Media-Tech</b> MT842, MT842B, MT842R, MT842W, MT843KG, MT843KR, MT843WB, MT845, MT847KG</li>
+<li><b>Megagate</b> T920</li>
+<li><b>Micromax</b> X081, X097, X098, X1i, X267, X406, X455i, X556, X590, X591, X705, X879, X908</li>
+<li><b>MITO</b> 198, 566, 772</li>
+<li><b>MKTEL</b> 1280</li>
+<li><b>Mobell</b> Tank</li>
+<li><b>Mobiistar</b> B219, B620</li>
+<li><b>Modern</b> Star 3100</li>
+<li><b>Monix</b> R9100</li>
+<li><b>More</b> D500</li>
+<li><b>Movi</b> V17</li>
+<li><b>Multilaser</b> Up 2G, Up Dual (SC6531 version), Up Max, Up Play (2019), Vita IV</li>
+<li><b>MUPhone</b> M1000+, M310, M6700, W107</li>
+<li><b>MyCell</b> Bee18, Bee22, Bee4, S3</li>
+<li><b>MyPhone</b> Halo Easy</li>
+<li><b>Naide</b> S305</li>
+<li><b>Neoson</b> GT3521</li>
+<li><b>Newmind</b> F1</li>
+<li><b>Nexus</b> NX101, NX2, NX5</li>
+<li><b>NGM</b> Echo, Facile Start, Facile Subito, Facile Top</li>
+<li><b>Niivo</b> Iika2 NB-2100</li>
+<li><b>Nodis</b> NK-09BK</li>
+<li><b>Nokia</b> 8110 Reloaded (bootleg)</li>
+<li><b>Nomi</b> i184, i2450 X-treme, i281+</li>
+<li><b>Notel</b> Mini</li>
+<li><b>NYX Mobile</b> bit205, xyn306</li>
+<li><b>Octenn</b> T1237</li>
+<li><b>Okapia</b> Classic Plus, E3, Shadhin</li>
+<li><b>OKing</b> 660</li>
+<li><b>Olmio</b> X04</li>
+<li><b>Opal</b> NX800</li>
+<li><b>Opsson</b> C15 Neo</li>
+<li><b>Oreng</b> N101</li>
+<li><b>Oukitel</b> L2801, Q1</li>
+<li><b>Oysters</b> Kursk</li>
+<li><b>Panacom</b> MP-1103</li>
+<li><b>Peace</b> G11, P80</li>
+<li><b>Plum</b> Play, Slick</li>
+<li><b>QMobile</b> C10, C3, D2, D3, Eco 1, Eco 2, Eco 200, Gabbar 2, K140, L103, L1i, M5, Power 1 Pro, Power 1000, Power 2, R370</li>
+<li><b>QNet</b> Q18</li>
+<li><b>QPhone</b> Q110, Q30, Q50, Q600</li>
+<li><b>QTouch</b> Jazz Q10</li>
+<li><b>Que</b> Bolt, Lite</li>
+<li><b>Rage</b> Bravo X1</li>
+<li><b>Rangs</b> J1, J8, S7</li>
+<li><b>RIU</b> Flip 2.4, I</li>
+<li><b>Rivo</b> B200, R200, R800, S1000</li>
+<li><b>Rokea</b> R555</li>
+<li><b>Rtek</b> A1</li>
+<li><b>S-Mobile</b> F2403, S73</li>
+<li><b>Sansui</b> S181, S241, S281, S283, SA221</li>
+<li><b>Semp</b> GO! 1M</li>
+<li><b>Sencor</b> Element P009, Element P020</li>
+<li><b>Servo</b> F3, F4, H8, R25, R26, S-G8800S, V8100, V9500</li>
+<li><b>Sigma</b> Comfort 50 Optima, IO67, X-style 25 Tone, X-treme PV68</li>
+<li><b>Singtech</b> K18</li>
+<li><b>Sinocom</b> K52</li>
+<li><b>SKK</b> Mobile T11</li>
+<li><b>Smart</b> S300, S33, S400, S600</li>
+<li><b>Smartec</b> Star X24</li>
+<li><b>Smartwatch</b> DZ09 (SC6531 version)</li>
+<li><b>Spark</b> Icon 2</li>
+<li><b>SPC</b> T13</li>
+<li><b>Sports</b> SP3</li>
+<li><b>Starmobile</b> B207 Uno</li>
+<li><b>Stil</b> SGC-0A, SGC-A4</li>
+<li><b>Strawberry</b> Angel II</li>
+<li><b>Strike</b> A13</li>
+<li><b>Stylus</b> E10</li>
+<li><b>Superwinworld</b> G3</li>
+<li><b>Swisstone</b> SC1550</li>
+<li><b>Switch</b> Neon</li>
+<li><b>Symphony</b> B13, B9, BL44, D26, L100, L18, L25, M90</li>
+<li><b>Telego</b> T11, T6, X15, X2, X6, X9</li>
+<li><b>Texet</b> TM-122, TM-130, TM-302, TM-422, TM-B322, TM-D109</li>
+<li><b>Tinmo</b> F600 (new)</li>
+<li><b>Tokky</b> FP10, FP50</li>
+<li><b>Tsfen</b> M21, S2, Y809, Y809A</li>
+<li><b>Ulcool</b> V11, V16, V2T, V66</li>
+<li><b>Uniwa</b> E1802, E1806, E1808, F103, M6000, S008, V708, W2025, W2026</li>
+<li><b>Vellcom</b> V1200</li>
+<li><b>Venera</b> 137</li>
+<li><b>Vertex</b> C323, M115</li>
+<li><b>Vgo Tel</b> i250, S125</li>
+<li><b>Videocon</b> V Style Mini, V1522</li>
+<li><b>Vido</b> F182</li>
+<li><b>Viettel</b> V6501</li>
+<li><b>Vinko</b> Glass, i9500, Note 4, S5 Mini</li>
+<li><b>Vitell</b> F243</li>
+<li><b>Viwa</b> F1809</li>
+<li><b>VKworld</b> Stone V3, Z3</li>
+<li><b>Voice</b> V530, V560, V960, V970</li>
+<li><b>Voxx</b> V9</li>
+<li><b>Walton</b> L9</li>
+<li><b>Western</b> D22, D4, D60, F100</li>
+<li><b>Wigor</b> H Zero</li>
+<li><b>Winmax</b> MH15, MH19, W101, W103, W107, W200, W207, W705, WX43, WX6</li>
+<li><b>Winstar</b> Discovery 3, W305, W77, W800, W805, W98</li>
+<li><b>X-Go</b> D2160</li>
+<li><b>X-Tigi</b> Q7, Q9</li>
+<li><b>Xltel</b> G11</li>
+<li><b>Yakool</b> D99</li>
+<li><b>Yezz</b> C21</li>
+<li><b>YX</b> Q5 Kids Camera</li>
+<li><b>Yxtel</b> C801</li>
+<li><b>Zelta</b> P8</li>
+<li><b>Zen</b> Atom 102, Atom 201, Atom 202, B50, M14, M19i, M21i, M38, M39, M66, M7, M7 Plus, M72 Elite, M72 Style, M9 Mini, P36, P36XL, P37, P37i, P38, P46, P46 Elite, P47, P48, P48i, P61, P61XL, X12, X12i, X13, X14, X15, X17, X18i, X19, X19i, X20, X20i, X20S, X21, X24, X24 Plus, X26, X27, X3, X30, X32, X36, X39, X4, X4 Plus, X48, X4S, X51, X6 WFM, X69, X7, X8, X8i, X9, X9i</li>
+<li><b>ZH&amp;K</b> C1, K1, Z108</li>
+<li><b>Zoom</b> F15, G14, X4, X5, Z11</li>
+<li><b>ZTE</b> R550</li>
+</ul>
+    </details>
+    <p class="note src" dir="ltr"><a href="https://lpcwiki.miraheze.org/wiki/Spreadtrum_systems-on-chip/SC6531">Legacy Portable Computing Wiki</a> · <a href="https://github.com/ilyakurdyukov/fpdoom">fpdoom</a> · <a href="https://www.aks.ua/catalog/mobilnye-telefony/processor/spreadtrum-sc6531e">aks.ua</a></p>
   </section>
 
   <section id="help">

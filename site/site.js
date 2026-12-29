@@ -43,8 +43,10 @@ for (const k of all('.key')) {
 for (const p of Object.keys(PAGES)) $('screen').addEventListener('load', () => { new Image().src = `img/${shots()}/${p}.png`; }, { once: true });
 
 async function speak() {
+  // the checking page speaks the same language
+  for (const e of all('a[href^="install/"]')) e.href = `install/?lang=${lang}`;
   const asked = lang;
-  if (lang !== 'en') try { TEXTS[lang] ??= (await import(`./lang-${lang}.js`)).default; } catch { /* no network: English */ }
+  for (const again of ['', '?again']) if (lang !== 'en' && !TEXTS[asked]) try { TEXTS[asked] = (await import(`./lang-${asked}.js${again}`)).default; } catch { /* the network: once more, then English */ }
   if (asked !== lang) return; // another one was chosen meanwhile
   document.documentElement.dir = lang === 'ur' ? 'rtl' : 'ltr';
   document.documentElement.lang = lang;
@@ -52,8 +54,6 @@ async function speak() {
   $('lang').value = lang;
   for (const e of all('[data-t]')) e.textContent = t(e.dataset.t);
   for (const e of all('[data-shot]')) e.src = `img/${shots()}/${e.dataset.shot}.png`;
-  // the checking page speaks the same language
-  for (const e of all('a[href^="install/"]')) e.href = `install/?lang=${lang}`;
   $('mend').href = 'https://github.com/kahurangitama/losos/' + (lang === 'en' ? 'tree/main/site' : `blob/main/site/lang-${lang}.js`);
   show(page);
 }

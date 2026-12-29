@@ -1,6 +1,6 @@
 # GSM: SIM card, SMS, calls
 
-State 2026-12-23. **The phone registers in the card's own network, stays there in the background, and sends and receives SMS (E-066 to E-076, E-080, E-081).** **Incoming calls work with voice both ways (E-110, 1 call).** Outgoing calls are written, not tried on the air. The phone attaches to packet data (GPRS) in one slot (E-116); a data connection opened in 3 of 5 attempts and carried a few hundred bytes each time, not reliably yet (E-117, E-120, E-124). With the cause of E-125 mended a 10 KB file came once, in 53 s (E-129). A code to the network (USSD) was answered (E-128). On 1800 MHz registering fails (E-130).
+State 2026-12-29. **The phone registers in the card's own network, stays there in the background, and sends and receives SMS (E-066 to E-076, E-080, E-081).** **Incoming calls work with voice both ways (E-110, 1 call).** **Outgoing calls work, to 123 and to other numbers (E-156).** The phone attaches to packet data (GPRS) in one slot (E-116); a data connection opened in 3 of 5 attempts and carried a few hundred bytes each time, not reliably yet (E-117, E-120, E-124). With the cause of E-125 mended a 10 KB file came once, in 53 s (E-129). A code to the network (USSD) was answered (E-128). On 1800 MHz registering fails (E-130).
 
 | Step | Part | State |
 |---|---|---|
@@ -186,6 +186,7 @@ The DSP runs from its own ROM plus a patch the ARM loads. `tools/dsp_extract.py`
 | E-153 | At level 9 the earpiece was very quiet, stock is much louder. In calls the DSP does follow command 0xa (far voice 300 at level 1, 3500 at 9; this settles the doubt from E-100), and what goes to the DAC follows what the ARM puts into the play buffer (x1, x4, x8: 1500, 8600, 16300), so nothing levels it. Steps 1, 4, 7 of `B+0x24` 11:8 made no difference to the ear | observed, 7 calls; loudness reported by the user | RAM builds `20261227-105109-3e4b0969`, `20261227-113027-65fbd2a5` |
 | E-154 | **The earpiece's gain is `B+0x24` bits 7:4 and 3:0, each for half of the signal.** A 1 kHz tone, amplitude 4000, on the earpiece, a computer's microphone beside it, dB against 4: 0 +19, 1 +18, 2 +5, 3 +2, 5 -4, 6 -7, 7 -8, 8 -10, 9 -12, 10 -23, 11 to 14 +18, 15 mute. Bits 11:8 change it by less than 5 dB, only 15 cuts it (-13 dB); 13:12 and `B+0x18` do nothing. Bit 7 of `B+0x20` lets it through, bit 2 alone does not. A quarter of the amplitude gave 12 dB less at gain 0, so nothing was cut. VBC `+0x44`: a lower code is louder, 0x90 +6 dB. Calls now use gain 0 on the earpiece. In a call the user found it loud enough and clean (build `20261227-115039-e6996ca5`), with room for more. Which value stock has there is not known: record 0x1b0 says 5 for Handset, which would be quieter | measured, repeats within 2 dB | 2026-12-27, RAM build `20261227-114526-1ada1786`, `audio/bench.rs` |
 | E-155 | First outgoing call tried, 2026-12-27: "the phone froze", the user restarted it. The USB console, answered by the same loop that takes the keys and draws, went on once a second to the end. Where the call stood is unknown. In code: the screen says Calling from the moment of dialling, while the job may still be searching, clearing or attaching; Hang up is only an order in its queue then (`dsp/service.rs`, `DIAL`, `ORDERS`), so nothing on the screen changes | reported by the user, 1 try; the cause is a guess | RAM build `20261227-115039-e6996ca5` |
+| E-156 | Outgoing calls to 123 and to other numbers work; so do the camera, SMS both ways, incoming calls, the internet and the app store on the phone. The freeze of E-155 was not explained | reported by the user, 2026-12-29, number of calls not given | build not recorded |
 
 Phone, 2026-12-22, builds run from RAM, Tests → "Modem DSP": 26 blocks loaded in 9 ms, 49 of 49 ROM fixes confirmed (four runs), 14 of 14 NV tables confirmed (one run), command 16 taken from the queue, no other event in 1 s, no error message. NV is only read, and nothing from it is shown. That test then receives only (E-020 to E-034): the DSP gets no transmit or sound command, and the test leaves it in reset.
 
@@ -212,7 +213,7 @@ Tests → "SIM card 1" with a card in slot 1, without a card, and with a card th
 On failure the two lines at the bottom matter: the answer to reset, and the registers (interrupt status, +0x18, +0x1c, +0x40).
 
 Calls and data that the air has not confirmed yet:
-- Outgoing call; reject and hang up by us; the caller's number on the screen; volume 1 to 9 in a call; loudspeaker, with an echo check at the far end.
+- Reject and hang up by us; the caller's number on the screen; volume 1 to 9 in a call; loudspeaker, with an echo check at the far end.
 - All 12 key tones heard by the far side; USSD menus, refusals and Cyrillic answers.
 - A long SMS; messages kept without a card over a restart; saving settings while in the network.
 - More than 4 hours in the network (periodic update); GPRS opening 9 times of 10 and a file whole 5 times in a row.
