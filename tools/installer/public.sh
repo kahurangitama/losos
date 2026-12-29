@@ -23,5 +23,9 @@ parts = [p for n in ("blob_a.bin", "blob_b.bin", "dsp_patch.bin") for p in pathl
 assert len(parts) >= 3 and not any(any(p.read_bytes()) for p in parts), "a part of the vendor's software would be published"
 P
 cp -R site/. "$site/"
+# the page names the version that is in the images
+v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+sed "s|<b id=\"version\">[^<]*<|<b id=\"version\">$v<|" site/index.html > "$site/index.html"
+grep -q "<b id=\"version\">[0-9][0-9.]*<" "$site/index.html" || { echo "the page does not name the version" >&2; exit 1; }
 IMAGES=$work OUT=$site/install sh tools/installer/build.sh
 rm -f "$site"/*.elf # for looking at, not for the website
