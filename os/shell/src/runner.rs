@@ -618,7 +618,8 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                 shell.zoom_in(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)), i);
                 play(sys, &mut ui);
                 sys.language = shell.language;
-                if mgr.launch(sys, &tile).is_err() {
+                let started = mgr.launch(sys, &tile);
+                if started.is_err() {
                     sys.log("launch failed");
                 }
                 shell.set_volume(sys.volume());
@@ -635,6 +636,9 @@ pub fn run<D: Display, K: Keypad, S: Storage, P: Platform>(sys: &mut System<D, K
                     restore_wallpaper(sys, &mut shell, pictures);
                 }
                 shell.zoom_out(&mut ui, &Board::new(&mgr, book_ref(), pictures, Some(&mut sys.storage)));
+                if started == Err(sc_kernel::LoadError::Screen) {
+                    shell.toast(&ui, "Needs a larger screen");
+                }
                 ui.invalidate();
             }
             Action::Uninstall => {

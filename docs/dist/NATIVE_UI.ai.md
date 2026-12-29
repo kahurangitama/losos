@@ -24,6 +24,19 @@ canon_ref: docs/guides/CANON.all.md
 | Alpha | 32 levels | |
 | Outline glyph | 64 px a side; cache 16 KiB of bitmaps, 250 glyphs, 15 sizes | |
 
+- **One design in a firmware**, chosen when it is built, so the others cost no flash and no RAM (`make fw`, `make fw-compact`). A small image takes about 165 KB less RAM.
+
+| Feature | Pixels | Units (`WIDE` x `HIGH`) | |
+|---|---|---|---|
+| | 240x320 | the same | |
+| `compact` | 128x160 | 171x213 | 3/4 px a unit |
+| `s120x160` | 120x160 | 171x229 | 7/10 px a unit: the design of 128x160 without changes |
+| `s160x128` | 160x128 | 213x171 | lying: `FLAT`, `fit(big, small, flat)` |
+
+  - Places and sizes are **units** of the 240x320 design (`os/nui/src/screen.rs`). Edges are rounded, not sizes; what is round stays round. Pictures keep their pixels: `units(24)`. Letters are 3/4 of their size, 9 px at least (digits in the status bar 8).
+  - Never write 240 or 320 in the shell: `WIDE - 16`, `BAR - 4`. `os/shell/src/layout.rs` has the common places and `pick(big, small)`; pages that are drawn in another way are in `compact.rs`.
+  - Pictures of all screens: `DESIGN_OUT=dir cargo test -p sc-shell [--features compact|s120x160|s160x128] --lib design::design -- --ignored`, raw RGB565. A change for the small design must leave those of the large one equal bit for bit.
+  - Apps are drawn for 240x320: on a smaller display only those start that name it in `screens` (`LoadError::Screen`).
 - **Drawing**: painter's algorithm per dirty rectangle, straight into the display frame buffer (`Display::direct`, `direct_end`). Displays without it get a 16-row band buffer. An opaque child that covers the visible part hides what is under it.
 - **Borders**: `border(rgb, 1)` and `inset(1)` move the children by 1 px; `dashed()` draws a 1-px border in 3-px dashes.
 - **One frame buffer**: drawing waits for the previous transfer (19 ms for a full frame).

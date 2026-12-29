@@ -18,6 +18,9 @@ mod contacts;
 #[cfg(feature = "dev")]
 mod cpuinfo;
 mod draw;
+mod layout;
+#[cfg(feature = "compact")]
+mod compact;
 #[cfg(test)]
 mod design;
 mod editor;
@@ -67,6 +70,7 @@ use sc_abi::key;
 use sc_appmgr::Tile;
 use sc_kernel::input::{self, Used};
 use sc_nui::{icons, sym, Align, Font, Obj, Ui};
+use layout::{fit, pick, FLAT, BAR, PAGE_H, TOP, WIDE};
 
 /// What the shell needs from the outside world.
 pub trait Host {
@@ -1190,8 +1194,8 @@ impl Shell {
             Some(t) => t,
             None => {
                 // above the soft keys, as wide as its text (29:199)
-                let w = (sc_nui::text_width(Font::Small, tr(text).as_bytes()) + 24).min(224);
-                let b = ui.screen().rect((240 - w) / 2, 264, w, 22).fill(raised(), 11).border(line(), 1);
+                let w = (sc_nui::text_width(Font::Small, tr(text).as_bytes()) + 24).min(WIDE - 16);
+                let b = ui.screen().rect((WIDE - w) / 2, BAR - 30, w, 22).fill(raised(), 11).border(line(), 1);
                 if self.animate {
                     b.spring_from(0, 56, 260, 0);
                 }
@@ -1203,8 +1207,8 @@ impl Shell {
             t.spring_from(0, 56, 260, 0);
         }
         t.clear();
-        let w = (sc_nui::text_width(Font::Small, tr(text).as_bytes()) + 24).min(224);
-        t.set_pos((240 - w) / 2, 264);
+        let w = (sc_nui::text_width(Font::Small, tr(text).as_bytes()) + 24).min(WIDE - 16);
+        t.set_pos((WIDE - w) / 2, BAR - 30);
         t.resize(w, 22);
         t.label(4, 3, w - 8, Font::Small, ink(), Align::Center, tr(text)).ellipsis(16);
         self.toast_until = self.now.wrapping_add(2000);
@@ -1608,14 +1612,14 @@ impl Shell {
             return self.lock_message(root, host, all, id);
         }
         self.wallpaper.show(root);
-        self.clock_face(root, 0, 30);
-        let disc = root.rect(96, 213, 48, 48).fill(raised(), 24);
+        self.clock_face(root, 0, pick(30, 24));
+        let disc = root.rect((WIDE - 48) / 2, fit(213, 100, 74), 48, 48).fill(raised(), 24);
         disc.icon(12, 12, &icons::LOCK_24, accent());
-        let left = key_chip(root, 100, 278, !self.unlocking);
+        let left = key_chip(root, WIDE / 2 - 20, fit(278, 160, 128), !self.unlocking);
         // the strokes of the left soft key
         left.rect(3, 6, 10, 2).fill(ink(), 1);
         left.rect(3, 6, 2, 5).fill(ink(), 1);
-        let star = key_face(root, 124, 278, ink3(), if self.unlocking { pressed() } else { off() });
+        let star = key_face(root, WIDE / 2 + 4, fit(278, 160, 128), ink3(), if self.unlocking { pressed() } else { off() });
         star.label(0, -1, 16, Font::Splash, ink(), Align::Center, "*");
         if core::mem::take(&mut self.shake) {
             disc.shake(9, 320);
@@ -1632,12 +1636,13 @@ impl Shell {
         use core::fmt::Write;
         let Some(m) = all.first(id) else { return };
         root.fill(deep(), 0).gradient(bg());
-        root.rect(0, 0, 240, 20).fill(bg(), 0);
-        self.clock_face(root, 0, 34);
-        root.rect(8, 104, 224, 128).fill(card(), 8).border(sel_line(), 1);
-        tile(root, 16, 112, &icons::MESSAGE_13, (0x38db86, 0x108a51));
-        root.label(48, 110, 140, Font::Body, ink(), Align::Left, sms::name_of(host.contacts(), m.who).unwrap_or(m.who)).ellipsis(17);
-        root.label(48, 126, 158, Font::Caption, ink2(), Align::Left, tr("New message")).ellipsis(14);
+        root.rect(0, 0, WIDE, 20).fill(bg(), 0);
+        self.clock_face(root, 0, pick(34, 20));
+        let y = fit(104, 80, 62);
+        root.rect(8, y, WIDE - 16, fit(128, 106, 85)).fill(card(), 8).border(sel_line(), 1);
+        tile(root, 16, y + 8, &icons::MESSAGE_13, (0x38db86, 0x108a51));
+        root.label(48, y + 6, WIDE - 100, Font::Body, ink(), Align::Left, sms::name_of(host.contacts(), m.who).unwrap_or(m.who)).ellipsis(17);
+        root.label(48, y + 22, WIDE - 82, Font::Caption, ink2(), Align::Left, tr("New message")).ellipsis(14);
         let [_, month, day, hour, minute] = m.time;
         let mut when = Text::new();
         match clock::get(self.now) {
@@ -1645,9 +1650,9 @@ impl Shell {
             Some(t) if (t.month, t.day) != (month, day) => drop(write!(when, "{day:02}.{month:02}")),
             _ => drop(write!(when, "{hour:02}:{minute:02}")),
         }
-        root.label(188, 110, 36, Font::Caption, ink2(), Align::Right, when.as_str());
+        root.label(WIDE - 52, y + 6, 36, Font::Caption, ink2(), Align::Right, when.as_str());
         let new = all.count_new();
-        draw::badge(root, if new > 9 { 206 } else { 212 }, 128, new);
+        draw::badge(root, if new > 9 { WIDE - 34 } else { WIDE - 28 }, y + 24, new);
         // more than fits in two lines is cut anyway
         let mut text = Text::new();
         all.text(id, &mut |s| {
@@ -1655,10 +1660,12 @@ impl Shell {
                 let _ = text.write_char(if c < ' ' { ' ' } else { c });
             }
         });
-        root.label(16, 146, 208, Font::Body, ink(), Align::Left, text.as_str()).ellipsis(34);
-        root.rect(16, 196, 208, 1).fill(line(), 0);
-        root.label(16, 204, 208, Font::Caption, ink2(), Align::Left, tr("0 — remind in 10 min"));
-        root.label(8, 272, 224, Font::Caption, ink2(), Align::Center, tr(if self.unlocking { "Now press *" } else { "Keypad locked · Left + *" }));
+        root.label(16, y + pick(42, 40), WIDE - 32, Font::Body, ink(), Align::Left, text.as_str()).ellipsis(fit(34, 36, 18));
+        root.rect(16, y + fit(92, 82, 61), WIDE - 32, 1).fill(line(), 0);
+        root.label(16, y + fit(100, 86, 64), WIDE - 32, Font::Caption, ink2(), Align::Left, tr("0 — remind in 10 min"));
+        if !layout::COMPACT {
+            root.label(8, 272, WIDE - 16, Font::Caption, ink2(), Align::Center, tr(if self.unlocking { "Now press *" } else { "Keypad locked · Left + *" }));
+        }
         keys(root, "Open", "Read message", "Later");
         self.shake = false;
     }
@@ -1666,22 +1673,22 @@ impl Shell {
     fn home<H: Host>(&mut self, root: Obj, host: &H) {
         self.wallpaper.show(root);
         if self.notice_target() == Some(home::NoticeKind::Calls) && host.calls().is_some_and(|c| c.missed() > 0) {
-            self.clock_face(root, -1, 26);
+            self.clock_face(root, -1, pick(26, 20));
             self.missed_on_home(root, host);
             return keys(root, "Close", "Open", "Contacts");
         }
         if self.faves.is_some() {
-            self.clock_face(root, -1, 26);
+            self.clock_face(root, -1, pick(26, 20));
             self.faves_card(root, host);
         } else {
-            self.clock_face(root, -1, 34);
+            self.clock_face(root, -1, pick(34, 22));
             self.notice_cards(root, host);
         }
         keys(root, "Menu", if self.notice_target().is_some() { "Open" } else { draw::GRID }, "Contacts");
     }
 
     fn make_list(&mut self, root: Obj, y: i32, h: i32, row_h: i32) -> Obj {
-        let l = root.rect(0, y, 240, h).scrollable();
+        let l = root.rect(0, y, WIDE, h).scrollable();
         self.list = Some(l);
         self.row_h = row_h;
         self.list_h = h;
@@ -1690,11 +1697,14 @@ impl Shell {
 
     fn brightness_screen(&mut self, root: Obj) {
         title(root, "Brightness");
-        let icon = root.icon(104, 82, &icons::BRIGHTNESS_32, accent());
+        let icon = root.icon((WIDE - 32) / 2, fit(82, 50, 42), &icons::BRIGHTNESS_32, accent());
         let d = self.level_change(0, self.brightness as usize);
         level_blocks16(root, icon, self.brightness as i32, d);
-        for (x, s) in [(32, sym::MINUS), (148, sym::PLUS)] {
-            let b = root.rect(x, 206, 60, 34).fill(card(), 10);
+        for (x, s) in [(pick(32, 15), sym::MINUS), (pick(148, 96), sym::PLUS)] {
+            if FLAT {
+                break;
+            }
+            let b = root.rect(x, pick(206, 144), 60, 34).fill(card(), 10);
             b.label(0, 9, 60, Font::S16, ink(), Align::Center, s);
         }
         softkeys(root, "OK", "Back");
@@ -1705,15 +1715,15 @@ impl Shell {
         title(root, "Mixer");
         let text = sc_nui::line_height(Font::Row).max(17);
         let high = text + 41;
-        let l = self.make_list(root, 42, 252, high);
+        let l = self.make_list(root, TOP, PAGE_H, high);
         for (i, (icon, name)) in [(&icons::VOLUME_14, "Music and apps"), (&icons::BELL_14, "Calls and messages"), (&icons::USERS_14, "Voice in a call")].into_iter().enumerate() {
             let level = self.mixer[i];
-            let r = l.rect(4, i as i32 * high + 1, 232, high - 2);
+            let r = l.rect(4, i as i32 * high + 1, WIDE - 8, high - 2);
             r.icon(8, 6 + (text - 14) / 2, icon, accent());
-            r.label(28, 6, 168, Font::Row, ink(), Align::Left, tr(name)).ellipsis(text);
+            r.label(28, 6, WIDE - 72, Font::Row, ink(), Align::Left, tr(name)).ellipsis(text);
             let mut t = Text::new();
             t.say("{}", &[&level]);
-            r.label(196, 6, 28, Font::RowValue, ink2(), Align::Right, t.as_str());
+            r.label(WIDE - 44, 6, 28, Font::RowValue, ink2(), Align::Right, t.as_str());
             let d = self.level_change(i, level as usize);
             segments16(r, 8, text + 13, 14, level as i32, d);
             self.rows[i] = Some(r);
@@ -1721,7 +1731,7 @@ impl Shell {
         self.count = 3;
         if self.ring_volume() < self.mixer[RING] {
             let text = if self.ring_volume() == 0 { "Profile Silent: calls are not heard" } else { "Profile Quiet: calls are quieter" };
-            root.label(8, 48 + 3 * high, 224, Font::S12, ink2(), Align::Center, tr(text));
+            root.label(8, 48 + 3 * high, WIDE - 16, Font::S12, ink2(), Align::Center, tr(text));
         }
         softkeys(root, "OK", "Back");
     }
@@ -1772,14 +1782,14 @@ impl Shell {
         ];
         let mut version = Text::new();
         version.say("Version {}", &[&self.version]);
-        root.label(0, 128, 240, Font::S14, ink2(), Align::Center, version.as_str());
-        let card = root.rect(8, 151, 224, 6 * 22 + 4).fill_opa(card(), 140, 10);
+        root.label(0, 128, WIDE, Font::S14, ink2(), Align::Center, version.as_str());
+        let card = root.rect(8, 151, WIDE - 16, 6 * 22 + 4).fill_opa(card(), 140, 10);
         for (i, (k, v)) in items.into_iter().enumerate() {
             let y = 2 + i as i32 * 22;
-            card.label(10, y + 3, 110, Font::S12, ink2(), Align::Left, tr(k));
-            card.label(84, y + 3, 130, Font::S12, ink(), Align::Right, v);
+            card.label(10, y + 3, WIDE - 130, Font::S12, ink2(), Align::Left, tr(k));
+            card.label(84, y + 3, WIDE - 110, Font::S12, ink(), Align::Right, v);
             if i + 1 < items.len() {
-                card.rect(10, y + 21, 204, 1).fill(line(), 0);
+                card.rect(10, y + 21, WIDE - 36, 1).fill(line(), 0);
             }
         }
         softkeys(root, "", "Back");
@@ -1842,13 +1852,13 @@ impl Shell {
             (_, Some(b)) => write!(rows[9].1, "{:x} {:x} {:x} {:x}", b[0] >> 15 & 1, b[1], b[2], b[3]),
             (_, None) => rows[9].1.write_str(tr("No reading")),
         };
-        let card = root.rect(8, 54, 224, 10 * 23).fill_opa(card(), 140, 10);
+        let card = root.rect(8, 54, WIDE - 16, 10 * 23).fill_opa(card(), 140, 10);
         for (i, (k, v)) in rows.iter().enumerate() {
             let y = i as i32 * 23;
-            card.label(10, y + 5, 100, Font::S12, ink(), Align::Left, tr(k));
-            card.label(84, y + 5, 130, Font::S12, ink(), Align::Right, v.as_str());
+            card.label(10, y + 5, WIDE - 140, Font::S12, ink(), Align::Left, tr(k));
+            card.label(84, y + 5, WIDE - 110, Font::S12, ink(), Align::Right, v.as_str());
             if i + 1 < rows.len() {
-                card.rect(10, y + 22, 204, 1).fill(line(), 0);
+                card.rect(10, y + 22, WIDE - 36, 1).fill(line(), 0);
             }
         }
         softkeys(root, "", "Back");
@@ -1860,15 +1870,15 @@ impl Shell {
         let b = self.bench;
         for (r, (name, ms)) in b.rows.iter().enumerate() {
             let y = 52 + r as i32 * 26;
-            let card = root.rect(6, y, 228, 23).fill_opa(card(), 140, 8);
-            card.label(8, 5, 130, Font::S12, ink(), Align::Left, tr(name));
+            let card = root.rect(6, y, WIDE - 12, 23).fill_opa(card(), 140, 8);
+            card.label(8, 5, WIDE - 110, Font::S12, ink(), Align::Left, tr(name));
             let mut t = Text::new();
             t.say("{} ms", &[&ms]);
-            card.label(130, 5, 90, Font::S12, accent(), Align::Right, t.as_str());
+            card.label(WIDE - 110, 5, 90, Font::S12, accent(), Align::Right, t.as_str());
         }
         // what the registers say, in words; the raw values stay on the last line
         for (i, t) in cpuinfo::lines(b.cpu, b.ram_ok).iter().enumerate() {
-            root.label(0, 214 + i as i32 * 15, 240, Font::S12, if i == 4 { ink2() } else { ink() }, Align::Center, t.as_str());
+            root.label(0, 214 + i as i32 * 15, WIDE, Font::S12, if i == 4 { ink2() } else { ink() }, Align::Center, t.as_str());
         }
         softkeys(root, "OK", "Back");
     }

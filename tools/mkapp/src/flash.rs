@@ -43,6 +43,44 @@ pub fn patch(orig: &[u8], fw: &[u8], load_addr: usize) -> Result<Vec<u8>, String
     Ok(o)
 }
 
+/// What the boot ROM wants to see at 0x20 before it starts the flash; it asks for nothing else.
+const ROM_WORD: [u8; 4] = 0x3635_3632u32.to_le_bytes();
+const SECTOR: usize = 0x1000;
+
+/// Put the passport of a phone (`sc_hal::phone`) in its place in a firmware for `0x100000`. The image says at 0x30 where that is.
+pub fn with_passport(fw: &[u8], passport: &[u32]) -> Result<Vec<u8>, String> {
+    let at = fw.get(0x24..0x34).filter(|h| h[..4] == *b"BOOT").map(|h| u32::from_le_bytes(h[12..].try_into().unwrap()) as usize).and_then(|a| a.checked_sub(0x10_0000));
+    let place = at.and_then(|a| Some(a..a.checked_add(sc_hal::phone::WORDS * 4)?)).filter(|r| fw.get(r.clone()).is_some_and(|b| b.iter().all(|b| *b == 0)));
+    let place = place.ok_or("this firmware has no empty place for the passport of a phone")?;
+    let mut o = fw.to_vec();
+    o[place].chunks_exact_mut(4).zip(passport).for_each(|(b, w)| b.copy_from_slice(&w.to_le_bytes()));
+    Ok(o)
+}
+
+/// Like [`patch`] for any phone: the first sector becomes ours, so the boot ROM comes straight to our start and not one instruction of the
+/// vendor runs. Nothing is expected of the old software but that it is one. All outside of the first sector and the firmware stays.
+pub fn standalone(orig: &[u8], fw: &[u8], load_addr: usize) -> Result<Vec<u8>, String> {
+    if orig.len() < 4 << 20 || !orig.len().is_power_of_two() || orig[0x20..0x24] != ROM_WORD {
+        return Err("expected a dump of the whole flash of an SC6531E phone".into());
+    }
+    if load_addr % SECTOR != 0 || load_addr < SECTOR || load_addr + fw.len() > orig.len() {
+        return Err("the firmware must begin at a sector behind the first one, and fit".into());
+    }
+    let boot = own_start(fw).ok_or("this firmware has no start of its own")?;
+    if boot % 4 != 0 || !(load_addr..load_addr + fw.len()).contains(&boot) {
+        return Err("the start address is not ARM code inside the firmware image".into());
+    }
+    let mut o = orig.to_vec();
+    o[..SECTOR].fill(0xff);
+    // the ROM calls address 0 in ARM state; the other vectors are never used (irq.rs has its own), so they just stop
+    o[..4].copy_from_slice(&(0xea00_0000u32 | ((boot - 8) / 4) as u32).to_le_bytes());
+    o[4..0x20].chunks_exact_mut(4).for_each(|v| v.copy_from_slice(&0xeaff_fffeu32.to_le_bytes()));
+    o[0x20..0x24].copy_from_slice(&ROM_WORD);
+    o[0x24..0x2c].copy_from_slice(b"LOSOS\0\0\x01");
+    o[load_addr..load_addr + fw.len()].copy_from_slice(fw);
+    Ok(o)
+}
+
 /// The vendor's reset handler, where the vector at 0 leads: `ldr ip, [pc, #-352]`.
 pub const RESET: usize = 0x90b34;
 const RESET_ORIG: [u8; 4] = 0xe51f_c160u32.to_le_bytes();

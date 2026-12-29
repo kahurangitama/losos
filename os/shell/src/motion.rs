@@ -2,6 +2,7 @@
 
 use crate::draw::{accent, bg};
 use crate::{Host, Screen, Shell};
+use crate::layout::{pick, HIGH, TOP, WIDE};
 use sc_nui::{Obj, Ui};
 
 const ENTER_MS: u32 = 220;
@@ -12,7 +13,7 @@ const ZOOM_MS: u32 = 170;
 
 /// (x, y, width, height)
 type Place = (i32, i32, i32, i32);
-const FULL: Place = (0, 0, 240, 320);
+const FULL: Place = (0, 0, WIDE, HIGH);
 
 /// Where the content of `to` comes from, and the time between its rows.
 fn way(from: Screen, to: Screen, back: bool) -> (i32, i32, i32) {
@@ -26,14 +27,14 @@ fn way(from: Screen, to: Screen, back: bool) -> (i32, i32, i32) {
         (_, CaviarRemove) if !back => (0, 300, STEP_MS),
         (_, Call | MenuOptions | DeleteApp | MessageMenu | Symbols | DeleteContact | DeleteMessage | CallMenu | AskCalls | ClearCalls | QuickSms | Reset) if !back => (0, 300, STEP_MS),
         // the tabs lie in a row
-        (Contacts, Favourites) => (240, 0, STEP_MS),
-        (Favourites, Contacts) => (-240, 0, STEP_MS),
+        (Contacts, Favourites) => (WIDE, 0, STEP_MS),
+        (Favourites, Contacts) => (-WIDE, 0, STEP_MS),
         // Widgets, Home and Menu lie in a row
-        (Home, Widgets) => (-240, 0, STEP_MS),
-        (Widgets, Home) => (240, 0, STEP_MS),
-        (_, Home) => (-240, 0, STEP_MS),
-        (Home, _) => (240, 0, STEP_MS),
-        _ => (if back { -240 } else { 240 }, 0, STEP_MS),
+        (Home, Widgets) => (-WIDE, 0, STEP_MS),
+        (Widgets, Home) => (WIDE, 0, STEP_MS),
+        (_, Home) => (-WIDE, 0, STEP_MS),
+        (Home, _) => (WIDE, 0, STEP_MS),
+        _ => (if back { -WIDE } else { WIDE }, 0, STEP_MS),
     }
 }
 
@@ -46,7 +47,7 @@ impl Shell {
         }
         if let Some(d) = self.dialog {
             if self.screen != from {
-                d.spring_from(0, 320 - d.geom().1, ENTER_MS, 0);
+                d.spring_from(0, HIGH - d.geom().1, ENTER_MS, 0);
             }
             return;
         }
@@ -66,9 +67,9 @@ impl Shell {
         } else if page != 0 {
             if self.screen == Screen::Menu {
                 // only the tiles are other ones: the title bar and the number of the page stay
-                rows = 42..280;
+                rows = pick(42, TOP - 2)..HIGH - 40;
             }
-            (240 * page, 0, STEP_MS)
+            (WIDE * page, 0, STEP_MS)
         } else {
             return;
         };
@@ -114,8 +115,9 @@ impl Shell {
         let from = self.launch_place();
         let cover = ui.screen().rect(from.0, from.1, from.2, from.3).fill(bg(), 8).border(accent(), 1);
         cover.morph(from, FULL, ZOOM_MS);
+        let side = sc_nui::units(crate::launcher::TILE);
         if let Some(icon) = self.cover_icon(host, cover, app) {
-            icon.morph(((from.2 - 48) / 2, (from.3 - 48) / 2, 48, 48), (96, 136, 48, 48), ZOOM_MS);
+            icon.morph(((from.2 - side) / 2, (from.3 - side) / 2, side, side), ((WIDE - side) / 2, (HIGH - side) / 2, side, side), ZOOM_MS);
         }
     }
 
@@ -133,13 +135,13 @@ impl Shell {
     fn launch_place(&self) -> Place {
         let row = || {
             let (x, y, w, h) = self.row_obj(self.sel)?.geom();
-            let top = if self.list.is_some() { 42 - self.scroll } else { 0 };
+            let top = if self.list.is_some() { TOP - self.scroll } else { 0 };
             Some((x, y + top, w, h))
         };
         match self.screen {
             Screen::Menu if self.menu_box.is_some() => crate::launcher::tile_place(self.sel),
-            Screen::Menu | Screen::Recents => row().unwrap_or((100, 140, 40, 40)),
-            _ => (100, 140, 40, 40),
+            Screen::Menu | Screen::Recents => row().unwrap_or(((WIDE - 40) / 2, (HIGH - 40) / 2, 40, 40)),
+            _ => ((WIDE - 40) / 2, (HIGH - 40) / 2, 40, 40),
         }
     }
 }

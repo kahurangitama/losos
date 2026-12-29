@@ -175,7 +175,7 @@ fn psram(b: &mut impl Bus) -> bool {
 }
 
 #[cfg(target_os = "none")]
-mod entry {
+pub mod entry {
     use super::{init, Bus};
     use crate::hw::{rd, wr};
 
@@ -228,6 +228,12 @@ mod entry {
                 core::hint::black_box(i);
             }
         }
+    }
+
+    /// The same for a program that already runs in the internal RAM, with nothing in the PSRAM. False = a PSRAM chip nobody has settings for.
+    #[cfg(feature = "start-check")]
+    pub fn start() -> bool {
+        init(&mut Chip)
     }
 
     #[no_mangle]

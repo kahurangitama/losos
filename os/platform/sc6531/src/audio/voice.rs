@@ -70,7 +70,7 @@ enum Out {
 }
 
 /// The analog die's input 21 is the headset detector, in either of the two readings.
-pub(super) fn plugged(jack: [u8; 4]) -> bool {
+pub fn plugged(jack: [u8; 4]) -> bool {
     (jack[1] | jack[3]) & 1 << 5 != 0
 }
 

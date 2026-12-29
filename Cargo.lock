@@ -723,6 +723,7 @@ name = "mkapp"
 version = "0.9.7"
 dependencies = [
  "ed25519-dalek",
+ "phone-profile",
  "png",
  "sc-abi",
  "sc-fat",
@@ -817,6 +818,29 @@ dependencies = [
  "elliptic-curve",
  "primeorder",
  "sha2",
+]
+
+[[package]]
+name = "phone-check"
+version = "0.9.7"
+dependencies = [
+ "sc-hal",
+ "soc-sc6531e",
+]
+
+[[package]]
+name = "phone-profile"
+version = "0.9.7"
+dependencies = [
+ "drv-lcd-gc9307",
+ "sc-hal",
+]
+
+[[package]]
+name = "phone-write"
+version = "0.9.7"
+dependencies = [
+ "soc-sc6531e",
 ]
 
 [[package]]

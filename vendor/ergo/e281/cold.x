@@ -10,6 +10,8 @@
 *(.text*6caviar* .text*8sc_store* .text*_3der* .text*16rustls_pki_types* .text*9const_oid*)
 *(.text*9sc_appmgr*)
 *(.rodata.bundled_app)
+/* the passport of a phone, filled in after the build */
+KEEP(*(.rodata.phone))
 *(.rodata*8sc_shell8launcher13BUILTIN_ICONS*3S48*)
 /* blobs that are copied to where they run once, when the modem or Bluetooth starts */
 *(.rodata.once)

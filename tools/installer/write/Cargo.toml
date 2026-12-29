@@ -1,0 +1,11 @@
+[package]
+name = "phone-write"
+version.workspace = true
+edition.workspace = true
+description = "Part of the installer that writes a phone's flash. It is sent to the phone's external RAM only when the owner has asked for that"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+soc-sc6531e = { path = "../../../os/platform/sc6531", features = ["installer-write"] }

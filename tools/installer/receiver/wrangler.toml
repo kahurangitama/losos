@@ -1,0 +1,10 @@
+# `npx wrangler deploy` in this directory, after `npx wrangler login` and `npx wrangler r2 bucket create losos-firmware`
+name = "losos-firmware"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+
+[[r2_buckets]]
+binding = "FIRMWARE"
+bucket_name = "losos-firmware"

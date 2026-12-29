@@ -139,21 +139,21 @@ impl Shell {
             _ => accent(),
         };
 
-        let c = root.rect(8, 44, 224, 78).fill(card(), 12).border(line(), 1);
-        let ring = c.ring(7, 2, 72, 7, percent as i32, [color, raised(), card()]);
+        let c = root.rect(8, TOP + pick(2, 1), WIDE - 16, pick(78, 58)).fill(card(), 12).border(line(), 1);
+        let ring = c.ring(pick(7, 5), pick(2, 4), pick(72, 48), pick(7, 5), percent as i32, [color, raised(), card()]);
         let mut t = Text::new();
         if charge.is_some() {
             let _ = write!(t, "{percent}%");
         } else {
             let _ = t.write_str("–");
         }
-        ring.label(0, 23, 72, Font::DisplayTitle, ink(), Align::Center, t.as_str());
+        ring.label(0, pick(23, 15), pick(72, 48), if COMPACT { Font::Body } else { Font::DisplayTitle }, ink(), Align::Center, t.as_str());
         if cable {
-            c.icon(90, 8, &icons::BOLT_14, good());
+            c.icon(pick(90, 59), pick(8, 5), &icons::BOLT_14, good());
         } else {
-            c.icon(90, 8, &icons::BATTERY_14, color);
+            c.icon(pick(90, 59), pick(8, 5), &icons::BATTERY_14, color);
         }
-        c.label(108, 6, 110, Font::Large, ink(), Align::Left, tr(self.battery_state())).ellipsis(18);
+        c.label(pick(108, 76), pick(6, 3), WIDE - pick(130, 97), if COMPACT { Font::Body } else { Font::Large }, ink(), Align::Left, tr(self.battery_state())).ellipsis(18);
         let mut left = Text::new();
         match charge.and_then(|_| self.history.minutes_left(self.now, percent)) {
             _ if charge.is_none() || self.power == Power::Charged => {}
@@ -162,26 +162,28 @@ impl Shell {
             Some(m) => left.say(if cable { "Full in {} min" } else { "{} min left" }, &[&m]),
             None => left.say("Time left: measuring", &[]),
         }
-        c.label(90, 30, 128, Font::Caption, ink2(), Align::Left, left.as_str()).ellipsis(28);
-        if let Some(b) = self.hardware.battery.filter(|_| charge.is_some()) {
+        c.label(pick(90, 59), pick(30, 22), WIDE - pick(112, 80), Font::Caption, ink2(), Align::Left, left.as_str()).ellipsis(pick(28, 32));
+        if let Some(b) = self.hardware.battery.filter(|_| charge.is_some() && !COMPACT) {
             let mut v = Text::new();
             let _ = write!(v, "{}.{:02} ", b.millivolts / 1000, b.millivolts % 1000 / 10);
             let _ = v.write_str(tr("V"));
-            c.label(90, 57, 128, Font::Caption, ink2(), Align::Left, v.as_str());
+            c.label(90, 57, WIDE - 112, Font::Caption, ink2(), Align::Left, v.as_str());
         }
 
         // the last eight hours: 4 px a bar, 28 px high
-        let c = root.rect(8, 126, 224, 56).fill(card(), 12).border(line(), 1);
-        c.label(10, 3, 200, Font::Caption, ink2(), Align::Left, tr("Last 8 hours"));
+        if !COMPACT {
+        let c = root.rect(8, 126, WIDE - 16, 56).fill(card(), 12).border(line(), 1);
+        c.label(10, 3, WIDE - 40, Font::Caption, ink2(), Align::Left, tr("Last 8 hours"));
         let first = BARS - self.history.len;
-        c.rect(15, 49, 192, 1).fill(line(), 0);
+        c.rect(15, 49, WIDE - 48, 1).fill(line(), 0);
         for (i, bar) in self.history.bars[..self.history.len].iter().enumerate() {
             let (p, cable) = ((bar & 0x7f) as i32, bar & 0x80 != 0);
             let h = (p * 28 / 100).max(1);
             c.rect(15 + (first + i) as i32 * 4, 49 - h, 3, h).fill(if cable { good() } else if p <= 15 { bad() } else { accent() }, 0);
         }
 
-        let l = self.make_list(root, 187, 106, row_h());
+        }
+        let l = self.make_list(root, pick(187, 101), BAR - 1 - pick(187, 101), row_h());
         let r = row(l, 0, Some(&icons::BATTERY_14), tr("Save power"));
         row_switch(r, self.saving);
         self.rows[0] = Some(r);
@@ -195,7 +197,7 @@ impl Shell {
         self.rows[2] = Some(r);
         // what the selected switch does
         let note = ["Dim screen, off after 15 s, no motion", "The same, by itself without the cable", "The battery will serve longer"][self.sel.min(2)];
-        l.label(10, 3 * row_h() + 3, 220, Font::Caption, ink2(), Align::Left, tr(note)).ellipsis(14);
+        l.label(10, 3 * row_h() + 3, WIDE - 20, Font::Caption, ink2(), Align::Left, tr(note)).ellipsis(14);
         self.count = 3;
         softkeys(root, "Change", "Back");
     }

@@ -60,6 +60,9 @@ pub fn show<D: Display>(d: &mut D, version: &str) {
     let (dw, dh) = (d.width(), d.height());
     fill_rect(d, 0, 0, dw, dh, 0);
     let Some((w, h)) = header(SPLASH) else { return };
+    if sc_nui::COMPACT {
+        return small(d, version);
+    }
     if w > dw || h > dh {
         return;
     }
@@ -69,6 +72,38 @@ pub fn show<D: Display>(d: &mut D, version: &str) {
     let text = version.as_bytes();
     let tw = (sc_nui::text_width(sc_nui::Font::Caption, text) as u16).min(dw);
     draw_text(d, (dw - tw) / 2, dh.saturating_sub(crate::FONT_H + 14), text, VERSION_COLOR, 0);
+}
+
+/// The same on a small display: half as large, each pixel the mean of four.
+fn small<D: Display>(d: &mut D, version: &str) {
+    let Some((w, h)) = header(SPLASH) else { return };
+    let (dw, dh, hw, hh) = (d.width(), d.height(), w / 2, h / 2);
+    let high = crate::FONT_H + 4;
+    if hw > dw.min(120) || hh + 2 * high > dh {
+        return;
+    }
+    let (x, y) = ((dw - hw) / 2, (dh - hh) / 2);
+    d.set_window(x, y, x + hw - 1, y + hh - 1);
+    // red, green and blue of the row being made
+    let mut sum = [[0u8; 3]; 120];
+    let mut at = 0usize;
+    decode(SPLASH, |px| {
+        for &p in px {
+            let (column, row) = (at % w as usize, at / w as usize);
+            at += 1;
+            if let Some(s) = sum[..hw as usize].get_mut(column / 2) {
+                (s[0], s[1], s[2]) = (s[0] + (p >> 11) as u8, s[1] + (p >> 5 & 63) as u8, s[2] + (p & 31) as u8);
+            }
+            if column + 1 == w as usize && row % 2 == 1 {
+                let line: [u16; 120] = core::array::from_fn(|i| (sum[i][0] as u16 / 4) << 11 | (sum[i][1] as u16 / 4) << 5 | sum[i][2] as u16 / 4);
+                d.write_pixels(&line[..hw as usize]);
+                sum = [[0; 3]; 120];
+            }
+        }
+    });
+    let text = version.as_bytes();
+    let tw = (sc_nui::plain::Line::new(text).width() as u16).min(dw);
+    draw_text(d, (dw - tw) / 2, dh - high, text, VERSION_COLOR, 0);
 }
 
 /// Dim grey: the number is for whoever has to tell builds apart, not part of the picture.

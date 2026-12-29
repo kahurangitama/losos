@@ -12,7 +12,7 @@ use crate::hw;
 pub mod fm;
 pub mod mic;
 pub mod voice;
-#[cfg(feature = "usb-debug")]
+#[cfg(any(feature = "usb-debug", feature = "start-check"))]
 pub mod bench;
 
 const VBC: u32 = 0x8200_3000;
@@ -54,7 +54,7 @@ fn pa_is_b() -> bool {
     unsafe {
         match T_PA {
             1 => return false,
-            2 => return true,
+            2 => return !crate::phone().is_some_and(|p| p.has(sc_hal::phone::Part::AmplifierA)),
             _ => {}
         }
         if let Some(c) = core::ptr::addr_of!(CHOICE).read() {
@@ -114,7 +114,7 @@ static mut WAY_AT: u32 = 0;
 const WAY_MS: u32 = 500;
 
 fn best_way() -> Way {
-    if voice::plugged(crate::power::jack_raw()) {
+    if crate::allowed(sc_hal::phone::Part::Jack) && voice::plugged(crate::power::jack_raw()) {
         Way::Headset
     } else if speaker_allowed() {
         Way::Speaker

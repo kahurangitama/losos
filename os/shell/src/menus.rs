@@ -98,17 +98,17 @@ fn heading_over(name: &str) -> Option<&'static str> {
 const HEADING: i32 = 20;
 
 /// The part of the page the lists of the settings take.
-const LIST_H: i32 = 252;
+const LIST_H: i32 = PAGE_H;
 
 impl Shell {
     /// The groups, each with what is set in it (56:1242).
     pub(crate) fn settings(&mut self, root: Obj) {
         title(root, "Settings");
-        let l = self.make_list(root, 42, LIST_H, row2_h());
+        let l = self.make_list(root, TOP, LIST_H, row2_h());
         for (i, g) in GROUPS.iter().enumerate() {
             let r = row2(l, i as i32 * row2_h(), 40, tr(g.name), self.group_note(g.name).as_str());
             tile(r, 4, mid2(24), g.icon, g.colors);
-            r.icon(215, mid2(12), &icons::CHEV_R_12, ink2());
+            r.icon(WIDE - 25, mid2(12), &icons::CHEV_R_12, ink2());
             self.rows[i] = Some(r);
         }
         self.count = GROUPS.len();
@@ -155,7 +155,7 @@ impl Shell {
     pub(crate) fn group_screen(&mut self, root: Obj) {
         let g = &GROUPS[self.settings_sel];
         title(root, g.name);
-        let l = self.make_list(root, 42, LIST_H, row_h());
+        let l = self.make_list(root, TOP, LIST_H, row_h());
         let mut y = 0;
         for (i, &(ic, name)) in g.items.iter().enumerate() {
             if let Some(over) = heading_over(name) {
@@ -199,10 +199,14 @@ impl Shell {
             match name {
                 "Brightness" => {
                     let level = self.brightness as usize;
-                    r.texts_until(144);
+                    if !COMPACT {
+                        r.texts_until(WIDE - 96);
+                    }
                     let d = self.level_change(0, level);
-                    for b in 0..16 {
-                        segment_of(r.rect(148 + b * 5, 6 + (row_h() - 28) / 2, 4, 14), b, b / 2, level as i32, d);
+                    // half as many on a small screen
+                    for b in 0..pick(16, 8) {
+                        let (b, level) = (b * pick(1, 2), level + COMPACT as usize);
+                        segment_of(r.rect(WIDE - pick(92, 53) + b * 5 / pick(1, 2), (row_h() - 16) / 2, 4, 14), b, b / 2, level as i32, d);
                     }
                 }
                 "Moving wallpaper" if no_engine => row_value(r, tr("No extension"), true),
@@ -277,9 +281,9 @@ impl Shell {
         let len = self.sim_pin.1;
         // the word stays until the next digit
         let wrong = self.net_line == "Wrong PIN" && len == 0;
-        let glyph = root.rect(96, 76, 48, 48).fill(raised(), 24);
+        let glyph = root.rect(if FLAT { -60 } else { (WIDE - 48) / 2 }, pick(76, 34), 48, 48).fill(raised(), 24);
         glyph.icon(12, 12, if wrong { &icons::ALERT_24 } else { &icons::LOCK_24 }, if wrong { bad() } else { accent() });
-        root.label(8, 138, 224, Font::Headline, ink(), Align::Center, tr(if wrong { "Wrong PIN" } else { "Enter the PIN" }));
+        root.label(8, fit(138, 90, 40), WIDE - 16, Font::Headline, ink(), Align::Center, tr(if wrong { "Wrong PIN" } else { "Enter the PIN" }));
         let left = self.pin_tries as usize;
         let mut sub = Text::new();
         match left {
@@ -287,13 +291,13 @@ impl Shell {
             _ if wrong => sub.say(crate::lang::plural(left, "{} try left", "{} tries left|few", "{} tries left"), &[&left]),
             _ => sub.say("SIM 1", &[]),
         }
-        root.label(8, 160, 224, Font::Caption, if wrong || left == 1 { bad() } else { ink2() }, Align::Center, sub.as_str());
+        root.label(8, fit(160, 110, 62), WIDE - 16, Font::Caption, if wrong || left == 1 { bad() } else { ink2() }, Align::Center, sub.as_str());
         // a PIN has 4 to 8 digits: four places, and more as they are needed
         let places = len.max(4) as i32;
-        let step = if places == 4 { 30 } else { 24 };
-        let row = root.rect(0, 186, 240, 22);
+        let step = if places == 4 { 30 } else { pick(24, 20) };
+        let row = root.rect(0, fit(186, 140, 94), WIDE, 22);
         for i in 0..places {
-            let c = row.rect((240 - (places - 1) * step - 14) / 2 + i * step, 4, 14, 14);
+            let c = row.rect((WIDE - (places - 1) * step - 14) / 2 + i * step, 4, 14, 14);
             if (i as usize) < len {
                 c.fill(accent(), 7);
             } else {

@@ -4,40 +4,9 @@
 //! writes) terminated by `(0xffffffff, 0xffffffff)`. It is generated into a gitignored source file
 //! at build time so no vendor data is committed or distributed.
 
-fn is_entry(a: u32) -> bool {
-    a & 3 == 0 && ((0x8c00_0000..0x8c00_0400).contains(&a) || (0x8200_1000..0x8200_2000).contains(&a))
-}
-
-fn pair(d: &[u8], o: usize) -> Option<(u32, u32)> {
-    let w = |i: usize| d.get(i..i + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
-    Some((w(o)?, w(o + 4)?))
-}
-
-/// Find the longest terminated run of valid entries (must start at the first pin register 0x8c000004).
+/// The search is in `phone_profile::pins`.
 pub fn extract(flash: &[u8]) -> Result<Vec<(u32, u32)>, String> {
-    let mut best: Option<Vec<(u32, u32)>> = None;
-    let mut o = 0;
-    while o + 8 <= flash.len() {
-        if pair(flash, o).map(|p| p.0) == Some(0x8c00_0004) {
-            let mut v = Vec::new();
-            let mut p = o;
-            while let Some((a, x)) = pair(flash, p) {
-                if (a, x) == (u32::MAX, u32::MAX) {
-                    if v.len() >= 30 && best.as_ref().map_or(true, |b| v.len() > b.len()) {
-                        best = Some(v.clone());
-                    }
-                    break;
-                }
-                if !is_entry(a) || x > 0xff_ffff {
-                    break;
-                }
-                v.push((a, x));
-                p += 8;
-            }
-        }
-        o += 4;
-    }
-    best.ok_or_else(|| "no pin-mux table found in the dump (is it an SC6531E flash image?)".into())
+    phone_profile::pins::find(flash).map(|t| t.1).ok_or_else(|| "no pin-mux table found in the dump (is it an SC6531E flash image?)".into())
 }
 
 pub fn to_rust(t: &[(u32, u32)]) -> String {

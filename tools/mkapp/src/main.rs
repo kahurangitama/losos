@@ -10,8 +10,10 @@ const USAGE: &str = "usage:
   mkapp lang  lang/uk.txt -o uk.lng   (interface language, docs/LANGUAGES.md)
   mkapp input lang/input/uk.txt [-w words.txt] -o uk.inp   (text entry and T9, docs/LANGUAGES.md)
   mkapp pinmap --orig flash.bin -o pinmap.rs
+  mkapp profile --orig flash.bin -o profile.json   what the phone is made of, read from its own firmware
+  mkapp passport --orig flash.bin --fw fw.bin -o fw.bin   the firmware with the passport of that phone in it
   mkapp plan --orig stock.bin --new patched.bin -o outdir   (range files + checklist; flashes nothing)
-  mkapp flash --orig flash.bin --fw fw.bin [--at 0x100000] [--adi-hook-stub 0xADDR] -o out.bin";
+  mkapp flash --orig flash.bin --fw fw.bin [--at 0x100000] [--own] [--adi-hook-stub 0xADDR] -o out.bin";
 
 fn die(m: &str) -> ! {
     eprintln!("mkapp: {m}");
@@ -136,6 +138,17 @@ fn main() {
             let o = get("--orig").unwrap_or_else(|| die(USAGE));
             mkapp::pinmap::extract(&read(&o)).map(|t| mkapp::pinmap::to_rust(&t).into_bytes())
         }
+        "profile" => {
+            let o = get("--orig").unwrap_or_else(|| die(USAGE));
+            phone_profile::read(&read(&o)).map(|p| {
+                println!("missing for our system: {:?}", p.missing());
+                p.json().into_bytes()
+            })
+        }
+        "passport" => {
+            let (o, f) = (get("--orig").unwrap_or_else(|| die(USAGE)), get("--fw").unwrap_or_else(|| die(USAGE)));
+            phone_profile::read(&read(&o)).and_then(|p| p.passport()).and_then(|w| mkapp::flash::with_passport(&read(&f), &w))
+        }
         "flash" => {
             let at = get("--at").map(|s| usize::from_str_radix(s.trim_start_matches("0x"), 16).unwrap_or_else(|_| die("bad --at"))).unwrap_or(0x100000);
             let (o, f) = (get("--orig").unwrap_or_else(|| die(USAGE)), get("--fw").unwrap_or_else(|| die(USAGE)));
@@ -145,6 +158,7 @@ fn main() {
                     let st = usize::from_str_radix(st.trim_start_matches("0x"), 16).unwrap_or_else(|_| die("bad --adi-hook-stub"));
                     mkapp::flash::patch_adi_hook(&read(&o), &read(&f), at, st)
                 }
+                None if args.iter().any(|a| a == "--own") => mkapp::flash::standalone(&read(&o), &read(&f), at),
                 None => mkapp::flash::patch(&read(&o), &read(&f), at),
             }
         }

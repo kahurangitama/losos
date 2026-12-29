@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- the copy of a phone cannot leave the computer: this page may talk to its own files and to
+     the receiver of firmware (share.js), which gets only what the owner has agreed to -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://losos-firmware.losos.workers.dev; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install LOSOS′</title>
+<style>
+:root{color-scheme:dark;--bg:#0a1821;--deep:#071118;--card:#112634;--line:#1e3a4c;--ink:#f4f7f9;--soft:#a9bcc8;--red:#ff3d2e;--cyan:#00d8ff}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font:17px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
+header{display:flex;justify-content:space-between;align-items:center;padding:18px max(5vw,16px)}
+header a{color:inherit;text-decoration:none;font-weight:900;font-style:italic;font-size:22px}
+header a b{color:var(--red)}
+main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);gap:clamp(24px,5vw,80px);align-items:center;max-width:1180px;margin:auto;padding:12px max(5vw,16px) 48px}
+h1{font-size:clamp(34px,5vw,52px);line-height:1.05;letter-spacing:-.02em;margin:0 0 12px;text-wrap:balance}
+h2{font-size:clamp(28px,4vw,40px);line-height:1.1;letter-spacing:-.02em;margin:0 0 12px;text-wrap:balance}
+p{margin:0 0 14px;color:var(--soft);max-width:60ch}
+button,.pick{font:inherit;color:inherit;cursor:pointer;border-radius:12px;min-height:44px}
+:focus-visible{outline:3px solid var(--cyan);outline-offset:3px}
+.big{display:block;width:100%;max-width:440px;border:0;background:var(--red);color:#fff;font-size:21px;font-weight:750;padding:18px 24px;margin:26px 0 12px}
+.big:hover{background:#ff5547}
+.plain{border:1px solid var(--line);background:none;padding:8px 16px}
+.plain:hover,.pick:hover{border-color:var(--cyan)}
+.pick{display:inline-flex;align-items:center;color:var(--soft);text-decoration:underline;text-underline-offset:4px}
+.pick input{position:absolute;opacity:0;width:1px}
+.pick:focus-within{outline:3px solid var(--cyan)}
+ol{padding:0;margin:26px 0 0;list-style:none;counter-reset:n;display:grid;gap:16px;max-width:60ch}
+ol li{counter-increment:n;display:grid;grid-template-columns:40px 1fr;gap:14px;align-items:start}
+ol li::before{content:counter(n);display:grid;place-items:center;height:40px;border-radius:50%;background:var(--card);border:1px solid var(--line);font-weight:750}
+ol small{display:block;color:var(--soft);font-size:15px}
+#trouble{display:grid;gap:4px;border-radius:14px;background:#3b1714;padding:16px 18px;margin:0 0 20px;max-width:60ch}
+#trouble strong{font-size:19px}
+#trouble span{color:#f3cfca}
+.note{font-size:15px}
+.art{background:radial-gradient(circle at 50% 42%,#123a4d,var(--deep) 72%);border-radius:28px;padding:26px 16px 20px;text-align:center}
+.art svg{width:100%;max-width:250px;height:auto}
+.art p{margin:10px auto 0;font-size:15px}
+#keys{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:12px}
+#keys button{border:1px solid var(--line);background:var(--card);padding:6px 14px;min-width:44px}
+#keys button[aria-pressed=true]{background:var(--cyan);border-color:var(--cyan);color:#04222b;font-weight:700}
+.k{fill:#1b2f3c}.glow{fill:var(--cyan);animation:beat 1.4s ease-in-out infinite}
+text{fill:#d5e2ea;font:600 13px system-ui,sans-serif;text-anchor:middle;pointer-events:none}
+.glow+text,.done+text{fill:#04222b}.done{fill:#2fd07a;animation:none}#trialnote{color:var(--ink);font-size:20px}
+.wire{stroke-dasharray:7 9;animation:run .9s linear infinite}
+@keyframes beat{50%{opacity:.55}}
+@keyframes run{to{stroke-dashoffset:-16}}
+body:not([data-page=work]) .wire{animation:none;stroke-dasharray:none}
+progress{appearance:none;width:100%;height:18px;border:0;border-radius:9px;overflow:hidden;background:var(--card)}
+progress::-webkit-progress-bar{background:var(--card)}progress::-webkit-progress-value{background:var(--cyan)}progress::-moz-progress-bar{background:var(--cyan)}
+#percent{font-size:clamp(48px,8vw,84px);font-weight:800;letter-spacing:-.03em;line-height:1;margin:20px 0 14px;color:var(--ink);font-variant-numeric:tabular-nums}
+#missing{margin:0 0 18px;padding-left:22px;max-width:60ch}
+dl{display:grid;grid-template-columns:auto 1fr;gap:0;margin:22px 0;max-width:520px;border-top:1px solid var(--line)}
+dt,dd{margin:0;padding:11px 0;border-bottom:1px solid var(--line)}
+dt{color:var(--soft);padding-right:24px}dd{font-weight:650;text-align:right}
+.kept{background:var(--card);border-radius:14px;padding:16px 18px;margin:0 0 20px;max-width:60ch}
+#giving label{display:block;margin:14px 0}#giving label span,#giving>span{display:block}#giving input{width:100%;max-width:340px;min-height:44px;margin-top:6px;padding:0 12px;font:inherit;color:var(--ink);background:transparent;border:1px solid var(--soft);border-radius:10px}#giving input:focus-visible{outline:3px solid var(--cyan)}#giving .tick{display:flex;gap:12px;align-items:flex-start}#giving .tick[hidden]{display:none}#giving .tick input{width:22px;min-height:22px;margin:2px 0 0;flex:none}#giving .tick b{display:block}#giving fieldset{border:1px solid var(--soft);border-radius:12px;margin:14px 0;padding:8px 14px 12px}#giving fieldset[hidden],#giving label[hidden]{display:none}#giving legend{font-weight:700;padding:0 6px}#giving fieldset>span{display:block}#imeis{display:block;font:600 20px/1.5 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.04em;margin:8px 0;white-space:pre-line}#giving .tick{align-items:center;min-height:44px;margin:0 18px 0 0;cursor:pointer}#giving .tick input{margin:0}
+#giving p{margin:10px 0 0;font-size:15px}
+.kept strong{display:block}.kept span{color:var(--soft);font-size:15px}
+.row{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+@media(max-width:820px){main{grid-template-columns:minmax(0,1fr);padding-top:0}.art svg{max-width:180px}body:not([data-page=start]):not([data-page=trial]) .art{display:none}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body data-page="start">
+<header><a href="../">LOSOS<b>′</b></a><button id="lang" class="plain" type="button"></button></header>
+<main>
+  <div>
+    <section id="start">
+      <div id="trouble" role="alert" hidden></div>
+      <h1 data-t="title"></h1>
+      <p data-t="lead"></p>
+      <ol>
+        <li><span data-t="s1"></span></li>
+        <li><span data-t="s2"></span></li>
+        <li><div><span data-t="s3"></span><small data-t="s3b"></small></div></li>
+      </ol>
+      <button id="go" class="big" type="button" data-t="go"></button>
+      <p class="note" data-t="cable"></p>
+      <p class="note" data-t="preview"></p>
+      <label class="pick"><input id="file" type="file" accept=".bin"><span data-t="file"></span></label>
+    </section>
+    <section id="work" aria-live="polite" hidden>
+      <h2 id="worktitle"></h2>
+      <p id="worknote"></p>
+      <p id="percent"></p>
+      <progress id="bar" max="1" value="0" aria-labelledby="worktitle"></progress>
+    </section>
+    <section id="end" hidden>
+      <h2 id="verdict"></h2>
+      <p id="why"></p>
+      <ul id="missing"></ul>
+      <div id="saved" class="kept"><strong data-t="saved"></strong><span data-t="savedwhy"></span></div>
+      <dl id="facts"></dl>
+      <div id="trying"><button id="try" class="big" type="button" data-t="try"></button><p class="note" data-t="trywhy"></p></div>
+      <form id="giving" class="kept" hidden>
+        <strong data-t="give"></strong><span data-t="givewhy"></span><span id="givepart"></span>
+        <label><span data-t="model"></span><input id="model" type="text" maxlength="80" autocomplete="off" required></label>
+        <fieldset id="numberline"><legend data-t="imei"></legend><span id="imeiwhy"></span>
+          <output id="imeis"></output>
+          <div class="row" id="imeiask"><label class="tick"><input type="radio" name="imei" id="imeiyes"><b data-t="imeiyes"></b></label><label class="tick"><input type="radio" name="imei" id="imeino"><b data-t="imeino"></b></label></div>
+          <label id="imeiother" hidden><span data-t="imeitype"></span><input id="imei" type="text" inputmode="numeric" maxlength="20" autocomplete="off"></label>
+        </fieldset>
+        <button id="give" class="plain" type="submit" data-t="givebtn"></button><p id="given" role="status"></p>
+      </form>
+      <p id="ended" data-t="end"></p>
+      <p class="note" data-t="profilewhy"></p>
+      <div class="row"><button id="save" class="plain" type="button" data-t="profile"></button><button id="back" class="plain" type="button" data-t="again"></button></div>
+    </section>
+    <section id="trial" hidden>
+      <h2 id="trialtitle"></h2>
+      <dl id="states"></dl>
+      <p id="trialnote" aria-live="polite"></p>
+      <div id="answers" class="row"></div>
+      <div id="running" hidden><button id="run" class="big" type="button" data-t="run"></button><p class="note" data-t="runwhy"></p></div>
+      <div id="installing" hidden><button id="install" class="big" type="button" data-t="install"></button><p class="note" data-t="installwhy"></p></div>
+      <div class="row"><button id="trialsave" class="plain" type="button" data-t="trialbtn" hidden></button><button id="trialagain" class="plain" type="button" data-t="again" hidden></button></div>
+    </section>
+    <section id="ours" hidden>
+      <h2 data-t="ours"></h2>
+      <p data-t="ourstext"></p>
+      <label class="pick"><input id="old" type="file" accept=".bin"><span data-t="oldfile"></span></label>
+      <p id="oldnote" role="alert"></p>
+      <div id="returning" hidden><button id="restore" class="big" type="button" data-t="restore"></button><p class="note" data-t="restorewhy"></p></div>
+      <button id="oursagain" class="plain" type="button" data-t="again"></button>
+    </section>
+    <section id="written" hidden>
+      <h2 id="writtentitle"></h2>
+      <p id="writtentext"></p>
+      <button id="writtenagain" class="plain" type="button" data-t="again"></button>
+    </section>
+    <section id="ran" hidden>
+      <h2 data-t="ran"></h2>
+      <p data-t="rantext"></p>
+      <div class="kept"><strong data-t="ranend"></strong></div>
+      <button id="ranagain" class="plain" type="button" data-t="again"></button>
+    </section>
+  </div>
+  <aside class="art">
+    <svg viewBox="0 0 200 400" role="img" aria-label="Phone">
+      <path class="wire" d="M100 352v48" stroke="#00d8ff" stroke-width="6" fill="none"/><rect x="88" y="340" width="24" height="18" rx="4" fill="#00d8ff"/>
+      <rect class="k" data-key="volume_up" x="176" y="70" width="8" height="26" rx="3"/><rect class="k" data-key="volume_down" x="176" y="100" width="8" height="26" rx="3"/>
+      <rect x="22" y="4" width="156" height="342" rx="26" fill="#0c171f" stroke="#3b5a6c" stroke-width="2"/><rect x="82" y="16" width="36" height="4" rx="2" fill="#3b5a6c"/>
+      <rect x="36" y="30" width="128" height="136" rx="8" fill="#0d3447"/><path d="M36 128q32-26 64-8t64-14v52a8 8 0 0 1-8 8H44a8 8 0 0 1-8-8z" fill="#ff3d2e"/><path d="M36 144q36-18 66-4t62-8v26a8 8 0 0 1-8 8H44a8 8 0 0 1-8-8z" fill="#b3261c"/>
+      <rect class="k" data-key="soft_left" x="36" y="178" width="40" height="18" rx="7"/><text x="56" y="191">–</text>
+      <rect class="k" data-key="soft_right" x="124" y="178" width="40" height="18" rx="7"/><text x="144" y="191">–</text>
+      <rect x="82" y="178" width="36" height="42" rx="12" fill="none" stroke="#3b5a6c" stroke-width="3"/><rect class="k" data-key="ok" x="90" y="188" width="20" height="22" rx="6"/><text x="100" y="204"></text>
+      <rect class="k" data-key="call" x="36" y="202" width="40" height="18" rx="7"/><path d="M46 213q10-8 20 0" fill="none" stroke="#2fd07a" stroke-width="4" stroke-linecap="round" pointer-events="none"/>
+      <rect class="k" data-key="power" x="124" y="202" width="40" height="18" rx="7"/><path d="M134 213q10-8 20 0" fill="none" stroke="#ff5547" stroke-width="4" stroke-linecap="round"/>
+      <g id="pad"></g>
+    </svg>
+    <div id="picker"><p data-t="key"></p><div id="keys"></div><p data-t="keyhint"></p></div>
+  </aside>
+</main>
+<script>
+document.getElementById('pad').innerHTML = [...'123456789*0#'].map((k, i) => { const x = 36 + i % 3 * 44, y = 230 + (i / 3 | 0) * 26; return `<rect class="k" data-key="${k}" x="${x}" y="${y}" width="40" height="20" rx="7"/><text x="${x + 20}" y="${y + 15}">${k}</text>`; }).join('');
+</script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -18,6 +18,8 @@ use sc_hal::{Error, FlashProbe};
 pub mod speed;
 #[cfg(not(any(feature = "adcfind", feature = "camhook")))]
 mod early;
+#[cfg(feature = "installer-write")]
+pub mod whole;
 
 /// Flash offset of the records. Inside the stock resource area, which nothing reads once this OS has replaced the
 /// stock firmware; below the calibration data at 0x3a8000 and the stock user disk.
@@ -138,9 +140,9 @@ fn mapped(addr: usize) -> [u8; 4] {
     unsafe { core::ptr::read_volatile(addr as *const u32) }.to_le_bytes()
 }
 
-/// Addresses used to check that commands reach the same chip the mapping shows: the start of the bootloader and the
-/// patched jump into this firmware. Neither is remapped, and neither ever changes while we run.
-const SAMPLES: [usize; 4] = [0x0, 0x4, 0x9_0bd0, 0x9_0bd4];
+/// Addresses used to check that commands reach the same chip the mapping shows: the first sector, which is there on every phone, with the
+/// vendor's start or our own. It is not remapped and never changes while we run.
+const SAMPLES: [usize; 4] = [0x0, 0x4, 0x20, 0x24];
 
 /// Run `f` with the controller in command mode, after the safety checks, and put the controller back the way it was.
 /// Returns the JEDEC id and status register as first read, and the outcome.
@@ -153,7 +155,12 @@ fn session_masked(f: impl FnOnce() -> Result<()>) -> (u32, u8, Result<()>) {
     if !in_ram() {
         return (0, 0, Err("not running from RAM"));
     }
-    let expect = SAMPLES.map(mapped);
+    session_at(SAMPLES, f)
+}
+
+/// `samples`: words that do not change meanwhile. The caller runs from RAM with interrupts off.
+fn session_at(samples: [usize; 4], f: impl FnOnce() -> Result<()>) -> (u32, u8, Result<()>) {
+    let expect = samples.map(mapped);
     let saved_cmd_set = rd(CMD_SET);
     let saved_ien = rd(IEN);
     let saved_aux = rd(AUX);
@@ -168,7 +175,7 @@ fn session_masked(f: impl FnOnce() -> Result<()>) -> (u32, u8, Result<()>) {
     }
 
     set(IEN, 3);
-    #[cfg(not(any(feature = "adcfind", feature = "camhook")))]
+    #[cfg(not(any(feature = "adcfind", feature = "camhook", feature = "installer-write")))]
     speed::pause();
     let (mut id, mut status) = (0, 0);
     let mut result = (|| {
@@ -178,7 +185,7 @@ fn session_masked(f: impl FnOnce() -> Result<()>) -> (u32, u8, Result<()>) {
         }
         status = read_status()?;
         wait_idle(1000)?;
-        for (&addr, want) in SAMPLES.iter().zip(&expect) {
+        for (&addr, want) in samples.iter().zip(&expect) {
             if read_word(addr)? != *want {
                 return Err("read check failed");
             }
@@ -189,7 +196,7 @@ fn session_masked(f: impl FnOnce() -> Result<()>) -> (u32, u8, Result<()>) {
     if let Err(e) = wait_idle(3000) {
         result = result.and(Err(e));
     }
-    #[cfg(not(any(feature = "adcfind", feature = "camhook")))]
+    #[cfg(not(any(feature = "adcfind", feature = "camhook", feature = "installer-write")))]
     speed::resume();
 
     wr(TBUF_CLR, 1);
@@ -204,11 +211,12 @@ fn session_masked(f: impl FnOnce() -> Result<()>) -> (u32, u8, Result<()>) {
     wr(CMD_SET, saved_cmd_set);
     wr(INT_CLR, 1);
     wr(IEN, saved_ien);
+    #[cfg(not(feature = "installer-write"))] // that one runs with the caches and the MMU off
     cpu::invalidate_caches();
-    if SAMPLES.map(mapped) != expect {
-        #[cfg(not(any(feature = "adcfind", feature = "camhook")))]
+    if samples.map(mapped) != expect {
+        #[cfg(not(any(feature = "adcfind", feature = "camhook", feature = "installer-write")))]
         speed::give_up();
-        if SAMPLES.map(mapped) != expect {
+        if samples.map(mapped) != expect {
             result = result.and(Err("mapping not restored"));
         }
     }

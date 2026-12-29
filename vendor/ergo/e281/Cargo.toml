@@ -24,6 +24,10 @@ sc-store = { path = "../../../os/store", optional = true }
 sc-shell = { path = "../../../os/shell" }
 
 [features]
+# The small design, for phones whose main display has 128x160 pixels (their image has a passport, see docs/dist/INSTALLER.ai.md)
+compact = ["sc-shell/compact"]
+s120x160 = ["compact", "sc-shell/s120x160"]
+s160x128 = ["compact", "sc-shell/s160x128"]
 ram-resident = ["usb-debug", "soc-sc6531e/ram-resident"]
 lzma-test = ["sc-shell/lzma-test"]
 # Caviar, the app store, over the phone's own network
