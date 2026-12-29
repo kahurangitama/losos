@@ -1,11 +1,12 @@
 // Takes in the firmware of phones whose owners want them to be supported. A Cloudflare Worker with an R2 bucket, `FIRMWARE`.
 //
 //   PUT  /firmware/<sha256>   the flash without the owner's part, as `share.js` of the page cuts it
+//   PUT  /calibration/<sha256>  the maker's records of that phone, its IMEI wiped by the page
 //   POST /report/<sha256>     what the page found out about that phone, JSON
 //
 // There is no way to read anything back: that is done in the dashboard of Cloudflare, by the owner of the bucket. No address is kept.
 const PAGES = ['https://kahurangitama.github.io', 'http://localhost:8765', 'http://127.0.0.1:8765'];
-const MIB = 1 << 20, MOST = 4 * MIB, REPORT = 64 * 1024;
+const MIB = 1 << 20, MOST = 4 * MIB, REPORT = 64 * 1024, RECORDS = 32 * 1024;
 /** So the free 10 GB can never be passed, nor filled in a day by one joker. */
 export const LIMITS = { all: 1000, day: 100 };
 
@@ -28,6 +29,15 @@ async function take(request, bucket) {
       await bucket.put(`firmware/${sum}.bin`, d, { sha256: sum }); // R2 refuses it if the sum is another
     } catch { return 400; }
     await bucket.put(`days/${today()}/${sum}`, '');
+    return 201;
+  }
+  if (what === 'calibration' && request.method === 'PUT') {
+    if (!(length > 0) || length > RECORDS) return 413;
+    if (!await bucket.head(`firmware/${sum}.bin`)) return 409;
+    if (await bucket.head(`calibration/${sum}.bin`)) return 200; // that of one phone is enough
+    const d = await request.arrayBuffer();
+    if (d.byteLength !== length || length < 1024) return 400;
+    await bucket.put(`calibration/${sum}.bin`, d);
     return 201;
   }
   if (what === 'report' && request.method === 'POST') {

@@ -1,5 +1,5 @@
 import { IDS, Phone, Trouble, installed, ours, profile, ready, recognise, restored, same } from './phone.js';
-import { RECEIVER, firmware, share } from './share.js';
+import { RECEIVER, firmware, imeis, isImei, knows, share } from './share.js';
 
 const T = {
   uk: {
@@ -32,7 +32,8 @@ const T = {
     old_bad: 'Це не копія рідної системи.', old_other: 'Ця копія з іншого телефона. Записувати її сюди не можна.', old_ok: 'Копія від цього телефона.',
     e_half: 'Запис обірвався', e_half_t: 'Телефон не зіпсовано: клавіша для підключення працює завжди. Вийми батарею на 5 секунд, підключи його так само й вибери файл копії.', e_locked: 'Пам’ять телефона не дає себе записати', e_locked_t: 'Ми зупинилися й нічого більше не робили. Збережи результат і надішли його нам.', e_worn: 'Одна з ділянок пам’яті не записується', e_worn_t: 'Підключи телефон ще раз і поверни рідну систему з файлу копії.', e_room: 'На цьому телефоні LOSOS′ не вміщується', e_room_t: 'Телефон не змінено.', e_moved: 'Телефон не збігається з копією', e_moved_t: 'Ми нічого не записали. Вийми батарею на 5 секунд і почни спочатку, щоб зробити нову копію.',
     m_own: 'не знайдено, де лежать його IMEI та калібрування',
-    give: 'Допоможи додати свою модель', givewhy: 'Можеш надіслати нам прошивку цього телефона: з неї ми дізнаємося, як він побудований. Це необов’язково.', givepart: 'Контакти, повідомлення, файли, IMEI та калібрування сторінка відрізає ще тут, у браузері. Надсилаються програма виробника, опис деталей і назва моделі.', givepart_u: 'Ми не знайшли, де починаються особисті дані, тому відріжемо останню чверть пам’яті. На відомих нам телефонах усе особисте лежить там, але для цієї моделі певності немає.',
+    give: 'Допоможи додати свою модель', givewhy: 'Можеш надіслати нам прошивку цього телефона: з неї ми дізнаємося, як він побудований. Це необов’язково.', givepart: 'Контакти, повідомлення й файли сторінка відрізає ще тут, у браузері, а IMEI затирає. Надсилаються програма виробника, калібрування радіо, опис деталей і назва моделі. Копія у твоїх «Завантаженнях» лишається повною.', givepart_u: 'Ми не знайшли, де починаються особисті дані, тому відріжемо останню чверть пам’яті. На відомих нам телефонах усе особисте лежить там, але для цієї моделі певності немає.',
+    imei: 'Зітремо твій IMEI', imeiwhy: 'Ось номери, які ми знайшли. Їх видно лише тобі. Порівняй перший із тим, що під батареєю або на коробці.', imeiwhy_u: 'Ми не знайшли, де цей телефон тримає свій IMEI. Впиши його з наліпки під батареєю: ми пошукаємо його в прошивці й зітремо. Він не залишить цієї сторінки. Можна й пропустити.', imeiyes: 'Збігається', imeino: 'Не збігається', imeitype: 'IMEI з наліпки, 15 цифр', imeibad: 'Це не схоже на IMEI: перевір цифри.', imeiaway: 'Такого номера в прошивці немає, тож стирати нічого. Можеш надсилати.', imeiasked: 'Спершу порівняй IMEI.',
     model: 'Марка й модель, як на коробці або під батареєю', givebtn: 'Надіслати прошивку', giving: 'Надсилаю…', given: 'Надіслано. Дякуємо!', notgiven: 'Не вдалося надіслати. Телефона це не стосується, спробуй пізніше.', giveresult: 'Надіслати результат',
     trialend: 'Перевірку закінчено', trialsave: 'Збережи результат і надішли його нам: за ним ми додамо цей телефон. Особистих даних у ньому немає.', trialbtn: 'Зберегти результат',
     e_browser: 'Цей браузер не вміє працювати з USB', e_browser_t: 'Відкрий сторінку в Chrome або Edge на комп’ютері.',
@@ -74,7 +75,8 @@ const T = {
     old_bad: 'This is not a copy of an original system.', old_other: 'This copy is of another phone. It must not be written to this one.', old_ok: 'The copy is of this phone.',
     e_half: 'Writing broke off', e_half_t: 'The phone is not broken: the key for connecting always works. Take the battery out for 5 seconds, connect it the same way and choose the backup file.', e_locked: 'The phone’s memory cannot be written', e_locked_t: 'We stopped and did nothing more. Save the result and send it to us.', e_worn: 'One place in the memory cannot be written', e_worn_t: 'Connect the phone again and bring the original system back from the backup file.', e_room: 'LOSOS′ does not fit on this phone', e_room_t: 'The phone was not changed.', e_moved: 'The phone differs from the copy', e_moved_t: 'We wrote nothing. Take the battery out for 5 seconds and start again to make a new copy.',
     m_own: 'where its IMEI and calibration lie was not found',
-    give: 'Help us add your model', givewhy: 'You can send us the firmware of this phone: it tells us how the phone is built. This is up to you.', givepart: 'Contacts, messages, files, IMEI and calibration are cut off here in your browser. What is sent: the maker’s software, the description of the parts and the name of the model.', givepart_u: 'We did not find where the personal data begins, so the last quarter of the memory is cut off. On the phones we know everything personal lies there, but for this model we cannot be sure.',
+    give: 'Help us add your model', givewhy: 'You can send us the firmware of this phone: it tells us how the phone is built. This is up to you.', givepart: 'Contacts, messages and files are cut off here in your browser, and the IMEI is wiped. What is sent: the maker’s software, the radio calibration, the description of the parts and the name of the model. The copy in your Downloads stays whole.', givepart_u: 'We did not find where the personal data begins, so the last quarter of the memory is cut off. On the phones we know everything personal lies there, but for this model we cannot be sure.',
+    imei: 'We wipe your IMEI', imeiwhy: 'These are the numbers we found. Only you see them. Compare the first one with that under the battery or on the box.', imeiwhy_u: 'We did not find where this phone keeps its IMEI. Type it from the label under the battery: we will look for it in the firmware and wipe it. It does not leave this page. You may also skip this.', imeiyes: 'It is the same', imeino: 'It is another one', imeitype: 'IMEI from the label, 15 digits', imeibad: 'This does not look like an IMEI: check the digits.', imeiaway: 'That number is not in the firmware, so there is nothing to wipe. You can send it.', imeiasked: 'Compare the IMEI first.',
     model: 'Brand and model, as on the box or under the battery', givebtn: 'Send the firmware', giving: 'Sending…', given: 'Sent. Thank you!', notgiven: 'It could not be sent. This has nothing to do with the phone; try again later.', giveresult: 'Send the result',
     trialend: 'The check is finished', trialsave: 'Save the result and send it to us: with it we can add this phone. It holds nothing personal.', trialbtn: 'Save the result',
     e_browser: 'This browser cannot use USB', e_browser_t: 'Open the page in Chrome or Edge on a computer.',
@@ -156,16 +158,29 @@ function result(p, saved, dump) {
 }
 
 // ---- the firmware for us, only if the owner says so
-let model = '', gave = false; // the same person may send the result of the trial after it
+let model = '', gave = false, typed = ''; // the same person may send the result of the trial after it
 const offers = dump => !!RECEIVER && !!dump && !!firmware(dump, null);
 function offer(p, dump) {
-  $('giving').hidden = !offers(dump);
+  const show_ = offers(dump), found = show_ ? imeis(dump, p.own) : [], say = k => { $('given').textContent = k && t(k); };
+  $('giving').hidden = !show_;
+  if (!show_) return;
   $('givepart').textContent = t(p.own ? 'givepart' : 'givepart_u');
-  $('model').value = model; $('given').textContent = ''; $('give').disabled = false; gave = false;
+  // in groups, as on a label; the slots behind the second are wiped too, but no label has them
+  $('imeis').textContent = found.slice(0, 2).map(n => n.replace(/^(..)(.{6})(.{6})(.)$/, '$1 $2 $3 $4')).join('\n');
+  $('imeiwhy').textContent = t(found.length ? 'imeiwhy' : 'imeiwhy_u');
+  $('imeis').hidden = $('imeiask').hidden = !found.length; $('imeiother').hidden = !!found.length;
+  $('imeiyes').checked = $('imeino').checked = false; $('imei').value = typed = '';
+  $('imeiyes').onchange = $('imeino').onchange = () => { $('imeiother').hidden = !$('imeino').checked; say(''); };
+  const number = () => $('imeiother').hidden ? '' : $('imei').value.replace(/\D/g, '');
+  $('imei').oninput = () => { const n = number(); say(n.length < 15 ? '' : !isImei(n) ? 'imeibad' : knows(dump, n) ? '' : 'imeiaway'); };
+  $('model').value = model; say(''); $('give').disabled = false; gave = false;
   $('giving').onsubmit = async e => {
     e.preventDefault();
-    model = $('model').value; $('give').disabled = true; $('given').textContent = t('giving');
-    try { await share(dump, p.own, model, { profile: p }); gave = true; $('given').textContent = t('given'); } catch (x) { console.error(x); $('give').disabled = false; $('given').textContent = t('notgiven'); }
+    if (found.length && !$('imeiyes').checked && !$('imeino').checked) return say('imeiasked');
+    typed = number();
+    if (typed ? !isImei(typed) : found.length && $('imeino').checked) return say('imeibad');
+    model = $('model').value; $('give').disabled = true; say('giving');
+    try { await share(dump, p.own, model, { profile: p }, typed); gave = true; say('given'); } catch (x) { console.error(x); $('give').disabled = false; say('notgiven'); }
   };
 }
 
@@ -288,7 +303,7 @@ async function trial(p, dump) {
     // who has sent the firmware may send this with one press
     if (gave) ask(['giveresult']).then(async () => {
       note = 'giving'; draw(); marks();
-      try { await share(dump, p.own, model, report); note = 'given'; } catch (x) { console.error(x); note = 'notgiven'; }
+      try { await share(dump, p.own, model, report, typed); note = 'given'; } catch (x) { console.error(x); note = 'notgiven'; }
       draw(); marks();
     });
   } catch (e) { keep = false; live = null; told(e); } finally { if (!keep) await phone.close(); }
