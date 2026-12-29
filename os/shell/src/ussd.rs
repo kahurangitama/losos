@@ -96,9 +96,9 @@ impl Shell {
                 UssdState::Broken => "No connection",
                 _ => "Done",
             };
-            root.label(10, pick(140, 80), WIDE - 20, Font::S16, ink(), Align::Center, tr(t)).wrap();
+            root.label(10, fit(140, 80, 70), WIDE - 20, Font::S16, ink(), Align::Center, tr(t)).wrap();
         } else {
-            let high = if menu { pick(186, 100) } else { pick(232, 148) };
+            let high = if menu { fit(186, 100, 62) } else { fit(232, 148, 106) };
             let l = root.rect(8, pick(50, 40), WIDE - 16, high).fill(card(), 10).scrollable();
             let h = l.label(10, 8, WIDE - 36, Font::S14, ink(), Align::Left, c.text.as_str()).wrap();
             // gives the box its full scroll height
@@ -112,7 +112,7 @@ impl Shell {
             let mut t = Line::<{ Ussd::ASK + 1 }>::new();
             t.set(c.answer.as_str());
             t.push('|');
-            root.rect(8, pick(244, 146), WIDE - 16, 38).fill(card(), 10).border(accent(), 1).label(12, 11, WIDE - 40, Font::S14, ink(), Align::Left, t.as_str());
+            root.rect(8, fit(244, 146, 107), WIDE - 16, 38).fill(card(), 10).border(accent(), 1).label(12, 11, WIDE - 40, Font::S14, ink(), Align::Left, t.as_str());
         }
         match c.now.state {
             UssdState::Menu => softkeys(root, "Send", if c.answer.len == 0 { "Cancel" } else { "Delete" }),

@@ -253,7 +253,7 @@ impl Shell {
 
     pub(crate) fn wallpaper_preview<H: Host>(&mut self, root: Obj, host: &H) {
         self.preview.show(root);
-        let card = root.rect(14, pick(236, 138), WIDE - 28, 46).fill_opa(0x0c1626, 185, 10);
+        let card = root.rect(14, fit(236, 138, 98), WIDE - 28, 46).fill_opa(0x0c1626, 185, 10);
         card.label(8, 7, WIDE - 44, Font::S14, ink(), Align::Center, wallpaper_name(host, self.wallpaper_sel)).ellipsis(17);
         let mut t = Text::new();
         t.say("{}  {} of {}  {}", &[&sym::LEFT, &(self.wallpaper_sel + 1), &(wallpaper::count() + host.picture_count()), &sym::RIGHT]);
@@ -264,6 +264,23 @@ impl Shell {
 
     /// The big time and date of the home and lock screens.
     pub(crate) fn clock_face(&self, root: Obj, x: i32, y: i32) {
+        if FLAT {
+            // side by side: the time and, in two lines, the date
+            let now = clock::get(self.now);
+            let mut buf = [0; 5];
+            let time = now.map_or("--:--", |t| t.time(&mut buf));
+            let face = root.label(x + 4, y - 2, WIDE / 2, Font::Clock, ink(), Align::Center, time);
+            if self.minute_new {
+                face.hop(-10, 420, 0);
+            }
+            let date = now.map(|t| t.date());
+            // the day of the week, and the date under it
+            let (day, rest) = date.as_ref().map_or((tr("Clock is not set"), ""), |d| d.as_str().split_once(", ").unwrap_or((d.as_str(), "")));
+            for (line, text) in [day, rest].into_iter().enumerate() {
+                root.label(WIDE / 2 + 6, y + 6 + 16 * line as i32, WIDE / 2 - 10, Font::Caption, ink2(), Align::Left, text).ellipsis(14);
+            }
+            return;
+        }
         match clock::get(self.now) {
             Some(t) => {
                 let face = root.label(x, y, WIDE, Font::Clock, ink(), Align::Center, t.time(&mut [0; 5]));
@@ -413,30 +430,32 @@ impl Shell {
         let t = self.edit;
         // field: x, y, width, value, digits
         let fields: [(i32, i32, i32, u16, usize); 5] = [
-            (WIDE / 2 - pick(72, 58), pick(78, 54), pick(66, 52), t.hour as u16, 2),
-            (WIDE / 2 + 6, pick(78, 54), pick(66, 52), t.minute as u16, 2),
-            (pick(20, 8), pick(168, 118), pick(52, 42), t.day as u16, 2),
-            (pick(80, 54), pick(168, 118), pick(52, 42), t.month as u16, 2),
-            (pick(140, 100), pick(168, 118), pick(80, 63), t.year, 4),
+            (WIDE / 2 - pick(72, 58), fit(78, 54, 41), pick(66, 52), t.hour as u16, 2),
+            (WIDE / 2 + 6, fit(78, 54, 41), pick(66, 52), t.minute as u16, 2),
+            (fit(20, 8, 29), fit(168, 118, 80), pick(52, 42), t.day as u16, 2),
+            (fit(80, 54, 75), fit(168, 118, 80), pick(52, 42), t.month as u16, 2),
+            (fit(140, 100, 121), fit(168, 118, 80), pick(80, 63), t.year, 4),
         ];
-        root.label(0, pick(58, 38), WIDE, Font::S12, ink2(), Align::Center, tr("Time"));
-        if !self.alarm_edit {
+        if !FLAT {
+            root.label(0, pick(58, 38), WIDE, Font::S12, ink2(), Align::Center, tr("Time"));
+        }
+        if !self.alarm_edit && !FLAT {
             root.label(0, pick(148, 101), WIDE, Font::S12, ink2(), Align::Center, tr("Day   /   Month   /   Year"));
         }
-        root.label(WIDE / 2 - 6, pick(88, 59), 12, Font::S28, ink(), Align::Center, ":");
+        root.label(WIDE / 2 - 6, fit(88, 59, 42), 12, if FLAT { Font::Headline } else { Font::S28 }, ink(), Align::Center, ":");
         for (i, (x, y, w, v, digits)) in fields.into_iter().enumerate().take(if self.alarm_edit { 2 } else { 5 }) {
             let on = i == self.sel;
-            let b = root.rect(x, y, w, pick(52, 42)).fill(if on { sel() } else { card() }, 10).border(accent(), on as i32);
+            let b = root.rect(x, y, w, fit(52, 42, 34)).fill(if on { sel() } else { card() }, 10).border(accent(), on as i32);
             let mut s = Text::new();
             let _ = if digits == 4 { write!(s, "{v:04}") } else { write!(s, "{v:02}") };
-            b.label(0, pick(10, 5), w, Font::S28, ink(), Align::Center, s.as_str());
+            b.label(0, fit(10, 5, 6), w, if FLAT { Font::Headline } else { Font::S28 }, ink(), Align::Center, s.as_str());
         }
         if self.alarm_edit {
-            root.label(0, pick(160, 108), WIDE, Font::S12, ink2(), Align::Center, tr(if self.alarm_on { "The alarm is on" } else { "The alarm is off" }));
-            root.label(0, pick(200, 126), WIDE, Font::S12, ink2(), Align::Center, tr("* turns the alarm off"));
+            root.label(0, fit(160, 108, 82), WIDE, Font::S12, ink2(), Align::Center, tr(if self.alarm_on { "The alarm is on" } else { "The alarm is off" }));
+            root.label(0, fit(200, 126, 98), WIDE, Font::S12, ink2(), Align::Center, tr("* turns the alarm off"));
         }
-        root.label(0, pick(244, 162), WIDE, Font::S12, ink2(), Align::Center, tr("Type, or use Up and Down"));
-        root.label(0, pick(260, 175), WIDE, Font::S12, ink2(), Align::Center, tr("Left and Right change field"));
+        root.label(0, fit(244, 162, 118), WIDE, Font::S12, ink2(), Align::Center, tr("Type, or use Up and Down"));
+        root.label(0, fit(260, 175, 132), WIDE, Font::S12, ink2(), Align::Center, tr("Left and Right change field"));
         softkeys(root, "Save", "Back");
     }
 }

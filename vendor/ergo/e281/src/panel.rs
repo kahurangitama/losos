@@ -7,7 +7,15 @@ use sc_hal::{LcdBus, McuTiming};
 use soc_sc6531e::lcd::{LcdcDisplay, Lcm};
 
 /// The display this image is made for.
-pub const SIZE: (u16, u16) = if cfg!(feature = "compact") { (128, 160) } else { (240, 320) };
+pub const SIZE: (u16, u16) = if cfg!(feature = "s160x128") {
+    (160, 128)
+} else if cfg!(feature = "s120x160") {
+    (120, 160)
+} else if cfg!(feature = "compact") {
+    (128, 160)
+} else {
+    (240, 320)
+};
 
 #[derive(Clone, Copy)]
 pub enum Panel {

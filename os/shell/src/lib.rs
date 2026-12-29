@@ -70,7 +70,7 @@ use sc_abi::key;
 use sc_appmgr::Tile;
 use sc_kernel::input::{self, Used};
 use sc_nui::{icons, sym, Align, Font, Obj, Ui};
-use layout::{pick, BAR, PAGE_H, TOP, WIDE};
+use layout::{fit, pick, FLAT, BAR, PAGE_H, TOP, WIDE};
 
 /// What the shell needs from the outside world.
 pub trait Host {
@@ -1613,13 +1613,13 @@ impl Shell {
         }
         self.wallpaper.show(root);
         self.clock_face(root, 0, pick(30, 24));
-        let disc = root.rect((WIDE - 48) / 2, pick(213, 100), 48, 48).fill(raised(), 24);
+        let disc = root.rect((WIDE - 48) / 2, fit(213, 100, 74), 48, 48).fill(raised(), 24);
         disc.icon(12, 12, &icons::LOCK_24, accent());
-        let left = key_chip(root, WIDE / 2 - 20, pick(278, 160), !self.unlocking);
+        let left = key_chip(root, WIDE / 2 - 20, fit(278, 160, 128), !self.unlocking);
         // the strokes of the left soft key
         left.rect(3, 6, 10, 2).fill(ink(), 1);
         left.rect(3, 6, 2, 5).fill(ink(), 1);
-        let star = key_face(root, WIDE / 2 + 4, pick(278, 160), ink3(), if self.unlocking { pressed() } else { off() });
+        let star = key_face(root, WIDE / 2 + 4, fit(278, 160, 128), ink3(), if self.unlocking { pressed() } else { off() });
         star.label(0, -1, 16, Font::Splash, ink(), Align::Center, "*");
         if core::mem::take(&mut self.shake) {
             disc.shake(9, 320);
@@ -1638,8 +1638,8 @@ impl Shell {
         root.fill(deep(), 0).gradient(bg());
         root.rect(0, 0, WIDE, 20).fill(bg(), 0);
         self.clock_face(root, 0, pick(34, 20));
-        let y = pick(104, 80);
-        root.rect(8, y, WIDE - 16, pick(128, 106)).fill(card(), 8).border(sel_line(), 1);
+        let y = fit(104, 80, 62);
+        root.rect(8, y, WIDE - 16, fit(128, 106, 85)).fill(card(), 8).border(sel_line(), 1);
         tile(root, 16, y + 8, &icons::MESSAGE_13, (0x38db86, 0x108a51));
         root.label(48, y + 6, WIDE - 100, Font::Body, ink(), Align::Left, sms::name_of(host.contacts(), m.who).unwrap_or(m.who)).ellipsis(17);
         root.label(48, y + 22, WIDE - 82, Font::Caption, ink2(), Align::Left, tr("New message")).ellipsis(14);
@@ -1660,9 +1660,9 @@ impl Shell {
                 let _ = text.write_char(if c < ' ' { ' ' } else { c });
             }
         });
-        root.label(16, y + pick(42, 40), WIDE - 32, Font::Body, ink(), Align::Left, text.as_str()).ellipsis(pick(34, 36));
-        root.rect(16, y + pick(92, 82), WIDE - 32, 1).fill(line(), 0);
-        root.label(16, y + pick(100, 86), WIDE - 32, Font::Caption, ink2(), Align::Left, tr("0 — remind in 10 min"));
+        root.label(16, y + pick(42, 40), WIDE - 32, Font::Body, ink(), Align::Left, text.as_str()).ellipsis(fit(34, 36, 18));
+        root.rect(16, y + fit(92, 82, 61), WIDE - 32, 1).fill(line(), 0);
+        root.label(16, y + fit(100, 86, 64), WIDE - 32, Font::Caption, ink2(), Align::Left, tr("0 — remind in 10 min"));
         if !layout::COMPACT {
             root.label(8, 272, WIDE - 16, Font::Caption, ink2(), Align::Center, tr(if self.unlocking { "Now press *" } else { "Keypad locked · Left + *" }));
         }
@@ -1697,10 +1697,13 @@ impl Shell {
 
     fn brightness_screen(&mut self, root: Obj) {
         title(root, "Brightness");
-        let icon = root.icon((WIDE - 32) / 2, pick(82, 50), &icons::BRIGHTNESS_32, accent());
+        let icon = root.icon((WIDE - 32) / 2, fit(82, 50, 42), &icons::BRIGHTNESS_32, accent());
         let d = self.level_change(0, self.brightness as usize);
         level_blocks16(root, icon, self.brightness as i32, d);
         for (x, s) in [(pick(32, 15), sym::MINUS), (pick(148, 96), sym::PLUS)] {
+            if FLAT {
+                break;
+            }
             let b = root.rect(x, pick(206, 144), 60, 34).fill(card(), 10);
             b.label(0, 9, 60, Font::S16, ink(), Align::Center, s);
         }

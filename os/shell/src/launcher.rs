@@ -161,15 +161,18 @@ const APP_COLORS: [(u32, u32); 8] = [
     (0x66717e, 0x3d4650),
 ];
 
+/// Columns of the grid.
+const COLS: usize = if FLAT { 4 } else { 3 };
+
 /// The mark of the focus on tile `i`: (x, y, width, height).
 pub(crate) fn tile_place(i: usize) -> (i32, i32, i32, i32) {
-    (pick(19, 9) + (i % PAGE % 3) as i32 * pick(72, 57), pick(43, 39) + (i % PAGE / 3) as i32 * pick(60, 36), pick(58, 38), pick(58, 36))
+    (fit(19, 9, 8) + (i % PAGE % COLS) as i32 * fit(72, 57, 53), fit(43, 39, 38) + (i % PAGE / COLS) as i32 * fit(60, 36, 34), pick(58, 38), fit(58, 36, 34))
 }
 
 impl Shell {
     /// Columns of the grid, 0 for the list.
     pub(crate) fn grid_cols(&self) -> usize {
-        if self.menu_layout == 0 { 3 } else { 0 }
+        if self.menu_layout == 0 { COLS } else { 0 }
     }
 
     /// Where a tile that is new in the menu goes: the saved order first, then the default order of a new phone, then the rest.
@@ -344,7 +347,7 @@ impl Shell {
             let _ = core::fmt::Write::write_fmt(&mut t, format_args!("{} / {}", page + 1, pages));
             root.label(0, BAR - 13, WIDE, Font::Small, ink2(), Align::Center, t.as_str());
         } else if pages > 1 {
-            let lit = page_dots(root, BAR - pick(9, 7), pages, page);
+            let lit = page_dots(root, BAR - fit(9, 7, 6), pages, page);
             if self.animate && self.page_turn != 0 {
                 lit.slide_from(-9 * self.page_turn, 0, 220);
             }
@@ -395,11 +398,11 @@ impl Shell {
 
     pub(crate) fn usb_screen(&mut self, root: Obj) {
         title(root, "USB storage");
-        let card = root.rect(8, pick(60, 40), WIDE - 16, 150).fill_opa(card(), 140, 10);
-        card.label(10, 16, WIDE - 36, Font::S16, ink(), Align::Center, tr("SD card"));
-        card.label(10, 52, WIDE - 36, Font::S14, accent(), Align::Center, tr(self.usb_line)).ellipsis(40);
-        card.label(10, 100, WIDE - 36, Font::S12, ink2(), Align::Center, tr("Plug in the USB cable."));
-        card.label(10, 118, WIDE - 36, Font::S12, ink2(), Align::Center, tr("The phone leaves the card alone."));
+        let card = root.rect(8, pick(60, 40), WIDE - 16, fit(150, 150, 106)).fill_opa(card(), 140, 10);
+        card.label(10, fit(16, 16, 4), WIDE - 36, Font::S16, ink(), Align::Center, tr("SD card"));
+        card.label(10, fit(52, 52, 24), WIDE - 36, Font::S14, accent(), Align::Center, tr(self.usb_line)).ellipsis(40);
+        card.label(10, fit(100, 100, 66), WIDE - 36, Font::S12, ink2(), Align::Center, tr("Plug in the USB cable."));
+        card.label(10, fit(118, 118, 82), WIDE - 36, Font::S12, ink2(), Align::Center, tr("The phone leaves the card alone."));
         softkeys(root, "", "Stop");
     }
 
@@ -449,13 +452,13 @@ impl Shell {
             None => "",
         };
         title(root, "Info");
-        let card = root.rect(8, pick(60, 42), WIDE - 16, pick(130, 145)).fill_opa(card(), 140, 10);
-        card.label(10, 14, WIDE - 36, Font::S18, ink(), Align::Center, tr(name)).ellipsis(24);
-        card.label(10, 48, WIDE - 36, Font::S12, ink2(), Align::Center, tr(kind));
+        let card = root.rect(8, pick(60, 42), WIDE - 16, fit(130, 145, 104)).fill_opa(card(), 140, 10);
+        card.label(10, fit(14, 14, 5), WIDE - 36, Font::S18, ink(), Align::Center, tr(name)).ellipsis(24);
+        card.label(10, fit(48, 48, 31), WIDE - 36, Font::S12, ink2(), Align::Center, tr(kind));
         if !detail.is_empty() {
-            card.label(10, 72, WIDE - 36, Font::S12, accent(), Align::Center, detail).ellipsis(30);
+            card.label(10, fit(72, 72, 50), WIDE - 36, Font::S12, accent(), Align::Center, detail).ellipsis(30);
         }
-        card.label(10, 104, WIDE - 36, Font::S12, ink2(), Align::Center, tr("Hold OK in the menu for options"));
+        card.label(10, fit(104, 104, 78), WIDE - 36, Font::S12, ink2(), Align::Center, tr("Hold OK in the menu for options"));
         softkeys(root, "", "Back");
     }
 }

@@ -10,3 +10,5 @@ sc-hal.workspace = true
 [features]
 # the design for screens of 128x160 instead of 240x320
 compact = []
+s120x160 = ["compact"]
+s160x128 = ["compact"]

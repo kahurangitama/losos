@@ -14,7 +14,7 @@ use sc_nui::{icons, text_width, Align, Font, Icon, Obj, Ui};
 /// Height of a line with a date above a row.
 const DATE: i32 = pick(20, 18);
 /// The calls on the card of a number.
-const PAST: (i32, i32) = (pick(158, 127), BAR - pick(158, 127));
+const PAST: (i32, i32) = (fit(158, 127, 112), BAR - fit(158, 127, 112));
 /// Top and height of the list, of the found calls and of the calls to mark.
 const LIST: (i32, i32) = (UNDER_TABS, BAR - UNDER_TABS);
 const FOUND: (i32, i32) = (UNDER_FIELD, BAR - UNDER_FIELD);
@@ -385,7 +385,7 @@ impl Shell {
         let (icon, tint) = sign(e.kind, true);
         if marks {
             crate::sms::check_box(r, 6, mid2(14), group & !self.journal.marks == 0);
-            name_and_count(r, 28, 1, pick(162, 88), Font::Row, color, name, group.count_ones(), quiet);
+            name_and_count(r, 28, 1, fit(162, 88, 130), Font::Row, color, name, group.count_ones(), quiet);
             let x = sub_sign(r, 28, icon, tint);
             r.label(x, sub_y(), WIDE - 49 - x, Font::RowSub, quiet, Align::Left, how(contact.is_some(), &e).as_str()).ellipsis(14);
             time(if missed { bad() } else { quiet });
@@ -405,7 +405,7 @@ impl Shell {
             }
             return;
         }
-        name_and_count(r, 36, 1, pick(150, 80), Font::Row, color, name, group.count_ones(), quiet);
+        name_and_count(r, 36, 1, fit(150, 80, 122), Font::Row, color, name, group.count_ones(), quiet);
         let x = sub_sign(r, 36, icon, tint);
         r.label(x, sub_y(), WIDE - pick(55, 20) - x, Font::RowSub, quiet, Align::Left, how(contact.is_some(), &e).as_str()).ellipsis(14);
         if !COMPACT {
@@ -475,10 +475,10 @@ impl Shell {
             keys(root, "Options", "Dial", "Back");
             return;
         }
-        root.rect((WIDE - 48) / 2, pick(110, 66), 48, 48).fill(raised(), 24).icon(12, 12, if tab == 1 { &icons::MISSED_24 } else { &icons::PHONE_24 }, accent());
-        root.label(8, pick(172, 122), WIDE - 16, if COMPACT { Font::Caption } else { Font::Body }, ink(), Align::Center, if tab == 1 { tr("No missed calls") } else { tr("No calls yet") }).ellipsis(14);
-        if tab == 1 {
-            root.label(pick(20, 8), pick(194, 142), WIDE - pick(40, 16), Font::Caption, ink2(), Align::Center, tr("Everyone who called you got an answer.")).wrap();
+        root.rect((WIDE - 48) / 2, fit(110, 66, 58), 48, 48).fill(raised(), 24).icon(12, 12, if tab == 1 { &icons::MISSED_24 } else { &icons::PHONE_24 }, accent());
+        root.label(8, fit(172, 122, 110), WIDE - 16, if COMPACT { Font::Caption } else { Font::Body }, ink(), Align::Center, if tab == 1 { tr("No missed calls") } else { tr("No calls yet") }).ellipsis(14);
+        if tab == 1 && !FLAT {
+            root.label(pick(20, 8), fit(194, 142, 126), WIDE - pick(40, 16), Font::Caption, ink2(), Align::Center, tr("Everyone who called you got an answer.")).wrap();
         }
         keys(root, "", "Enter number", "Back");
     }
@@ -521,7 +521,7 @@ impl Shell {
         let c = root.rect(8, pick(46, 40), WIDE - 16, 40).fill(card(), 8).border(line(), 1);
         avatar(c, 7, 7, 24, contact.map(|i| contacts.name(i)));
         let grouped = phone_number(number);
-        c.label(pick(39, 35), 3, WIDE - pick(62, 52), Font::Body, ink(), Align::Left, if number.is_empty() { tr("No number") } else { grouped.as_str() });
+        c.label(pick(39, 35), 3, WIDE - pick(62, 52), if NARROW { Font::Caption } else { Font::Body }, ink(), Align::Left, if number.is_empty() { tr("No number") } else { grouped.as_str() });
         let mut t = Text::new();
         match network(number) {
             Some((name, code)) if contact.is_none() => t.say("{}, by its code {}", &[&name, &code]),
@@ -534,7 +534,7 @@ impl Shell {
         self.sel = self.sel.min(2);
         self.count = 3;
         let tiles = [(&icons::PHONE_14, good(), tr("Dial")), (&icons::MESSAGE_14, good(), tr("SMS")), last];
-        for (n, ((x, w), (icon, color, name))) in if COMPACT { [(8, 49), (61, 49), (114, 49)] } else { [(8, 71), (85, 70), (161, 71)] }.into_iter().zip(tiles).enumerate() {
+        for (n, ((x, w), (icon, color, name))) in if COMPACT { [(8, (WIDE - 24) / 3), (12 + (WIDE - 24) / 3, (WIDE - 24) / 3), (16 + 2 * ((WIDE - 24) / 3), (WIDE - 24) / 3)] } else { [(8, 71), (85, 70), (161, 71)] }.into_iter().zip(tiles).enumerate() {
             let on = self.sel == n;
             let b = root.rect(x, pick(92, 84), w, pick(40, 25)).fill(if on { sel() } else { card() }, 8).border(if on { sel_line() } else { line() }, 1);
             b.icon(w / 2 - 8, 4, icon, color);
@@ -545,11 +545,14 @@ impl Shell {
         }
         let of_this = |e: &Entry| if number.is_empty() { e.number.is_empty() } else { same_number(e.number, number) };
         let mask = all.iter().enumerate().filter(|(_, e)| of_this(e)).fold(0u32, |m, (i, _)| m | 1 << i);
-        root.label(10, pick(142, 111), WIDE - pick(120, 90), Font::Caption, info(), Align::Left, tr("HISTORY"));
+        if !FLAT {
+            root.label(10, pick(142, 111), WIDE - pick(120, 90), Font::Caption, info(), Align::Left, tr("HISTORY"));
+        }
         let (n, seconds) = sum(all, mask);
         let lost = all.iter().filter(|e| of_this(e) && e.kind.missed()).count();
         let mut t = Text::new();
-        if contact.is_none() && lost > 0 {
+        if FLAT {
+        } else if contact.is_none() && lost > 0 {
             t.say(plural(lost, "{} missed", "{} missed|few", "{} missed"), &[&lost]);
             root.label(pick(110, 70), pick(141, 111), WIDE - pick(120, 80), Font::Caption, bad(), Align::Right, t.as_str());
         } else {
@@ -735,15 +738,15 @@ impl Shell {
     pub(crate) fn clear_calls_screen<H: Host>(&mut self, root: Obj, host: &H) {
         self.call_behind(root, host);
         let Some(all) = host.calls() else { return };
-        let b = root.rect(pick(14, 8), pick(79, 42), WIDE - pick(28, 16), pick(178, 144)).fill(card(), 12).border(bad(), 1);
-        b.label(pick(7, 2), pick(11, 8), WIDE - pick(44, 22), Font::Headline, ink(), Align::Center, tr("Clear the log?")).ellipsis(20);
+        let b = root.rect(pick(14, 8), fit(79, 42, 22), WIDE - pick(28, 16), fit(178, 144, 125)).fill(card(), 12).border(bad(), 1);
+        b.label(pick(7, 2), fit(11, 8, 1), WIDE - pick(44, 22), Font::Headline, ink(), Align::Center, tr("Clear the log?")).ellipsis(20);
         if !COMPACT {
             b.label(5, 31, WIDE - 40, Font::Caption, ink2(), Align::Center, tr("The duration counters stay as they are."));
         }
         self.sel = self.sel.min(3);
         self.count = 4;
         for (i, name) in [tr("All calls"), tr("Missed calls"), tr("Incoming calls"), tr("Outgoing calls")].into_iter().enumerate() {
-            let r = b.rect(5, pick(56, 34) + i as i32 * pick(28, 26), WIDE - pick(40, 28), pick(26, 24));
+            let r = b.rect(5, fit(56, 34, 22) + i as i32 * fit(28, 26, 25), WIDE - pick(40, 28), pick(26, 24));
             radio(r, 8, pick(6, 4), i == self.sel);
             let mut t = Text::new();
             let _ = write!(t, "{name} ({})", all_of(all, i).count_ones());
@@ -765,7 +768,8 @@ impl Shell {
         }
         let total = t.seconds[0].saturating_add(t.seconds[1]);
         let percent = |n: u32| if total == 0 { 0 } else { ((n as u64 * 100 + total as u64 / 2) / total as u64) as i32 };
-        let c = root.rect(8, pick(68, 41), WIDE - 16, 72).fill(card(), 8).border(line(), 1);
+        // off a lying screen: there the sum stands in one line
+        let c = root.rect(8, fit(68, 41, 400), WIDE - 16, 72).fill(card(), 8).border(line(), 1);
         let mut s = Text::new();
         if t.since[1] == 0 {
             let _ = s.write_str(tr("In all"));
@@ -779,6 +783,10 @@ impl Shell {
             let _ = write!(t, "{}:{:02}:{:02}", n / 3600, n / 60 % 60, n % 60);
             t
         };
+        if FLAT {
+            root.label(10, 41, WIDE - 90, Font::Caption, ink2(), Align::Left, s.as_str()).ellipsis(14);
+            root.label(WIDE - 90, 39, 80, Font::Body, ink(), Align::Right, full(total).as_str());
+        }
         c.label(9, pick(23, 26), WIDE - 94, if COMPACT { Font::Headline } else { Font::DisplayTitle }, ink(), Align::Left, full(total).as_str());
         c.label(9, 51, WIDE - 94, Font::Caption, ink2(), Align::Left, tr("h : min : s"));
         let out = percent(t.seconds[0]);
@@ -809,7 +817,7 @@ impl Shell {
         ];
         for (i, (icon, color, name, note, value, tint)) in rows.iter().enumerate() {
             if COMPACT {
-                let y = 117 + i as i32 * 18;
+                let y = fit(0, 117, 62) + i as i32 * fit(0, 18, 21);
                 root.icon(10, y + 2, icon, *color);
                 root.label(32, y, WIDE - 90, Font::Body, ink(), Align::Left, name).ellipsis(18);
                 root.label(WIDE - 90, y + 1, 80, Font::Caption, *tint, Align::Right, value.as_str());
@@ -828,7 +836,7 @@ impl Shell {
     pub(crate) fn missed_on_home<H: Host>(&mut self, root: Obj, host: &H) {
         let Some(all) = host.calls() else { return };
         let n = all.missed();
-        let c = root.rect(8, pick(100, 80), WIDE - 16, pick(148, 108)).fill(card(), 8).border(line(), 1);
+        let c = root.rect(8, fit(100, 80, 63), WIDE - 16, fit(148, 108, 84)).fill(card(), 8).border(line(), 1);
         c.icon(7, 8, &icons::MISSED_12, bad());
         let mut t = Text::new();
         t.say(plural(n, "{} call you missed", "{} calls you missed|few", "{} calls you missed"), &[&n]);
@@ -844,7 +852,7 @@ impl Shell {
                 continue;
             }
             before = Some(e);
-            if row == 2 {
+            if row == if FLAT { 1 } else { 2 } {
                 break;
             }
             let many = all.iter().filter(|o| new(o) && (o.repeats(&e) || *o == e)).count() as u32;
@@ -861,7 +869,7 @@ impl Shell {
                 r.label(WIDE - 90 - d, 18 - d, 60, Font::Caption, quiet, Align::Right, "SIM 1");
             }
             let name = who_is(host.contacts(), e.number);
-            name_and_count(r, 36 - d, 1 - d, pick(138, 68), Font::Body, bad(), if e.number.is_empty() { tr("Unknown number") } else { name.as_str() }, many, quiet);
+            name_and_count(r, 36 - d, 1 - d, fit(138, 68, 105), Font::Body, bad(), if e.number.is_empty() { tr("Unknown number") } else { name.as_str() }, many, quiet);
             r.icon(36 - d, 20 - d, &icons::MISSED_10, bad());
             r.label(49 - d, 18 - d, WIDE - pick(120, 80), Font::Caption, quiet, Align::Left, if contact.is_some() { tr("mobile") } else { tr("unknown number") }).ellipsis(14);
             row += 1;

@@ -3,7 +3,7 @@ name: Website
 on:
   push:
     branches: [main]
-    paths: ["site/**", ".github/workflows/pages.yml"]
+    paths: ["site/**", ".github/workflows/pages.yml", "tools/installer/**", "tools/profile/**", "os/**", "vendor/ergo/e281/**", "Cargo.toml", "Cargo.lock"]
   workflow_dispatch:
 
 permissions:
@@ -15,17 +15,35 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
+env:
+  # the compiler that the firmware was last tried with; rust-toolchain.toml says only "nightly"
+  RUSTUP_TOOLCHAIN: nightly-2026-12-15
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the number of commits is the build number
       - uses: actions/configure-pages@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq gcc-arm-none-eabi binutils-arm-none-eabi
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rust-src,llvm-tools --target wasm32-unknown-unknown
+      - name: Installer and system, from the sources
+        run: sh tools/installer/public.sh
+      - name: The page against a played phone
+        run: BUILT=build/public/install node --test tools/installer/test/phone.test.mjs
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: site
+          path: build/public
       - id: deployment
         uses: actions/deploy-pages@v5

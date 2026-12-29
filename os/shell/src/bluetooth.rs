@@ -81,7 +81,7 @@ impl Shell {
             return self.bt_confirm(root, code);
         }
         let (rows, n) = self.bt_list();
-        let l = self.make_list(root, pick(54, 41), pick(236, 149), 40);
+        let l = self.make_list(root, pick(54, 41), fit(236, 149, BAR - 42), 40);
         for (i, row) in rows[..n].iter().enumerate() {
             let r = l.rect(2, i as i32 * 40 + 1, WIDE - 21, 38);
             let mut right = Text::new();
@@ -198,17 +198,17 @@ impl Shell {
     }
 
     fn bt_confirm(&mut self, root: Obj, code: u32) {
-        let c = root.rect(pick(12, 8), pick(70, 26), WIDE - pick(24, 16), pick(190, 162)).fill(card(), 14).border(accent(), 1);
-        c.icon((WIDE - pick(24, 16) - 32) / 2, pick(10, 6), &icons::BLUETOOTH_32, accent());
-        c.label(0, pick(48, 40), WIDE - pick(24, 16), Font::S16, ink(), Align::Center, tr("Pairing request"));
+        let c = root.rect(pick(12, 8), fit(70, 26, 22), WIDE - pick(24, 16), fit(190, 162, 125)).fill(card(), 14).border(accent(), 1);
+        c.icon((WIDE - pick(24, 16) - 32) / 2, fit(10, 6, -60), &icons::BLUETOOTH_32, accent());
+        c.label(0, fit(48, 40, 4), WIDE - pick(24, 16), Font::S16, ink(), Align::Center, tr("Pairing request"));
         let mut name = Text::new();
         let _ = write!(name, "{}", self.bt_peer_name());
-        c.label(10, pick(74, 60), WIDE - 44, Font::S14, ink2(), Align::Center, name.as_str()).ellipsis(24);
+        c.label(10, fit(74, 60, 26), WIDE - 44, Font::S14, ink2(), Align::Center, name.as_str()).ellipsis(24);
         let mut digits = Text::new();
         let _ = write!(digits, "{:03} {:03}", code / 1000 % 1000, code % 1000);
-        c.label(0, pick(102, 82), WIDE - pick(24, 16), Font::S28, ink(), Align::Center, digits.as_str());
-        c.label(pick(10, 2), pick(142, 118), WIDE - pick(44, 22), Font::S12, ink2(), Align::Center, tr("Pair only if the same code"));
-        c.label(pick(10, 2), pick(158, 134), WIDE - pick(44, 22), Font::S12, ink2(), Align::Center, tr("is shown on the other device."));
+        c.label(0, fit(102, 82, 48), WIDE - pick(24, 16), Font::S28, ink(), Align::Center, digits.as_str());
+        c.label(pick(10, 2), fit(142, 118, 88), WIDE - pick(44, 22), Font::S12, ink2(), Align::Center, tr("Pair only if the same code"));
+        c.label(pick(10, 2), fit(158, 134, 104), WIDE - pick(44, 22), Font::S12, ink2(), Align::Center, tr("is shown on the other device."));
         softkeys(root, "Pair", "Cancel");
     }
 
@@ -220,7 +220,7 @@ impl Shell {
             return softkeys(root, "", "Back");
         }
         softkeys(root, "Send", "Back");
-        let l = self.make_list(root, pick(54, 41), pick(234, 149), 39);
+        let l = self.make_list(root, pick(54, 41), fit(234, 149, BAR - 42), 39);
         self.count = n;
         for i in 0..n {
             let r = l.rect(2, i as i32 * 39 + 1, WIDE - 21, 36);
@@ -356,8 +356,8 @@ pub(crate) fn incoming_window(d: &mut dyn sc_hal::Display, now: u32, app: bool, 
         root.image(sc_nui::W, sc_nui::H, px);
     }
     root.rect(0, 0, WIDE, HIGH).fill_opa(0, 120, 0);
-    let c = root.rect(pick(12, 8), pick(70, 26), WIDE - pick(24, 16), pick(190, 162)).fill(card(), 14).border(accent(), 1);
-    c.icon((WIDE - pick(24, 16) - 32) / 2, pick(10, 6), &icons::BLUETOOTH_32, accent());
+    let c = root.rect(pick(12, 8), fit(70, 26, 22), WIDE - pick(24, 16), fit(190, 162, 125)).fill(card(), 14).border(accent(), 1);
+    c.icon((WIDE - pick(24, 16) - 32) / 2, fit(10, 6, -60), &icons::BLUETOOTH_32, accent());
     let (title, right) = match file.stage {
         Stage::Asked => (tr("Receive file?"), "Decline"),
         Stage::Moving(_) => (tr("Receiving..."), "Cancel"),
@@ -365,8 +365,8 @@ pub(crate) fn incoming_window(d: &mut dyn sc_hal::Display, now: u32, app: bool, 
         Stage::NotReceived(NotReceived::Interrupted) => (tr("Transfer interrupted"), "Close"),
         Stage::NotReceived(NotReceived::NotStored) => (tr("Could not save file"), "Close"),
     };
-    c.label(8, pick(48, 40), WIDE - 40, Font::S16, ink(), Align::Center, title);
-    c.label(10, pick(80, 64), WIDE - 44, Font::S14, ink(), Align::Center, file.offer.name.get().unwrap_or("file")).ellipsis(24);
+    c.label(8, fit(48, 40, 4), WIDE - 40, Font::S16, ink(), Align::Center, title);
+    c.label(10, fit(80, 64, 30), WIDE - 44, Font::S14, ink(), Align::Center, file.offer.name.get().unwrap_or("file")).ellipsis(24);
     let mut size = Text::new();
     match (file.stage, file.offer.size) {
         (Stage::Moving(n), Some(all)) => size.say("{} of {} KB", &[&(n / 1024), &all.div_ceil(1024)]),
@@ -375,14 +375,14 @@ pub(crate) fn incoming_window(d: &mut dyn sc_hal::Display, now: u32, app: bool, 
         (_, Some(b)) => size.say("{} bytes", &[&b]),
         _ => {}
     }
-    c.label(10, pick(108, 90), WIDE - 44, Font::S12, ink2(), Align::Center, size.as_str());
+    c.label(10, fit(108, 90, 56), WIDE - 44, Font::S12, ink2(), Align::Center, size.as_str());
     match (file.stage, file.offer.size) {
         (Stage::Moving(n), Some(all)) if all > 0 => {
-            let bar = c.rect(20, pick(146, 120), WIDE - 64, 6).fill(line(), 3);
+            let bar = c.rect(20, fit(146, 120, 92), WIDE - 64, 6).fill(line(), 3);
             bar.rect(0, 0, ((WIDE - 64) as u64 * n.min(all) as u64 / all as u64) as i32, 6).fill(accent(), 3);
         }
         _ => {
-            c.label(10, pick(142, 118), WIDE - 44, Font::S12, ink2(), Align::Center, tr("From the paired device"));
+            c.label(10, fit(142, 118, 88), WIDE - 44, Font::S12, ink2(), Align::Center, tr("From the paired device"));
         }
     }
     softkeys(root, if file.stage == Stage::Asked { "Accept" } else { "" }, right);

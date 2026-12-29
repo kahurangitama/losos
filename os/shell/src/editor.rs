@@ -238,6 +238,8 @@ impl Shell {
 
     /// 42:1102, with the picture the contact will have in place of a photo.
     pub(crate) fn edit_contact_screen(&mut self, root: Obj) {
+        // where the fields begin: on a lying screen their names are beside them
+        const X: i32 = fit(8, 8, 68);
         let e = &self.editor;
         title(root, if e.contact.is_some() { "Edit contact" } else { "New contact" });
         let typing = e.on < 2;
@@ -254,23 +256,23 @@ impl Shell {
         }
         let tapped = input::get().tapping(self.now).filter(|_| typing).map_or(0, |t| t.2);
         let mut at = 0;
-        for (i, (label, y)) in [("First name", pick(80, 38)), ("Last name", pick(124, 81)), ("Mobile", pick(180, 132))].into_iter().enumerate() {
+        for (i, (label, y)) in [("First name", fit(80, 38, 39)), ("Last name", fit(124, 81, 68)), ("Mobile", fit(180, 132, 97))].into_iter().enumerate() {
             let on = e.on == i;
-            root.label(10, y, WIDE - 40, Font::Caption, ink2(), Align::Left, tr(label));
+            root.label(10, y + fit(0, 0, 5), fit(WIDE - 40, WIDE - 40, 56), Font::Caption, ink2(), Align::Left, tr(label)).ellipsis(14);
             let (under, edge) = if on { (raised(), sel_line()) } else { (card(), line()) };
-            let f = root.rect(8, y + pick(15, 14), WIDE - 16, FIELD_H).fill(under, 6).border(edge, 1);
+            let f = root.rect(X, y + fit(15, 14, 0), WIDE - 8 - X, FIELD_H).fill(under, 6).border(edge, 1);
             let number = phone_number(e.number());
             let text = if i == 2 { number.as_str() } else { e.field(i) };
             if on {
-                at = 9 + typed_line(f, (7, pick(5, 4), WIDE - 32), text, tapped);
+                at = 1 + X + typed_line(f, (7, pick(5, 4), WIDE - 24 - X), text, tapped);
             } else {
-                f.label(7, pick(5, 4), WIDE - 32, Font::Body, ink(), Align::Left, text).ellipsis(17);
+                f.label(7, pick(5, 4), WIDE - 24 - X, Font::Body, ink(), Align::Left, text).ellipsis(17);
             }
         }
         if typing {
-            choices(root, [pick(123, 78), pick(167, 121)][e.on], Some(at), self.now, e.no_word);
+            choices(root, [fit(123, 78, 65), fit(167, 121, 94)][e.on], Some(at), self.now, e.no_word);
         } else {
-            root.label(10, pick(228, 174), WIDE - 20, Font::Caption, ink2(), Align::Left, tr("Press * twice for +"));
+            root.label(10, fit(228, 174, 130), WIDE - 20, Font::Caption, ink2(), Align::Left, tr("Press * twice for +"));
         }
         self.tapping = tapped > 0;
         let left = if typing { "Layout" } else { "" };

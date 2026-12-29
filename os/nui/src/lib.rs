@@ -7,7 +7,7 @@ mod fontdata;
 mod gfx;
 mod icon;
 mod screen;
-pub use screen::{units, COMPACT, HIGH, WIDE};
+pub use screen::{units, COMPACT, FLAT, HIGH, NARROW, WIDE};
 mod kern;
 pub mod plain;
 #[allow(dead_code)]
@@ -362,7 +362,7 @@ impl Obj {
         let n = t.node(id);
         // pictures keep their pixels
         n.set_geom(0, 0, screen::units(w as i32), screen::units(h as i32));
-        n.set_src(px.as_ptr());
+        n.set_picture(w, h, px.as_ptr());
         t.invalidate(id);
         Obj(id)
     }
@@ -764,6 +764,14 @@ mod tests {
         ui.refresh_now(&mut fb, 0);
         assert!(fb.0.iter().all(|p| *p != 0), "the whole screen is covered");
         assert_eq!((screen::px(WIDE), screen::px(HIGH)), (W as i32, H as i32));
+        // a picture is drawn with its own rows, wherever it lies
+        static PICTURE: [u8; 24 * 24 * 2] = { let mut p = [0; 24 * 24 * 2]; let mut i = 0; while i < 24 { p[i * 50] = 0xff; i += 1 } p };
+        ui.clear().fill(0, 0);
+        let p = ui.screen().image(24, 24, &PICTURE);
+        p.set_pos(11, 7);
+        ui.refresh_now(&mut fb, 0);
+        let (x, y) = (screen::px(11) as usize, screen::px(7) as usize);
+        assert!((0..23).all(|i| px(&fb, x + i, y + i) == 0xff), "the diagonal is one");
         for text in ["Контакти", "Il1", "WWWW", "20:36"] {
             for f in [Font::Row, Font::RowSub, Font::SoftKey, Font::Clock, Font::Title] {
                 let w = super::text_width(f, text.as_bytes());

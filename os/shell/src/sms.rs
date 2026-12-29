@@ -18,7 +18,7 @@ const LIST: (i32, i32) = (pick(44, 40), BAR - pick(44, 40));
 const TALK: (i32, i32) = (TOP, PAGE_H - pick(38, 0));
 /// Widest text in a bubble: more for a large text, or its lines would be a word each.
 fn bubble_w() -> i32 {
-    pick(151, 118) + ((line_height(Font::Row) - 17) * 8).clamp(0, pick(48, 12))
+    fit(151, 118, 155) + ((line_height(Font::Row) - 17) * 8).clamp(0, pick(48, 12))
 }
 /// Where a line of it ends: a letter may reach a little into the margin.
 pub(crate) fn wrap() -> i32 {
@@ -370,10 +370,10 @@ impl Shell {
         title_note(root, note.as_str());
         if self.count == 0 {
             let first = self.sms.folder == Folder::Talks;
-            root.rect((WIDE - 52) / 2, pick(111, 60), 52, 52).fill(card(), 26).icon(14, 14, &icons::MESSAGE_24, ink3());
-            root.label(8, pick(171, 118), WIDE - 16, Font::Body, ink(), Align::Center, tr(if first { "Nothing here yet" } else { "No messages" }));
+            root.rect((WIDE - 52) / 2, fit(111, 60, 41), 52, 52).fill(card(), 26).icon(14, 14, &icons::MESSAGE_24, ink3());
+            root.label(8, fit(171, 118, 98), WIDE - 16, Font::Body, ink(), Align::Center, tr(if first { "Nothing here yet" } else { "No messages" }));
             if first {
-                root.label(pick(30, 8), pick(196, 138), WIDE - pick(60, 16), Font::Caption, ink2(), Align::Center, tr("Press OK to write the first SMS.")).ellipsis(28);
+                root.label(pick(30, 8), fit(196, 138, 118), WIDE - pick(60, 16), Font::Caption, ink2(), Align::Center, tr("Press OK to write the first SMS.")).ellipsis(28);
             }
             keys(root, if first { "Options" } else { "" }, if first { "Write SMS" } else { "" }, "Back");
             return;
@@ -432,7 +432,7 @@ impl Shell {
         let Some(m) = all.first(id) else { return };
         let marking = self.screen == Screen::Marks || self.sms.under == Screen::Marks && self.screen != Screen::Messages;
         let name = who_is(host.contacts(), m.who);
-        let (x, w) = if marking { (28, pick(154, 121)) } else { (36, pick(146, 113)) };
+        let (x, w) = if marking { (28, fit(154, 121, 163)) } else { (36, fit(146, 113, 155)) };
         if marking {
             check_box(r, 6, mid2(14), self.sms.is_marked(id));
         } else {
@@ -743,14 +743,15 @@ impl Shell {
         title(root, "Details");
         let Some((all, m)) = host.messages().and_then(|a| Some((a, a.first(self.sms.open)?))) else { return };
         let text = whole(all, self.sms.open);
-        let c = root.rect(8, pick(46, 40), WIDE - 16, 44).fill(card(), 8).border(line(), 1);
+        // off a lying screen, which has room for the list alone
+        let c = root.rect(8, fit(46, 40, 400), WIDE - 16, 44).fill(card(), 8).border(line(), 1);
         c.label(7, 3, WIDE - 32, Font::Body, ink(), Align::Left, preview(text.as_str(), 39).as_str()).ellipsis(17);
         let plan = sc_gsm::tpdu::plan(text.as_str());
         let wide = plan.is_none_or(|p| p.alphabet == sc_gsm::tpdu::Alphabet::Ucs2);
         let mut sub = Text::new();
         let _ = write!(sub, "{} · {}", tr(if m.received() { "Incoming message" } else { "Outgoing message" }), tr(if text.as_str().chars().any(|c| ('\u{400}'..'\u{530}').contains(&c)) { "Cyrillic" } else { "Latin" }));
         c.label(7, 21, WIDE - 32, Font::Caption, ink2(), Align::Left, sub.as_str()).ellipsis(14);
-        heading(root, pick(100, 87), "DETAILS");
+        heading(root, fit(100, 87, 400), "DETAILS");
         let state = match m.state {
             State::New | State::Read => tr("Received"),
             State::Leaving => tr("Being sent"),
@@ -777,7 +778,7 @@ impl Shell {
         // a small screen has room for five of them
         let skip = |i: &usize| COMPACT && matches!(i, 2 | 4);
         for (i, (label, value)) in rows.into_iter().enumerate().filter(|r| !skip(&r.0)).map(|r| r.1).enumerate() {
-            let y = pick(119, 103) + i as i32 * pick(20, 17);
+            let y = fit(119, 103, 42) + i as i32 * pick(20, 17);
             root.label(10, y, 80, Font::Caption, ink2(), Align::Left, label);
             root.label(pick(70, 56), y - 2, WIDE - pick(80, 66), Font::Body, ink(), Align::Right, value).ellipsis(17);
             root.rect(8, y + pick(16, 15), WIDE - 16, 1).fill(line(), 0);
@@ -1135,7 +1136,7 @@ const FOLDERS: usize = 6;
 
 /// The title of a list that LEFT and RIGHT change, between their arrows.
 fn folder_title(root: Obj, name: &str) {
-    let w = text_width(Font::Title, name.as_bytes()).min(pick(116, 92));
+    let w = text_width(Font::Title, name.as_bytes()).min(fit(116, 92, 130));
     root.icon(6, 27, &icons::TRI_L_7, accent());
     root.label(18, 21, w + 1, Font::Title, ink(), Align::Left, name).ellipsis(18);
     root.icon(24 + w, 27, &icons::TRI_R_7, accent());

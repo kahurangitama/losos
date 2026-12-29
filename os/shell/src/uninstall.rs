@@ -1,6 +1,6 @@
 //! Removing an app or an extension: the question from the menu and the one from Caviar are the same page. The data of an app goes only
 //! if the user marks that, and says so twice.
-use crate::draw::{pick, WIDE, bad, card, ink, ink2, keys_danger, title};
+use crate::draw::{fit, pick, WIDE, bad, card, ink, ink2, keys_danger, title};
 #[cfg(feature = "store")]
 use crate::launcher::app_tile;
 use crate::sms::check_box;
@@ -36,21 +36,21 @@ impl Removal {
         if self.sure {
             title(root, "Delete the data?");
             root.label(10, pick(92, 50), WIDE - 20, Font::Headline, ink(), Align::Center, tr(name)).ellipsis(20);
-            root.label(10, pick(124, 80), WIDE - 20, Font::Body, bad(), Align::Center, tr("Its settings and saved games cannot be brought back.")).wrap();
+            root.label(10, fit(124, 80, 74), WIDE - 20, Font::Body, bad(), Align::Center, tr("Its settings and saved games cannot be brought back.")).wrap();
             return keys_danger(root, "", "Delete", "Back");
         }
         title(root, if self.extension { "Delete extension?" } else { "Delete app?" });
-        icon(root.rect(WIDE / 2 - 12, pick(68, 40), 24, 24));
-        root.label(10, pick(100, 66), WIDE - 20, Font::Headline, ink(), Align::Center, tr(name)).ellipsis(20);
+        icon(root.rect(WIDE / 2 - 12, fit(68, 40, 39), 24, 24));
+        root.label(10, fit(100, 66, 64), WIDE - 20, Font::Headline, ink(), Align::Center, tr(name)).ellipsis(20);
         let text = match self {
             Self { extension: true, .. } => "The phone will do without it.",
             Self { has_data: false, .. } => "Caviar can install it again.",
             Self { data: true, .. } => "Its settings and saved games go too. Photos and recordings stay.",
             _ => "Its settings and saved games stay on the card.",
         };
-        root.label(10, pick(128, 86), WIDE - 20, Font::Body, ink2(), Align::Center, tr(text)).wrap();
+        root.label(10, fit(128, 86, 82), WIDE - 20, Font::Body, ink2(), Align::Center, tr(text)).wrap();
         if self.has_data {
-            let r = root.rect(8, pick(206, 154), WIDE - 16, 34).fill_opa(card(), 140, 8);
+            let r = root.rect(8, fit(206, 154, 114), WIDE - 16, 34).fill_opa(card(), 140, 8);
             check_box(r, 10, 10, self.data);
             r.label(34, 8, WIDE - 56, Font::Body, ink(), Align::Left, tr("Delete its data too")).ellipsis(18);
         }

@@ -224,7 +224,8 @@ pub fn status_bar(root: Obj) {
     for (i, m) in signs.sims.into_iter().enumerate() {
         let Some(m) = m else { continue };
         for b in 0..4 {
-            let x = left + 4 * b;
+            // where a unit is less, the gaps need more of them
+            let x = left + if NARROW { 5 } else { 4 } * b;
             // lit, not lit, and the stubs of a phone without a network (157:3404)
             if m.bars == 0 {
                 root.rect(x, 16, 3, 2).fill_opa(ink(), 133, 0);
@@ -233,8 +234,8 @@ pub fn status_bar(root: Obj) {
                 root.rect(x, 18 - h, 3, h).fill_opa(ink(), if b < m.bars as i32 { 255 } else { 112 }, 0);
             }
         }
-        root.label(left + 19, 5, 8, Font::Digit, ink2(), Align::Left, ["1", "2"][i]);
-        left += 27;
+        root.label(left + if NARROW { 22 } else { 19 }, 5, 8, Font::Digit, ink2(), Align::Left, ["1", "2"][i]);
+        left += if NARROW { 30 } else { 27 };
         if let Some(kind) = m.data.filter(|_| m.bars > 0) {
             root.label(left, 4, 10, Font::Badge, ink2(), Align::Left, kind);
             left += 9;
@@ -448,7 +449,7 @@ pub fn row_opens(r: Obj, two_lines: bool) {
 /// The sixteen steps of the mixer over the width of a row.
 pub fn segments16(p: Obj, x: i32, y: i32, h: i32, level: i32, d: i32) {
     for b in 0..16 {
-        segment_of(p.rect(x + b * pick(27, 18) / 2, y, pick(11, 8), h), b, b / 2, level, d);
+        segment_of(p.rect(x + b * fit(27, 18, 23) / 2, y, fit(11, 8, 10), h), b, b / 2, level, d);
     }
 }
 
@@ -549,7 +550,7 @@ pub fn hop_changed(block: Obj, b: i32, level: i32, d: i32) {
 /// The steps of the brightness on its page, in two rows.
 pub fn level_blocks16(root: Obj, icon: Obj, level: i32, d: i32) {
     for b in 0..16 {
-        let block = root.rect(pick(21, 13) + b % 8 * pick(25, 18), pick(148, 94) + b / 8 * pick(25, 20), pick(22, 16), pick(22, 16)).fill(if b < level { accent() } else { off() }, 5);
+        let block = root.rect(fit(21, 13, 36) + b % 8 * pick(25, 18), fit(148, 94, 88) + b / 8 * pick(25, 20), pick(22, 16), pick(22, 16)).fill(if b < level { accent() } else { off() }, 5);
         hop_changed(block, b, level, d);
     }
     if d != 0 {
@@ -729,14 +730,14 @@ pub fn permission_page(ui: &mut sc_nui::Ui, name: &str, wanted: u32) {
     let root = ui.clear();
     root.fill(bg(), 0);
     title(root, "Permission request");
-    let c = root.rect(8, pick(66, 42), WIDE - 16, pick(190, 145)).fill_opa(card(), 140, 10);
+    let c = root.rect(8, pick(66, 42), WIDE - 16, fit(190, 145, 104)).fill_opa(card(), 140, 10);
     c.label(10, pick(14, 5), WIDE - 36, Font::S18, ink(), Align::Center, tr(name)).ellipsis(24);
     c.label(10, pick(46, 27), WIDE - 36, Font::S12, ink2(), Align::Center, tr("wants to:"));
     let mut y = pick(76, 46);
     for bit in 0..32 {
         if let Some(t) = sc_abi::perm::describe(wanted & (1 << bit)) {
             c.label(10, y, WIDE - 36, Font::S14, ink(), Align::Center, tr(t));
-            y += pick(24, 18);
+            y += fit(24, 18, 17);
         }
     }
     status_bar(root);

@@ -1,12 +1,18 @@
 //! Two designs, of which a firmware holds one: that for 240x320, and that for small screens (feature `compact`, 171x213 units on 128x160
-//! pixels). Both are made of the same parts in the same units (`sc_nui`); here is where they lie. All of it is known when the shell is
+//! pixels, or lying). Both are made of the same parts in the same units (`sc_nui`); here is where they lie. All of it is known when the shell is
 //! built, so nothing of the other design is in the firmware. What the small one draws in its own way is in `compact.rs`.
-pub use sc_nui::{units, COMPACT, HIGH, WIDE};
+pub use sc_nui::{units, COMPACT, FLAT, HIGH, NARROW, WIDE};
 
 /// The place or size in the design for 240x320, and in the small one.
 #[inline(always)]
 pub const fn pick(big: i32, small: i32) -> i32 {
     if COMPACT { small } else { big }
+}
+
+/// The same with a third one for the small design on a lying screen, 213x171 units.
+#[inline(always)]
+pub const fn fit(big: i32, small: i32, flat: i32) -> i32 {
+    if FLAT { flat } else { pick(big, small) }
 }
 
 /// Where the content of a page begins, under its title.

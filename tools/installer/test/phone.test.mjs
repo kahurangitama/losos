@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Phone, Trouble, frame, unframe, sum, profile, ready, recognise, installed, restored, ours, same } from '../web/phone.js';
 
-const reader = new Uint8Array(readFileSync(new URL('../../../build/installer/reader.bin', import.meta.url)));
-const wasm = readFileSync(new URL('../../../build/installer/profile.wasm', import.meta.url));
+const built = f => readFileSync(new URL(`../../../${process.env.BUILT ?? 'build/installer'}/${f}`, import.meta.url));
+const reader = new Uint8Array(built('reader.bin'));
+const wasm = built('profile.wasm');
 
 /** `spoil`: what this phone does wrong. */
 export function played(flash, spoil = {}) {

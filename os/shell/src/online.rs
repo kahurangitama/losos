@@ -97,7 +97,7 @@ impl Shell {
         rows[2].say("{}, longest {}.{} s", &[&o.holes, &(o.longest / 1000), &(o.longest / 100 % 10)]);
         rows[3].say("{} times", &[&o.moves]);
         rows[4].say("{} KB, {} connections", &[&(o.total / 1024), &o.count]);
-        for (i, (name, text)) in ["Signal", "Blocks", "Pauses", "Slot changed", "Since start"].into_iter().zip(&rows).enumerate().take(if COMPACT { 2 } else { 5 }) {
+        for (i, (name, text)) in ["Signal", "Blocks", "Pauses", "Slot changed", "Since start"].into_iter().zip(&rows).enumerate().take(if FLAT { 0 } else if COMPACT { 2 } else { 5 }) {
             let y = pick(197, 150) + i as i32 * 18;
             root.label(8, y, pick(84, 50), Font::S12, ink2(), Align::Left, tr(name));
             root.label(pick(86, 52), y, WIDE - pick(94, 60), Font::S12, ink(), Align::Right, text.as_str());

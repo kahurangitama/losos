@@ -22,6 +22,8 @@ mkapp = { path = "../../tools/mkapp" }
 [features]
 # The design for screens of 128x160 instead of 240x320: one of the two is in a firmware, never both
 compact = ["sc-nui/compact"]
+s120x160 = ["compact", "sc-nui/s120x160"]
+s160x128 = ["compact", "sc-nui/s160x128"]
 # What only developers need: the service menu with its tests, the benchmarks, the hardware readings. **Never in a release**
 # (tools/check_release.sh)
 dev = []

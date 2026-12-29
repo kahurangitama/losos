@@ -1084,7 +1084,15 @@ impl Tree {
 
     unsafe fn draw(&mut self, cv: &Canvas, id: u16, r: Rect, clip: &Rect) {
         // `r` is in units, `clip` and what is drawn in pixels
-        let at = pixels(&r);
+        let mut at = pixels(&r);
+        if crate::COMPACT {
+            // what is round stays round, whichever way its edges were rounded
+            let n = &self.nodes[id as usize];
+            if n.w == n.h && (n.kind == RING || n.kind == BOX && 2 * n.radius as i32 >= n.w as i32) {
+                let side = at.w().min(at.h());
+                (at.x1, at.y1) = (at.x0 + side, at.y0 + side);
+            }
+        }
         let vis = at.intersect(clip);
         if vis.is_empty() {
             return;
@@ -1121,8 +1129,8 @@ impl Tree {
                     }
                 }
                 LABEL => self.draw_label(cv, &n, &at, &vis),
-                IMAGE => gfx::image(cv, &vis, at.x0, at.y0, px(n.w as i32), px(n.h as i32), n.src),
-                ICON => gfx::icon(cv, clip, at.x0, at.y0, px(n.w as i32), px(n.h as i32), n.src),
+                IMAGE => gfx::image(cv, &vis, at.x0, at.y0, n.len as i32, n.cap as i32, n.src),
+                ICON => gfx::icon(cv, clip, at.x0, at.y0, n.len as i32, n.cap as i32, n.src),
                 // SAFETY: `Obj::icon_of` sets it to an icon, which is static
                 MASK if !n.src.is_null() => gfx::mask(cv, &vis, at.x0, at.y0, thin(n.w as i32), n.color, &*(n.src as *const crate::Icon)),
                 RING => gfx::ring(cv, clip, &at, thin(n.radius as i32), n.align as i32, &gfx::RingInk { arc: n.color, track: n.grad, disc: n.fill }),
@@ -1266,6 +1274,10 @@ impl Node {
     }
     pub fn set_src(&mut self, p: *const u8) {
         self.src = p;
+    }
+    /// A picture and its own size in pixels, which that of the node in units need not give back exactly.
+    pub fn set_picture(&mut self, w: u16, h: u16, p: *const u8) {
+        (self.len, self.cap, self.src) = (w, h, p);
     }
 }
 

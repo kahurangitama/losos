@@ -256,6 +256,9 @@ pub(crate) fn used(p: &Plan) -> Text {
     t
 }
 
+/// Symbols in a row.
+pub(crate) const COLS: usize = if FLAT { 10 } else { 6 };
+
 /// Height of the field for the text that begins at `top`.
 fn field_h(top: i32) -> i32 {
     if COMPACT { BAR - 19 - top } else { 140 }
@@ -399,7 +402,7 @@ impl Shell {
                 let n = all.talk(w.to[0].as_str(), &mut ids);
                 ids[..n].iter().rev().filter_map(|id| Some((all, all.first(*id)?))).find(|(_, m)| m.received())
             });
-            if let Some((all, m)) = last {
+            if let Some((all, m)) = last.filter(|_| !FLAT) {
                 let text = whole(all, m.id());
                 let (lines, wide) = crate::sms::measure(text.as_str());
                 // what fits above the field
@@ -410,7 +413,7 @@ impl Shell {
             if !COMPACT {
                 root.label(10, 100, WIDE - 40, Font::Caption, ink2(), Align::Left, tr("Your answer"));
             }
-            pick(116, 86)
+            fit(116, 86, 40)
         } else {
             title(root, "New message");
             if !COMPACT {
@@ -466,7 +469,7 @@ impl Shell {
         // the choice of words or letters is under the text
         let line = sc_nui::line_height(Font::Row);
         let room = (match () {
-            _ if COMPACT => field_h(top) - 9 - if words { 44 } else if tapped > 0 { 32 } else { 0 },
+            _ if COMPACT => field_h(top) - 9 - if words { fit(0, 44, 26) } else if tapped > 0 { 32 } else { 0 },
             _ if words => 3 * 17,
             _ if tapped > 0 => 5 * 17,
             _ => 7 * 17,
@@ -518,19 +521,21 @@ impl Shell {
     /// The words of the dictionary for the keys pressed.
     fn words(&self, root: Obj, top: i32) {
         let i = input::get();
-        let top = top + field_h(top) - pick(76, 42);
+        let top = top + field_h(top) - fit(76, 42, 45);
         let mut t = Text::new();
         let mut digits = Text::new();
         for d in i.typed() {
             let _ = write!(digits, "{d}");
         }
         t.say("Words for {}", &[&digits.as_str()]);
-        root.label(16, top, WIDE - 90, Font::Caption, ink2(), Align::Left, t.as_str()).ellipsis(14);
+if !FLAT {
+            root.label(16, top, WIDE - 90, Font::Caption, ink2(), Align::Left, t.as_str()).ellipsis(14);
+        }
         let Some((choice, count)) = i.choice().filter(|_| !self.sms.draft.no_word) else {
             root.label(16, top + 20, WIDE - 40, Font::Body, warn(), Align::Left, tr("No such word"));
             return;
         };
-        if count > 1 {
+        if count > 1 && !FLAT {
             root.icon(WIDE - 65, top + 2, &icons::CHEV_U_10, ink2());
             root.icon(WIDE - 52, top + 2, &icons::CHEV_D_10, ink2());
             root.label(WIDE - 39, top, 30, Font::Caption, ink2(), Align::Left, tr("other"));
@@ -651,7 +656,7 @@ impl Shell {
         let who = self.found[i - 1] as usize;
         avatar(r, 4, mid2(24), 24, Some(all.name(who)));
         r.label(36, 1, WIDE - 70, Font::Row, ink(), Align::Left, all.name(who)).ellipsis(17);
-        r.label(36, sub_y(), WIDE - 70, Font::RowSub, ink2(), Align::Left, phone_number(all.number(who)).as_str());
+        r.label(36, sub_y(), WIDE - 70, Font::RowSub, ink2(), Align::Left, phone_number(all.number(who)).as_str()).ellipsis(14);
         check_box(r, WIDE - 28, mid2(14), self.sms.draft.place(all.number(who)).is_some());
     }
 
@@ -669,7 +674,7 @@ impl Shell {
         self.tapping = false;
         let (page, cell) = (self.sms.draft.page, self.sms.draft.cell);
         let (tab, cells) = PAGES[page];
-        let b = root.rect(8, pick(60, 42), WIDE - 16, pick(228, 145)).fill(card(), 12).border(sel_line(), 1);
+        let b = root.rect(8, fit(60, 42, 40), WIDE - 16, fit(228, 145, 105)).fill(card(), 12).border(sel_line(), 1);
         let mut x = 9;
         for (i, name) in [tr("Symbols"), tr("Smileys"), tr("Letters")].into_iter().enumerate() {
             let w = text_width(Font::Caption, name.as_bytes()) + 14;
@@ -686,12 +691,12 @@ impl Shell {
         let _ = write!(t, "{at}/{of}");
         b.label(WIDE - 67, pick(10, 7), 40, Font::Caption, ink2(), Align::Right, t.as_str());
         for (i, s) in cells.iter().enumerate() {
-            let c = b.rect(pick(9, 5) + (i % 6) as i32 * pick(34, 24), pick(33, 27) + (i / 6) as i32 * pick(32, 23), pick(32, 22), pick(30, 21)).fill(raised(), 6);
+            let c = b.rect(pick(9, 5) + (i % COLS) as i32 * fit(34, 24, 18), pick(33, 27) + (i / COLS) as i32 * fit(32, 23, 25), fit(32, 22, 17), pick(30, 21)).fill(raised(), 6);
             let edge = (i == cell) as i32;
             if i == cell {
                 c.fill(sel(), 6).border(sel_line(), 1);
             }
-            c.label(-edge, pick(6, 1) - edge, pick(32, 22), Font::Body, ink(), Align::Center, s);
+            c.label(-edge, pick(6, 1) - edge, fit(32, 22, 17), Font::Body, ink(), Align::Center, s);
             if i < 9 && !COMPACT {
                 let mut n = Text::new();
                 let _ = write!(n, "{}", i + 1);
@@ -775,8 +780,8 @@ impl Shell {
                 match k {
                     key::LEFT => w.cell = (w.cell + CELLS - 1) % CELLS,
                     key::RIGHT => w.cell = (w.cell + 1) % CELLS,
-                    key::UP => w.cell = (w.cell + CELLS - 6) % CELLS,
-                    key::DOWN => w.cell = (w.cell + 6) % CELLS,
+                    key::UP => w.cell = (w.cell + CELLS - COLS) % CELLS,
+                    key::DOWN => w.cell = (w.cell + COLS) % CELLS,
                     key::STAR => (w.page, w.cell) = ((w.page + 1) % PAGES.len(), 0),
                     key::OK => {
                         let s = cells[w.cell];

@@ -49,7 +49,9 @@ canon_ref: docs/guides/CANON.all.md
 - Dumps hold IMEI and contacts: they never leave the computer. A profile holds neither.
 - `usb/` is public domain code of `spreadtrum_flash`, unchanged. The vendor's FDLs are not used and must not be shipped.
 
-- `build/installer/losos.bin` is `build/e281.bin`: it carries the Bluetooth and DSP parts extracted from the vendor's dump. Local only; a public page needs an image without them.
+- `build/installer/losos-*.bin` are the local images: they carry the Bluetooth and DSP parts extracted from the vendor's dump. Never publish them.
+- **Website**: `tools/installer/public.sh` makes `build/public` (site + `install/`) from the repository alone, without those parts and without a pin table; `.github/workflows/pages.yml` runs it and publishes. So calls and Bluetooth are missing in a system started from the website, on the E281 too.
+- The page has a Content-Security-Policy that lets it talk to its own files only: a dump cannot be sent anywhere.
 
 ## Open Hypotheses
 
@@ -66,4 +68,4 @@ canon_ref: docs/guides/CANON.all.md
 - Sigma flash chip, asked by the trial on 2026-12-29: `ef4016` (Winbond, 4 MiB, as in the E281), status `0x38`.
 - Camera names in the firmware are a hint: the E281 names GC6153 and has a BF30A2.
 - Two phones are too few. Missing: PSRAM kinds, a table-driven panel driver.
-- 128x160 as the main display: `losos-128x160.bin` (`make fw-compact`), chosen by the page from the recognised main panel. Runs in the emulator with a made-up passport; no such phone was tried, and the second panel of the Sigma is not used by the system.
+- Small main displays (128x160, 120x160, 160x128): the page fetches `losos-<width>x<height>.bin` for the recognised main panel. They run in the emulator with a made-up passport; no such phone was tried, and the second panel of the Sigma is not used by the system.

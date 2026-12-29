@@ -211,7 +211,7 @@ impl Shell {
 
     /// Notices as cards under the clock of Home (56:971). The selected one is in the focus.
     pub(crate) fn notice_cards<H: Host>(&mut self, root: Obj, host: &H) {
-        self.cards_from(root, host, pick(112, 82), VISIBLE);
+        self.cards_from(root, host, fit(112, 82, 64), VISIBLE);
     }
 
     /// The favourite in the focus: its key and which contact it is.
@@ -231,7 +231,7 @@ impl Shell {
         let at = self.faves.unwrap_or(0).min(n.saturating_sub(1));
         let from = at / FAVES * FAVES;
         let shown = &all[from..n.min(from + FAVES)];
-        let c = root.rect(8, pick(96, 80), WIDE - 16, 108).fill(card(), 8).border(line(), 1);
+        let c = root.rect(8, fit(96, 80, 63), WIDE - 16, fit(108, 108, 84)).fill(card(), 8).border(line(), 1);
         c.icon(7, 7, &icons::STAR_12, warn());
         c.label(25, 4, 80, Font::Body, ink(), Align::Left, tr("Favourites")).ellipsis(17);
         if let (Some(a), Some(b)) = (shown.first(), shown.last()) {
@@ -246,7 +246,7 @@ impl Shell {
         for (i, &(digit, who)) in shown.iter().enumerate() {
             let on = from + i == at;
             // children lie at the same places with a border and without it
-            let f = c.rect(pick(5, 2) + i as i32 * pick(54, 51), pick(25, 24), 50, pick(56, 58));
+            let f = c.rect(fit(5, 2, 9) + i as i32 * fit(54, 51, 64), pick(25, 24), 50, pick(56, 58));
             let edge = on as i32;
             if on {
                 f.fill(sel(), 8).border(sel_line(), 1);
@@ -256,6 +256,9 @@ impl Shell {
             crate::draw::badge(f, 33 - edge, 24 - edge, digit as usize);
             let name = name.split(' ').next().unwrap_or("");
             f.label(-edge, 38 - edge, 50, Font::Caption, if on { ink() } else { ink2() }, Align::Center, name).ellipsis(14);
+        }
+        if FLAT {
+            return;
         }
         c.icon(24, 91, &icons::TRI_L_7, ink2());
         c.icon(35, 91, &icons::TRI_R_7, ink2());
@@ -319,7 +322,7 @@ impl Shell {
             }
             y += h + 4;
         }
-        if visible > 1 && n > first + visible {
+        if visible > 1 && n > first + visible && !FLAT {
             let mut t = Text::new();
             t.say("+{} more", &[&(n - first - visible)]);
             root.label(8, pick(276, 168), WIDE - 16, Font::Caption, ink2(), Align::Right, t.as_str());
@@ -515,14 +518,15 @@ impl Shell {
             key::OK | key::CALL if sel < BRIGHTNESS => return self.control_switch(ui, host, sel),
             key::UP => match sel {
                 0..=2 => sel,
+                _ if FLAT && sel < BRIGHTNESS => sel, // they are in one row
                 BRIGHTNESS => 3,
                 VOLUME => BRIGHTNESS,
                 POWER => VOLUME,
                 _ => sel - 3,
             },
             key::DOWN => match sel {
-                0..=2 => sel + 3,
-                3..=5 => BRIGHTNESS,
+                0..=2 if !FLAT => sel + 3,
+                0..=5 => BRIGHTNESS,
                 BRIGHTNESS => VOLUME,
                 _ => POWER,
             },

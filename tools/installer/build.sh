@@ -2,7 +2,7 @@
 # Puts the installer together in build/installer: the page, the reader for the phone and the analyser as WebAssembly.
 set -eu
 cd "$(dirname "$0")/../.."
-r=tools/installer/reader; out=build/installer
+r=tools/installer/reader; out=${OUT:-build/installer}; images=${IMAGES:-build}
 mkdir -p "$out"
 t=thumbv5te-none-eabi
 cargo build -q --release -p phone-check --target $t -Z build-std=core -Z build-std-features=compiler-builtins-mem
@@ -24,9 +24,14 @@ arm-none-eabi-objcopy -O binary "$out/writer.elf" "$out/writer.bin"; mv "$out/wr
 CARGO_PROFILE_RELEASE_STRIP=symbols cargo build -q --release -p phone-profile --lib --target wasm32-unknown-unknown
 cp "${CARGO_TARGET_DIR:-build/target}/wasm32-unknown-unknown/release/phone_profile.wasm" "$out/profile.wasm"
 cp tools/installer/web/* "$out/"
-# our system for the start from RAM: what `make fw` left. It holds parts of the vendor's (see docs/dist/INSTALLER.ai.md), so it stays here
-[ -f build/e281-128x160.bin ] && cp build/e281-128x160.bin "$out/losos-128x160.bin" || rm -f "$out/losos-128x160.bin"
-[ -f build/e281.bin ] && cp build/e281.bin "$out/losos.bin" || rm -f "$out/losos.bin"
+# our system, one image for each size of the main screen: what `make fw fw-compact` left. Those hold parts of the vendor's (see
+# docs/dist/INSTALLER.ai.md), so they stay here; public.sh makes others for the website
+rm -f "$out"/losos*.bin
+for s in 240x320 128x160 120x160 160x128; do
+    image="$images/e281-$s.bin"
+    [ "$s" != 240x320 ] || [ -f "$image" ] || image="$images/e281.bin"
+    if [ -f "$image" ]; then cp "$image" "$out/losos-$s.bin"; fi
+done
 # the promise of the page
 if arm-none-eabi-nm -C "$out/reader.elf" | grep -iE '::nor::|erase|program'; then echo "the reader has code for the flash" >&2; exit 1; fi
 arm-none-eabi-size "$out/reader.elf" | tail -1

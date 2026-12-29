@@ -18,7 +18,7 @@ pub(crate) fn word(d: &[u8], o: usize) -> Option<u32> {
 const HEADER: u32 = 0x3635_3632;
 const MIB: usize = 1 << 20;
 /// Sizes that our screens are drawn for, each in an image of its own.
-const SCREENS: [(u32, u32); 2] = [(240, 320), (128, 160)];
+const SCREENS: [(u32, u32); 4] = [(240, 320), (128, 160), (120, 160), (160, 128)];
 
 pub struct Profile {
     /// Bytes of the chip; the dump may repeat it.

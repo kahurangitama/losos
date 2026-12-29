@@ -134,21 +134,21 @@ impl Shell {
 
     /// The first letter of every key down the right side, with the key of the selected contact.
     fn letter_index<H: Host>(&self, root: Obj, host: &H) {
-        let bar = root.rect(WIDE - 15, UNDER_TABS - pick(22, 14), 13, pick(248, 144)).fill(card(), 4);
+        let bar = root.rect(WIDE - 15, UNDER_TABS - pick(22, 14), 13, fit(248, 144, 106)).fill(card(), 4);
         let now = key_of(host.contacts().initial(self.found[self.sel] as usize)).map(|k| k.0);
         for (k, letters) in alphabet().iter().enumerate() {
-            let y = k as i32 * pick(31, 18);
+            let y = k as i32 * fit(31, 18, 13);
             let first = &letters[..letters.chars().next().map_or(0, |c| c.len_utf8())];
             if now == Some(k) {
-                let b = bar.rect(0, y, 13, pick(31, 18)).fill(off(), 4);
-                b.label(0, pick(3, 1), 13, Font::Caption, ink(), Align::Center, first);
+                let b = bar.rect(0, y, 13, fit(31, 18, 13)).fill(off(), 4);
+                b.label(0, fit(3, 1, -1), 13, Font::Caption, ink(), Align::Center, first);
                 let mut t = Text::new();
                 t.say("{}", &[&(k + 2)]);
                 if !COMPACT {
                     b.label(0, 17, 13, Font::Caption, accent2(), Align::Center, t.as_str());
                 }
             } else {
-                bar.label(0, y + pick(9, 1), 13, Font::Caption, ink2(), Align::Center, first);
+                bar.label(0, y + fit(9, 1, -1), 13, Font::Caption, ink2(), Align::Center, first);
             }
         }
     }
@@ -157,7 +157,7 @@ impl Shell {
     fn letter_box(&self, root: Obj, (k, n): (usize, usize)) {
         let letters = alphabet()[k];
         let mut buf = [0; 4];
-        let b = root.rect(pick(28, 8), pick(104, 58), WIDE - pick(64, 16), pick(124, 126)).fill(card(), 12).border(sel_line(), 1);
+        let b = root.rect(pick(28, 8), fit(104, 58, 40), WIDE - pick(64, 16), fit(124, 126, 98)).fill(card(), 12).border(sel_line(), 1);
         let big = letters.chars().nth(n).unwrap_or(' ').encode_utf8(&mut buf);
         b.label(0, 9, WIDE - pick(66, 18), Font::Clock, ink(), Align::Center, big);
         let count = letters.chars().count() as i32;
@@ -266,7 +266,7 @@ impl Shell {
         for i in 0..9 {
             let (n, on) = (i as i32, i == self.sel);
             let who = all.favourite(i as u8 + 1);
-            let b = root.rect(8 + n % 3 * pick(76, 53), pick(86, 58) + n / 3 * pick(70, 44), pick(72, 49), pick(66, 42));
+            let b = root.rect(8 + n % 3 * fit(76, 53, 67), fit(86, 58, 58) + n / 3 * fit(70, 44, 30), fit(72, 49, 63), fit(66, 42, 29));
             if on {
                 b.fill(sel(), 8).border(sel_line(), 1);
             } else if who.is_some() || i == 0 {
@@ -276,15 +276,15 @@ impl Shell {
             }
             let name = match who {
                 Some(c) => {
-                    avatar(b, pick(21, 16), pick(9, 7), 28, Some(all.name(c)));
+                    avatar(b, fit(21, 16, 25), fit(9, 7, 1), fit(28, 28, 26), Some(all.name(c)));
                     all.name(c).split(' ').next().unwrap_or("")
                 }
                 None if i == 0 => {
-                    b.rect(pick(21, 16), pick(9, 7), 28, 28).fill(off(), 14).icon(7, 7, &icons::PHONE_14, info());
+                    b.rect(fit(21, 16, 25), fit(9, 7, 0), 28, 28).fill(off(), 14).icon(7, 7, &icons::PHONE_14, info());
                     tr("Voicemail")
                 }
                 None => {
-                    b.icon(pick(28, 20), pick(16, 14), &icons::PLUS_14, ink2());
+                    b.icon(fit(28, 20, 31), fit(16, 14, 7), &icons::PLUS_14, ink2());
                     tr("Assign")
                 }
             };
@@ -292,11 +292,11 @@ impl Shell {
             if !COMPACT {
                 b.label(2, 45, 66, Font::Caption, color, Align::Center, name).ellipsis(14);
             }
-            let chip = b.rect(pick(4, 2), pick(4, 2), 16, 16).fill(off(), 4).border(ink3(), 1);
+            let chip = b.rect(pick(4, 2), fit(4, 2, 5), 16, 16).fill(off(), 4).border(ink3(), 1);
             let mut t = Text::new();
             t.say("{}", &[&(i + 1)]);
             chip.label(-1, 0, 16, Font::Caption, ink(), Align::Center, t.as_str());
-            b.rect(pick(15, 13), pick(6, 4), 3, 3).fill(accent2(), 1);
+            b.rect(pick(15, 13), fit(6, 4, 7), 3, 3).fill(accent2(), 1);
         }
         let who = all.favourite(self.sel as u8 + 1);
         keys(root, if who.is_some() { "Options" } else { "" }, if who.is_some() { "Dial" } else if self.sel == 0 { "" } else { "Assign" }, "Back");
@@ -314,7 +314,7 @@ impl Shell {
         let note = sc_nui::text_width(Font::Caption, t.as_str().as_bytes());
         root.label(8, 21, WIDE - 24 - note, Font::Title, ink(), Align::Left, all.name(i)).ellipsis(18);
         title_note(root, t.as_str());
-        avatar(root, (WIDE - 40) / 2, pick(44, 41), 40, Some(all.name(i)));
+        avatar(root, if FLAT { 8 } else { (WIDE - 40) / 2 }, pick(44, 41), 40, Some(all.name(i)));
         let favourite = all.key(i) != 0;
         if favourite && !COMPACT {
             let name = tr("favourite");
@@ -332,16 +332,16 @@ impl Shell {
         ];
         for (n, (ic, color, name)) in tiles.into_iter().enumerate() {
             let on = self.sel == n + 1;
-            let b = root.rect(8 + n as i32 * pick(57, 40), pick(104, 86), pick(53, 35), pick(36, 26)).fill(if on { sel() } else { card() }, 8).border(if on { sel_line() } else { line() }, 1);
+            let b = root.rect(fit(8, 8, 56) + n as i32 * pick(57, 40), fit(104, 86, 48), pick(53, 35), pick(36, 26)).fill(if on { sel() } else { card() }, 8).border(if on { sel_line() } else { line() }, 1);
             b.icon(pick(19, 9), pick(4, 5), ic, color);
             if !COMPACT {
                 b.label(0, 19, 51, Font::Caption, if on { ink() } else { ink2() }, Align::Center, tr(name));
             } else if on {
                 // what the chosen sign does, once for all of them
-                root.label(8, 158, WIDE - 16, Font::Caption, ink2(), Align::Center, tr(name));
+                root.label(8, fit(0, 158, 126), WIDE - 16, Font::Caption, ink2(), Align::Center, tr(name));
             }
         }
-        let r = root.rect(4, pick(145, 118), WIDE - 8, ROW2 - 2);
+        let r = root.rect(4, fit(145, 118, 87), WIDE - 8, pick(ROW2 - 2, 35));
         r.icon(6, 10, &icons::PHONE_14, if self.sel == 0 { WHITE } else { accent() });
         let number = phone_number(all.number(i));
         r.label(28, 1, WIDE - 44, Font::Body, ink(), Align::Left, if number.as_str().is_empty() { tr("No number") } else { number.as_str() });

@@ -93,7 +93,7 @@ impl Shell {
         let (all, typed) = (host.contacts(), self.dialled().as_bytes());
         let mut found = ([0; 3], 0);
         if typed.len() > 1 {
-            for i in (0..all.len()).filter(|&i| all.find(i, typed).is_some()).take(3) {
+            for i in (0..all.len()).filter(|&i| all.find(i, typed).is_some()).take(if FLAT { 2 } else { 3 }) {
                 found.0[found.1] = i;
                 found.1 += 1;
             }
@@ -113,7 +113,7 @@ impl Shell {
     pub(crate) fn dial<H: Host>(&mut self, root: Obj, host: &H) {
         title(root, "Dialling");
         title_note(root, "SIM 1");
-        let c = root.rect(8, FIELD, WIDE - 16, pick(62, 50)).fill(raised(), 10).border(sel_line(), 1);
+        let c = root.rect(8, FIELD, WIDE - 16, fit(62, 50, 34)).fill(raised(), 10).border(sel_line(), 1);
         let n = self.number_len;
         let number = phone_number(self.dialled());
         let (font, top, h) = match sc_nui::text_width(Font::DisplayTitle, number.as_str().as_bytes()) {
@@ -122,7 +122,7 @@ impl Shell {
             _ => (Font::Caption, 11, 14),
         };
         if n == 0 {
-            c.label(0, pick(21, 15), WIDE - 18, Font::Body, ink2(), Align::Center, tr("Enter a number"));
+            c.label(0, fit(21, 15, 7), WIDE - 18, Font::Body, ink2(), Align::Center, tr("Enter a number"));
         } else {
             let w = sc_nui::text_width(font, number.as_str().as_bytes());
             let x = (WIDE - 18 - w - 4) / 2;
@@ -142,7 +142,7 @@ impl Shell {
                 b'+' if self.dialled().starts_with("+380") => 13,
                 _ => 0,
             };
-            if full > n {
+            if full > n && !FLAT {
                 let mut t = Text::new();
                 t.say(crate::lang::plural(full - n, "{} more digit", "{} more digits|few", "{} more digits"), &[&(full - n)]);
                 c.label(0, pick(33, 30), WIDE - 18, Font::Caption, ink2(), Align::Center, t.as_str());
@@ -156,7 +156,7 @@ impl Shell {
             root.label(10, 116, WIDE - 40, Font::Caption, info(), Align::Left, tr("MATCHES"));
         }
         for (row, &i) in found[..count].iter().enumerate() {
-            let r = root.rect(4, pick(135, 92) + row as i32 * pick(ROW2, 33), WIDE - 8, ROW2 - 2);
+            let r = root.rect(4, fit(135, 92, 77) + row as i32 * pick(ROW2, 33), WIDE - 8, ROW2 - 2);
             let on = self.sel == row + 1;
             avatar(r, 4, 5, 24, Some(all.name(i)));
             let part = all.find(i, self.dialled().as_bytes());
@@ -191,14 +191,16 @@ impl Shell {
         title_note(root, "SIM 1");
         let number = c.number();
         let name = name_of(host.contacts(), number);
-        let (x, y) = ((WIDE - 76) / 2, pick(50, 39));
+        let (x, y) = if FLAT { (10, 50) } else { ((WIDE - 76) / 2, pick(50, 39)) };
+        // what stands under the picture, or beside it
+        let (at, room) = if FLAT { (94, WIDE - 100) } else { (8, WIDE - 16) };
         root.rect(x + 5, y + 5, 66, 66).fill(raised(), 32);
         root.ring(x, y, 76, 5, 100, [sel(), sel(), raised()]);
         root.ring(x + 6, y + 6, 64, 2, 100, [good(), good(), raised()]);
         let picture = avatar(root, x + 10, y + 10, 56, name);
         let grouped = phone_number(number);
         let who = name.unwrap_or(if number.is_empty() { tr("Unknown number") } else { grouped.as_str() });
-        root.label(8, pick(132, 115), WIDE - 16, Font::Headline, ink(), Align::Center, who).ellipsis(20);
+        root.label(at, fit(132, 115, 58), room, Font::Headline, ink(), Align::Center, who).ellipsis(20);
         if name.is_some() && !COMPACT {
             root.label(8, 152, WIDE - 16, Font::Caption, ink2(), Align::Center, grouped.as_str());
         }
@@ -206,9 +208,9 @@ impl Shell {
         if active {
             let _ = write!(t, "{:02}:{:02}", c.seconds / 60, c.seconds % 60);
             let w = sc_nui::text_width(Font::DisplayTitle, t.as_str().as_bytes());
-            let x = (WIDE - w - 12) / 2;
-            root.rect(x, pick(178, 145), 6, 6).fill(good(), 3);
-            root.label(x + 12, pick(168, 135), w + 2, Font::DisplayTitle, ink(), Align::Left, t.as_str());
+            let x = at + (room - w - 12) / 2;
+            root.rect(x, fit(178, 145, 94), 6, 6).fill(good(), 3);
+            root.label(x + 12, fit(168, 135, 84), w + 2, Font::DisplayTitle, ink(), Align::Left, t.as_str());
         } else {
             let _ = t.write_str(tr(match c.state {
                 CallState::Dialling => "Calling...",
@@ -217,15 +219,15 @@ impl Shell {
                 CallState::Ending => "Ending the call",
                 _ => ended(c.cause),
             }));
-            root.label(8, pick(172, 137), WIDE - 16, Font::Headline, accent(), Align::Center, t.as_str()).ellipsis(20);
+            root.label(at, fit(172, 137, 84), room, Font::Headline, accent(), Align::Center, t.as_str()).ellipsis(20);
         }
         if matches!(c.state, CallState::Dialling | CallState::Ringing | CallState::Incoming) {
-            self.call_dots = Some((core::array::from_fn(|i| root.rect(WIDE / 2 - 17 + 14 * i as i32, pick(200, 164), 6, 6).fill(accent(), 3)), picture));
+            self.call_dots = Some((core::array::from_fn(|i| root.rect(at + room / 2 - 17 + 14 * i as i32, fit(200, 164, 112), 6, 6).fill(accent(), 3)), picture));
         }
         if active && !(COMPACT && self.tones.as_str().is_empty()) {
             let tones = self.tones.as_str();
             let (text, color) = if tones.is_empty() { (tr("2G, regular voice quality"), ink2()) } else { (tones, ink()) };
-            root.label(8, pick(198, 164), WIDE - 16, Font::Caption, color, Align::Center, text);
+            root.label(at, fit(198, 164, 114), room, Font::Caption, color, Align::Center, text);
         }
         if !COMPACT && c.alive() && c.state != CallState::Incoming && c.state != CallState::Ending {
             for (x, icon, name, on) in [(65, &icons::VOLUME_14, tr("Loud"), c.speaker), (122, &icons::KEYPAD_14, tr("Keys"), active && !self.tones.as_str().is_empty())] {

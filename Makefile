@@ -36,7 +36,7 @@ FAST_APPS    = nes gb music gallery video demo3d racer kingdoms ember camera rec
 # Files of the languages, named by their code; used by several rules below
 LANGS        = $(basename $(notdir $(wildcard lang/*.txt)))
 INPUTS       = $(basename $(notdir $(wildcard lang/input/*.txt)))
-.PHONY: fw-compact installer installer-test exts bundled store store-sim store-serve lang input fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot
+.PHONY: FORCE fw-compact installer installer-test exts bundled store store-sim store-serve lang input fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot
 test:
 	$(CARGO) test
 
@@ -150,13 +150,16 @@ fw: vendor/ergo/e281/src/pinmap.rs bundled
 	python3 -B tools/ramgaps.py build/target/$(TARGET)/release/e281
 	./tools/check_release.sh build/target/$(TARGET)/release/e281 build/e281.bin
 
-# The same for phones with a display of 128x160: the small design instead of the large one. It needs the passport of a phone.
-fw-compact: vendor/ergo/e281/src/pinmap.rs bundled
+# The same for phones with a small display: one image for each size, with the small design instead of the large one. They need the passport of
+# a phone (tools/installer).
+SMALL = 128x160 120x160 160x128
+fw-compact: $(SMALL:%=build/e281-%.bin)
+build/e281-%.bin: vendor/ergo/e281/src/pinmap.rs bundled FORCE
 	mkdir -p build
-	$(CARGO) build -p dev-e281 --bin e281 --features store,compact --release --target $(TARGET) $(BUILD_STD) --target-dir build/target/compact
-	arm-none-eabi-objcopy -O binary build/target/compact/$(TARGET)/release/e281 build/e281-128x160.bin
-	arm-none-eabi-size build/target/compact/$(TARGET)/release/e281
-	./tools/check_release.sh build/target/compact/$(TARGET)/release/e281 build/e281-128x160.bin
+	$(CARGO) build -q -p dev-e281 --bin e281 --features store,$(if $(filter 128x160,$*),compact,s$*) --release --target $(TARGET) $(BUILD_STD) --target-dir build/target/s$*
+	arm-none-eabi-objcopy -O binary build/target/s$*/$(TARGET)/release/e281 $@
+	./tools/check_release.sh build/target/s$*/$(TARGET)/release/e281 $@
+FORCE:
 
 # Debug artifact: separate target dir so the release build is never contaminated by the feature.
 DEBUG_DIR = build/target/debug-console
