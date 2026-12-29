@@ -93,6 +93,9 @@ static SC_PHONE: [u32; sc_hal::phone::WORDS] = [0; sc_hal::phone::WORDS];
 
 /// The phone this image was made ready for; None = the board it was built for.
 pub fn phone() -> Option<sc_hal::phone::Phone<'static>> {
+    if cfg!(feature = "start-check") {
+        return None; // the installer's program has no room for one
+    }
     static mut KNOWN: Option<Option<sc_hal::phone::Phone<'static>>> = None;
     // SAFETY: read as it lies in the image, not as the compiler saw it (it was filled in later); one core, and it never changes.
     unsafe {

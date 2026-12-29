@@ -11,6 +11,8 @@
 //! | 21 light | percent, 0; or 1000 + the bare value, as the vendor writes it | |
 //! | 24 analog | register of the analog die, 0 | its value: only read |
 //! | 23 line | GPIO, level | |
+//! | 25 sound | 0 off, 1 tone (its loudness), 9 listen, 10 loudspeaker on, 11 amplifier (0 = A, 1 = B); value | what `audio::bench::set` gives |
+//! | 26 jack | | the four readings of the headset detector, 1 if they mean "plugged in"; the reading by which the vendor chooses the amplifier |
 //! | 32 image | bytes, how many of them stay in use | |
 //! | 33 part | offset, bytes (multiple of 4) | the bytes come behind the request; the answer has their sum |
 //! | 34 go | | then the image runs, and this program is gone |
@@ -19,7 +21,7 @@
 #![cfg(target_os = "none")]
 mod launch;
 use sc_hal::{Keypad, LcdBus};
-use soc_sc6531e::{hw, lcd, periph::SprdKeypad};
+use soc_sc6531e::{audio, hw, lcd, power, periph::SprdKeypad};
 
 const RAM: usize = 0x0400_0000;
 const RAM_WORDS: usize = (4 << 20) / 4;
@@ -132,6 +134,22 @@ pub unsafe extern "C" fn check(what: u32, at: u32, n: u32, to: *mut u32) -> i32 
         24 if (0x8200_1000..0x8200_1800).contains(&at) && at % 4 == 0 => {
             to[0] = hw::adi_read_checked(at).unwrap_or(u32::MAX);
             1
+        }
+        // the loudness is limited in `bench`; the loudspeaker is always silent while it or its amplifier changes
+        25 if matches!((at, n), (0 | 9, 0) | (1, 0..=1000) | (10 | 11, 0..=1)) => {
+            let set = |what: u32, v: u32| audio::bench::set(what << 24 | v);
+            if at == 11 {
+                set(10, 0);
+                audio::tune_set(0, n as u8 + 1);
+            }
+            let Some(a) = set(if at == 11 { 10 } else { at }, if at == 11 { 1 } else { n }) else { return -1 };
+            to.copy_from_slice(&a);
+            8
+        }
+        26 => {
+            let jack = power::jack_raw();
+            to[..3].copy_from_slice(&[u32::from_le_bytes(jack), audio::voice::plugged(jack) as u32, power::speaker_select_reading().map_or(u32::MAX, |v| v as u32)]);
+            3
         }
         32 => if launch::room(at as usize, n as usize) { 0 } else { -1 },
         // SAFETY: the caller has `n` bytes at `to`, it took them in just now.

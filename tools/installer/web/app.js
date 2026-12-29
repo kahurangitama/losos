@@ -18,12 +18,12 @@ const T = {
     profile: 'Зберегти опис телефона', profilewhy: 'Допоможи додати свою модель: у цьому файлі лише будова телефона, без особистих даних.',
     end: 'Готово. Від’єднай кабель, вийми й постав батарею: телефон увімкнеться як завжди.',
     try: 'Перевірити, чи запуститься', trywhy: 'LOSOS′ на хвилину ввімкне пам’ять, екран і клавіші цього телефона. У телефоні нічого не зміниться.',
-    trial: 'Пробний запуск', t_ram: 'Оперативна пам’ять', t_panel: 'Екран', t_panel2: 'Другий екран', t_keys: 'Клавіші', t_wait: 'перевіряю…', t_ok: 'працює',
+    trial: 'Пробний запуск', t_ram: 'Оперативна пам’ять', t_panel: 'Екран', t_panel2: 'Другий екран', t_keys: 'Клавіші', t_sound: 'Звук', t_wait: 'перевіряю…', t_ok: 'працює',
     ram_bad: 'читається з помилками', ram_new: 'незнайома мікросхема', panel_new: 'не впізнано, тому ми його не вмикали', see: 'Що зараз на головному екрані телефона?', see2: 'А на другому, малому екрані? Він може бути зовні, на кришці.',
     see_yes: 'Кольорові смуги', see_odd: 'Щось, але не так', see_glow: 'Світиться, але порожній', see_no: 'Зовсім чорний', seeagain: 'Пробую ввімкнути світло інакше. А тепер?', glows: 'світиться, але без картинки', odd: 'вмикається, але картинка неправильна', dark: 'не ввімкнувся',
-    press: 'Натисни на телефоні кожну клавішу, також бокові та ввімкнення (коротко). Натиснуті світяться на малюнку.', pressed: 'натиснуто', which: 'Цієї клавіші ми не знаємо. Що це?', volume_up: 'Гучність +', volume_down: 'Гучність −', camera: 'Камера', torch: 'Ліхтарик', lid: 'Кришка', another: 'Інша', enough: 'Це всі клавіші', stop: 'завершено',
+    press: 'Натисни на телефоні кожну клавішу, також бокові та ввімкнення (коротко). Натиснуті світяться на малюнку.', pressed: 'натиснуто', which: 'Цієї клавіші ми не знаємо. Що це?', volume_up: 'Гучність +', volume_down: 'Гучність −', camera: 'Камера', torch: 'Ліхтарик', lid: 'Кришка', another: 'Інша', enough: 'Це всі клавіші', hearing: 'Слухай телефон: він тихо пищить тричі. Чуєш?', hear_yes: 'Чую', hear_louder: 'Не чую, гучніше', hear_again: 'Повторити', hear_no: 'Пропустити звук', silent: 'не чути', skipped: 'пропущено', stop: 'завершено',
     run: 'Запустити LOSOS′ зараз', runwhy: 'Без встановлення: система працює лише з оперативної пам’яті. Вийми батарею, і телефон стане таким, як був. Перед запуском вийми SIM-карту.',
-    sending: 'Передаю LOSOS′ у телефон', ran: 'LOSOS′ запускається', rantext: 'Подивися на телефон: за кілька секунд з’явиться заставка. Від’єднай кабель, якщо хочеш. Дзвінки, камера, звук і Bluetooth на цій моделі поки вимкнені: їх ще ніхто не перевіряв.', ranend: 'Щоб повернути рідну систему, вийми й постав батарею.',
+    sending: 'Передаю LOSOS′ у телефон', ran: 'LOSOS′ запускається', rantext: 'Подивися на телефон: за кілька секунд з’явиться заставка. Від’єднай кабель, якщо хочеш. Дзвінки, камера й Bluetooth на цій моделі поки вимкнені, а звук працює, якщо ти його почув під час перевірки.', ranend: 'Щоб повернути рідну систему, вийми й постав батарею.',
     trialend: 'Перевірку закінчено', trialsave: 'Збережи результат і надішли його нам: за ним ми додамо цей телефон. Особистих даних у ньому немає.', trialbtn: 'Зберегти результат',
     e_browser: 'Цей браузер не вміє працювати з USB', e_browser_t: 'Відкрий сторінку в Chrome або Edge на комп’ютері.',
     e_none: 'Телефон не вибрано', e_none_t: 'Якщо він не з’явився у вікні, вийми батарею на 5 секунд і спробуй наступну клавішу: вона вже світиться на малюнку.',
@@ -51,12 +51,12 @@ const T = {
     profile: 'Save the phone’s description', profilewhy: 'Help us add your model: this file holds only how the phone is built, nothing personal.',
     end: 'Done. Unplug the cable, take the battery out and put it back: the phone starts as always.',
     try: 'Check whether it will start', trywhy: 'For a minute LOSOS′ switches on this phone’s memory, screen and keys. Nothing in the phone changes.',
-    trial: 'Trial start', t_ram: 'Working memory', t_panel: 'Screen', t_panel2: 'Second screen', t_keys: 'Keys', t_wait: 'checking…', t_ok: 'works',
+    trial: 'Trial start', t_ram: 'Working memory', t_panel: 'Screen', t_panel2: 'Second screen', t_keys: 'Keys', t_sound: 'Sound', t_wait: 'checking…', t_ok: 'works',
     ram_bad: 'reads with errors', ram_new: 'an unknown chip', panel_new: 'not recognised, so we did not switch it on', see: 'What is on the phone’s main screen now?', see2: 'And on the second, small screen? It may be outside, on the lid.',
     see_yes: 'Coloured bars', see_odd: 'Something, but wrong', see_glow: 'It glows, but is empty', see_no: 'All black', seeagain: 'Trying another way to switch the light on. And now?', glows: 'glows, but shows no picture', odd: 'comes on, but the picture is wrong', dark: 'did not come on',
-    press: 'Press every key on the phone, those on the side and the power key (briefly) too. The ones you pressed glow in the picture.', pressed: 'pressed', which: 'We do not know this key. What is it?', volume_up: 'Volume +', volume_down: 'Volume −', camera: 'Camera', torch: 'Torch', lid: 'The lid', another: 'Another one', enough: 'That is all the keys', stop: 'finished',
+    press: 'Press every key on the phone, those on the side and the power key (briefly) too. The ones you pressed glow in the picture.', pressed: 'pressed', which: 'We do not know this key. What is it?', volume_up: 'Volume +', volume_down: 'Volume −', camera: 'Camera', torch: 'Torch', lid: 'The lid', another: 'Another one', enough: 'That is all the keys', hearing: 'Listen to the phone: it beeps softly three times. Do you hear it?', hear_yes: 'I hear it', hear_louder: 'No, make it louder', hear_again: 'Play it again', hear_no: 'Skip the sound', silent: 'not heard', skipped: 'skipped', stop: 'finished',
     run: 'Start LOSOS′ now', runwhy: 'Nothing is installed: the system runs from working memory only. Take the battery out and the phone is as it was. Take the SIM card out before you start.',
-    sending: 'Sending LOSOS′ to the phone', ran: 'LOSOS′ is starting', rantext: 'Look at the phone: the start picture comes in a few seconds. You may unplug the cable. Calls, camera, sound and Bluetooth are off on this model for now: nobody has tried them yet.', ranend: 'To get the original system back, take the battery out and put it back.',
+    sending: 'Sending LOSOS′ to the phone', ran: 'LOSOS′ is starting', rantext: 'Look at the phone: the start picture comes in a few seconds. You may unplug the cable. Calls, camera and Bluetooth are off on this model for now; sound works if you heard it during the check.', ranend: 'To get the original system back, take the battery out and put it back.',
     trialend: 'The check is finished', trialsave: 'Save the result and send it to us: with it we can add this phone. It holds nothing personal.', trialbtn: 'Save the result',
     e_browser: 'This browser cannot use USB', e_browser_t: 'Open the page in Chrome or Edge on a computer.',
     e_none: 'No phone was chosen', e_none_t: 'If it did not show up in the window, take the battery out for 5 seconds and try the next key: it glows in the picture already.',
@@ -156,7 +156,7 @@ function told(e) {
 async function trial(p, dump) {
   const phone = live, report = { profile: p, trial: {} };
   live = null;
-  const state = { t_ram: 't_wait', t_panel: '', t_keys: '' };
+  const state = { t_ram: 't_wait', t_panel: '', t_keys: '', t_sound: '' }, parts = [];
   let note = '', done = false, mainWorks = false, keep = false;
   const draw = () => {
     show('trial');
@@ -178,7 +178,7 @@ async function trial(p, dump) {
     await phone.pins(p.pins);
     await phone.lines(p.lines);
     const places_ = [...new Map(p.panels.map(x => [x.select, x])).values()].sort((a, b) => a.select - b.select), two = places_.length > 1 && places_.every(x => x.lines?.length);
-    if (two) { delete state.t_keys; Object.assign(state, { t_panel2: '', t_keys: '' }); }
+    if (two) { delete state.t_keys; delete state.t_sound; Object.assign(state, { t_panel2: '', t_keys: '', t_sound: '' }); }
     report.trial.panels = [];
     report.trial.analog = { before: await phone.analog() };
     // all are asked before one gets a command
@@ -230,21 +230,46 @@ async function trial(p, dump) {
       await new Promise(r => setTimeout(r, 25));
     }
     $('answers').replaceChildren();
+    await sound(phone, report.trial, parts, ask, (s, n) => { state.t_sound = s; note = n; draw(); marks(); });
     await phone.light(0);
     const system = ram.ok && mainWorks && await files.system.catch(() => null);
     keep = !!system;
     if (keep) live = phone;
-    $('run').onclick = () => start(phone, dump, system);
+    $('run').onclick = () => start(phone, dump, system, parts);
     note = 'trialsave'; done = true; draw(); marks();
     $('trialsave').onclick = () => save('phone-check.json', JSON.stringify(report, null, 1), 'application/json');
   } catch (e) { keep = false; live = null; told(e); } finally { if (!keep) await phone.close(); }
 }
-async function start(phone, dump, system) {
+// From the quietest up, each step only when it is asked for; then the chip's other amplifier, from the quietest again.
+const LEVELS = [60, 120, 250, 500, 1000];
+async function sound(phone, report, parts, ask, tell) {
+  tell('t_wait', '');
+  const jack = await phone.jack(), told = report.sound = { jack, tries: [] };
+  let heard = null;
+  tries: for (const amplifier of [1, 0]) {
+    await phone.speaker(amplifier);
+    for (let i = 0; i < LEVELS.length;) {
+      await phone.beeps(LEVELS[i]);
+      tell('t_wait', 'hearing');
+      const a = await ask(['hear_yes', 'hear_louder', 'hear_again', 'hear_no']);
+      tell('t_wait', '');
+      if (a === 'hear_again') continue;
+      told.tries.push([amplifier, LEVELS[i], a]);
+      if (a === 'hear_yes') { heard = amplifier; await phone.sound(LEVELS[i]); told.microphone = await phone.hear(); break tries; }
+      if (a === 'hear_no') break tries;
+      i++;
+    }
+  }
+  await phone.soundOff();
+  if (heard !== null) { parts.push('sound'); if (!jack.plugged) parts.push('jack'); if (!heard) parts.push('amplifierA'); }
+  tell(heard !== null ? 't_ok' : told.tries.at(-1)[2] === 'hear_no' ? 'skipped' : 'silent', '');
+}
+async function start(phone, dump, system, parts) {
   live = null;
   last = () => {};
   try {
     show('work'); progress(0, t('sending'), t('runwhy'));
-    await phone.run(await ready(await files.wasm, dump, system), x => progress(x, t('sending'), t('runwhy')));
+    await phone.run(await ready(await files.wasm, dump, system, parts), x => progress(x, t('sending'), t('runwhy')));
     show('ran');
   } catch (e) { told(e); } finally { await phone.close(); }
 }

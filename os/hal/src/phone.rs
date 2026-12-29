@@ -28,6 +28,10 @@ pub enum Part {
     Modem = 1,
     Bluetooth = 2,
     Sound = 3,
+    /// The headset detector tells "none" when there is none. Without this the sound always goes to the loudspeaker.
+    Jack = 4,
+    /// The loudspeaker was heard with amplifier A only, not with B.
+    AmplifierA = 5,
 }
 
 #[derive(Clone, Copy)]

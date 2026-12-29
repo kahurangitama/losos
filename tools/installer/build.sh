@@ -10,7 +10,7 @@ cargo build -q --release -p phone-check --target $t -Z build-std=core -Z build-s
 arm-none-eabi-objcopy --weaken-symbol=_start --weaken-symbol=memcpy --weaken-symbol=memset --weaken-symbol=memmove --weaken-symbol=memcmp \
     "${CARGO_TARGET_DIR:-build/target}/$t/release/libphone_check.a" "$out/check.a"
 arm-none-eabi-gcc -Os -march=armv5te -mthumb -ffreestanding -fno-delete-null-pointer-checks -fno-strict-aliasing -funsigned-char \
-    -ffunction-sections -fdata-sections -nostdlib -Wall -DCHIP=1 -I"$r/usb" -Wl,--gc-sections -T"$r/usb/reader.ld" \
+    -ffunction-sections -fdata-sections -nostdlib -Wall -DCHIP=1 -I"$r/usb" -Wl,--gc-sections -T"$r/reader.ld" \
     "$r/usb/start.s" "$r/usb/usbio.c" "$r/usb/common.c" "$r/reader.c" \
     "$out/check.a" -Wl,-z,noexecstack -lgcc -o "$out/reader.elf"
 arm-none-eabi-objcopy -O binary -j .text "$out/reader.elf" "$out/reader.bin"

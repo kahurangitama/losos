@@ -175,6 +175,17 @@ export class Phone {
     for (let a = 0x82001400; a < 0x82001600; a += 4) all[a.toString(16)] = (await this.#ask(24, a, 0, 4))[0];
     return all;
   }
+  /** The tone on the loudspeaker, 0 = silent. The program in the phone lets no more than 1000 through, about as loud as music at its most. */
+  async sound(level) { await this.#ask(25, 1, level, 32, 20000); }
+  /** Loudspeaker ready and silent. The chip has two amplifiers for it, a board uses one: 1 = B, 0 = A. */
+  async speaker(amplifier) { await this.sound(0); await this.#ask(25, 11, amplifier, 32, 20000); }
+  /** How loud the tone is at the phone's own microphone, whatever anybody says to hear. */
+  async hear() { const [, sum, steady, peak] = await this.#ask(25, 9, 0, 32, 20000); return { sum, steady, peak }; }
+  async soundOff() { await this.#ask(25, 0, 0, 32, 20000); }
+  /** Three short tones. */
+  async beeps(level) { for (let i = 0; i < 3; i++) { await this.sound(level); await wait(250); await this.sound(0); await wait(150); } }
+  /** The headset detector and the reading by which the vendor's software chooses the amplifier. */
+  async jack() { const [raw, plugged, choice] = await this.#ask(26, 0, 0, 12); return { raw, plugged: plugged === 1, choice }; }
   /** Our system from the phone's external RAM: nothing of it goes to the flash, and without power it is gone. After `trial`. */
   async run(image, told = () => {}) {
     const len = image.length, stays = new DataView(image.buffer, image.byteOffset).getUint32(0x2c, true) - 0x100000;
@@ -224,9 +235,17 @@ async function analyser(wasm, dump, what) {
 }
 /** What the phone is made of: the analyser in WebAssembly. */
 export async function profile(wasm, dump) { return JSON.parse(new TextDecoder().decode(await analyser(wasm, dump, 'profile'))); }
-/** Our system made ready for that phone: its passport goes to the place that the image names at 0x30. */
-export async function ready(wasm, dump, image) {
-  const pass = await analyser(wasm, dump, 'passport'), v = new DataView(image.buffer, image.byteOffset), at = v.getUint32(0x30, true) - 0x100000;
+/** Parts of a passport that are used only once they were tried (`Part` in os/hal/src/phone.rs). */
+export const PARTS = { sound: 3, jack: 4, amplifierA: 5 };
+function tried(pass, parts) {
+  const w = new Uint32Array(pass.slice().buffer), n = w[1];
+  for (const p of parts) w[3] |= 1 << PARTS[p];
+  w[2] = w.subarray(3, n).reduce((a, x) => (a << 3 | a >>> 29) + x >>> 0, n - 3);
+  return new Uint8Array(w.buffer);
+}
+/** Our system made ready for that phone: its passport goes to the place that the image names at 0x30. `parts`: names of `PARTS`. */
+export async function ready(wasm, dump, image, parts = []) {
+  const pass = tried(await analyser(wasm, dump, 'passport'), parts), v = new DataView(image.buffer, image.byteOffset), at = v.getUint32(0x30, true) - 0x100000;
   if (v.getUint32(0x24, true) !== 0x544f4f42 || at < 0 || at + 4096 > image.length || image.subarray(at, at + 4096).some(b => b)) throw new Trouble('other', 'image');
   const out = image.slice();
   out.set(pass, at);

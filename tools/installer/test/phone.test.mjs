@@ -46,7 +46,7 @@ export function played(flash, spoil = {}) {
           this.log.push([what, at, n]);
           if (what === 23 && !n) this.low = at;
           const { ram = [1, 0x605, 0, 0], ids = [0, 0, 0x9106], presses = [] } = spoil;
-          const a = what === 16 ? ram : what === 24 ? [5] : what === 18 ? (at || this.low === 22 ? ids : this.low === 28 ? [0x9307, 0, 0] : [0, 0, 0]) : what === 22 ? [(presses[Math.min(this.at = (this.at ?? -1) + 1, presses.length - 1)] ?? -1) + 1, Math.min(this.at + 1, presses.length), presses.length && this.at > presses.length ? 1 : 0] : [];
+          const a = what === 16 ? ram : what === 25 ? [1, 900, 850, 700, 0, 0, 0, 0] : what === 26 ? spoil.jack ?? [0, 0, 2650] : what === 24 ? [5] : what === 18 ? (at || this.low === 22 ? ids : this.low === 28 ? [0x9307, 0, 0] : [0, 0, 0]) : what === 22 ? [(presses[Math.min(this.at = (this.at ?? -1) + 1, presses.length - 1)] ?? -1) + 1, Math.min(this.at + 1, presses.length), presses.length && this.at > presses.length ? 1 : 0] : [];
           out.push(new Uint8Array(new Uint32Array([0, what, at, n, ...a]).buffer));
           return { status: 'ok', bytesWritten: bytes.length };
         }
@@ -123,6 +123,15 @@ test('the trial tells what it saw, and sends commands only to a panel it knows',
   assert.deepEqual([(await q.keys([0, 23])).place, (await q.keys([0, 23])).place], [23, 0]);
   assert.equal(q.dev.log.at(-1)[1], 0b1001 << 8 | 0b10001);
 });
+test('the sound starts silent, and never without being switched off again', async () => {
+  const p = await met();
+  p.dev.log.length = 0;
+  await p.speaker(1); await p.beeps(60); await p.sound(60);
+  assert.deepEqual(await p.hear(), { sum: 900, steady: 850, peak: 700 });
+  await p.soundOff();
+  assert.deepEqual(p.dev.log.map(l => l.slice(1)), [[1, 0], [11, 1], [1, 60], [1, 0], [1, 60], [1, 0], [1, 60], [1, 0], [1, 60], [9, 0], [0, 0]]);
+  assert.deepEqual(await p.jack(), { raw: 0, plugged: false, choice: 2650 });
+});
 test('our system is sent whole, with the passport in its place', { skip: !process.env.SIGMA_FLASH }, async () => {
   const image = new Uint8Array(20001), v = new DataView(image.buffer), dump = new Uint8Array(readFileSync(process.env.SIGMA_FLASH));
   image.forEach((_, i) => { if (i < 4096 || i > 12288) image[i] = i * 7; });
@@ -130,6 +139,10 @@ test('our system is sent whole, with the passport in its place', { skip: !proces
   image.fill(0, 8192, 12288);
   const made = await ready(wasm, dump, image);
   assert.equal(Buffer.from(made.subarray(8192, 8196)).toString(), 'LPHN');
+  // what was tried is written down, and the sum fits again
+  const words = b => new Uint32Array(b.slice(8192, 12288).buffer), plain = words(made), more = words(await ready(wasm, dump, image, ['sound', 'jack', 'amplifierA']));
+  for (const w of [plain, more]) assert.equal(w[2], w.subarray(3, w[1]).reduce((a, x) => (a << 3 | a >>> 29) + x >>> 0, w[1] - 3));
+  assert.deepEqual([plain[3], more[3], more[1]], [0, 0b111000, plain[1]]);
   assert.ok(made.every((b, i) => (i >= 8192 && i < 12288) || b === image[i]));
   await assert.rejects(ready(wasm, dump, made), fails('other'), 'not twice');
   const p = await met({ part: true }), heard = [];
@@ -140,7 +153,7 @@ test('our system is sent whole, with the passport in its place', { skip: !proces
 test('the page can only ask for reading', () => {
   const s = readFileSync(new URL('../web/phone.js', import.meta.url), 'utf8');
   assert.ok(![...s.matchAll(/packet\((\d+)/g)].some(m => ![0, 1, 2, 3, 4].includes(+m[1])));
-  assert.ok([...s.matchAll(/#ask\((\d+)/g)].every(m => +m[1] <= 2 || +m[1] >= 16 && +m[1] <= 24 || +m[1] >= 32 && +m[1] <= 34));
+  assert.ok([...s.matchAll(/#ask\((\d+)/g)].every(m => +m[1] <= 2 || +m[1] >= 16 && +m[1] <= 26 || +m[1] >= 32 && +m[1] <= 34));
 });
 test('what is no firmware is refused', async () => { await assert.rejects(profile(wasm, flash), fails('strange')); });
 for (const [name, path, missing] of [['E281', process.env.STOCK_FLASH, []], ['Sigma', process.env.SIGMA_FLASH, []]]) {
