@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://kahurangitama.github.io/losos/"><img src="site/img/banner.png" width="100%" alt="LOSOS' - Swim against the bloat. A tiny operating system for phones with real buttons, written in Rust and ARM assembly"></a>
+<a href="https://kahurangitama.github.io/losos/"><img src="site/img/banner.png" width="100%" alt="LOSOS. New life for phones with real buttons. A small, fast operating system, written in Rust and ARM assembly"></a>
 
 <img src="https://img.shields.io/badge/status-experimental-ff4433?style=flat-square&labelColor=091820" alt="status: experimental">
 <img src="https://img.shields.io/badge/phone-Ergo%20E281-00b8dd?style=flat-square&labelColor=091820" alt="phone: Ergo%20E281">
@@ -10,11 +10,11 @@
 
 **[Website](https://kahurangitama.github.io/losos/)** &nbsp;·&nbsp; **[What works](#what-works)** &nbsp;·&nbsp; **[Run it](#run-it)** &nbsp;·&nbsp; **[Apps](#apps)** &nbsp;·&nbsp; **[Docs](#documentation)** &nbsp;·&nbsp; **[Issues](https://github.com/kahurangitama/losos/issues)**
 
-*Not so dumb, not so smart, just in between.*
+**[Check your phone in the browser](https://kahurangitama.github.io/losos/install/)**
 
 </div>
 
-## Why LOSOS'
+## Why LOSOS
 
 <table>
 <tr>
@@ -34,14 +34,14 @@
 <div align="center">
 <table>
 <tr>
-<td align="center"><img src="site/img/home.png" width="180" alt="Home"><br><sub>Home</sub></td>
-<td align="center"><img src="site/img/list.png" width="180" alt="Menu"><br><sub>Menu</sub></td>
-<td align="center"><img src="site/img/contacts.png" width="180" alt="Contacts"><br><sub>Contacts</sub></td>
+<td align="center"><img src="site/img/en/home.png" width="180" alt="Home"><br><sub>Home</sub></td>
+<td align="center"><img src="site/img/en/menu.png" width="180" alt="Menu"><br><sub>Menu</sub></td>
+<td align="center"><img src="site/img/en/contacts.png" width="180" alt="Contacts"><br><sub>Contacts</sub></td>
 </tr>
 <tr>
-<td align="center"><img src="site/img/control.png" width="180" alt="Control panel"><br><sub>Control panel</sub></td>
-<td align="center"><img src="site/img/settings.png" width="180" alt="Settings"><br><sub>Settings</sub></td>
-<td align="center"><img src="site/img/theme.png" width="180" alt="Themes"><br><sub>Themes</sub></td>
+<td align="center"><img src="site/img/en/control.png" width="180" alt="Control panel"><br><sub>Control panel</sub></td>
+<td align="center"><img src="site/img/en/settings.png" width="180" alt="Settings"><br><sub>Settings</sub></td>
+<td align="center"><img src="site/img/en/conv.png" width="180" alt="Messages"><br><sub>Messages</sub></td>
 </tr>
 </table>
 
@@ -49,7 +49,7 @@
 </div>
 
 > [!WARNING]
-> LOSOS' runs on one model so far, the **Ergo E281**, and is not ready to be your only phone: calls are experimental, there is no ringtone and no emergency calls.
+> LOSOS is installed on one model so far, the **Ergo E281**; on a Sigma X-style 281 Clik it has started from memory. It is not ready to be your only phone: calls are experimental, and you must not rely on it for emergency calls.
 > Flashing can make a phone unusable. Have a verified backup of the original firmware and a tested way to restore it.
 
 ## What works
@@ -67,7 +67,7 @@
 | ✅ | **USB storage** | the SD card as a disk on a computer; slow, about 0.1 MB/s |
 | 🧪 | **Camera** | preview and JPEG photos, no video recording ([camera](docs/refs/CAMERA.all.md)) |
 | 🧪 | **GSM registration, SMS in and out** | SIM slot 1; slot 2 is untested ([GSM](docs/refs/GSM.all.md)) |
-| 🧪 | **Phone calls** | incoming calls with voice both ways, vibration only, no ringtone; outgoing calls are untested ([GSM](docs/refs/GSM.all.md)) |
+| 🧪 | **Phone calls** | incoming calls with voice both ways; outgoing calls are not ready: the first one tried froze the phone ([GSM](docs/refs/GSM.all.md)) |
 | 🚧 | **GPRS** | attaches to the network; a data connection opened in 2 of 4 tries, not reliable yet; the chip has no EDGE |
 
 English is built in, other languages are packs on the card, Ukrainian included ([languages](docs/dist/LANGUAGES.ai.md)).
@@ -77,6 +77,7 @@ English is built in, other languages are packs on the card, Ukrainian included (
 | App | What it does |
 |---|---|
 | `books` | reads `.txt` files from `/books` (ASCII) |
+| `mail` | reads and sends mail (IMAP, SMTP) over the mobile internet; tried against a test server only |
 | `browser` | reads web pages as text over the mobile internet (`https`), finds words with DuckDuckGo; HTML files in `/www` on the card |
 | `calculator`, `calendar`, `clock` | calculator; month view; stopwatch and countdown timer |
 | `camera`, `gallery` | photos to `/DCIM`; picture viewer |
@@ -86,8 +87,11 @@ English is built in, other languages are packs on the card, Ukrainian included (
 | `video` | Motion-JPEG AVI films with PCM sound |
 | `nes`, `gb` | emulators, see below |
 | `racer`, `demo3d` | 3D game and 3D benchmark |
+| `ember` | Emberdeep, a 3D dungeon crawler |
 | `kingdoms` | Tiny Kingdoms, a turn-based strategy game, in English and Ukrainian |
 | `keys` | small example and key test |
+
+Install them from **[Caviar](https://kahurangitama.github.io/caviar/)**, the app store, on the phone or through the memory card.
 
 <details>
 <summary><b>NES app</b>: ROMs, controls, tests</summary>
@@ -236,5 +240,5 @@ Settings > USB storage hands the SD card to a computer. `os/usb-msc` is the prot
 ## Contributing
 
 Useful help: Rust or ARM assembly for the kernel and drivers, new `.cvr` apps, ports to other SC6531E phones (`vendor/<maker>/<model>`),
-and tests on a real Ergo E281. Start with an [issue](https://github.com/kahurangitama/losos/issues). Never attach firmware dumps: they hold
-the vendor's code and your phone's IMEI.
+and tests on a real Ergo E281. Start with an [issue](https://github.com/kahurangitama/losos/issues). Never attach firmware dumps to it: they hold
+the vendor's code and your phone's IMEI. To help with a new model, use the [check](https://kahurangitama.github.io/losos/install/): it wipes the IMEI and cuts off your data first.

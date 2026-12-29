@@ -574,5 +574,5 @@ fn splash(c: &mut Canvas, khz: u32) {
     knob(c, 54, 270, 17, -500);
     knob(c, 186, 270, 17, 700);
     c.disc(120, 262, 3, |_, _| 0xffb347);
-    c.text_centered(&SCALE, 120, 288, 0xd8b878, "LOSOS'");
+    c.text_centered(&SCALE, 120, 288, 0xd8b878, "LOSOS");
 }

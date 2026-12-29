@@ -251,7 +251,7 @@ pub fn about(sys: &Sys, ui: Ui) {
     root.label(0, 80, 240, font::S48, 0xffffff, align::CENTER, "GB");
     root.label(0, 154, 240, font::S18, TEXT, align::CENTER, "Game Boy emulator");
     root.label(0, 180, 240, font::S14, SUB, align::CENTER, "Game Boy and Game Boy Color");
-    root.label(0, 200, 240, font::S14, SUB, align::CENTER, "for LOSOS'");
+    root.label(0, 200, 240, font::S14, SUB, align::CENTER, "for LOSOS");
     root.label(0, 232, 240, font::S12, SUB, align::CENTER, "Save states, palettes, turbo");
     while let Some(e) = sys.poll_event(u32::MAX) {
         if e.kind == EV_QUIT || (e.kind == EV_KEY_DOWN && matches!(e.key, key::OK | key::SOFT_R | key::END)) {
