@@ -378,6 +378,12 @@ impl Engine {
     /// A flat square a-b-c-d with a relief texture for any camera, in any order, right in perspective; seen from the side where a-b-c-d turns with
     /// the clock. Costs more than `strip` and `relief`. `tex` is 128 wide. u and v of the corners at most 350 texels from each other.
     pub fn surface(&mut self, c: &[Corner; 4], tex: &Relief, tones: &Tones) {
+        self.surface_biased(c, tex, tones, 0);
+    }
+
+    /// `surface` whose depth is drawn a little nearer, by 1/2^`bias` (0: not at all), so that it wins against a surface it lies on: a
+    /// road on the land. The picture is the same.
+    pub fn surface_biased(&mut self, c: &[Corner; 4], tex: &Relief, tones: &Tones, bias: u32) {
         if tex.wide != 7 || !(5..=7).contains(&tex.high) {
             return;
         }
@@ -402,7 +408,10 @@ impl Engine {
         let ink = Ink { detail: &[], ramp: &tones.0, relief: *tex, along: pack(mean(|l| l.u), mean(|l| l.v)) };
         self.pieces(&points, |e, p| {
             // u/z and v/z go evenly over the screen; 1/16 texel
-            let p = p.map(|s| Spot { u: s.u * (s.d >> 9), v: s.v * (s.d >> 9), ..s });
+            let p = p.map(|s| {
+                let d = if bias > 0 { s.d + (s.d >> bias) } else { s.d };
+                Spot { u: s.u * (d >> 9), v: s.v * (d >> 9), d, ..s }
+            });
             e.drawn += e.fill::<{ mode::FACE }>(&if area(&p) > 0 { p } else { [p[0], p[2], p[1]] }, &ink) as u32;
         });
     }

@@ -1,0 +1,10 @@
+# Race: driving rock under the engine, quiet and steady.
+tempo 150
+bass 33 90 pan 64
+  v90
+  ( e1:2 e1:2 e2:2 e1:2 e1:2 e1:2 d2:2 e2:2 | c1:2 c1:2 c2:2 c1:2 d1:2 d1:2 d2:2 b1:2 | )x4
+guitar 30 64 pan 44
+  v70
+  ( [e3 b3]:4 [e3 b3]:2 [g3 d4]:2 r:2 [e3 b3]:2 [d3 a3]:4 | [c3 g3]:4 [c3 g3]:2 [d3 a3]:2 r:2 [d3 a3]:2 [b2 f#3]:4 | )x4
+beat drums 96
+  ( v100 36:2 v70 42:2 v96 38:2 v70 42:2 v100 36:2 36:2 v96 38:2 v70 42:2 | v100 36:2 v70 42:2 v96 38:2 v70 42:2 v100 36:2 v70 42:2 v96 38:2 v110 49:2 | )x4

@@ -6,3 +6,7 @@ description = "Small fixed-point 3D engine for apps: meshes, camera, z-buffered 
 
 [dependencies]
 sc-sdk.workspace = true
+
+[features]
+# Twice the vertices and triangles in the pool (racer).
+big-pool = []

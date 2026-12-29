@@ -2,11 +2,11 @@
 name = "app-racer"
 version.workspace = true
 edition.workspace = true
-description = "Arcade racing game on the sc-3d engine: three laps against three computer cars"
+description = "Arcade racing game on the sc-3d engine: four tracks, five modes, weather, ghosts and a championship"
 
 [dependencies]
 sc-sdk.workspace = true
-sc-3d.workspace = true
+sc-3d = { workspace = true, features = ["big-pool"] }
 
 [features]
 device = []
