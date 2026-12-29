@@ -256,6 +256,11 @@ pub(crate) fn used(p: &Plan) -> Text {
     t
 }
 
+/// Height of the field for the text that begins at `top`.
+fn field_h(top: i32) -> i32 {
+    if COMPACT { BAR - 19 - top } else { 140 }
+}
+
 impl Shell {
     /// A message is being written: its text would be lost.
     pub(crate) fn is_writing(&self) -> bool {
@@ -379,14 +384,16 @@ impl Shell {
     pub(crate) fn write_screen<H: Host>(&mut self, root: Obj, host: &H) {
         let w = &self.sms.draft;
         if w.on_text {
-            mode_chip(root, 232, 23, crate::editor::mode_name().as_str());
+            mode_chip(root, WIDE - 8, 23, crate::editor::mode_name().as_str());
         }
         let top = if let Some(i) = w.template {
             title(root, if i.is_some() { "Edit template" } else { "New template" });
-            root.label(10, 44, 200, Font::Caption, ink2(), Align::Left, tr("Text"));
-            59
+            if !COMPACT {
+                root.label(10, 44, WIDE - 40, Font::Caption, ink2(), Align::Left, tr("Text"));
+            }
+            pick(59, 40)
         } else if w.reply {
-            title_text(root, who_is(host.contacts(), w.to[0].as_str()).as_str()).resize(196, 18);
+            title_text(root, who_is(host.contacts(), w.to[0].as_str()).as_str()).resize(WIDE - 44, 18);
             let mut ids = [0; crate::messages::MAX];
             let last = host.messages().and_then(|all| {
                 let n = all.talk(w.to[0].as_str(), &mut ids);
@@ -397,15 +404,20 @@ impl Shell {
                 let (lines, wide) = crate::sms::measure(text.as_str());
                 // what fits above the field
                 let most = 30 / sc_nui::line_height(Font::Row).min(30) + (sc_nui::line_height(Font::Row) <= 17) as i32;
-                bubble(root, 46, &m, crate::messages::cut(text.as_str(), 200), (lines.min(most), wide), false);
+                let most = if COMPACT { 1 } else { most };
+                bubble(root, pick(46, 40), &m, crate::messages::cut(text.as_str(), 200), (lines.min(most), wide), false);
             }
-            root.label(10, 100, 200, Font::Caption, ink2(), Align::Left, tr("Your answer"));
-            116
+            if !COMPACT {
+                root.label(10, 100, WIDE - 40, Font::Caption, ink2(), Align::Left, tr("Your answer"));
+            }
+            pick(116, 86)
         } else {
             title(root, "New message");
-            root.label(10, 44, 200, Font::Caption, ink2(), Align::Left, tr("To"));
+            if !COMPACT {
+                root.label(10, 44, WIDE - 40, Font::Caption, ink2(), Align::Left, tr("To"));
+            }
             let (under, edge) = if w.on_text { (card(), line()) } else { (raised(), sel_line()) };
-            let f = root.rect(8, 59, 224, 28).fill(under, 6).border(edge, 1);
+            let f = root.rect(8, pick(59, 40), WIDE - 16, FIELD_H).fill(under, 6).border(edge, 1);
             f.icon(7, 7, &icons::PERSON_12, ink2());
             let mut names = Line::<120>::new();
             for (i, p) in w.to().iter().enumerate() {
@@ -415,10 +427,15 @@ impl Shell {
                 who_is(host.contacts(), p.as_str()).as_str().chars().for_each(|c| names.push(c));
             }
             let (text, color) = if w.people == 0 { (tr("Choose who to write to"), ink3()) } else { (names.as_str(), ink()) };
-            f.label(25, 4, 190, Font::Body, color, Align::Left, text).ellipsis(17);
-            root.label(10, 92, 200, Font::Caption, ink2(), Align::Left, tr("Text"));
-            107
+            f.label(25, 4, WIDE - 50, Font::Body, color, Align::Left, text).ellipsis(17);
+            if !COMPACT {
+                root.label(10, 92, WIDE - 40, Font::Caption, ink2(), Align::Left, tr("Text"));
+            }
+            pick(107, 69)
         };
+        if COMPACT && w.on_text {
+            root.texts_until(WIDE - 44); // the state of the text entry
+        }
         self.text_field(root, top);
         let mut count = Text::new();
         match sc_gsm::tpdu::plan(w.text.as_str()) {
@@ -430,7 +447,7 @@ impl Shell {
                 let _ = count.write_str(tr("Too long"));
             }
         }
-        root.label(110, top + 144, 120, Font::Caption, ink2(), Align::Right, count.as_str());
+        root.label(pick(110, 60), top + field_h(top) + pick(4, 2), WIDE - pick(120, 70), Font::Caption, ink2(), Align::Right, count.as_str());
         self.tapping = w.on_text && input::get().tapping(self.now).is_some();
         let right = if w.on_text && w.text.len > 0 { "Erase" } else { "Cancel" };
         keys_action(root, "Options", if w.template.is_some() { "Save" } else if w.on_text { "Send" } else { "Choose" }, right);
@@ -441,7 +458,7 @@ impl Shell {
         let w = &self.sms.draft;
         let i = input::get();
         let (under, edge) = if w.on_text { (raised(), sel_line()) } else { (card(), line()) };
-        root.rect(8, top, 224, 140).fill(under, 6).border(edge, 1);
+        root.rect(8, top, WIDE - 16, field_h(top)).fill(under, 6).border(edge, 1);
         let text = w.text.as_str();
         let tapped = i.tapping(self.now).filter(|_| w.on_text).map_or(0, |t| t.2);
         let composing = if w.on_text { i.composing() } else { 0 };
@@ -449,17 +466,18 @@ impl Shell {
         // the choice of words or letters is under the text
         let line = sc_nui::line_height(Font::Row);
         let room = (match () {
+            _ if COMPACT => field_h(top) - 9 - if words { 44 } else if tapped > 0 { 32 } else { 0 },
             _ if words => 3 * 17,
             _ if tapped > 0 => 5 * 17,
             _ => 7 * 17,
-        } / line) as usize;
+        } / line).max(1) as usize;
         let mut lines = 0usize;
-        sc_nui::wrap_lines(Font::Row, text.as_bytes(), 206, &mut |_, _| lines += 1);
+        sc_nui::wrap_lines(Font::Row, text.as_bytes(), WIDE - 34, &mut |_, _| lines += 1);
         let first = lines.saturating_sub(room);
         // the letters still being chosen begin here
         let open = text.len() - tapped.max(composing).min(text.len());
         let (mut x, mut y) = (16, top + 6);
-        sc_nui::wrap_lines(Font::Row, text.as_bytes(), 206, &mut |n, part| {
+        sc_nui::wrap_lines(Font::Row, text.as_bytes(), WIDE - 34, &mut |n, part| {
             if n < first {
                 return;
             }
@@ -488,33 +506,34 @@ impl Shell {
         }
         root.rect(x + 1, y, 1, line - 1).fill(accent2(), 0);
         if tapped > 0 {
-            crate::editor::choices(root, top + 106, None, self.now, false);
+            crate::editor::choices(root, top + field_h(top) - pick(34, 29), None, self.now, false);
         } else if words {
             self.words(root, top);
         }
-        if words || text.is_empty() {
-            root.label(10, top + 114, 220, Font::Caption, ink2(), Align::Center, tr("0 space · * symbols · # mode"));
+        if !COMPACT && (words || text.is_empty()) {
+            root.label(10, top + 114, WIDE - 20, Font::Caption, ink2(), Align::Center, tr("0 space · * symbols · # mode"));
         }
     }
 
     /// The words of the dictionary for the keys pressed.
     fn words(&self, root: Obj, top: i32) {
         let i = input::get();
+        let top = top + field_h(top) - pick(76, 42);
         let mut t = Text::new();
         let mut digits = Text::new();
         for d in i.typed() {
             let _ = write!(digits, "{d}");
         }
         t.say("Words for {}", &[&digits.as_str()]);
-        root.label(16, top + 64, 150, Font::Caption, ink2(), Align::Left, t.as_str()).ellipsis(14);
+        root.label(16, top, WIDE - 90, Font::Caption, ink2(), Align::Left, t.as_str()).ellipsis(14);
         let Some((choice, count)) = i.choice().filter(|_| !self.sms.draft.no_word) else {
-            root.label(16, top + 84, 200, Font::Body, warn(), Align::Left, tr("No such word"));
+            root.label(16, top + 20, WIDE - 40, Font::Body, warn(), Align::Left, tr("No such word"));
             return;
         };
         if count > 1 {
-            root.icon(175, top + 66, &icons::CHEV_U_10, ink2());
-            root.icon(188, top + 66, &icons::CHEV_D_10, ink2());
-            root.label(201, top + 64, 30, Font::Caption, ink2(), Align::Left, tr("other"));
+            root.icon(WIDE - 65, top + 2, &icons::CHEV_U_10, ink2());
+            root.icon(WIDE - 52, top + 2, &icons::CHEV_D_10, ink2());
+            root.label(WIDE - 39, top, 30, Font::Caption, ink2(), Align::Left, tr("other"));
         }
         let mut buf = [0; 48];
         let mut widths = [0; 12];
@@ -524,17 +543,17 @@ impl Shell {
             *w = text_width(Font::Caption, &buf[..len]) + 14;
         }
         let mut from = 0;
-        while from < choice && widths[from..=choice].iter().map(|w| w + 6).sum::<i32>() > 214 {
+        while from < choice && widths[from..=choice].iter().map(|w| w + 6).sum::<i32>() > WIDE - 26 {
             from += 1;
         }
         let mut x = 16;
         for (n, &wide) in widths.iter().enumerate().take(count).skip(from) {
-            if x + wide > 226 && n != choice {
+            if x + wide > WIDE - 14 && n != choice {
                 break;
             }
             let len = i.word(n, &mut buf);
             let word = core::str::from_utf8(&buf[..len]).unwrap_or("");
-            let chip = root.rect(x, top + 84, wide.min(208), 16);
+            let chip = root.rect(x, top + 20, wide.min(WIDE - 32), 16);
             if n == choice {
                 chip.fill(fill(), 8);
             }
@@ -561,15 +580,15 @@ impl Shell {
                 n += 1;
             }
         }
-        let f = root.rect(8, 46, 224, 28).fill(raised(), 6).border(sel_line(), 1);
+        let f = root.rect(8, FIELD, WIDE - 16, FIELD_H).fill(raised(), 6).border(sel_line(), 1);
         f.icon(7, 7, &icons::SEARCH_12, ink2());
         let digits = core::str::from_utf8(typed).unwrap_or("");
-        f.label(25, 5, 130, Font::Body, ink(), Align::Left, digits);
+        f.label(25, 5, WIDE - 110, Font::Body, ink(), Align::Left, digits);
         f.rect(25 + text_width(Font::Body, typed) + 2, 5, 1, 16).fill(accent2(), 0);
         if !typed.is_empty() {
             let mut t = Text::new();
             t.say(plural(n, "{} match", "{} matches|few", "{} matches"), &[&n]);
-            f.label(125, 6, 90, Font::Caption, ink2(), Align::Right, t.as_str());
+            f.label(WIDE - 115, 6, 90, Font::Caption, ink2(), Align::Right, t.as_str());
         }
         let mut x = 8;
         for (i, p) in w.to().iter().enumerate() {
@@ -578,13 +597,13 @@ impl Shell {
             let _ = text.write_str(name.as_str());
             let mut wide = text_width(Font::Caption, text.as_str().as_bytes()) + 14;
             let last = i + 1 == w.people;
-            let over = x + wide > if last { 232 } else { 200 };
+            let over = x + wide > if last { WIDE - 8 } else { WIDE - 40 };
             if over {
                 text = Text::new();
                 let _ = write!(text, "+{}", w.people - i);
                 wide = text_width(Font::Caption, text.as_str().as_bytes()) + 14;
             }
-            root.rect(x, 80, wide, 16).fill(fill(), 8).label(7, 1, wide - 13, Font::Caption, WHITE, Align::Left, text.as_str());
+            root.rect(x, UNDER_FIELD, wide, 16).fill(fill(), 8).label(7, 1, wide - 13, Font::Caption, WHITE, Align::Left, text.as_str());
             x += wide + 6;
             if over {
                 break;
@@ -592,7 +611,7 @@ impl Shell {
         }
         self.count = n + 1;
         self.sel = self.sel.min(n);
-        let l = self.make_list(root, 100, 194, row2_h());
+        let l = self.make_list(root, UNDER_FIELD + 20, BAR - UNDER_FIELD - 20, row2_h());
         self.pool = POOL.min(self.count);
         let end = self.count as i32 * row2_h();
         l.rect(0, end - 1, 1, 1);
@@ -600,10 +619,10 @@ impl Shell {
         for i in first..first + self.pool {
             let slot = i % self.pool;
             self.shown[slot] = i;
-            self.rows[slot] = Some(l.rect(4, i as i32 * row2_h() + 1, 232, row2_h() - 2));
+            self.rows[slot] = Some(l.rect(4, i as i32 * row2_h() + 1, WIDE - 8, row2_h() - 2));
             self.fill_person(host, i);
         }
-        self.scroll = self.sms.draft.scroll.min(end - 194).max(0);
+        self.scroll = self.sms.draft.scroll.min(end - (BAR - UNDER_FIELD - 20)).max(0);
         l.scroll_to(self.scroll, false);
         let chosen = self.sel > 0 && self.sms.draft.place(all.number(self.found[self.sel - 1] as usize)).is_some();
         let middle = match () {
@@ -623,17 +642,17 @@ impl Shell {
             let number = phone_number(typed);
             let (name, sub) = if typed.is_empty() { (tr("Enter a number by hand"), tr("0-9 on the keypad")) } else { (number.as_str(), tr("Add this number")) };
             r.icon(6, mid2(14), &icons::KEYPAD_14, accent());
-            r.label(28, 1, 184, Font::Row, ink(), Align::Left, name).ellipsis(17);
-            r.label(28, sub_y(), 184, Font::RowSub, ink2(), Align::Left, sub).ellipsis(14);
-            r.icon(215, mid2(12), &icons::CHEV_R_12, ink2());
+            r.label(28, 1, WIDE - 56, Font::Row, ink(), Align::Left, name).ellipsis(17);
+            r.label(28, sub_y(), WIDE - 56, Font::RowSub, ink2(), Align::Left, sub).ellipsis(14);
+            r.icon(WIDE - 25, mid2(12), &icons::CHEV_R_12, ink2());
             return;
         }
         let all = host.contacts();
         let who = self.found[i - 1] as usize;
         avatar(r, 4, mid2(24), 24, Some(all.name(who)));
-        r.label(36, 1, 170, Font::Row, ink(), Align::Left, all.name(who)).ellipsis(17);
-        r.label(36, sub_y(), 170, Font::RowSub, ink2(), Align::Left, phone_number(all.number(who)).as_str());
-        check_box(r, 212, mid2(14), self.sms.draft.place(all.number(who)).is_some());
+        r.label(36, 1, WIDE - 70, Font::Row, ink(), Align::Left, all.name(who)).ellipsis(17);
+        r.label(36, sub_y(), WIDE - 70, Font::RowSub, ink2(), Align::Left, phone_number(all.number(who)).as_str());
+        check_box(r, WIDE - 28, mid2(14), self.sms.draft.place(all.number(who)).is_some());
     }
 
     pub(crate) fn symbols<H: Host>(&mut self, ui: &mut Ui, host: &H) {
@@ -650,33 +669,38 @@ impl Shell {
         self.tapping = false;
         let (page, cell) = (self.sms.draft.page, self.sms.draft.cell);
         let (tab, cells) = PAGES[page];
-        let b = root.rect(8, 60, 224, 228).fill(card(), 12).border(sel_line(), 1);
+        let b = root.rect(8, pick(60, 42), WIDE - 16, pick(228, 145)).fill(card(), 12).border(sel_line(), 1);
         let mut x = 9;
         for (i, name) in [tr("Symbols"), tr("Smileys"), tr("Letters")].into_iter().enumerate() {
             let w = text_width(Font::Caption, name.as_bytes()) + 14;
+            if COMPACT && i != tab {
+                continue; // * leads to them
+            }
             let (under, color) = if i == tab { (fill(), WHITE) } else { (raised(), ink2()) };
-            b.rect(x, 9, w, 16).fill(under, 8).label(7, 1, w - 13, Font::Caption, color, Align::Left, name);
+            b.rect(x, pick(9, 6), w, 16).fill(under, 8).label(7, 1, w - 13, Font::Caption, color, Align::Left, name);
             x += w + 6;
         }
         let of = PAGES.iter().filter(|p| p.0 == tab).count();
         let at = PAGES[..page].iter().filter(|p| p.0 == tab).count() + 1;
         let mut t = Text::new();
         let _ = write!(t, "{at}/{of}");
-        b.label(173, 10, 40, Font::Caption, ink2(), Align::Right, t.as_str());
+        b.label(WIDE - 67, pick(10, 7), 40, Font::Caption, ink2(), Align::Right, t.as_str());
         for (i, s) in cells.iter().enumerate() {
-            let c = b.rect(9 + (i % 6) as i32 * 34, 33 + (i / 6) as i32 * 32, 32, 30).fill(raised(), 6);
+            let c = b.rect(pick(9, 5) + (i % 6) as i32 * pick(34, 24), pick(33, 27) + (i / 6) as i32 * pick(32, 23), pick(32, 22), pick(30, 21)).fill(raised(), 6);
             let edge = (i == cell) as i32;
             if i == cell {
                 c.fill(sel(), 6).border(sel_line(), 1);
             }
-            c.label(-edge, 6 - edge, 32, Font::Body, ink(), Align::Center, s);
-            if i < 9 {
+            c.label(-edge, pick(6, 1) - edge, pick(32, 22), Font::Body, ink(), Align::Center, s);
+            if i < 9 && !COMPACT {
                 let mut n = Text::new();
                 let _ = write!(n, "{}", i + 1);
                 c.label(23 - edge, -edge, 9, Font::Caption, ink2(), Align::Left, n.as_str());
             }
         }
-        b.label(1, 197, 220, Font::Caption, ink2(), Align::Center, tr("1-9 insert at once · * next"));
+        if !COMPACT {
+            b.label(1, 197, WIDE - 20, Font::Caption, ink2(), Align::Center, tr("1-9 insert at once · * next"));
+        }
         keys(root, "", "Insert", "Close");
         self.dialog = Some(b);
     }
@@ -687,20 +711,20 @@ impl Shell {
         let mut n = Text::new();
         let _ = write!(n, "{}", self.templates.count());
         title_note(root, n.as_str());
-        let l = self.make_list(root, 42, 252, row_h());
+        let l = self.make_list(root, TOP, PAGE_H, row_h());
         self.count = self.templates.count();
         self.sel = self.sel.min(self.count.saturating_sub(1));
         for i in 0..self.count {
             let text = self.templates.get(i).unwrap_or("");
-            let r = l.rect(4, i as i32 * row_h() + 1, 232, row_h() - 2);
+            let r = l.rect(4, i as i32 * row_h() + 1, WIDE - 8, row_h() - 2);
             let mut n = Text::new();
             let _ = write!(n, "{}", i + 1);
-            r.label(6, 6, 16, Font::Caption, if i == self.sel { ink() } else { ink3() }, Align::Left, n.as_str());
-            r.label(24, 5, 202, Font::Row, ink(), Align::Left, text).ellipsis(17);
+            r.label(6, pick(6, 5), 16, Font::Caption, if i == self.sel { ink() } else { ink3() }, Align::Left, n.as_str());
+            r.label(24, pick(5, 4), WIDE - 38, Font::Row, ink(), Align::Left, text).ellipsis(17);
             self.rows[i] = Some(r);
         }
         if self.count == 0 {
-            root.label(8, 150, 224, Font::Body, ink2(), Align::Center, tr("No templates"));
+            root.label(8, pick(150, 90), WIDE - 16, Font::Body, ink2(), Align::Center, tr("No templates"));
         }
         // while a message is being written its text must not give way to that of a template
         let change = self.templates_for != Screen::WriteMessage;

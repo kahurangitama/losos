@@ -24,6 +24,11 @@ canon_ref: docs/guides/CANON.all.md
 | Alpha | 32 levels | |
 | Outline glyph | 64 px a side; cache 16 KiB of bitmaps, 250 glyphs, 15 sizes | |
 
+- **Two designs, one in a firmware** (feature `compact` of `sc-nui`, `sc-shell`, `dev-e281`; `make fw-compact`): 240x320, and 128x160. Chosen when it is built, so the other costs no flash and no RAM. The small image takes 165 KB less RAM (frame, wallpaper, icons).
+  - Places and sizes are **units** of the 240x320 design (`os/nui/src/screen.rs`). On 128x160 a unit is 3/4 px: the screen is `WIDE` x `HIGH` = 171x213 units. Edges are rounded, not sizes. Pictures keep their pixels: `units(24)`. Letters are 3/4 of their size, 9 px at least (digits in the status bar 8).
+  - Never write 240 or 320 in the shell: `WIDE - 16`, `BAR - 4`. `os/shell/src/layout.rs` has the common places and `pick(big, small)`; pages that are drawn in another way are in `compact.rs`.
+  - Pictures of all screens: `DESIGN_OUT=dir cargo test -p sc-shell [--features compact] --lib design::design -- --ignored`, raw RGB565. A change for the small design must leave those of the large one equal bit for bit.
+  - Apps are drawn for 240x320: on a smaller display only those start that name it in `screens` (`LoadError::Screen`).
 - **Drawing**: painter's algorithm per dirty rectangle, straight into the display frame buffer (`Display::direct`, `direct_end`). Displays without it get a 16-row band buffer. An opaque child that covers the visible part hides what is under it.
 - **Borders**: `border(rgb, 1)` and `inset(1)` move the children by 1 px; `dashed()` draws a 1-px border in 3-px dashes.
 - **One frame buffer**: drawing waits for the previous transfer (19 ms for a full frame).

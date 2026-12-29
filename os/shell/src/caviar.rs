@@ -7,7 +7,7 @@ use sc_abi::{crc32, icon_bytes, key, Category, Kind, Version, STR_MAX};
 use sc_appmgr::{AppManager, Kind as Lies, PATH_CAP};
 use sc_hal::{Display, Http, Keypad, Platform, Storage};
 use sc_kernel::{ext, System};
-use sc_nui::{icons, text_width, Align, Font, Obj, Ui, H, W};
+use sc_nui::{icons, text_width, Align, Font, Obj, Ui, H, W, WIDE};
 use crate::uninstall::{Answer, Removal};
 use sc_store::{clean, Entry, Job, Line, List, Media, Problem, Source, Step, LIST_MAX, MAX_APPS, MAX_SHOTS, THUMB};
 
@@ -358,7 +358,7 @@ impl Shell {
             let waits = self.caviar.trouble.is_empty();
             let c = root.rect(94, 106, 52, 52).fill(card(), 26);
             c.icon(14, 14, if waits { &icons::DOWNLOAD_24 } else { &icons::ALERT_24 }, if waits { accent() } else { warn() });
-            root.label(10, 170, 220, Font::Body, ink(), Align::Center, tr(if waits { "Fetching the list of apps" } else { self.caviar.trouble })).wrap();
+            root.label(10, 170, WIDE - 20, Font::Body, ink(), Align::Center, tr(if waits { "Fetching the list of apps" } else { self.caviar.trouble })).wrap();
             keys(root, "", if waits { "" } else { "Try again" }, "Back");
             return;
         };
@@ -383,7 +383,7 @@ impl Shell {
             for i in first..first + self.pool {
                 let slot = i % self.pool;
                 self.shown[slot] = i;
-                self.rows[slot] = Some(l.rect(4, i as i32 * high + 1, 228, high - 2));
+                self.rows[slot] = Some(l.rect(4, i as i32 * high + 1, WIDE - 12, high - 2));
                 self.fill_app(i);
             }
         }
@@ -411,9 +411,9 @@ impl Shell {
             _ if !e.fits(os) || !e.shows_on(W, H) => (&icons::ALERT_10, warn()),
             _ => (&icons::DOWNLOAD_14, ink2()),
         };
-        r.label(38, 1, 160, Font::Row, ink(), Align::Left, tr(e.name)).ellipsis(17);
-        r.label(38, sub_y(), 160, Font::RowSub, ink2(), Align::Left, sub.as_str()).ellipsis(14);
-        r.icon(214 - sign.side as i32 / 2, mid2(sign.side as i32), sign, color);
+        r.label(38, 1, WIDE - 80, Font::Row, ink(), Align::Left, tr(e.name)).ellipsis(17);
+        r.label(38, sub_y(), WIDE - 80, Font::RowSub, ink2(), Align::Left, sub.as_str()).ellipsis(14);
+        r.icon(WIDE - 26 - sign.side as i32 / 2, mid2(sign.side as i32), sign, color);
     }
 
     /// At the right end of the title: whether the list is being compared with the repository, or when it was.
@@ -444,11 +444,11 @@ impl Shell {
             }
         };
         let w = text_width(Font::Caption, text.as_str().as_bytes());
-        root.label(232 - w, 23, w + 1, Font::Caption, ink2(), Align::Left, text.as_str());
-        root.icon(232 - w - 14, 25, sign, color);
+        root.label(WIDE - 8 - w, 23, w + 1, Font::Caption, ink2(), Align::Left, text.as_str());
+        root.icon(WIDE - 8 - w - 14, 25, sign, color);
         // a line that runs along under the title until the list is there
         self.caviar.runner = (self.caviar.status == Status::Updating).then(|| {
-            let track = root.rect(0, 41, 240, 2).fill(raised(), 0);
+            let track = root.rect(0, 41, WIDE, 2).fill(raised(), 0);
             track.rect(0, 0, RUNNER, 2).fill(accent(), 0)
         });
     }
@@ -520,7 +520,7 @@ impl Shell {
         let (have, os) = (installed(host, &e), self.os_version());
         let busy = self.caviar.step.is_some();
         let high = if busy { 200 } else { 252 };
-        let l = root.rect(0, 42, 240, high).scrollable();
+        let l = root.rect(0, 42, WIDE, high).scrollable();
         let media = self.caviar.media.filter(|m| *m == (cache_name(&e), true)).and_then(|_| Media::new(Pictures::bytes(SHOT, Media::size(e.shots as usize)), e.shots as usize));
         match media.and_then(|m| m.icon()) {
             Some(px) => {
@@ -532,11 +532,11 @@ impl Shell {
                 app_tile(l, 20, 16, e.name, self.caviar.icon(i));
             }
         }
-        l.label(66, 3, 162, Font::Headline, ink(), Align::Left, tr(e.name)).ellipsis(20);
-        l.label(66, 23, 162, Font::Small, info(), Align::Left, if e.author.is_empty() { tr("Unknown author") } else { e.author }).ellipsis(16);
+        l.label(66, 3, WIDE - 78, Font::Headline, ink(), Align::Left, tr(e.name)).ellipsis(20);
+        l.label(66, 23, WIDE - 78, Font::Small, info(), Align::Left, if e.author.is_empty() { tr("Unknown author") } else { e.author }).ellipsis(16);
         let mut t = Text::new();
         let _ = write!(t, "{} · {}", e.version, size_text(e.size).as_str());
-        l.label(66, 39, 162, Font::Caption, ink2(), Align::Left, t.as_str());
+        l.label(66, 39, WIDE - 78, Font::Caption, ink2(), Align::Left, t.as_str());
         let mut y = 60;
         let wide = 224;
         let mut note = |sign, color, text: &str| {
@@ -566,14 +566,14 @@ impl Shell {
             let many = e.shots as i32;
             let x0 = if many == 1 { 63 } else { 4 };
             for n in 0..many.min(2) {
-                let f = l.rect(x0 + n * 116, y, 114, 154).fill(card(), 0);
+                let f = l.rect(x0 + n * 116, y, WIDE - 126, 154).fill(card(), 0);
                 match media.and_then(|m| m.thumb(n as usize)) {
                     Some(px) => {
                         f.image(THUMB.0 as u16, THUMB.1 as u16, px).set_pos(-3, -3);
                     }
                     None => {
                         let failed = self.caviar.media == Some((cache_name(&e), false));
-                        f.label(2, 68, 110, Font::Caption, ink3(), Align::Center, tr(if failed { "No picture" } else { "Loading..." }));
+                        f.label(2, 68, WIDE - 130, Font::Caption, ink3(), Align::Center, tr(if failed { "No picture" } else { "Loading..." }));
                     }
                 }
             }
@@ -620,9 +620,9 @@ impl Shell {
         for (label, value) in rows {
             l.label(10, y, 80, Font::Caption, ink2(), Align::Left, tr(label));
             // a long list of languages goes on in the next line
-            let v = l.label(84, y - 1, 146, Font::Small, ink(), Align::Right, value);
+            let v = l.label(84, y - 1, WIDE - 94, Font::Small, ink(), Align::Right, value);
             y += v.wrap().max(16) + 4;
-            l.rect(8, y - 2, 224, 1).fill(line(), 0);
+            l.rect(8, y - 2, WIDE - 16, 1).fill(line(), 0);
             y += 2;
         }
         l.rect(0, y + 2, 1, 1);
@@ -630,7 +630,7 @@ impl Shell {
         self.caviar.below = (y + 3 - high).max(0);
         self.scroll = self.scroll.min(self.caviar.below);
         if busy {
-            let text = root.label(8, 250, 224, Font::Small, ink2(), Align::Center, "");
+            let text = root.label(8, 250, WIDE - 16, Font::Small, ink2(), Align::Center, "");
             let bar = root.rect(16, 272, BAR, 8).fill(raised(), 4).rect(0, 0, 1, 8).fill(accent(), 4);
             self.caviar.bar = Some((bar, text));
             self.caviar_progress();
@@ -666,7 +666,7 @@ impl Shell {
                     root.image(THUMB.0 as u16, THUMB.1 as u16, px).set_pos(60, 60);
                 }
                 let failed = matches!(state, Some((of, at, false)) if (of, at) == (name, n));
-                root.label(0, 236, 240, Font::Body, WHITE, Align::Center, tr(if failed { "No picture" } else { "Loading..." }));
+                root.label(0, 236, WIDE, Font::Body, WHITE, Align::Center, tr(if failed { "No picture" } else { "Loading..." }));
             }
         }
         let mut t = Text::new();
@@ -819,8 +819,8 @@ fn long_tabs(root: Obj, names: &[&str], chosen: usize) {
         x += wide + 6;
     }
     if names.len() > 1 {
-        root.icon(216, 50, &icons::TRI_L_7, accent());
-        root.icon(226, 50, &icons::TRI_R_7, accent());
+        root.icon(WIDE - 24, 50, &icons::TRI_L_7, accent());
+        root.icon(WIDE - 14, 50, &icons::TRI_R_7, accent());
     }
 }
 

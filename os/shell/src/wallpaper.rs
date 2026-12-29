@@ -1,6 +1,6 @@
 //! The wallpapers: gradients the shell draws itself, and those an extension computes (`sc_kernel::ext::Engine`). The latter are too
 //! slow for every redraw, so they are painted into a frame like a photo, again and again if they are to move.
-use crate::draw::Text;
+use crate::draw::{Text, HIGH, WIDE};
 use core::fmt::Write;
 use core::ptr::{addr_of, addr_of_mut};
 use sc_abi::{wallpaper as ask, WallpaperCall};
@@ -84,14 +84,14 @@ impl Wallpaper {
     pub(crate) fn show(self, root: Obj) {
         match self {
             Wallpaper::Theme => {
-                root.rect(0, 0, 240, 320).fill(crate::draw::deep(), 0).gradient(crate::draw::bg());
+                root.rect(0, 0, WIDE, HIGH).fill(crate::draw::deep(), 0).gradient(crate::draw::bg());
             }
             Wallpaper::Gradient([top, middle, bottom]) => {
-                root.rect(0, 0, 240, 160).fill(top, 0).gradient(middle);
-                root.rect(0, 160, 240, 160).fill(middle, 0).gradient(bottom);
+                root.rect(0, 0, WIDE, HIGH / 2).fill(top, 0).gradient(middle);
+                root.rect(0, HIGH / 2, WIDE, HIGH - HIGH / 2).fill(middle, 0).gradient(bottom);
             }
             Wallpaper::Picture(px) => {
-                root.image(240, 320, px);
+                root.image(sc_nui::W, sc_nui::H, px);
             }
         }
     }

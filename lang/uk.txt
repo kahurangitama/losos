@@ -234,6 +234,7 @@ Twilight = Сутінки
 Preview = Перегляд
 {}  {} of {}  {} = {}  {} з {}  {}
 Can't open this picture = Не вдалося відкрити фото
+Needs a larger screen = Потрібен більший екран
 Loading... = Завантаження...
 Date & time = Дата і час
 Menu layout = Вигляд меню

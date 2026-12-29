@@ -6,6 +6,9 @@ use drv_lcd_st7789 as st7789;
 use sc_hal::{LcdBus, McuTiming};
 use soc_sc6531e::lcd::{LcdcDisplay, Lcm};
 
+/// The display this image is made for.
+pub const SIZE: (u16, u16) = if cfg!(feature = "compact") { (128, 160) } else { (240, 320) };
+
 #[derive(Clone, Copy)]
 pub enum Panel {
     Gc9307,
@@ -17,7 +20,10 @@ pub enum Panel {
 /// Read the controller id and map it to a supported panel.
 pub fn identify(id: u32) -> Option<Panel> {
     if let Some(p) = soc_sc6531e::phone() {
-        return p.panels().find(|p| p.id == id && (p.width, p.height) == (240, 320)).map(Panel::Listed);
+        return p.panels().find(|p| p.id == id && (p.width, p.height) == SIZE).map(Panel::Listed);
+    }
+    if SIZE != (240, 320) {
+        return None; // no board of ours has a small panel: such an image lives by its passport
     }
     match id {
         gc9307::ID => Some(Panel::Gc9307),

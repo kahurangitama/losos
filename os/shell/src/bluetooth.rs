@@ -73,17 +73,17 @@ impl Shell {
     pub(crate) fn bt_settings_screen(&mut self, root: Obj) {
         title(root, "Bluetooth");
         let Some(_) = self.bt.state.status else {
-            root.label(12, 120, 216, Font::S14, ink(), Align::Center, tr("Bluetooth is not available"));
-            root.label(12, 142, 216, Font::S12, ink2(), Align::Center, tr("in this firmware build."));
+            root.label(12, pick(120, 80), WIDE - 24, Font::S14, ink(), Align::Center, tr("Bluetooth is not available"));
+            root.label(12, pick(142, 102), WIDE - 24, Font::S12, ink2(), Align::Center, tr("in this firmware build."));
             return softkeys(root, "", "Back");
         };
         if let Some(BtPair::Confirm(code)) = self.bt.state.pair {
             return self.bt_confirm(root, code);
         }
         let (rows, n) = self.bt_list();
-        let l = self.make_list(root, 54, 236, 40);
+        let l = self.make_list(root, pick(54, 41), pick(236, 149), 40);
         for (i, row) in rows[..n].iter().enumerate() {
-            let r = l.rect(2, i as i32 * 40 + 1, 219, 38);
+            let r = l.rect(2, i as i32 * 40 + 1, WIDE - 21, 38);
             let mut right = Text::new();
             let mut right_color = ink2();
             let (ic, name): (&str, &str) = match *row {
@@ -152,10 +152,13 @@ impl Shell {
                 }
                 _ => name,
             };
-            r.label(42, 11, 112, Font::S14, ink(), Align::Left, name).ellipsis(14);
-            r.label(124, 12, 88, Font::S12, right_color, Align::Right, right.as_str());
+            r.label(pick(42, 34), 11, WIDE - pick(128, 63), Font::S14, ink(), Align::Left, name).ellipsis(14);
+            if COMPACT {
+                r.texts_until(WIDE - 37 - sc_nui::text_width(Font::S12, right.as_str().as_bytes()));
+            }
+            r.label(WIDE - 116, 12, 88, Font::S12, right_color, Align::Right, right.as_str());
             if i + 1 < n {
-                l.rect(14, i as i32 * 40 + 39, 196, 1).fill(line(), 0);
+                l.rect(14, i as i32 * 40 + 39, WIDE - 44, 1).fill(line(), 0);
             }
             self.rows[i] = Some(r);
         }
@@ -179,7 +182,7 @@ impl Shell {
             _ => "Select a device to pair with it",
         };
         if n < 6 {
-            root.label(12, 64 + n as i32 * 40, 216, Font::S12, ink2(), Align::Center, tr(hint));
+            root.label(12, pick(64, 50) + n as i32 * 40, WIDE - 24, Font::S12, ink2(), Align::Center, tr(hint));
         }
         let left = match rows[self.sel] {
             _ if self.bt.busy.is_some() => "",
@@ -195,17 +198,17 @@ impl Shell {
     }
 
     fn bt_confirm(&mut self, root: Obj, code: u32) {
-        let c = root.rect(12, 70, 216, 190).fill(card(), 14).border(accent(), 1);
-        c.icon(92, 10, &icons::BLUETOOTH_32, accent());
-        c.label(0, 48, 216, Font::S16, ink(), Align::Center, tr("Pairing request"));
+        let c = root.rect(pick(12, 8), pick(70, 26), WIDE - pick(24, 16), pick(190, 162)).fill(card(), 14).border(accent(), 1);
+        c.icon((WIDE - pick(24, 16) - 32) / 2, pick(10, 6), &icons::BLUETOOTH_32, accent());
+        c.label(0, pick(48, 40), WIDE - pick(24, 16), Font::S16, ink(), Align::Center, tr("Pairing request"));
         let mut name = Text::new();
         let _ = write!(name, "{}", self.bt_peer_name());
-        c.label(10, 74, 196, Font::S14, ink2(), Align::Center, name.as_str()).ellipsis(24);
+        c.label(10, pick(74, 60), WIDE - 44, Font::S14, ink2(), Align::Center, name.as_str()).ellipsis(24);
         let mut digits = Text::new();
         let _ = write!(digits, "{:03} {:03}", code / 1000 % 1000, code % 1000);
-        c.label(0, 102, 216, Font::S28, ink(), Align::Center, digits.as_str());
-        c.label(10, 142, 196, Font::S12, ink2(), Align::Center, tr("Pair only if the same code"));
-        c.label(10, 158, 196, Font::S12, ink2(), Align::Center, tr("is shown on the other device."));
+        c.label(0, pick(102, 82), WIDE - pick(24, 16), Font::S28, ink(), Align::Center, digits.as_str());
+        c.label(pick(10, 2), pick(142, 118), WIDE - pick(44, 22), Font::S12, ink2(), Align::Center, tr("Pair only if the same code"));
+        c.label(pick(10, 2), pick(158, 134), WIDE - pick(44, 22), Font::S12, ink2(), Align::Center, tr("is shown on the other device."));
         softkeys(root, "Pair", "Cancel");
     }
 
@@ -213,16 +216,16 @@ impl Shell {
         title(root, "Send picture");
         let n = host.picture_count().min(crate::MAX_ROWS);
         if n == 0 {
-            root.label(12, 120, 216, Font::S14, ink(), Align::Center, tr("No pictures on the card"));
+            root.label(12, pick(120, 80), WIDE - 24, Font::S14, ink(), Align::Center, tr("No pictures on the card"));
             return softkeys(root, "", "Back");
         }
         softkeys(root, "Send", "Back");
-        let l = self.make_list(root, 54, 234, 39);
+        let l = self.make_list(root, pick(54, 41), pick(234, 149), 39);
         self.count = n;
         for i in 0..n {
-            let r = l.rect(2, i as i32 * 39 + 1, 219, 36);
+            let r = l.rect(2, i as i32 * 39 + 1, WIDE - 21, 36);
             r.label(10, 10, 24, Font::S14, accent(), Align::Center, sym::IMAGE);
-            r.label(44, 10, 168, Font::S14, ink(), Align::Left, host.picture_name(i)).ellipsis(17);
+            r.label(44, 10, WIDE - 72, Font::S14, ink(), Align::Left, host.picture_name(i)).ellipsis(17);
             self.rows[i] = Some(r);
         }
     }
@@ -350,11 +353,11 @@ pub(crate) fn incoming_window(d: &mut dyn sc_hal::Display, now: u32, app: bool, 
     let root = window::open();
     if let Some(px) = crate::runner::kept_screen().filter(|_| app) {
         root.fill(bg(), 0);
-        root.image(240, 320, px);
+        root.image(sc_nui::W, sc_nui::H, px);
     }
-    root.rect(0, 0, 240, 320).fill_opa(0, 120, 0);
-    let c = root.rect(12, 70, 216, 190).fill(card(), 14).border(accent(), 1);
-    c.icon(92, 10, &icons::BLUETOOTH_32, accent());
+    root.rect(0, 0, WIDE, HIGH).fill_opa(0, 120, 0);
+    let c = root.rect(pick(12, 8), pick(70, 26), WIDE - pick(24, 16), pick(190, 162)).fill(card(), 14).border(accent(), 1);
+    c.icon((WIDE - pick(24, 16) - 32) / 2, pick(10, 6), &icons::BLUETOOTH_32, accent());
     let (title, right) = match file.stage {
         Stage::Asked => (tr("Receive file?"), "Decline"),
         Stage::Moving(_) => (tr("Receiving..."), "Cancel"),
@@ -362,8 +365,8 @@ pub(crate) fn incoming_window(d: &mut dyn sc_hal::Display, now: u32, app: bool, 
         Stage::NotReceived(NotReceived::Interrupted) => (tr("Transfer interrupted"), "Close"),
         Stage::NotReceived(NotReceived::NotStored) => (tr("Could not save file"), "Close"),
     };
-    c.label(8, 48, 200, Font::S16, ink(), Align::Center, title);
-    c.label(10, 80, 196, Font::S14, ink(), Align::Center, file.offer.name.get().unwrap_or("file")).ellipsis(24);
+    c.label(8, pick(48, 40), WIDE - 40, Font::S16, ink(), Align::Center, title);
+    c.label(10, pick(80, 64), WIDE - 44, Font::S14, ink(), Align::Center, file.offer.name.get().unwrap_or("file")).ellipsis(24);
     let mut size = Text::new();
     match (file.stage, file.offer.size) {
         (Stage::Moving(n), Some(all)) => size.say("{} of {} KB", &[&(n / 1024), &all.div_ceil(1024)]),
@@ -372,14 +375,14 @@ pub(crate) fn incoming_window(d: &mut dyn sc_hal::Display, now: u32, app: bool, 
         (_, Some(b)) => size.say("{} bytes", &[&b]),
         _ => {}
     }
-    c.label(10, 108, 196, Font::S12, ink2(), Align::Center, size.as_str());
+    c.label(10, pick(108, 90), WIDE - 44, Font::S12, ink2(), Align::Center, size.as_str());
     match (file.stage, file.offer.size) {
         (Stage::Moving(n), Some(all)) if all > 0 => {
-            let bar = c.rect(20, 146, 176, 6).fill(line(), 3);
-            bar.rect(0, 0, (176 * n.min(all) as u64 / all as u64) as i32, 6).fill(accent(), 3);
+            let bar = c.rect(20, pick(146, 120), WIDE - 64, 6).fill(line(), 3);
+            bar.rect(0, 0, ((WIDE - 64) as u64 * n.min(all) as u64 / all as u64) as i32, 6).fill(accent(), 3);
         }
         _ => {
-            c.label(10, 142, 196, Font::S12, ink2(), Align::Center, tr("From the paired device"));
+            c.label(10, pick(142, 118), WIDE - 44, Font::S12, ink2(), Align::Center, tr("From the paired device"));
         }
     }
     softkeys(root, if file.stage == Stage::Asked { "Accept" } else { "" }, right);

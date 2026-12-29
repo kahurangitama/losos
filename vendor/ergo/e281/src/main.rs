@@ -79,8 +79,8 @@ fn wire() {
 }
 const COL_MASK: u32 = 0x4f;
 
-const FB_W: usize = 240;
-const FB_H: usize = 320;
+const FB_W: usize = panel::SIZE.0 as usize;
+const FB_H: usize = panel::SIZE.1 as usize;
 static mut FRAMEBUF: [u16; FB_W * FB_H] = [0; FB_W * FB_H];
 
 /// Last-resort status indicator before the screen works: blink the backlight `n` times, forever.

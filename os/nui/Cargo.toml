@@ -6,3 +6,7 @@ description = "Native UI toolkit for the OS: widget tree and renderer written fo
 
 [dependencies]
 sc-hal.workspace = true
+
+[features]
+# the design for screens of 128x160 instead of 240x320
+compact = []

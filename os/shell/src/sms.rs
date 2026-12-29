@@ -13,12 +13,12 @@ const SHOWN: usize = 3600;
 /// To how many people at once a message can go.
 pub(crate) const PEOPLE: usize = 6;
 /// The conversations of the list: their place and the height of the screen for them.
-const LIST: (i32, i32) = (44, 250);
+const LIST: (i32, i32) = (pick(44, 40), BAR - pick(44, 40));
 /// The same for the bubbles of a conversation.
-const TALK: (i32, i32) = (42, 214);
+const TALK: (i32, i32) = (TOP, PAGE_H - pick(38, 0));
 /// Widest text in a bubble: more for a large text, or its lines would be a word each.
 fn bubble_w() -> i32 {
-    151 + ((line_height(Font::Row) - 17) * 8).clamp(0, 48)
+    pick(151, 118) + ((line_height(Font::Row) - 17) * 8).clamp(0, pick(48, 12))
 }
 /// Where a line of it ends: a letter may reach a little into the margin.
 pub(crate) fn wrap() -> i32 {
@@ -284,7 +284,7 @@ pub(crate) fn bubble(p: Obj, y: i32, m: &Record, text: &str, (lines, wide): (i32
         }
         (b, 1, ink(), ink2())
     } else {
-        let b = p.rect(232 - w, y, w, h);
+        let b = p.rect(WIDE - 8 - w, y, w, h);
         match m.state {
             State::Failed | State::Unsure => {
                 let edge = if m.state == State::Failed { bad() } else { warn() };
@@ -370,10 +370,10 @@ impl Shell {
         title_note(root, note.as_str());
         if self.count == 0 {
             let first = self.sms.folder == Folder::Talks;
-            root.rect(94, 111, 52, 52).fill(card(), 26).icon(14, 14, &icons::MESSAGE_24, ink3());
-            root.label(8, 171, 224, Font::Body, ink(), Align::Center, tr(if first { "Nothing here yet" } else { "No messages" }));
+            root.rect((WIDE - 52) / 2, pick(111, 60), 52, 52).fill(card(), 26).icon(14, 14, &icons::MESSAGE_24, ink3());
+            root.label(8, pick(171, 118), WIDE - 16, Font::Body, ink(), Align::Center, tr(if first { "Nothing here yet" } else { "No messages" }));
             if first {
-                root.label(30, 196, 180, Font::Caption, ink2(), Align::Center, tr("Press OK to write the first SMS.")).ellipsis(28);
+                root.label(pick(30, 8), pick(196, 138), WIDE - pick(60, 16), Font::Caption, ink2(), Align::Center, tr("Press OK to write the first SMS.")).ellipsis(28);
             }
             keys(root, if first { "Options" } else { "" }, if first { "Write SMS" } else { "" }, "Back");
             return;
@@ -404,7 +404,7 @@ impl Shell {
         }
         self.sel = self.sel.min(self.count - 1);
         let l = self.make_list(root, LIST.0, LIST.1, row2_h());
-        l.resize(238, LIST.1);
+        l.resize(WIDE - 2, LIST.1);
         self.pool = POOL.min(self.count);
         let end = self.count as i32 * row2_h();
         l.rect(0, end - 1, 1, 1);
@@ -412,7 +412,7 @@ impl Shell {
         for i in first..first + self.pool {
             let slot = i % self.pool;
             self.shown[slot] = i;
-            self.rows[slot] = Some(l.rect(4, i as i32 * row2_h() + 1, 224, row2_h() - 2));
+            self.rows[slot] = Some(l.rect(4, i as i32 * row2_h() + 1, WIDE - 16, row2_h() - 2));
             self.fill_talk(host, i);
         }
         self.scroll = self.sms.at.1.min(end - LIST.1).max(0);
@@ -432,16 +432,16 @@ impl Shell {
         let Some(m) = all.first(id) else { return };
         let marking = self.screen == Screen::Marks || self.sms.under == Screen::Marks && self.screen != Screen::Messages;
         let name = who_is(host.contacts(), m.who);
-        let (x, w) = if marking { (28, 154) } else { (36, 146) };
+        let (x, w) = if marking { (28, pick(154, 121)) } else { (36, pick(146, 113)) };
         if marking {
             check_box(r, 6, mid2(14), self.sms.is_marked(id));
         } else {
             avatar(r, 4, mid2(24), 24, name_of(host.contacts(), m.who).or(Some(m.who).filter(|w| !is_number(w))));
         }
-        r.label(x, 1, w, Font::Row, ink(), Align::Left, name.as_str()).ellipsis(17);
+        r.label(x, 1, w - pick(0, 36), Font::Row, ink(), Align::Left, name.as_str()).ellipsis(17);
         let new = if self.sms.folder == Folder::Talks { all.new_from(m.who) } else { all.is_new(id) as usize };
-        r.label(158, 2, 60, Font::Caption, if i == self.sel || new > 0 { ink() } else { ink2() }, Align::Right, short_when(m.time, self.now).as_str());
-        badge(r, if new > 9 { 201 } else { 206 }, sub_y() + 1, new);
+        r.label(WIDE - 82, 2, 60, Font::Caption, if i == self.sel || new > 0 { ink() } else { ink2() }, Align::Right, short_when(m.time, self.now).as_str());
+        badge(r, if new > 9 { WIDE - 39 } else { WIDE - 34 }, sub_y() + 1, new);
         let (sign, start) = match m.state {
             State::Sent => (Some((&icons::CHECK_10, info())), None),
             State::Leaving => (Some((&icons::CLOCK_10, ink2())), None),
@@ -459,6 +459,7 @@ impl Shell {
             r.label(at, sub_y(), wide + 1, Font::RowSub, color, Align::Left, start);
             at += wide;
         }
+        let w = if COMPACT && new > 0 { w - 18 } else { w };
         // the selected one moves, so it has more to show
         r.label(at, sub_y(), x + w - at, Font::RowSub, ink2(), Align::Left, preview(m.text, if i == self.sel { 100 } else { 39 }).as_str()).ellipsis(14);
     }
@@ -495,7 +496,7 @@ impl Shell {
     pub(crate) fn message_screen<H: Host>(&mut self, root: Obj, host: &H) {
         let Some(all) = host.messages() else { return };
         let who = who_is(host.contacts(), self.sms.with.as_str());
-        title_text(root, who.as_str()).resize(186, 18);
+        title_text(root, who.as_str()).resize(WIDE - 54, 18);
         title_note(root, "SIM 1");
         let n = if self.sms.from_lock {
             self.sms.ids[0] = self.sms.open;
@@ -522,7 +523,7 @@ impl Shell {
         };
         let to = to.clamp(0, end);
         self.sms.scroll = to;
-        let l = root.rect(0, TALK.0, 240, TALK.1).scrollable();
+        let l = root.rect(0, TALK.0, WIDE, TALK.1).scrollable();
         l.rect(0, self.sms.high.max(1) - 1, 1, 1);
         let far = (to - from).abs() > TALK.1;
         let (first, last) = if far { (to, to + TALK.1) } else { (from.min(to), from.max(to) + TALK.1) };
@@ -542,7 +543,7 @@ impl Shell {
             if new_day {
                 let d = day(m.time, self.now);
                 let w = text_width(Font::Caption, d.as_str().as_bytes()) + 16;
-                l.rect((240 - w) / 2, y - 24, w, 16).fill(raised(), 9).label(8, 1, w - 15, Font::Caption, ink2(), Align::Left, d.as_str());
+                l.rect((WIDE - w) / 2, y - 24, w, 16).fill(raised(), 9).label(8, 1, w - 15, Font::Caption, ink2(), Align::Left, d.as_str());
             }
             let text = whole(all, self.sms.ids[i]);
             let size = measure(text.as_str());
@@ -559,11 +560,11 @@ impl Shell {
             return;
         }
         let answers = is_number(self.sms.with.as_str());
-        if answers {
-            let f = root.rect(8, 262, 224, 26).fill(card(), 6).border(line(), 1);
+        if answers && !COMPACT {
+            let f = root.rect(8, 262, WIDE - 16, 26).fill(card(), 6).border(line(), 1);
             f.icon(7, 7, &icons::EDIT_10, ink2());
             let last_in = all.first(self.sms.ids[n - 1]).is_some_and(|m| m.received());
-            f.label(23, 4, 190, Font::Body, ink2(), Align::Left, tr(if last_in { "Reply…" } else { "Write…" }));
+            f.label(23, 4, WIDE - 50, Font::Body, ink2(), Align::Left, tr(if last_in { "Reply…" } else { "Write…" }));
         }
         let again = m.is_some_and(|m| matches!(m.state, State::Failed | State::Unsure));
         keys(root, "Options", if again { "Try again" } else if answers { "Reply" } else { "" }, "Back");
@@ -572,16 +573,16 @@ impl Shell {
     /// What became of a message, under its bubble.
     fn fate(&self, l: Obj, y: i32, state: State, selected: bool) {
         let (text, color, end) = match state {
-            State::Failed if selected => (tr("Not sent · OK - again"), bad(), 232),
-            State::Failed => (tr("Not sent"), bad(), 232),
-            State::Unsure => (tr("Not known if it arrived"), warn(), 232),
-            State::Leaving => (tr("Being sent…"), ink2(), 150),
+            State::Failed if selected && !COMPACT => (tr("Not sent · OK - again"), bad(), WIDE - 8),
+            State::Failed => (tr("Not sent"), bad(), WIDE - 8),
+            State::Unsure => (tr("Not known if it arrived"), warn(), WIDE - 8),
+            State::Leaving => (tr("Being sent…"), ink2(), WIDE - 90),
             _ => return,
         };
         let w = text_width(Font::Caption, text.as_bytes());
         if state == State::Leaving {
             l.label(end - w, y + 6, w + 1, Font::Caption, color, Align::Left, text);
-            let t = l.rect(158, y + 11, 74, 4).fill(raised(), 2);
+            let t = l.rect(WIDE - 82, y + 11, 74, 4).fill(raised(), 2);
             t.rect(0, 0, 33, 4).fill(accent(), 2).gradient(accent2());
             return;
         }
@@ -642,7 +643,7 @@ impl Shell {
         let failed = all.only(&mut ids, |r| matches!(r.state, State::Failed | State::Unsure));
         let waiting = all.only(&mut ids, |r| r.state == State::Leaving);
         let new = all.count_new();
-        self.make_list(root, 42, 224, 32);
+        self.make_list(root, TOP, pick(224, PAGE_H), 32);
         let rows: [(&str, &sc_nui::Icon, (u32, u32), usize); FOLDERS] = [
             (tr("Conversations"), &icons::MESSAGE_13, (0x38db86, 0x108a51), talks),
             (folder_name(Folder::Received), &icons::DOWNLOAD_14, (0x00b6e7, 0x105d9e), received),
@@ -653,9 +654,9 @@ impl Shell {
         ];
         let Some(l) = self.list else { return };
         for (i, (name, glyph, colors, n)) in rows.into_iter().enumerate() {
-            let r = l.rect(4, i as i32 * 32 + 1, 232, 30);
+            let r = l.rect(4, i as i32 * 32 + 1, WIDE - 8, 30);
             tile(r, 4, 3, glyph, colors);
-            r.label(36, 7, 110, Font::Body, ink(), Align::Left, name).ellipsis(17);
+            r.label(36, 7, WIDE - pick(130, 66), Font::Body, ink(), Align::Left, name).ellipsis(17);
             let mut note = Text::new();
             note.say("{}", &[&n]);
             if i == 0 && new > 0 {
@@ -668,17 +669,29 @@ impl Shell {
                 note = Text::new();
                 note.say("{} not sent", &[&failed]);
             }
-            r.label(113, 8, 100, Font::Caption, if i == 5 { ink3() } else { ink2() }, Align::Right, note.as_str());
-            r.icon(215, 9, &icons::CHEV_R_12, ink2());
+            if COMPACT {
+                // only what is new or went wrong is said in words
+                if i == 4 && failed > 0 || i == 0 && new > 0 {
+                    note = Text::new();
+                    note.say("{}", &[&if i == 0 { new } else { failed }]);
+                }
+                let wide = text_width(Font::Caption, note.as_str().as_bytes());
+                r.texts_until(WIDE - 36 - wide);
+            }
+            r.label(pick(113, 60), 8, WIDE - pick(140, 87), Font::Caption, if i == 5 { ink3() } else { ink2() }, Align::Right, note.as_str());
+            r.icon(WIDE - 25, 9, &icons::CHEV_R_12, ink2());
             self.rows[i] = Some(r);
         }
         self.count = FOLDERS;
-        root.label(10, 272, 130, Font::Caption, ink2(), Align::Left, tr("Memory for messages"));
+        if COMPACT {
+            return keys(root, "", "Open", "Back");
+        }
+        root.label(10, 272, WIDE - 110, Font::Caption, ink2(), Align::Left, tr("Memory for messages"));
         let mut t = Text::new();
         let used = all.records();
         t.say("{} of {}", &[&used, &MAX]);
-        root.label(131, 272, 100, Font::Caption, ink(), Align::Right, t.as_str());
-        let bar = root.rect(10, 290, 220, 4).fill(raised(), 2);
+        root.label(WIDE - 109, 272, WIDE - 140, Font::Caption, ink(), Align::Right, t.as_str());
+        let bar = root.rect(10, 290, WIDE - 20, 4).fill(raised(), 2);
         bar.rect(0, 0, (used * 220).div_ceil(MAX) as i32, 4).fill(accent(), 2).gradient(accent2());
         keys(root, "", "Open", "Back");
     }
@@ -692,35 +705,35 @@ impl Shell {
         note.say("{}", &[&self.count]);
         title_note(root, note.as_str());
         if self.count == 0 {
-            root.label(8, 150, 224, Font::Body, ink2(), Align::Center, tr("No drafts"));
-            root.label(18, 172, 204, Font::Caption, ink3(), Align::Center, tr("A text that was not sent is kept here.")).ellipsis(28);
+            root.label(8, pick(150, 90), WIDE - 16, Font::Body, ink2(), Align::Center, tr("No drafts"));
+            root.label(18, pick(172, 112), WIDE - 36, Font::Caption, ink3(), Align::Center, tr("A text that was not sent is kept here.")).ellipsis(28);
             keys(root, "", "", "Back");
             return;
         }
         self.sel = self.sel.min(self.count - 1);
         // a name and two lines of the text
-        let high = 54 + row2_h() - 36 + (line_height(Font::RowSub) - 14).max(0);
+        let high = 54 + row2_h() - ROW2 + (line_height(Font::RowSub) - 14).max(0);
         let l = self.make_list(root, LIST.0, LIST.1, high);
-        l.resize(240, LIST.1);
+        l.resize(WIDE, LIST.1);
         l.rect(0, self.count as i32 * high - 1, 1, 1);
         // only what can be near the screen
         let first = self.sel.saturating_sub(5);
         for i in first..self.count.min(first + 11) {
             let Some(m) = all.first(self.sms.ids[i]) else { continue };
-            let r = l.rect(4, i as i32 * high + 1, 232, high - 4);
+            let r = l.rect(4, i as i32 * high + 1, WIDE - 8, high - 4);
             let who = who_is(host.contacts(), m.who);
             avatar(r, 4, 5, 24, name_of(host.contacts(), m.who));
-            r.label(36, 2, 130, Font::Row, ink(), Align::Left, if m.who.is_empty() { tr("No recipient") } else { who.as_str() }).ellipsis(17);
-            r.label(166, 3, 60, Font::Caption, ink2(), Align::Right, short_when(m.time, self.now).as_str());
+            r.label(36, 2, WIDE - pick(110, 86), Font::Row, ink(), Align::Left, if m.who.is_empty() { tr("No recipient") } else { who.as_str() }).ellipsis(17);
+            r.label(WIDE - 74, 3, 60, Font::Caption, ink2(), Align::Right, short_when(m.time, self.now).as_str());
             let mut text = Line::<160>::new();
             m.text.chars().for_each(|c| text.push(if c < ' ' { ' ' } else { c }));
-            r.label(36, sub_y() + 1, 170, Font::RowSub, ink2(), Align::Left, text.as_str()).ellipsis(2 * line_height(Font::RowSub));
-            r.icon(214, high - 23, &icons::EDIT_10, ink2());
+            r.label(36, sub_y() + 1, WIDE - 70, Font::RowSub, ink2(), Align::Left, text.as_str()).ellipsis(2 * line_height(Font::RowSub));
+            r.icon(WIDE - 26, high - 23, &icons::EDIT_10, ink2());
             self.rows[i] = Some(r);
         }
         if self.count <= 3 {
             let y = LIST.0 + self.count as i32 * high + 12;
-            root.label(8, y, 224, Font::Caption, ink2(), Align::Center, tr("If you leave a message without sending it, its text is kept here.")).ellipsis(42);
+            root.label(8, y, WIDE - 16, Font::Caption, ink2(), Align::Center, tr("If you leave a message without sending it, its text is kept here.")).ellipsis(42);
         }
         keys(root, "Options", "Edit", "Back");
     }
@@ -730,14 +743,14 @@ impl Shell {
         title(root, "Details");
         let Some((all, m)) = host.messages().and_then(|a| Some((a, a.first(self.sms.open)?))) else { return };
         let text = whole(all, self.sms.open);
-        let c = root.rect(8, 46, 224, 44).fill(card(), 8).border(line(), 1);
-        c.label(7, 3, 208, Font::Body, ink(), Align::Left, preview(text.as_str(), 39).as_str()).ellipsis(17);
+        let c = root.rect(8, pick(46, 40), WIDE - 16, 44).fill(card(), 8).border(line(), 1);
+        c.label(7, 3, WIDE - 32, Font::Body, ink(), Align::Left, preview(text.as_str(), 39).as_str()).ellipsis(17);
         let plan = sc_gsm::tpdu::plan(text.as_str());
         let wide = plan.is_none_or(|p| p.alphabet == sc_gsm::tpdu::Alphabet::Ucs2);
         let mut sub = Text::new();
         let _ = write!(sub, "{} · {}", tr(if m.received() { "Incoming message" } else { "Outgoing message" }), tr(if text.as_str().chars().any(|c| ('\u{400}'..'\u{530}').contains(&c)) { "Cyrillic" } else { "Latin" }));
-        c.label(7, 21, 208, Font::Caption, ink2(), Align::Left, sub.as_str()).ellipsis(14);
-        heading(root, 100, "DETAILS");
+        c.label(7, 21, WIDE - 32, Font::Caption, ink2(), Align::Left, sub.as_str()).ellipsis(14);
+        heading(root, pick(100, 87), "DETAILS");
         let state = match m.state {
             State::New | State::Read => tr("Received"),
             State::Leaving => tr("Being sent"),
@@ -761,11 +774,13 @@ impl Shell {
             (tr("Time"), time.as_str()),
             (tr("State"), state),
         ];
-        for (i, (label, value)) in rows.into_iter().enumerate() {
-            let y = 119 + i as i32 * 20;
+        // a small screen has room for five of them
+        let skip = |i: &usize| COMPACT && matches!(i, 2 | 4);
+        for (i, (label, value)) in rows.into_iter().enumerate().filter(|r| !skip(&r.0)).map(|r| r.1).enumerate() {
+            let y = pick(119, 103) + i as i32 * pick(20, 17);
             root.label(10, y, 80, Font::Caption, ink2(), Align::Left, label);
-            root.label(70, y - 2, 160, Font::Body, ink(), Align::Right, value).ellipsis(17);
-            root.rect(8, y + 16, 224, 1).fill(line(), 0);
+            root.label(pick(70, 56), y - 2, WIDE - pick(80, 66), Font::Body, ink(), Align::Right, value).ellipsis(17);
+            root.rect(8, y + pick(16, 15), WIDE - 16, 1).fill(line(), 0);
         }
         keys(root, "Options", "", "Back");
     }
@@ -1120,7 +1135,7 @@ const FOLDERS: usize = 6;
 
 /// The title of a list that LEFT and RIGHT change, between their arrows.
 fn folder_title(root: Obj, name: &str) {
-    let w = text_width(Font::Title, name.as_bytes()).min(116);
+    let w = text_width(Font::Title, name.as_bytes()).min(pick(116, 92));
     root.icon(6, 27, &icons::TRI_L_7, accent());
     root.label(18, 21, w + 1, Font::Title, ink(), Align::Left, name).ellipsis(18);
     root.icon(24 + w, 27, &icons::TRI_R_7, accent());

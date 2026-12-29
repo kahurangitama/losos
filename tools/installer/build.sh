@@ -25,6 +25,7 @@ CARGO_PROFILE_RELEASE_STRIP=symbols cargo build -q --release -p phone-profile --
 cp "${CARGO_TARGET_DIR:-build/target}/wasm32-unknown-unknown/release/phone_profile.wasm" "$out/profile.wasm"
 cp tools/installer/web/* "$out/"
 # our system for the start from RAM: what `make fw` left. It holds parts of the vendor's (see docs/dist/INSTALLER.ai.md), so it stays here
+[ -f build/e281-128x160.bin ] && cp build/e281-128x160.bin "$out/losos-128x160.bin" || rm -f "$out/losos-128x160.bin"
 [ -f build/e281.bin ] && cp build/e281.bin "$out/losos.bin" || rm -f "$out/losos.bin"
 # the promise of the page
 if arm-none-eabi-nm -C "$out/reader.elf" | grep -iE '::nor::|erase|program'; then echo "the reader has code for the flash" >&2; exit 1; fi

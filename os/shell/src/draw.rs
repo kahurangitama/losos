@@ -1,6 +1,7 @@
 //! Palette and the shared pieces of the reference design: status bar, title, soft keys, icons.
 pub use crate::lang::tr;
 use core::fmt::Write;
+pub use crate::layout::*;
 use sc_nui::{icons, Align, Font, Obj};
 
 /// The colour roles of the design system. Screens name roles, never colours.
@@ -241,10 +242,10 @@ pub fn status_bar(root: Obj) {
     }
     let mut time = [0; 5];
     if let Some(t) = crate::clock::get(sc_nui::now_ms()).filter(|_| signs.time) {
-        root.label(90, 4, 60, Font::Time, ink(), Align::Center, t.time(&mut time));
+        root.label(WIDE / 2 - 30, 4, 60, Font::Time, ink(), Align::Center, t.time(&mut time));
     }
     if let Some((percent, charging)) = unsafe { BATTERY } {
-        root.icon(220, 2, &icons::BATTERY_BODY_16, ink());
+        root.icon(WIDE - 20, 2, &icons::BATTERY_BODY_16, ink());
         let charge = percent.unwrap_or(0);
         let color = match (charging, charge) {
             (true, _) => good(),
@@ -255,7 +256,7 @@ pub fn status_bar(root: Obj) {
         // A redraw goes on with the animation where it was.
         let step = unsafe { FILL_STEP };
         let bars = if charging { (charge / 25 + step.min(4) as u8).min(4) } else { ((charge as u32 * 4 + 50) / 100).max((charge > 0) as u32) as u8 };
-        let bar = root.rect(220, 2, battery_clip(bars), 16);
+        let bar = root.rect(WIDE - 20, 2, battery_clip(bars), 16);
         bar.icon(0, 0, &icons::BATTERY_BARS_16, color);
         // SAFETY: UI runs on one thread.
         unsafe { FILL = charging.then_some(bar) };
@@ -271,12 +272,12 @@ pub fn status_bar(root: Obj) {
         (signs.silent, &icons::SILENT_16, ink2(), None),
         (signs.headset || signs.bluetooth == Some(true), &icons::HEADPHONES_16, ink2(), None),
     ];
-    let mut right = 220;
+    let mut right = WIDE - 20;
     for (_, sign, c, over) in shown.into_iter().filter(|s| s.0) {
-        let x = if right - 19 >= 144 {
+        let x = if right - 19 >= WIDE / 2 + pick(24, 18) {
             right -= 19;
             right
-        } else if left + 16 <= 98 {
+        } else if left + 16 <= WIDE / 2 - pick(22, 17) {
             left += 19;
             left - 19
         } else {
@@ -308,12 +309,16 @@ pub fn title(root: Obj, text: &str) -> Obj {
 
 /// As [`title`], for a text that is not the shell's own.
 pub fn title_text(root: Obj, text: &str) -> Obj {
-    root.label(8, 21, 224, Font::Title, ink(), Align::Left, text).ellipsis(18)
+    root.label(8, 21, WIDE - 16, Font::Title, ink(), Align::Left, text).ellipsis(18)
 }
 
 /// The small text at the right end of the title bar.
 pub fn title_note(root: Obj, text: &str) -> Obj {
-    root.label(142, 23, 90, Font::Caption, ink2(), Align::Right, text)
+    if COMPACT {
+        // the title gives way
+        root.texts_until(WIDE - 14 - sc_nui::text_width(Font::Caption, text.as_bytes()));
+    }
+    root.label(WIDE - 98, 23, 90, Font::Caption, ink2(), Align::Right, text)
 }
 
 /// The soft keys of a page whose left key and OK do the same: its name stands in the middle.
@@ -345,24 +350,28 @@ pub fn softkeys_text(root: Obj, left: &str, right: &str) {
 pub const GRID: &str = "\u{1}";
 
 fn keys_text(root: Obj, left: &str, ok: &str, right: &str, under: u32, on: u32) {
-    root.rect(0, 294, 240, 26).fill(bar(), 0);
-    root.rect(0, 294, 240, 1).fill(line(), 0);
+    root.rect(0, BAR, WIDE, HIGH - BAR).fill(bar(), 0);
+    root.rect(0, BAR, WIDE, 1).fill(line(), 0);
+    #[cfg(feature = "compact")]
+    if !ok.is_empty() && ok != GRID {
+        return crate::compact::soft_keys(root, left, ok, right, under, on);
+    }
     // the sides give way to a long name in the middle
-    let wide = if ok.is_empty() { 0 } else if ok == GRID { 30 } else { sc_nui::text_width(Font::Pill, ok.as_bytes()).min(140) + 20 };
-    let side = if ok.is_empty() { 110 } else { ((240 - wide) / 2 - 12).max(20) };
+    let wide = if ok.is_empty() { 0 } else if ok == GRID { 30 } else { sc_nui::text_width(Font::Pill, ok.as_bytes()).min(pick(140, 100)) + pick(20, 16) };
+    let side = if ok.is_empty() { WIDE / 2 - pick(10, 6) } else { ((WIDE - wide) / 2 - pick(12, 6)).max(20) };
     if !left.is_empty() {
-        root.label(8, 300, side, Font::SoftKey, ink(), Align::Left, left).ellipsis(16);
+        root.label(pick(8, 4), BAR + pick(6, 3), side, Font::SoftKey, ink(), Align::Left, left).ellipsis(16);
     }
     if !ok.is_empty() {
-        let p = root.rect((240 - wide) / 2, 299, wide, 18).fill(under, 9);
+        let p = root.rect((WIDE - wide) / 2, BAR + pick(5, 3), wide, pick(18, 17)).fill(under, 9);
         if ok == GRID {
             p.icon(10, 4, &icons::GRID_10, on);
         } else {
-            p.label(8, 2, wide - 16, Font::Pill, on, Align::Center, ok).ellipsis(14);
+            p.label(pick(8, 6), 2, wide - pick(16, 12), Font::Pill, on, Align::Center, ok).ellipsis(14);
         }
     }
     if !right.is_empty() {
-        root.label(232 - side, 300, side, Font::SoftKey, ink(), Align::Right, right).ellipsis(16);
+        root.label(WIDE - pick(8, 4) - side, BAR + pick(6, 3), side, Font::SoftKey, ink(), Align::Right, right).ellipsis(16);
     }
 }
 
@@ -394,9 +403,6 @@ pub fn icon(p: Obj, i: Icon, x: i32, y: i32, c: u32) {
     p.icon(x + d, y + d, i, c);
 }
 
-/// Height of a row of two lines (28:138) where it has a fixed place.
-pub const ROW2: i32 = 36;
-
 /// How much higher a line of list text is than in the design.
 fn grown(f: Font, design: i32) -> i32 {
     (sc_nui::line_height(f) - design).max(0)
@@ -404,7 +410,7 @@ fn grown(f: Font, design: i32) -> i32 {
 
 /// Height of a list row of one line, 28 px in the design (28:60): it grows with the text.
 pub fn row_h() -> i32 {
-    28 + grown(Font::Row, 17)
+    ROW + grown(Font::Row, 17)
 }
 
 /// Height of a list row of two lines, 36 px in the design.
@@ -424,25 +430,25 @@ pub fn mid2(h: i32) -> i32 {
 
 /// Row `y` pixels down in `p`, which is as wide as the screen: an optional icon and a name. The focus is drawn by the caller.
 pub fn row(p: Obj, y: i32, ic: Option<Icon>, name: &str) -> Obj {
-    let r = p.rect(4, y + 1, 232, row_h() - 2);
+    let r = p.rect(4, y + 1, WIDE - 8, row_h() - 2);
     let mut x = 6;
     if let Some(ic) = ic {
         row_icon(r, ic, ink2());
         x = 28;
     }
-    r.label(x, 5, 211 - x, Font::Row, ink(), Align::Left, name).ellipsis(17);
+    r.label(x, pick(5, 4), WIDE - 29 - x, Font::Row, ink(), Align::Left, name).ellipsis(17);
     r
 }
 
 /// The arrow at the end of a row that opens a page.
 pub fn row_opens(r: Obj, two_lines: bool) {
-    r.icon(217, if two_lines { mid2(10) + 1 } else { 8 + (row_h() - 28) / 2 }, &icons::CHEV_R_9, if two_lines { ink2() } else { ink3() });
+    r.icon(WIDE - 23, if two_lines { mid2(10) + 1 } else { (row_h() - 12) / 2 }, &icons::CHEV_R_9, if two_lines { ink2() } else { ink3() });
 }
 
 /// The sixteen steps of the mixer over the width of a row.
 pub fn segments16(p: Obj, x: i32, y: i32, h: i32, level: i32, d: i32) {
     for b in 0..16 {
-        segment_of(p.rect(x + b * 27 / 2, y, 11, h), b, b / 2, level, d);
+        segment_of(p.rect(x + b * pick(27, 18) / 2, y, pick(11, 8), h), b, b / 2, level, d);
     }
 }
 
@@ -456,14 +462,15 @@ pub fn segment_of(block: Obj, b: i32, color: i32, level: i32, d: i32) {
 
 /// The value at the end of a row, before its arrow if it has one. Takes the space from the name.
 pub fn row_value(r: Obj, text: &str, opens: bool) {
-    let end = if opens { 211 } else { 226 };
+    let end = WIDE - if opens { 29 } else { 14 };
     // a long name leaves it at least this much
-    const LEAST: i32 = 90;
+    const LEAST: i32 = pick(90, 30);
     let wide = sc_nui::text_width(Font::RowValue, text.as_bytes()) + 1;
-    if wide > 1 {
+    // on a small screen a value that would say next to nothing stays away
+    if wide > 1 && (!COMPACT || end - 6 - r.texts_end() >= wide.min(44)) {
         let wide = wide.min((end - 6 - r.texts_end()).max(LEAST));
         r.texts_until(end - wide - 6);
-        r.label(end - wide, 5, wide, Font::RowValue, ink2(), Align::Right, text).ellipsis(16);
+        r.label(end - wide, pick(5, 6), wide, Font::RowValue, ink2(), Align::Right, text).ellipsis(16);
     }
     if opens {
         row_opens(r, false);
@@ -489,8 +496,8 @@ pub fn begin_switches(same: bool) {
 
 /// The switch at the end of a row (27:34).
 pub fn row_switch(r: Obj, on: bool) {
-    r.texts_until(197);
-    let s = r.rect(202, 6 + (row_h() - 28) / 2, 24, 14).fill(if on { fill() } else { off() }, 7);
+    r.texts_until(WIDE - 43);
+    let s = r.rect(WIDE - 38, (row_h() - 16) / 2, 24, 14).fill(if on { fill() } else { off() }, 7);
     let knob = s.rect(if on { 12 } else { 2 }, 2, 10, 10).fill(if on { WHITE } else { ink2() }, 5);
     // SAFETY: UI runs on one thread.
     let seen = unsafe { &mut *core::ptr::addr_of_mut!(SWITCHES) };
@@ -504,8 +511,8 @@ pub fn row_switch(r: Obj, on: bool) {
 
 /// The mark of the chosen row among several (27:58).
 pub fn row_radio(r: Obj, on: bool) {
-    r.texts_until(207);
-    let c = r.rect(212, 6 + (row_h() - 28) / 2, 14, 14).fill_opa(0, 0, 7).border(if on { accent() } else { ink2() }, 1);
+    r.texts_until(WIDE - 33);
+    let c = r.rect(WIDE - 28, (row_h() - 16) / 2, 14, 14).fill_opa(0, 0, 7).border(if on { accent() } else { ink2() }, 1);
     if on {
         c.rect(3, 3, 8, 8).fill(accent(), 4);
     }
@@ -513,15 +520,15 @@ pub fn row_radio(r: Obj, on: bool) {
 
 /// A row of two lines: a tile of 24 px at its left is up to the caller, `x` is where the text starts.
 pub fn row2(p: Obj, y: i32, x: i32, name: &str, sub: &str) -> Obj {
-    let r = p.rect(4, y + 1, 232, row2_h() - 2);
-    r.label(x - 4, 1, 217 - x, Font::Row, ink(), Align::Left, name).ellipsis(17);
-    r.label(x - 4, sub_y(), 217 - x, Font::RowSub, ink2(), Align::Left, sub).ellipsis(14);
+    let r = p.rect(4, y + 1, WIDE - 8, row2_h() - 2);
+    r.label(x - 4, 1, WIDE - 23 - x, Font::Row, ink(), Align::Left, name).ellipsis(17);
+    r.label(x - 4, sub_y(), WIDE - 23 - x, Font::RowSub, ink2(), Align::Left, sub).ellipsis(14);
     r
 }
 
 /// The heading of a group of rows (27:89).
 pub fn heading(p: Obj, y: i32, text: &str) {
-    p.label(10, y, 220, Font::Caption, info(), Align::Left, tr(text));
+    p.label(10, y, WIDE - 20, Font::Caption, info(), Align::Left, tr(text));
 }
 
 /// A tile like that of an app: a white glyph on a gradient.
@@ -542,7 +549,7 @@ pub fn hop_changed(block: Obj, b: i32, level: i32, d: i32) {
 /// The steps of the brightness on its page, in two rows.
 pub fn level_blocks16(root: Obj, icon: Obj, level: i32, d: i32) {
     for b in 0..16 {
-        let block = root.rect(21 + b % 8 * 25, 148 + b / 8 * 25, 22, 22).fill(if b < level { accent() } else { off() }, 5);
+        let block = root.rect(pick(21, 13) + b % 8 * pick(25, 18), pick(148, 94) + b / 8 * pick(25, 20), pick(22, 16), pick(22, 16)).fill(if b < level { accent() } else { off() }, 5);
         hop_changed(block, b, level, d);
     }
     if d != 0 {
@@ -555,7 +562,7 @@ pub fn page_dots(root: Obj, y: i32, pages: usize, page: usize) -> Obj {
     let mut lit = root;
     let n = pages as i32;
     // 6 px for the current page, 4 px for the others, 6 px between them (67:901)
-    let mut x = (246 - (4 * n + 2 + 6 * (n - 1))) / 2;
+    let mut x = (WIDE + 6 - (4 * n + 2 + 6 * (n - 1))) / 2;
     for p in 0..pages {
         if p == page {
             lit = root.rect(x, y, 6, 6).fill(accent(), 3);
@@ -677,21 +684,27 @@ pub fn marked(p: Obj, x: i32, y: i32, w: i32, font: Font, color: u32, text: &str
 /// The tabs under a title (30:60), the chosen one lit, and the arrows that say Left and Right change them.
 pub fn tabs(root: Obj, names: &[&str], chosen: usize) {
     chips(root, names, chosen);
-    root.icon(214, 50, &icons::TRI_L_7, ink3());
-    root.icon(224, 50, &icons::TRI_R_7, ink3());
+    root.icon(WIDE - 26, pick(50, 43), &icons::TRI_L_7, ink3());
+    root.icon(WIDE - 16, pick(50, 43), &icons::TRI_R_7, ink3());
 }
 
 /// The tabs alone. Returns where each of the first four ends.
 pub fn chips(root: Obj, names: &[&str], chosen: usize) -> [i32; 4] {
     let mut x = 8;
     let mut ends = [0; 4];
+    // on a small screen those before the chosen one leave if it would not fit
+    let long = |i: usize| sc_nui::text_width(Font::Caption, names[i].as_bytes()) + 11;
+    let mut from = 0;
+    while COMPACT && from < chosen && (from..=chosen).map(long).sum::<i32>() > WIDE - 40 {
+        from += 1;
+    }
     // closer together if they would not fit
     let all: i32 = names.iter().map(|n| sc_nui::text_width(Font::Caption, n.as_bytes()) + 20).sum();
-    let (pad, gap) = if all > 238 { (4, 3) } else { (7, 6) };
-    for (i, name) in names.iter().enumerate() {
+    let (pad, gap) = if all > WIDE - 2 { (4, 3) } else { (7, 6) };
+    for (i, name) in names.iter().enumerate().skip(from) {
         let w = sc_nui::text_width(Font::Caption, name.as_bytes()) + 2 * pad;
         let (under, on) = if i == chosen { (fill(), WHITE) } else { (raised(), ink2()) };
-        root.rect(x, 46, w, 16).fill(under, 8).label(pad, 1, w - 2 * pad + 1, Font::Caption, on, Align::Left, name);
+        root.rect(x, pick(46, 39), w, 16).fill(under, 8).label(pad, 1, w - 2 * pad + 1, Font::Caption, on, Align::Left, name);
         if let Some(end) = ends.get_mut(i) {
             *end = x + w;
         }
@@ -708,7 +721,7 @@ pub fn mode_chip(root: Obj, right: i32, y: i32, name: &str) {
 
 /// Darken all that was drawn, for what stands above it.
 pub fn dim(root: Obj) {
-    root.rect(0, 0, 240, 320).fill_opa(0, 128, 0);
+    root.rect(0, 0, WIDE, HIGH).fill_opa(0, 128, 0);
 }
 
 /// The question whether app `name` may do what the bits of `wanted` stand for.
@@ -716,14 +729,14 @@ pub fn permission_page(ui: &mut sc_nui::Ui, name: &str, wanted: u32) {
     let root = ui.clear();
     root.fill(bg(), 0);
     title(root, "Permission request");
-    let c = root.rect(8, 66, 224, 190).fill_opa(card(), 140, 10);
-    c.label(10, 14, 204, Font::S18, ink(), Align::Center, tr(name)).ellipsis(24);
-    c.label(10, 46, 204, Font::S12, ink2(), Align::Center, tr("wants to:"));
-    let mut y = 76;
+    let c = root.rect(8, pick(66, 42), WIDE - 16, pick(190, 145)).fill_opa(card(), 140, 10);
+    c.label(10, pick(14, 5), WIDE - 36, Font::S18, ink(), Align::Center, tr(name)).ellipsis(24);
+    c.label(10, pick(46, 27), WIDE - 36, Font::S12, ink2(), Align::Center, tr("wants to:"));
+    let mut y = pick(76, 46);
     for bit in 0..32 {
         if let Some(t) = sc_abi::perm::describe(wanted & (1 << bit)) {
-            c.label(10, y, 204, Font::S14, ink(), Align::Center, tr(t));
-            y += 24;
+            c.label(10, y, WIDE - 36, Font::S14, ink(), Align::Center, tr(t));
+            y += pick(24, 18);
         }
     }
     status_bar(root);
@@ -788,10 +801,10 @@ mod tests {
     struct Fb(Vec<u16>);
     impl Display for Fb {
         fn width(&self) -> u16 {
-            240
+            sc_nui::W
         }
         fn height(&self) -> u16 {
-            320
+            sc_nui::H
         }
         fn set_window(&mut self, _: u16, _: u16, _: u16, _: u16) {}
         fn write_pixels(&mut self, _: &[u16]) {}

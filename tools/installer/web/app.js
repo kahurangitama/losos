@@ -13,7 +13,7 @@ const T = {
     yes: 'Цей телефон підходить', yestext: 'Усе потрібне для LOSOS′ знайдено. Встановлення з’явиться на цій сторінці, щойно ми перевіримо запис.',
     no: 'Цей телефон ще не підтримується', notext: 'Ми лише прочитали його будову й нічого не змінили. Ось що заважає:',
     m_start: 'не знайдено, звідки починається його програма', m_pins: 'не знайдено, як з’єднані деталі', m_keys: 'не знайдено розкладку клавіш', m_panel: 'не знайдено екран',
-    m_panel_commands: 'не вдалося зрозуміти, як вмикати екран', m_screen_size: 'LOSOS′ поки намальований лише для екранів 240×320, а тут може бути інший',
+    m_panel_commands: 'не вдалося зрозуміти, як вмикати екран', m_screen_size: 'LOSOS′ намальований для екранів 240×320 і 128×160, а тут може бути інший',
     flash: 'Пам’ять', screen: 'Екран', oneof: 'один із', keys: 'Клавіші', found: 'знайдено', extra: 'додаткових', boot: 'Клавіша для підключення', nokey: 'невідома', mb: 'МБ', call: 'зелена', ok: 'центральна', soft_left: 'ліва верхня', soft_right: 'права верхня',
     profile: 'Зберегти опис телефона', profilewhy: 'Допоможи додати свою модель: у цьому файлі лише будова телефона, без особистих даних.',
     end: 'Готово. Від’єднай кабель, вийми й постав батарею: телефон увімкнеться як завжди.',
@@ -53,7 +53,7 @@ const T = {
     yes: 'This phone fits', yestext: 'Everything LOSOS′ needs was found. Installing will come to this page as soon as writing is tested.',
     no: 'This phone is not supported yet', notext: 'We read how it is built and changed nothing. This is what stands in the way:',
     m_start: 'where its software begins was not found', m_pins: 'how its parts are wired was not found', m_keys: 'its key layout was not found', m_panel: 'its screen was not found',
-    m_panel_commands: 'how to switch its screen on is unclear', m_screen_size: 'LOSOS′ is drawn only for 240×320 screens so far, and this one may be different',
+    m_panel_commands: 'how to switch its screen on is unclear', m_screen_size: 'LOSOS′ is drawn for 240×320 and 128×160 screens, and this one may be different',
     flash: 'Memory', screen: 'Screen', oneof: 'one of', keys: 'Keys', found: 'found', extra: 'extra', boot: 'Key for connecting', nokey: 'unknown', mb: 'MB', call: 'green', ok: 'centre', soft_left: 'upper left', soft_right: 'upper right',
     profile: 'Save the phone’s description', profilewhy: 'Help us add your model: this file holds only how the phone is built, nothing personal.',
     end: 'Done. Unplug the cable, take the battery out and put it back: the phone starts as always.',
@@ -150,7 +150,7 @@ function result(p, saved, dump) {
 }
 
 const get = async f => { const r = await fetch(f); if (!r.ok) throw new Trouble('other', f); return new Uint8Array(await r.arrayBuffer()); };
-const files = { reader: get('reader.bin'), wasm: get('profile.wasm'), system: get('losos.bin'), writer: get('writer.bin') };
+const files = { reader: get('reader.bin'), wasm: get('profile.wasm'), system: get('losos.bin'), small: get('losos-128x160.bin'), writer: get('writer.bin') };
 // installing is offered only to who asks for it, until it was tried on real phones
 const installs = new URLSearchParams(location.search).has('install');
 Object.values(files).forEach(f => f.catch(() => {}));
@@ -173,7 +173,7 @@ async function trial(p, dump) {
   const phone = live, report = { profile: p, trial: {} };
   live = null;
   const state = { t_ram: 't_wait', t_panel: '', t_keys: '', t_sound: '' }, parts = [];
-  let note = '', done = false, mainWorks = false, keep = false;
+  let note = '', done = false, mainWorks = false, keep = false, small = false;
   const draw = () => {
     show('trial');
     $('states').replaceChildren(...Object.entries(state).flatMap(([k, v]) => [el('dt', t(k)), el('dd', (Array.isArray(v) ? v : [v]).map(t).join(' '))]));
@@ -215,6 +215,8 @@ async function trial(p, dump) {
         note = 'seeagain'; draw();
         found.again = await seen();
       }
+      // each size of the main screen has an image of its own, with one design in it
+      if (found.select === 0) small = mine.width < 240;
       if (found.select === 0) mainWorks = (found.again ?? found.seen) === 'see_yes';
       state[row] = { see_yes: ['t_ok', mine.width + '×' + mine.height], see_odd: 'odd', see_glow: 'glows', see_no: 'dark' }[found.again ?? found.seen];
       note = ''; draw();
@@ -251,7 +253,7 @@ async function trial(p, dump) {
     await phone.light(0);
     // the writer is asked what it thinks of the flash chip and the line. It writes nothing for that
     if (p.own) try { report.trial.flash = await phone.writer(await files.writer, p.own[0], dump.length); } catch (e) { if (e.kind !== 'locked') throw e; report.trial.flash = { problem: e.message }; }
-    const system = ram.ok && mainWorks && await files.system.catch(() => null);
+    const system = ram.ok && mainWorks && await files[small ? 'small' : 'system'].catch(() => null);
     keep = !!system;
     if (keep) live = phone;
     $('run').onclick = () => start(phone, dump, system, parts);

@@ -17,8 +17,8 @@ pub(crate) fn word(d: &[u8], o: usize) -> Option<u32> {
 /// The boot ROM starts the flash only with this word at 0x20.
 const HEADER: u32 = 0x3635_3632;
 const MIB: usize = 1 << 20;
-/// Sizes that our screens are drawn for.
-const SCREENS: [(u32, u32); 1] = [(240, 320)];
+/// Sizes that our screens are drawn for, each in an image of its own.
+const SCREENS: [(u32, u32); 2] = [(240, 320), (128, 160)];
 
 pub struct Profile {
     /// Bytes of the chip; the dump may repeat it.
@@ -287,7 +287,10 @@ mod tests {
         assert_eq!((panel.width, panel.height, panel.select), (128, 160, 1));
         let steps = [Step::Wait(20), Step::Send(0x11, vec![]), Step::Wait(120), Step::Send(0x36, vec![0xc8]), Step::Send(0x29, vec![])];
         assert_eq!(panel.init.as_ref().unwrap()[..], steps);
-        assert_eq!(p.missing(), ["screen_size"]);
+        assert!(p.missing().is_empty(), "there is a design for this size");
+        let mut other = d.clone();
+        put(&mut other, 0xa000 + 24, &[176, 220]);
+        assert_eq!(read(&other).unwrap().missing(), ["screen_size"]);
         let j = p.json();
         assert!(j.contains("\"boot_key\": \"ok\"") && j.contains("[54,200]") && j.contains("\"20\": \"0x2c\""), "{j}");
     }

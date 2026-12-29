@@ -65,4 +65,5 @@ canon_ref: docs/guides/CANON.all.md
 - Which panel is really built in must be asked from the panel (its id); the firmware lists those of other phones too: E281 five of 240x320, Sigma X-style 281 three of 240x320 (main), two of 128x160 (second).
 - Sigma flash chip, asked by the trial on 2026-12-29: `ef4016` (Winbond, 4 MiB, as in the E281), status `0x38`.
 - Camera names in the firmware are a hint: the E281 names GC6153 and has a BF30A2.
-- Two phones are too few. Missing: PSRAM kinds, a table-driven panel driver, 128x160 screens.
+- Two phones are too few. Missing: PSRAM kinds, a table-driven panel driver.
+- 128x160 as the main display: `losos-128x160.bin` (`make fw-compact`), chosen by the page from the recognised main panel. Runs in the emulator with a made-up passport; no such phone was tried, and the second panel of the Sigma is not used by the system.

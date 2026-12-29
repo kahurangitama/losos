@@ -166,13 +166,13 @@ pub(crate) fn choices(root: Obj, y: i32, at: Option<i32>, now: u32, no_word: boo
     // the box hangs 6 px under the field, with a point at its upper edge
     let hang = |w: i32| {
         let Some(at) = at else {
-            return root.rect((240 - w) / 2, y, w, 25).fill(off(), 6).border(line(), 1);
+            return root.rect((WIDE - w) / 2, y, w, 25).fill(off(), 6).border(line(), 1);
         };
-        let left = (at - 30).clamp(10, (230 - w).max(10));
+        let left = (at - 30).clamp(10, (WIDE - 10 - w).max(10));
         for n in 0..6 {
             root.rect(at - n, y + n, 2 * n + 1, 1).fill(off(), 0);
         }
-        root.rect(left, y + 6, w.min(220), 25).fill(off(), 6).border(line(), 1)
+        root.rect(left, y + 6, w.min(WIDE - 20), 25).fill(off(), 6).border(line(), 1)
     };
     if no_word {
         let text = tr("No such word");
@@ -203,11 +203,11 @@ pub(crate) fn choices(root: Obj, y: i32, at: Option<i32>, now: u32, no_word: boo
     // as many as fit, always with the chosen one
     let wide = |from: usize, to: usize| widths[from..to].iter().map(|w| w + gap).sum::<i32>() + start + 9;
     let mut from = 0;
-    while from < choice && wide(from, choice + 1) > 220 {
+    while from < choice && wide(from, choice + 1) > WIDE - 20 {
         from += 1;
     }
     let mut to = choice + 1;
-    while to < count && wide(from, to + 1) <= 220 {
+    while to < count && wide(from, to + 1) <= WIDE - 20 {
         to += 1;
     }
     let b = hang(wide(from, to));
@@ -242,30 +242,35 @@ impl Shell {
         title(root, if e.contact.is_some() { "Edit contact" } else { "New contact" });
         let typing = e.on < 2;
         if typing {
-            mode_chip(root, 232, 23, mode_name().as_str());
+            mode_chip(root, WIDE - 8, 23, mode_name().as_str());
         }
-        avatar(root, 8, 46, 28, Some(e.name()).filter(|n| !n.is_empty()));
+        if COMPACT && typing {
+            root.texts_until(WIDE - 44);
+        }
         let (name, color) = if e.name().is_empty() { (tr("No name"), ink2()) } else { (e.name(), ink()) };
-        root.label(44, 51, 188, Font::Body, color, Align::Left, name).ellipsis(17);
+        if !COMPACT {
+            avatar(root, 8, 46, 28, Some(e.name()).filter(|n| !n.is_empty()));
+            root.label(44, 51, WIDE - 52, Font::Body, color, Align::Left, name).ellipsis(17);
+        }
         let tapped = input::get().tapping(self.now).filter(|_| typing).map_or(0, |t| t.2);
         let mut at = 0;
-        for (i, (label, y)) in [("First name", 80), ("Last name", 124), ("Mobile", 180)].into_iter().enumerate() {
+        for (i, (label, y)) in [("First name", pick(80, 38)), ("Last name", pick(124, 81)), ("Mobile", pick(180, 132))].into_iter().enumerate() {
             let on = e.on == i;
-            root.label(10, y, 200, Font::Caption, ink2(), Align::Left, tr(label));
+            root.label(10, y, WIDE - 40, Font::Caption, ink2(), Align::Left, tr(label));
             let (under, edge) = if on { (raised(), sel_line()) } else { (card(), line()) };
-            let f = root.rect(8, y + 15, 224, 28).fill(under, 6).border(edge, 1);
+            let f = root.rect(8, y + pick(15, 14), WIDE - 16, FIELD_H).fill(under, 6).border(edge, 1);
             let number = phone_number(e.number());
             let text = if i == 2 { number.as_str() } else { e.field(i) };
             if on {
-                at = 9 + typed_line(f, (7, 5, 208), text, tapped);
+                at = 9 + typed_line(f, (7, pick(5, 4), WIDE - 32), text, tapped);
             } else {
-                f.label(7, 5, 208, Font::Body, ink(), Align::Left, text).ellipsis(17);
+                f.label(7, pick(5, 4), WIDE - 32, Font::Body, ink(), Align::Left, text).ellipsis(17);
             }
         }
         if typing {
-            choices(root, [123, 167][e.on], Some(at), self.now, e.no_word);
+            choices(root, [pick(123, 78), pick(167, 121)][e.on], Some(at), self.now, e.no_word);
         } else {
-            root.label(10, 228, 220, Font::Caption, ink2(), Align::Left, tr("Press * twice for +"));
+            root.label(10, pick(228, 174), WIDE - 20, Font::Caption, ink2(), Align::Left, tr("Press * twice for +"));
         }
         self.tapping = tapped > 0;
         let left = if typing { "Layout" } else { "" };

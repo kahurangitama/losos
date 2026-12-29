@@ -4,8 +4,8 @@ use crate::gfx::{self, rgb565, Canvas, Corners, Rect};
 use core::ptr::addr_of_mut;
 use sc_hal::Display;
 
-pub const W: i32 = 240;
-pub const H: i32 = 320;
+use crate::screen::{px, thin, units, H, HIGH, W, WIDE};
+
 pub const NODES: usize = 272;
 const ARENA: usize = 8192;
 const ANIMS: usize = 96;
@@ -196,14 +196,35 @@ pub fn sized(font: u8) -> usize {
     let larger = tree().larger as i32;
     match (font as usize).checked_sub(READ.0) {
         Some(row) => read(ROWS[row.min(2)] + larger),
-        None if larger > 0 => LARGER[font as usize] as usize,
-        None => font as usize,
+        None if larger > 0 => small(LARGER[font as usize] as usize),
+        None => small(font as usize),
     }
+}
+
+/// What stands for a size of the design on a small screen: three quarters of it, but nothing below 9 px (digits 8), and only sizes that the
+/// cache of glyphs has a place for.
+#[inline(always)]
+fn small(font: usize) -> usize {
+    //                     S12 S14 S16 S18 S28 S48 Dig Bad Mic Tim Cap Pil Sma Key Bod Lar Tit Hea Dis Spl Clo
+    const SMALL: [u8; 21] = [21, 23, 24, 26, 18, 20, 6, 7, 7, 7, 21, 7, 21, 22, 22, 23, 23, 24, 29, 18, 19];
+    if crate::COMPACT && font < SMALL.len() { SMALL[font] as usize } else { font }
 }
 
 /// The entry of `FONTS` for a list text of `ppem` pixels.
 fn read(ppem: i32) -> usize {
+    let ppem = if crate::COMPACT { (ppem * 3 + 2) / 4 } else { ppem };
     READ.0 + (ppem - READ.1).clamp(0, (FONTS.len() - READ.0) as i32 - 1) as usize
+}
+
+/// From units to pixels, edge by edge.
+#[inline(always)]
+fn pixels(r: &Rect) -> Rect {
+    if !crate::COMPACT {
+        return *r;
+    }
+    let to = |a: i32, b: i32| { let p = px(a); (p, if b > a { px(b).max(p + 1) } else { p }) };
+    let ((x0, x1), (y0, y1)) = (to(r.x0, r.x1), to(r.y0, r.y1));
+    Rect { x0, y0, x1, y1 }
 }
 
 // ------------------------------------------------------------------------------------------------ text layout
@@ -367,8 +388,8 @@ impl Tree {
         for r in [SCREEN, APP] {
             let n = &mut self.nodes[r as usize];
             *n = NODE0;
-            n.w = W as i16;
-            n.h = H as i16;
+            n.w = WIDE as i16;
+            n.h = HIGH as i16;
             n.fill = 0;
             n.fill_opa = 255;
         }
@@ -396,7 +417,7 @@ impl Tree {
         self.clear(WINDOW);
         let n = &mut self.nodes[WINDOW as usize];
         *n = NODE0;
-        (n.kind, n.w, n.h) = (BOX, W as i16, H as i16);
+        (n.kind, n.w, n.h) = (BOX, WIDE as i16, HIGH as i16);
         self.window = true;
         self.invalidate_all();
         WINDOW
@@ -498,9 +519,9 @@ impl Tree {
         while c != 0 {
             let n = self.nodes[c as usize];
             let f = FONTS[n.font as usize];
-            if on && n.kind == LABEL && n.flags & F_DOTS != 0 && !self.slides[..self.nslides].iter().any(|s| s.node == c) && (n.h as i32) < 2 * f.line as i32 && self.nslides < self.slides.len() {
+            if on && n.kind == LABEL && n.flags & F_DOTS != 0 && !self.slides[..self.nslides].iter().any(|s| s.node == c) && px(n.h as i32) < 2 * f.line as i32 && self.nslides < self.slides.len() {
                 let text = &self.arena[n.off as usize..n.off as usize + n.len as usize];
-                let over = text_width(f, text) - n.w as i32;
+                let over = text_width(f, text) - px(n.w as i32);
                 if over > 0 && !text.contains(&b'\n') {
                     self.slides[self.nslides] = Slide { node: c, over: over.min(i16::MAX as i32) as i16, start: u32::MAX };
                     self.nslides += 1;
@@ -556,7 +577,7 @@ impl Tree {
             let n = &self.nodes[c as usize];
             if n.kind == LABEL {
                 let text = &self.arena[n.off as usize..n.off as usize + n.len as usize];
-                end = end.max(n.x as i32 + text_width(FONTS[n.font as usize], text));
+                end = end.max(n.x as i32 + units(text_width(FONTS[n.font as usize], text)));
             }
             c = n.next;
         }
@@ -641,7 +662,7 @@ impl Tree {
 
     pub fn invalidate(&mut self, id: u16) {
         let (_, c) = self.abs(id);
-        self.add_dirty(c);
+        self.add_dirty(pixels(&c));
     }
 
     /// Invalidate `id`'s rectangle, run `f`, invalidate again (the object moved, resized, ...).
@@ -721,7 +742,7 @@ impl Tree {
         let f = FONTS[nn.font as usize];
         if nn.flags & F_FIXED_H == 0 {
             let lines = 1 + self.arena[off..off + len].iter().filter(|&&c| c == b'\n').count();
-            self.nodes[id as usize].h = (lines * f.line as usize) as i16;
+            self.nodes[id as usize].h = units(lines as i32 * f.line as i32) as i16;
         }
         self.invalidate(id);
     }
@@ -749,14 +770,14 @@ impl Tree {
         n.font = font as u8;
         n.color = rgb565(rgb);
         n.align = align;
-        n.h = FONTS[font].line as i16;
+        n.h = units(FONTS[font].line as i32) as i16;
         self.set_text(id, text);
         self.invalidate(id);
         id
     }
 
     pub fn ellipsis(&mut self, id: u16, h: i32) {
-        let line = FONTS[self.nodes[id as usize].font as usize].line as i32;
+        let line = units(FONTS[self.nodes[id as usize].font as usize].line as i32);
         self.change(id, |n| {
             n.h = h.max(line) as i16;
             n.flags |= F_FIXED_H | F_DOTS;
@@ -768,8 +789,8 @@ impl Tree {
         let n = self.nodes[id as usize];
         let f = FONTS[n.font as usize];
         let mut lines = 0;
-        each_line(f, &self.arena[n.off as usize..n.off as usize + n.len as usize], n.w as i32, usize::MAX, |i, _| lines = i + 1);
-        let h = lines.max(1) as i32 * f.line as i32;
+        each_line(f, &self.arena[n.off as usize..n.off as usize + n.len as usize], px(n.w as i32), usize::MAX, |i, _| lines = i + 1);
+        let h = units(lines.max(1) as i32 * f.line as i32);
         self.ellipsis(id, h);
         h
     }
@@ -955,7 +976,7 @@ impl Tree {
                 break;
             }
             let ch = self.nodes[c as usize];
-            if ch.y < 284 && ch.h < 300 && rows.contains(&(ch.y as i32)) {
+            if (ch.y as i32) < HIGH - 36 && (ch.h as i32) < HIGH - 20 && rows.contains(&(ch.y as i32)) {
                 if ch.flags & F_SCROLL != 0 {
                     let mut r = ch.first;
                     while r != 0 {
@@ -1062,7 +1083,9 @@ impl Tree {
     }
 
     unsafe fn draw(&mut self, cv: &Canvas, id: u16, r: Rect, clip: &Rect) {
-        let vis = r.intersect(clip);
+        // `r` is in units, `clip` and what is drawn in pixels
+        let at = pixels(&r);
+        let vis = at.intersect(clip);
         if vis.is_empty() {
             return;
         }
@@ -1076,7 +1099,7 @@ impl Tree {
             let mut c = n.last;
             while c != 0 {
                 let ch = &self.nodes[c as usize];
-                if ch.kind == BOX && ch.fill_opa == 255 && ch.radius == 0 && ch.bw == 0 && self.child_rect(ox, oy, c).contains(&vis) {
+                if ch.kind == BOX && ch.fill_opa == 255 && ch.radius == 0 && ch.bw == 0 && pixels(&self.child_rect(ox, oy, c)).contains(&vis) {
                     start = c;
                     covered = true;
                     break;
@@ -1089,33 +1112,33 @@ impl Tree {
                 BOX => {
                     if n.fill_opa != 0 {
                         let g = (n.flags & F_GRAD != 0).then_some(n.grad);
-                        gfx::round_rect(cv, clip, &r, n.radius as i32, n.fill, g, n.fill_opa, &mut self.corners);
+                        gfx::round_rect(cv, clip, &at, px(n.radius as i32), n.fill, g, n.fill_opa, &mut self.corners);
                     }
                     if n.bw != 0 && n.align != 0 {
-                        gfx::dashes(cv, clip, &r, n.radius as i32, n.bcol, &mut self.corners);
+                        gfx::dashes(cv, clip, &at, px(n.radius as i32), n.bcol, &mut self.corners);
                     } else if n.bw != 0 && n.flags & F_INSET == 0 {
-                        gfx::border(cv, clip, &r, n.radius as i32, n.bw as i32, n.bcol, 255, &mut self.corners);
+                        gfx::border(cv, clip, &at, px(n.radius as i32), thin(n.bw as i32), n.bcol, 255, &mut self.corners);
                     }
                 }
-                LABEL => self.draw_label(cv, &n, &r, &vis),
-                IMAGE => gfx::image(cv, &vis, r.x0, r.y0, n.w as i32, n.h as i32, n.src),
-                ICON => gfx::icon(cv, clip, r.x0, r.y0, n.w as i32, n.h as i32, n.src),
+                LABEL => self.draw_label(cv, &n, &at, &vis),
+                IMAGE => gfx::image(cv, &vis, at.x0, at.y0, px(n.w as i32), px(n.h as i32), n.src),
+                ICON => gfx::icon(cv, clip, at.x0, at.y0, px(n.w as i32), px(n.h as i32), n.src),
                 // SAFETY: `Obj::icon_of` sets it to an icon, which is static
-                MASK if !n.src.is_null() => gfx::mask(cv, &vis, r.x0, r.y0, n.w as i32, n.color, &*(n.src as *const crate::Icon)),
-                RING => gfx::ring(cv, clip, &r, n.radius as i32, n.align as i32, &gfx::RingInk { arc: n.color, track: n.grad, disc: n.fill }),
+                MASK if !n.src.is_null() => gfx::mask(cv, &vis, at.x0, at.y0, thin(n.w as i32), n.color, &*(n.src as *const crate::Icon)),
+                RING => gfx::ring(cv, clip, &at, thin(n.radius as i32), n.align as i32, &gfx::RingInk { arc: n.color, track: n.grad, disc: n.fill }),
                 _ => {}
             }
         }
         let mut c = start;
         while c != 0 {
             let cr = self.child_rect(ox, oy, c);
-            if !cr.intersect(&vis).is_empty() || self.nodes[c as usize].kind == ICON {
+            if !pixels(&cr).intersect(&vis).is_empty() || self.nodes[c as usize].kind == ICON {
                 self.draw(cv, c, cr, &vis);
             }
             c = self.nodes[c as usize].next;
         }
         if n.flags & F_SCROLL != 0 {
-            self.draw_scrollbar(cv, id, &r, &vis);
+            self.draw_scrollbar(cv, id, &at, &vis);
         }
     }
 
@@ -1125,8 +1148,8 @@ impl Tree {
         if n.flags & F_SLIDE != 0 {
             return gfx::text_line(cv, vis, f, r.x0 - n.scroll as i32, r.y0, n.color, text);
         }
-        let max = if n.flags & F_DOTS != 0 { (n.h as usize / f.line as usize).max(1) } else { 0 };
-        let w = n.w as i32;
+        let max = if n.flags & F_DOTS != 0 { (px(n.h as i32) as usize / f.line as usize).max(1) } else { 0 };
+        let w = r.w();
         each_line(f, text, w, max, |i, line| {
             let y = r.y0 + i as i32 * f.line as i32;
             if y >= vis.y1 || y + f.line as i32 <= vis.y0 {
@@ -1148,12 +1171,15 @@ impl Tree {
             return;
         }
         let n = &self.nodes[id as usize];
-        let h = n.h as i32 - 2 * n.bw as i32;
+        let (h, max) = (r.h() - 2 * thin(n.bw as i32), px(max));
+        if max == 0 {
+            return;
+        }
         let content = h + max;
         // 2 px from the edges of the list
         let long = h - 4;
         let sb = (long * h / content).max(10);
-        let top = r.y0 + n.bw as i32 + 2 + (n.scroll as i32 * (long - sb)) / max;
+        let top = r.y0 + n.bw as i32 + 2 + (px(n.scroll as i32).min(max) * (long - sb)) / max;
         let x1 = r.x1 - n.bw as i32 - 2;
         let track = Rect { x0: x1 - 2, y0: r.y0 + n.bw as i32 + 2, x1, y1: r.y1 - n.bw as i32 - 2 };
         gfx::round_rect(cv, vis, &track, 1, self.bar.0, None, 255, &mut self.corners);
@@ -1163,7 +1189,7 @@ impl Tree {
 
     unsafe fn paint(&mut self, cv: &Canvas, clip: &Rect) {
         let root = if self.app { APP } else { SCREEN };
-        let r = Rect::xywh(0, 0, W, H);
+        let r = Rect::xywh(0, 0, WIDE, HIGH);
         if !self.window || self.nodes[WINDOW as usize].fill_opa != 255 {
             self.draw(cv, root, r, clip);
         }
@@ -1297,6 +1323,7 @@ mod tests {
         assert_eq!(t.nslides, 0);
     }
 
+    #[cfg(not(feature = "compact"))]
     #[test]
     fn list_texts_have_their_design_size_and_grow_one_by_one() {
         for (font, ppem) in [(21, 13), (22, 11), (23, 12)] {

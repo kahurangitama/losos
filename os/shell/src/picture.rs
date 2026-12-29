@@ -32,26 +32,27 @@ impl Shell {
     }
 
     pub(crate) fn picture_screen(&mut self, root: Obj) {
+        const STEP: i32 = pick(15, 11);
         title(root, "Screen picture");
         // sixteen greys: the darkest and the lightest must all differ from their neighbours
         for i in 0..16 {
-            root.rect(i * 15, 48, 15, 40).fill(i as u32 * 0x111111, 0);
+            root.rect(i * STEP, pick(48, 40), STEP, pick(40, 20)).fill(i as u32 * 0x111111, 0);
         }
         // the darkest eight and the lightest eight again, in steps of one level of the panel
         for i in 0..8 {
-            root.rect(i * 15, 88, 15, 18).fill(i as u32 * 0x080808, 0);
-            root.rect(120 + i * 15, 88, 15, 18).fill(0xffffff - (7 - i as u32) * 0x080808, 0);
+            root.rect(i * STEP, pick(88, 60), STEP, pick(18, 12)).fill(i as u32 * 0x080808, 0);
+            root.rect((8 + i) * STEP, pick(88, 60), STEP, pick(18, 12)).fill(0xffffff - (7 - i as u32) * 0x080808, 0);
         }
         for (i, c) in [0xff0000, 0x00ff00, 0x0000ff, 0x00ffff, 0xff00ff, 0xffff00, 0xe0ac86, 0x8d5a3a].into_iter().enumerate() {
-            root.rect(i as i32 * 30, 106, 30, 26).fill(c, 0);
+            root.rect(i as i32 * 2 * STEP, pick(106, 72), 2 * STEP, pick(26, 14)).fill(c, 0);
         }
-        let l = self.make_list(root, 142, 152, row_h());
+        let l = self.make_list(root, pick(142, 88), BAR - pick(142, 88), row_h());
         for (i, &(ic, name)) in ROWS.iter().enumerate() {
             let r = row(l, i as i32 * row_h(), Some(ic), tr(name));
             match i {
                 0 => row_value(r, tr(set_name(self.picture.soft)), true),
-                1 => scale(r, 146, 6 + (row_h() - 28) / 2, self.picture.contrast),
-                2 => scale(r, 146, 6 + (row_h() - 28) / 2, self.picture.tones),
+                1 => scale(r, WIDE - 94, (row_h() - 16) / 2, self.picture.contrast),
+                2 => scale(r, WIDE - 94, (row_h() - 16) / 2, self.picture.tones),
                 _ => {}
             }
             self.rows[i] = Some(r);

@@ -11,16 +11,16 @@ struct Fb(Vec<u16>);
 
 impl Display for Fb {
     fn width(&self) -> u16 {
-        240
+        sc_nui::W
     }
     fn height(&self) -> u16 {
-        320
+        sc_nui::H
     }
     fn set_window(&mut self, _: u16, _: u16, _: u16, _: u16) {}
     fn write_pixels(&mut self, _: &[u16]) {}
     fn set_backlight(&mut self, _: u8) {}
     fn direct(&mut self, x: u16, y: u16, _: u16, _: u16) -> Option<(*mut u16, usize)> {
-        Some((&mut self.0[y as usize * 240 + x as usize], 240))
+        Some((&mut self.0[y as usize * sc_nui::W as usize + x as usize], sc_nui::W as usize))
     }
 }
 
@@ -79,7 +79,7 @@ fn design() {
     let out = std::env::var("DESIGN_OUT").expect("DESIGN_OUT=directory");
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
     let mut ui = unsafe { Ui::init() };
-    let mut fb = Fb(vec![0; 240 * 320]);
+    let mut fb = Fb(vec![0; sc_nui::W as usize * sc_nui::H as usize]);
     assert!(crate::lang::set(std::fs::read(format!("{out}/uk.lng")).expect("mkapp lang lang/uk.txt -o $DESIGN_OUT/uk.lng").leak()));
     // Tuesday
     let now = clock::DateTime { year: 2026, month: 12, day: 22, hour: 20, minute: 36, ..clock::DEFAULT };

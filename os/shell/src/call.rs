@@ -113,19 +113,19 @@ impl Shell {
     pub(crate) fn dial<H: Host>(&mut self, root: Obj, host: &H) {
         title(root, "Dialling");
         title_note(root, "SIM 1");
-        let c = root.rect(8, 46, 224, 62).fill(raised(), 10).border(sel_line(), 1);
+        let c = root.rect(8, FIELD, WIDE - 16, pick(62, 50)).fill(raised(), 10).border(sel_line(), 1);
         let n = self.number_len;
         let number = phone_number(self.dialled());
         let (font, top, h) = match sc_nui::text_width(Font::DisplayTitle, number.as_str().as_bytes()) {
-            ..=204 => (Font::DisplayTitle, 5, 20),
-            _ if sc_nui::text_width(Font::Headline, number.as_str().as_bytes()) <= 204 => (Font::Headline, 9, 18),
+            w if w <= WIDE - 36 => (Font::DisplayTitle, 5, 20),
+            _ if sc_nui::text_width(Font::Headline, number.as_str().as_bytes()) <= WIDE - 36 => (Font::Headline, 9, 18),
             _ => (Font::Caption, 11, 14),
         };
         if n == 0 {
-            c.label(0, 21, 222, Font::Body, ink2(), Align::Center, tr("Enter a number"));
+            c.label(0, pick(21, 15), WIDE - 18, Font::Body, ink2(), Align::Center, tr("Enter a number"));
         } else {
             let w = sc_nui::text_width(font, number.as_str().as_bytes());
-            let x = (222 - w - 4) / 2;
+            let x = (WIDE - 18 - w - 4) / 2;
             let l = c.label(x, top, w + 2, font, ink(), Align::Left, number.as_str());
             c.rect(x + w + 2, top + 3, 2, h).fill(accent2(), 0);
             // the number makes room for the new digit, or closes up
@@ -145,18 +145,18 @@ impl Shell {
             if full > n {
                 let mut t = Text::new();
                 t.say(crate::lang::plural(full - n, "{} more digit", "{} more digits|few", "{} more digits"), &[&(full - n)]);
-                c.label(0, 33, 222, Font::Caption, ink2(), Align::Center, t.as_str());
+                c.label(0, pick(33, 30), WIDE - 18, Font::Caption, ink2(), Align::Center, t.as_str());
             }
         }
         self.dial_shown = n;
         let all = host.contacts();
         let (found, count) = self.dial_matches(host);
         self.sel = self.sel.min(count);
-        if count > 0 {
-            root.label(10, 116, 200, Font::Caption, info(), Align::Left, tr("MATCHES"));
+        if count > 0 && !COMPACT {
+            root.label(10, 116, WIDE - 40, Font::Caption, info(), Align::Left, tr("MATCHES"));
         }
         for (row, &i) in found[..count].iter().enumerate() {
-            let r = root.rect(4, 135 + row as i32 * ROW2, 232, ROW2 - 2);
+            let r = root.rect(4, pick(135, 92) + row as i32 * pick(ROW2, 33), WIDE - 8, ROW2 - 2);
             let on = self.sel == row + 1;
             avatar(r, 4, 5, 24, Some(all.name(i)));
             let part = all.find(i, self.dialled().as_bytes());
@@ -165,15 +165,17 @@ impl Shell {
                 Some(Match::Number(a, n)) => (None, Some(part_in_groups(all.number(i), (a, n)))),
                 None => (None, None),
             };
-            marked(r, 36, 1, 186, Font::Body, ink(), all.name(i), name);
-            marked(r, 36, 18, 186, Font::Caption, if on { sel_sub() } else { ink2() }, phone_number(all.number(i)).as_str(), digits);
+            marked(r, 36, 1, WIDE - 54, Font::Body, ink(), all.name(i), name);
+            marked(r, 36, 18, WIDE - 54, Font::Caption, if on { sel_sub() } else { ink2() }, phone_number(all.number(i)).as_str(), digits);
             self.rows[row + 1] = Some(r);
         }
         self.count = count + 1;
-        key_chip(root, 53, 272, false).icon(2, 2, &icons::PHONE_10, good());
-        root.label(72, 273, 62, Font::Caption, ink2(), Align::Left, tr("dials ·"));
-        key_chip(root, 134, 272, false).label(0, 0, 14, Font::Caption, ink(), Align::Center, "*");
-        root.label(153, 273, 86, Font::Caption, ink2(), Align::Left, tr("twice: +"));
+        if !COMPACT {
+            key_chip(root, 53, 272, false).icon(2, 2, &icons::PHONE_10, good());
+            root.label(72, 273, 62, Font::Caption, ink2(), Align::Left, tr("dials ·"));
+            key_chip(root, WIDE - 106, 272, false).label(0, 0, 14, Font::Caption, ink(), Align::Center, "*");
+            root.label(WIDE - 87, 273, 86, Font::Caption, ink2(), Align::Left, tr("twice: +"));
+        }
         if n == 0 {
             keys(root, "Options", "Calls", "Back");
         } else {
@@ -189,23 +191,24 @@ impl Shell {
         title_note(root, "SIM 1");
         let number = c.number();
         let name = name_of(host.contacts(), number);
-        root.rect(87, 55, 66, 66).fill(raised(), 32);
-        root.ring(82, 50, 76, 5, 100, [sel(), sel(), raised()]);
-        root.ring(88, 56, 64, 2, 100, [good(), good(), raised()]);
-        let picture = avatar(root, 92, 60, 56, name);
+        let (x, y) = ((WIDE - 76) / 2, pick(50, 39));
+        root.rect(x + 5, y + 5, 66, 66).fill(raised(), 32);
+        root.ring(x, y, 76, 5, 100, [sel(), sel(), raised()]);
+        root.ring(x + 6, y + 6, 64, 2, 100, [good(), good(), raised()]);
+        let picture = avatar(root, x + 10, y + 10, 56, name);
         let grouped = phone_number(number);
         let who = name.unwrap_or(if number.is_empty() { tr("Unknown number") } else { grouped.as_str() });
-        root.label(8, 132, 224, Font::Headline, ink(), Align::Center, who).ellipsis(20);
-        if name.is_some() {
-            root.label(8, 152, 224, Font::Caption, ink2(), Align::Center, grouped.as_str());
+        root.label(8, pick(132, 115), WIDE - 16, Font::Headline, ink(), Align::Center, who).ellipsis(20);
+        if name.is_some() && !COMPACT {
+            root.label(8, 152, WIDE - 16, Font::Caption, ink2(), Align::Center, grouped.as_str());
         }
         let mut t = Text::new();
         if active {
             let _ = write!(t, "{:02}:{:02}", c.seconds / 60, c.seconds % 60);
             let w = sc_nui::text_width(Font::DisplayTitle, t.as_str().as_bytes());
-            let x = (240 - w - 12) / 2;
-            root.rect(x, 178, 6, 6).fill(good(), 3);
-            root.label(x + 12, 168, w + 2, Font::DisplayTitle, ink(), Align::Left, t.as_str());
+            let x = (WIDE - w - 12) / 2;
+            root.rect(x, pick(178, 145), 6, 6).fill(good(), 3);
+            root.label(x + 12, pick(168, 135), w + 2, Font::DisplayTitle, ink(), Align::Left, t.as_str());
         } else {
             let _ = t.write_str(tr(match c.state {
                 CallState::Dialling => "Calling...",
@@ -214,17 +217,17 @@ impl Shell {
                 CallState::Ending => "Ending the call",
                 _ => ended(c.cause),
             }));
-            root.label(8, 172, 224, Font::Headline, accent(), Align::Center, t.as_str()).ellipsis(20);
+            root.label(8, pick(172, 137), WIDE - 16, Font::Headline, accent(), Align::Center, t.as_str()).ellipsis(20);
         }
         if matches!(c.state, CallState::Dialling | CallState::Ringing | CallState::Incoming) {
-            self.call_dots = Some((core::array::from_fn(|i| root.rect(103 + 14 * i as i32, 200, 6, 6).fill(accent(), 3)), picture));
+            self.call_dots = Some((core::array::from_fn(|i| root.rect(WIDE / 2 - 17 + 14 * i as i32, pick(200, 164), 6, 6).fill(accent(), 3)), picture));
         }
-        if active {
+        if active && !(COMPACT && self.tones.as_str().is_empty()) {
             let tones = self.tones.as_str();
             let (text, color) = if tones.is_empty() { (tr("2G, regular voice quality"), ink2()) } else { (tones, ink()) };
-            root.label(8, 198, 224, Font::Caption, color, Align::Center, text);
+            root.label(8, pick(198, 164), WIDE - 16, Font::Caption, color, Align::Center, text);
         }
-        if c.alive() && c.state != CallState::Incoming && c.state != CallState::Ending {
+        if !COMPACT && c.alive() && c.state != CallState::Incoming && c.state != CallState::Ending {
             for (x, icon, name, on) in [(65, &icons::VOLUME_14, tr("Loud"), c.speaker), (122, &icons::KEYPAD_14, tr("Keys"), active && !self.tones.as_str().is_empty())] {
                 let b = root.rect(x, 220, 53, 44).fill(if on { sel() } else { card() }, 8).border(if on { sel_line() } else { line() }, 1);
                 b.icon(19, 6, icon, if on { WHITE } else { accent() });
@@ -236,8 +239,8 @@ impl Shell {
             let mut t = Text::new();
             t.say("volume {} ·", &[&Shell::call_level(c.volume)]);
             root.label(76, 273, 72, Font::Caption, ink2(), Align::Left, t.as_str());
-            key_chip(root, 146, 272, false).icon(2, 2, &icons::PHONE_END_10, bad());
-            root.label(165, 273, 74, Font::Caption, ink2(), Align::Left, tr("ends"));
+            key_chip(root, WIDE - 94, 272, false).icon(2, 2, &icons::PHONE_END_10, bad());
+            root.label(WIDE - 75, 273, 74, Font::Caption, ink2(), Align::Left, tr("ends"));
         }
         match c.state {
             CallState::Incoming => keys(root, "", "Answer", "Decline"),

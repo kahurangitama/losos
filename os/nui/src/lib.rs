@@ -6,6 +6,8 @@ mod font;
 mod fontdata;
 mod gfx;
 mod icon;
+mod screen;
+pub use screen::{units, COMPACT, HIGH, WIDE};
 mod kern;
 pub mod plain;
 #[allow(dead_code)]
@@ -26,10 +28,11 @@ use sc_hal::Display;
 use gfx::rgb565;
 use tree::{tree, Ease, Prop, BOX, ICON, IMAGE, MASK, RING};
 
-pub const W: u16 = 240;
-pub const H: u16 = 320;
+/// The screen in pixels; [`WIDE`] and [`HIGH`] are it in the units that all places and sizes here are given in.
+pub const W: u16 = screen::W as u16;
+pub const H: u16 = screen::H as u16;
 /// Kept for compatibility with older callers (there is no draw buffer to size here).
-pub const MAX_LINES: usize = 320;
+pub const MAX_LINES: usize = H as usize;
 
 /// The most recently drawn full frame (`W * H` RGB565 pixels), if drawing straight into the display's frame buffer.
 pub fn last_frame() -> Option<*const u16> {
@@ -54,7 +57,7 @@ pub fn text_size() -> u8 {
 
 /// Height of a line of text in pixels, at the chosen size.
 pub fn line_height(f: Font) -> i32 {
-    tree::FONTS[tree::sized(f as u8)].line as i32
+    screen::units(tree::FONTS[tree::sized(f as u8)].line as i32)
 }
 
 /// The colours of all scroll bars: the track and the thumb.
@@ -119,23 +122,24 @@ pub enum Font {
 
 /// Width in pixels of the one line `s`.
 pub fn text_width(f: Font, s: &[u8]) -> i32 {
-    font::text_width(tree::FONTS[tree::sized(f as u8)], s)
+    screen::units(font::text_width(tree::FONTS[tree::sized(f as u8)], s))
 }
 
 /// [`text_width`] and the height of a line.
 pub fn line_size(f: Font, s: &[u8]) -> (i32, i32) {
     let f = tree::FONTS[tree::sized(f as u8)];
-    (font::text_width(f, s), f.line as i32)
+    (screen::units(font::text_width(f, s)), screen::units(f.line as i32))
 }
 
 /// How many lines `s` takes when it is wrapped at `w`, and the width of the longest.
 pub fn text_block(f: Font, s: &[u8], w: i32) -> (i32, i32) {
-    tree::text_block(tree::FONTS[tree::sized(f as u8)], s, w)
+    let (lines, widest) = tree::text_block(tree::FONTS[tree::sized(f as u8)], s, screen::px(w));
+    (lines, screen::units(widest))
 }
 
 /// Calls `cb(number, line)` for each line of `s` wrapped at `w`; the lines are parts of `s`.
 pub fn wrap_lines(f: Font, s: &[u8], w: i32, cb: &mut dyn FnMut(usize, &[u8])) {
-    tree::wrap_lines(tree::FONTS[tree::sized(f as u8)], s, w, cb)
+    tree::wrap_lines(tree::FONTS[tree::sized(f as u8)], s, screen::px(w), cb)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -356,7 +360,8 @@ impl Obj {
         let t = tree();
         let id = t.alloc(self.0, kind);
         let n = t.node(id);
-        n.set_geom(0, 0, w as i32, h as i32);
+        // pictures keep their pixels
+        n.set_geom(0, 0, screen::units(w as i32), screen::units(h as i32));
         n.set_src(px.as_ptr());
         t.invalidate(id);
         Obj(id)
@@ -520,6 +525,7 @@ mod tests {
         assert!(a.contains(&Rect::xywh(1, 1, 2, 2)));
     }
 
+    #[cfg(not(feature = "compact"))] // it counts pixels
     #[test]
     fn fill_and_children_are_clipped_to_the_parent() {
         let (_g, mut ui, mut fb) = fresh();
@@ -532,6 +538,7 @@ mod tests {
         assert_eq!(px(&fb, 70, 70), 0, "clipped at the parent's edge");
     }
 
+    #[cfg(not(feature = "compact"))] // it counts pixels
     #[test]
     fn rounded_corner_is_antialiased() {
         let (_g, mut ui, mut fb) = fresh();
@@ -628,6 +635,7 @@ mod tests {
         assert_eq!(px(&fb, 0, 10), 0xffff);
     }
 
+    #[cfg(not(feature = "compact"))] // it counts pixels
     #[test]
     fn what_begins_outside_the_rows_stays() {
         let (_g, mut ui, mut fb) = fresh();
@@ -641,6 +649,7 @@ mod tests {
         assert_eq!((at(22), at(43), at(282)), (Some(0), Some(100), Some(0)));
     }
 
+    #[cfg(not(feature = "compact"))] // it counts pixels
     #[test]
     fn entering_rows_come_one_after_the_other() {
         let (_g, mut ui, mut fb) = fresh();
@@ -663,6 +672,7 @@ mod tests {
         assert!(!ui.animating());
     }
 
+    #[cfg(not(feature = "compact"))] // it counts pixels
     #[test]
     fn springs_hops_and_swings_end_in_place() {
         let (_g, mut ui, mut fb) = fresh();
@@ -692,6 +702,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "compact"))] // it counts pixels
     #[test]
     fn a_box_goes_under_its_siblings() {
         let (_g, mut ui, mut fb) = fresh();
@@ -712,6 +723,7 @@ mod tests {
         assert_eq!(list.child_count(), 0);
     }
 
+    #[cfg(not(feature = "compact"))] // it counts pixels
     #[test]
     fn scrolling_moves_content_and_clamps() {
         let (_g, mut ui, mut fb) = fresh();
@@ -738,5 +750,25 @@ mod tests {
         }
         ui.refresh_now(&mut fb, 0);
         assert!(fb.0.iter().any(|&p| p != 0));
+    }
+
+    /// Whatever the density: what touches in units touches in pixels, texts fit what was measured for them, and nothing is outside.
+    #[test]
+    fn units_become_pixels_without_gaps() {
+        let (_g, mut ui, mut fb) = fresh();
+        let root = ui.screen();
+        for i in 0..WIDE {
+            root.rect(i, 0, 1, HIGH / 2).fill(0xffffff, 0);
+        }
+        root.rect(0, HIGH / 2, WIDE, HIGH - HIGH / 2).fill(0xff0000, 0);
+        ui.refresh_now(&mut fb, 0);
+        assert!(fb.0.iter().all(|p| *p != 0), "the whole screen is covered");
+        assert_eq!((screen::px(WIDE), screen::px(HIGH)), (W as i32, H as i32));
+        for text in ["Контакти", "Il1", "WWWW", "20:36"] {
+            for f in [Font::Row, Font::RowSub, Font::SoftKey, Font::Clock, Font::Title] {
+                let w = super::text_width(f, text.as_bytes());
+                assert_eq!(text_block(f, text.as_bytes(), w).0, 1, "{text} is wrapped at its own width");
+            }
+        }
     }
 }

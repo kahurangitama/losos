@@ -70,6 +70,7 @@ impl DateTime {
     }
 
     /// The number of the week (ISO 8601): that of its Thursday.
+    #[cfg(any(test, not(feature = "compact")))]
     pub(crate) fn week(&self) -> u32 {
         let days = |t: &DateTime| t.to_minutes() / 1440;
         let new_year = |year| days(&DateTime { year, month: 1, day: 1, hour: 0, minute: 0 });

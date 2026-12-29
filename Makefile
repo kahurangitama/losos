@@ -36,7 +36,7 @@ FAST_APPS    = nes gb music gallery video demo3d racer kingdoms ember camera rec
 # Files of the languages, named by their code; used by several rules below
 LANGS        = $(basename $(notdir $(wildcard lang/*.txt)))
 INPUTS       = $(basename $(notdir $(wildcard lang/input/*.txt)))
-.PHONY: installer installer-test exts bundled store store-sim store-serve lang input fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot
+.PHONY: fw-compact installer installer-test exts bundled store store-sim store-serve lang input fw-debug check-release test sim apps sdimg pinmap fw fw-emu flash-emu flash flash-bringup emu-bringup plan plan-bringup emu emu-shot
 test:
 	$(CARGO) test
 
@@ -149,6 +149,14 @@ fw: vendor/ergo/e281/src/pinmap.rs bundled
 	arm-none-eabi-size build/target/$(TARGET)/release/e281 build/target/$(TARGET)/release/bringup
 	python3 -B tools/ramgaps.py build/target/$(TARGET)/release/e281
 	./tools/check_release.sh build/target/$(TARGET)/release/e281 build/e281.bin
+
+# The same for phones with a display of 128x160: the small design instead of the large one. It needs the passport of a phone.
+fw-compact: vendor/ergo/e281/src/pinmap.rs bundled
+	mkdir -p build
+	$(CARGO) build -p dev-e281 --bin e281 --features store,compact --release --target $(TARGET) $(BUILD_STD) --target-dir build/target/compact
+	arm-none-eabi-objcopy -O binary build/target/compact/$(TARGET)/release/e281 build/e281-128x160.bin
+	arm-none-eabi-size build/target/compact/$(TARGET)/release/e281
+	./tools/check_release.sh build/target/compact/$(TARGET)/release/e281 build/e281-128x160.bin
 
 # Debug artifact: separate target dir so the release build is never contaminated by the feature.
 DEBUG_DIR = build/target/debug-console

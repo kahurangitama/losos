@@ -4,6 +4,8 @@ use sc_hal::{Display, Error, Keypad, Platform, Storage};
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum LoadError {
+    /// Drawn for a larger display than this one.
+    Screen,
     Io,
     Header(HeaderError),
     /// Image + bss larger than the app arena.
@@ -82,6 +84,11 @@ impl<D: Display, K: Keypad, S: Storage, P: Platform> System<D, K, S, P> {
         let about = sc_abi::Meta::parse(&meta[..meta_size([meta[0], meta[1]]).map_err(LoadError::Header)? as usize]).map_err(LoadError::Header)?;
         if about.kind.is_extension() || hdr.is_data() {
             return Err(LoadError::Header(HeaderError::BadFlags)); // nothing to start
+        }
+        // all apps were drawn for 240x320; on a smaller display only those run that name it
+        let (w, h) = (self.display.width(), self.display.height());
+        if (w < 240 || h < 320) && !about.screens().any(|s| s == (w, h)) {
+            return Err(LoadError::Screen);
         }
         let (requested, language) = (about.permissions, about.language_for(self.language));
         let (mut id, id_len) = ([0; sc_abi::STR_MAX], about.id.len());

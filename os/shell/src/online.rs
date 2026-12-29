@@ -9,7 +9,7 @@ use sc_nui::{Align, Font, Obj};
 /// Between two pictures.
 pub(crate) const EVERY_MS: u32 = 500;
 
-const GRAPH: (i32, i32, i32, i32) = (8, 114, 224, 42);
+const GRAPH: (i32, i32, i32, i32) = (8, pick(114, 98), WIDE - 16, pick(42, 34));
 
 /// Thousands of bits a second, in tenths, of `bytes` in `ms`.
 fn speed(bytes: u32, ms: u32) -> u32 {
@@ -41,10 +41,10 @@ impl Shell {
         let (o, level) = &self.online;
         title(root, "Internet");
         let silent = o.running && o.quiet > 2000;
-        root.label(8, 50, 176, Font::S14, if silent { accent() } else { ink() }, Align::Left, tr(stage(o)));
+        root.label(8, TOP + pick(8, 0), WIDE - 64, Font::S14, if silent { accent() } else { ink() }, Align::Left, tr(stage(o)));
         let mut t = Text::new();
         t.say("{} s", &[&(o.ms / 1000)]);
-        root.label(172, 50, 60, Font::S14, ink2(), Align::Right, t.as_str());
+        root.label(WIDE - 68, TOP + pick(8, 0), 60, Font::S14, ink2(), Align::Right, t.as_str());
 
         // the last three whole seconds, and the mean of all with anything in them
         let end = Online::SECONDS - 1;
@@ -53,11 +53,11 @@ impl Shell {
         let mean = speed(o.rate.iter().map(|&b| b as u32).sum(), busy * 1000);
         let mut t = Text::new();
         t.say("{}.{}", &[&(now / 10), &(now % 10)]);
-        root.label(8, 72, 84, Font::S28, ink(), Align::Left, t.as_str());
-        root.label(92, 87, 50, Font::S12, ink2(), Align::Left, tr("kbit/s"));
+        root.label(8, pick(72, 58), 84, Font::S28, ink(), Align::Left, t.as_str());
+        root.label(pick(92, 76), pick(87, 72), 50, Font::S12, ink2(), Align::Left, tr("kbit/s"));
         let mut t = Text::new();
         t.say("on average {}.{}", &[&(mean / 10), &(mean % 10)]);
-        root.label(122, 87, 110, Font::S12, ink2(), Align::Right, t.as_str());
+        root.label(122, pick(87, 72), WIDE - 130, Font::S12, ink2(), Align::Right, t.as_str());
 
         let (x, y, w, h) = GRAPH;
         root.rect(x, y, w, h).fill_opa(card(), 140, 4);
@@ -70,17 +70,17 @@ impl Shell {
 
         // the file
         let (have, all) = o.file;
-        root.rect(8, 162, 224, 6).fill(off(), 3);
+        root.rect(8, pick(162, 138), WIDE - 16, 6).fill(off(), 3);
         if have > 0 && all > 0 {
-            root.rect(8, 162, (224 * have.min(all) / all).max(6) as i32, 6).fill(accent(), 3);
+            root.rect(8, pick(162, 138), (GRAPH.2 as u32 * have.min(all) / all).max(6) as i32, 6).fill(accent(), 3);
         }
 
         // the slots of the radio channel: ours full, the one we also send in with a mark
-        for slot in 0..8 {
+        for slot in 0..if COMPACT { 0 } else { 8 } {
             let x = 8 + slot * 28;
             let bit = 0x80 >> slot;
             let ours = (o.down | o.up) & bit != 0;
-            let cell = root.rect(x, 174, 26, 18).fill(if ours { accent() } else { off() }, 4);
+            let cell = root.rect(x, pick(174, 149), 26, 18).fill(if ours { accent() } else { off() }, 4);
             let mut t = Text::new();
             let _ = write!(t, "{slot}");
             if o.up & bit != 0 {
@@ -97,10 +97,10 @@ impl Shell {
         rows[2].say("{}, longest {}.{} s", &[&o.holes, &(o.longest / 1000), &(o.longest / 100 % 10)]);
         rows[3].say("{} times", &[&o.moves]);
         rows[4].say("{} KB, {} connections", &[&(o.total / 1024), &o.count]);
-        for (i, (name, text)) in ["Signal", "Blocks", "Pauses", "Slot changed", "Since start"].into_iter().zip(&rows).enumerate() {
-            let y = 197 + i as i32 * 18;
-            root.label(8, y, 84, Font::S12, ink2(), Align::Left, tr(name));
-            root.label(86, y, 146, Font::S12, ink(), Align::Right, text.as_str());
+        for (i, (name, text)) in ["Signal", "Blocks", "Pauses", "Slot changed", "Since start"].into_iter().zip(&rows).enumerate().take(if COMPACT { 2 } else { 5 }) {
+            let y = pick(197, 150) + i as i32 * 18;
+            root.label(8, y, pick(84, 50), Font::S12, ink2(), Align::Left, tr(name));
+            root.label(pick(86, 52), y, WIDE - pick(94, 60), Font::S12, ink(), Align::Right, text.as_str());
         }
         softkeys(root, "Again", "Back");
     }

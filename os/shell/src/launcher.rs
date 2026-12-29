@@ -17,13 +17,15 @@ pub(crate) fn tile_hash(name: &str) -> u16 {
 
 /// Rows of the list that exist at a time: the nine on screen and as many on either side of the selected one.
 const LIST_POOL: usize = 20;
-const LIST_ROW: i32 = 28;
+const LIST_ROW: i32 = pick(28, 34);
+/// The side of an app's picture in the grid, in pixels: it comes in 48 and 24.
+pub(crate) const TILE: i32 = pick(48, 24);
 /// The widgets count pixels in 16 bits, so the list ends here; the grid shows every tile.
 const LIST_MAX: usize = i16::MAX as usize / LIST_ROW as usize;
 
 /// Room for the icons on screen: 12 tiles of 48x48, 3 bytes a pixel (RGB565 and alpha). The list needs less: `LIST_POOL` of
 /// 24x24.
-const ICON_POOL_BYTES: usize = 12 * 48 * 48 * 3;
+const ICON_POOL_BYTES: usize = if COMPACT { LIST_POOL * 24 * 24 * 3 } else { 12 * 48 * 48 * 3 };
 static mut ICON_POOL: [u16; ICON_POOL_BYTES / 2] = [0; ICON_POOL_BYTES / 2];
 
 /// A byte array that starts on a word boundary (the UI reads the pixels as 16-bit values).
@@ -161,7 +163,7 @@ const APP_COLORS: [(u32, u32); 8] = [
 
 /// The mark of the focus on tile `i`: (x, y, width, height).
 pub(crate) fn tile_place(i: usize) -> (i32, i32, i32, i32) {
-    (19 + (i % PAGE % 3) as i32 * 72, 43 + (i % PAGE / 3) as i32 * 60, 58, 58)
+    (pick(19, 9) + (i % PAGE % 3) as i32 * pick(72, 57), pick(43, 39) + (i % PAGE / 3) as i32 * pick(60, 36), pick(58, 38), pick(58, 36))
 }
 
 impl Shell {
@@ -259,11 +261,13 @@ impl Shell {
             icon.set_pos(x, y);
             return icon;
         }
+        let large = side == 48;
+        let side = units(side);
         let (top, bottom) = APP_COLORS[tile_hash(tile.name()) as usize % APP_COLORS.len()];
         let t = p.rect(x, y, side, side).fill(top, side * 11 / 48).gradient(bottom);
         let mut b = [0u8; 4];
         let letter = first_letter(tr(tile.name()), &mut b);
-        let (font, line) = if side == 48 { (Font::DisplayTitle, 26) } else { (Font::Body, 17) };
+        let (font, line) = if large { (Font::DisplayTitle, 26) } else { (Font::Body, 17) };
         t.label(0, (side - line) / 2, side, font, WHITE, Align::Center, letter);
         t
     }
@@ -273,7 +277,7 @@ impl Shell {
         // only over its own tile: the icon takes the place of the one there in the pool
         let here = self.menu_box.is_some() && self.sel == i;
         let tile = host.tile(i).filter(|_| here)?;
-        Some(self.tile_icon(host, cover, &tile, i % PAGE, 48, 0, 0))
+        Some(self.tile_icon(host, cover, &tile, i % PAGE, TILE, 0, 0))
     }
 
     /// The launcher screen (67:1095).
@@ -316,30 +320,31 @@ impl Shell {
 
     fn menu_grid<H: Host>(&mut self, root: Obj, host: &H) {
         self.menu_title = Some(title_text(root, "").ellipsis(18));
-        self.menu_title.unwrap().resize(200, 18);
-        self.menu_key = Some(key_chip(root, 216, 22, true).label(0, 0, 16, Font::Caption, WHITE, Align::Center, ""));
+        self.menu_title.unwrap().resize(WIDE - 40, 18);
+        self.menu_key = Some(key_chip(root, WIDE - 24, 22, true).label(0, 0, 16, Font::Caption, WHITE, Align::Center, ""));
         // the focus is drawn first, so the tiles are over it
-        self.menu_box = Some(root.rect(0, 0, 58, 58).fill(sel(), 17).border(sel_line(), 1));
+        self.menu_box = Some(root.rect(0, 0, tile_place(0).2, tile_place(0).3).fill(sel(), pick(17, 10)).border(sel_line(), 1));
         let page = self.sel / PAGE;
         for k in 0..PAGE.min(self.count - page * PAGE) {
-            let (x, y) = (8 + (k % 3) as i32 * 72, 42 + (k / 3) as i32 * 60);
+            let (x, y, w, h) = tile_place(k);
+            let (x, y) = (x + (w - units(TILE)) / 2, y + (h - units(TILE)) / 2);
             let Some(tile) = host.tile(page * PAGE + k) else { continue };
-            self.tile_icons[k] = Some(self.tile_icon(host, root, &tile, k, 48, x + 16, y + 6));
+            self.tile_icons[k] = Some(self.tile_icon(host, root, &tile, k, TILE, x, y));
             let news = match tile.system().and_then(|n| BUILTIN.get(n)) {
                 Some(&"Messages") => host.messages().map_or(0, |m| m.count_new()),
                 Some(&"Phone") => host.calls().map_or(0, |c| c.missed()),
                 _ => 0,
             };
-            badge(root, x + 48, y + 10, news);
+            badge(root, x + pick(32, 24), y + pick(4, -2), news);
         }
         self.focus_tile(host, self.sel, self.sel);
         let pages = self.count.div_ceil(PAGE);
         if pages > DOTS_MAX {
             let mut t = Text::new();
             let _ = core::fmt::Write::write_fmt(&mut t, format_args!("{} / {}", page + 1, pages));
-            root.label(0, 281, 240, Font::Small, ink2(), Align::Center, t.as_str());
+            root.label(0, BAR - 13, WIDE, Font::Small, ink2(), Align::Center, t.as_str());
         } else if pages > 1 {
-            let lit = page_dots(root, 285, pages, page);
+            let lit = page_dots(root, BAR - pick(9, 7), pages, page);
             if self.animate && self.page_turn != 0 {
                 lit.slide_from(-9 * self.page_turn, 0, 220);
             }
@@ -349,7 +354,7 @@ impl Shell {
     /// The launcher as a list: the icon and the name on each row.
     fn menu_list<H: Host>(&mut self, root: Obj, host: &H) {
         title(root, "Menu");
-        let l = self.make_list(root, 42, 252, LIST_ROW);
+        let l = self.make_list(root, TOP, PAGE_H, LIST_ROW);
         let rows = LIST_POOL.min(self.count);
         if rows < self.count {
             self.pool = rows;
@@ -359,7 +364,7 @@ impl Shell {
         let first = self.sel.saturating_sub(rows / 2).min(self.count - rows);
         for i in first..first + rows {
             let slot = i % self.pool;
-            let r = l.rect(4, i as i32 * LIST_ROW + 1, 232, 26);
+            let r = l.rect(4, i as i32 * LIST_ROW + 1, WIDE - 8, LIST_ROW - 2);
             self.menu_row(host, r, i, slot);
             self.rows[slot] = Some(r);
             self.shown[slot] = i;
@@ -370,7 +375,7 @@ impl Shell {
     pub(crate) fn menu_row<H: Host>(&self, host: &H, r: Obj, i: usize, slot: usize) {
         let Some(tile) = host.tile(i) else { return };
         self.tile_icon(host, r, &tile, slot, 24, 6, 1);
-        r.label(38, 5, 172, Font::Body, ink(), Align::Left, tr(tile.name())).ellipsis(17);
+        r.label(pick(38, 44), pick(5, 7), WIDE - pick(68, 74), Font::Body, ink(), Align::Left, tr(tile.name())).ellipsis(17);
         row_opens(r, false);
     }
 
@@ -390,11 +395,11 @@ impl Shell {
 
     pub(crate) fn usb_screen(&mut self, root: Obj) {
         title(root, "USB storage");
-        let card = root.rect(8, 60, 224, 150).fill_opa(card(), 140, 10);
-        card.label(10, 16, 204, Font::S16, ink(), Align::Center, tr("SD card"));
-        card.label(10, 52, 204, Font::S14, accent(), Align::Center, tr(self.usb_line)).ellipsis(40);
-        card.label(10, 100, 204, Font::S12, ink2(), Align::Center, tr("Plug in the USB cable."));
-        card.label(10, 118, 204, Font::S12, ink2(), Align::Center, tr("The phone leaves the card alone."));
+        let card = root.rect(8, pick(60, 40), WIDE - 16, 150).fill_opa(card(), 140, 10);
+        card.label(10, 16, WIDE - 36, Font::S16, ink(), Align::Center, tr("SD card"));
+        card.label(10, 52, WIDE - 36, Font::S14, accent(), Align::Center, tr(self.usb_line)).ellipsis(40);
+        card.label(10, 100, WIDE - 36, Font::S12, ink2(), Align::Center, tr("Plug in the USB cable."));
+        card.label(10, 118, WIDE - 36, Font::S12, ink2(), Align::Center, tr("The phone leaves the card alone."));
         softkeys(root, "", "Stop");
     }
 
@@ -412,11 +417,11 @@ impl Shell {
             let (name, max, v) = self.tune_rows[i];
             let y = 48 + i as i32 * 20;
             let on = i == self.sel;
-            let r = root.rect(6, y, 228, 19).fill_opa(sel(), if on { 255 } else { 0 }, 7);
-            r.label(8, 2, 110, Font::S12, ink(), Align::Left, tr(name));
+            let r = root.rect(6, y, WIDE - 12, 19).fill_opa(sel(), if on { 255 } else { 0 }, 7);
+            r.label(8, 2, WIDE - 130, Font::S12, ink(), Align::Left, tr(name));
             let mut t = crate::draw::Text::new();
             let _ = core::fmt::Write::write_fmt(&mut t, format_args!("< {v} / {max} >"));
-            r.label(110, 2, 110, Font::S12, if on { ink() } else { ink2() }, Align::Right, t.as_str());
+            r.label(110, 2, WIDE - 130, Font::S12, if on { ink() } else { ink2() }, Align::Right, t.as_str());
         }
         softkeys(root, "Sweep", "Stop");
     }
@@ -430,7 +435,7 @@ impl Shell {
         // what is in the firmware cannot go
         let all = if self.info_tile.as_ref().is_some_and(|t| t.kind() == Kind::Card) { &["Move", "Info", "Delete"][..] } else { &["Move", "Info"] };
         for (i, &t) in all.iter().enumerate() {
-            self.rows[i] = Some(row(root, 42 + i as i32 * row_h(), None, tr(t)));
+            self.rows[i] = Some(row(root, TOP + i as i32 * row_h(), None, tr(t)));
         }
         self.count = all.len();
         softkeys(root, "Select", "Back");
@@ -444,13 +449,13 @@ impl Shell {
             None => "",
         };
         title(root, "Info");
-        let card = root.rect(8, 60, 224, 130).fill_opa(card(), 140, 10);
-        card.label(10, 14, 204, Font::S18, ink(), Align::Center, tr(name)).ellipsis(24);
-        card.label(10, 48, 204, Font::S12, ink2(), Align::Center, tr(kind));
+        let card = root.rect(8, pick(60, 42), WIDE - 16, pick(130, 145)).fill_opa(card(), 140, 10);
+        card.label(10, 14, WIDE - 36, Font::S18, ink(), Align::Center, tr(name)).ellipsis(24);
+        card.label(10, 48, WIDE - 36, Font::S12, ink2(), Align::Center, tr(kind));
         if !detail.is_empty() {
-            card.label(10, 72, 204, Font::S12, accent(), Align::Center, detail).ellipsis(30);
+            card.label(10, 72, WIDE - 36, Font::S12, accent(), Align::Center, detail).ellipsis(30);
         }
-        card.label(10, 104, 204, Font::S12, ink2(), Align::Center, tr("Hold OK in the menu for options"));
+        card.label(10, 104, WIDE - 36, Font::S12, ink2(), Align::Center, tr("Hold OK in the menu for options"));
         softkeys(root, "", "Back");
     }
 }
