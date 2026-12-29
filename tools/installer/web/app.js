@@ -1,9 +1,12 @@
 import { IDS, Phone, Trouble, installed, ours, profile, ready, recognise, restored, same } from './phone.js';
+import de from './lang-de.js';
+import es from './lang-es.js';
+import pl from './lang-pl.js';
 import { RECEIVER, firmware, imeis, isImei, knows, share } from './share.js';
 
 const T = {
   uk: {
-    title: 'Встанови LOSOS′ на свій телефон', lead: 'Без програм і команд: лише кабель і цей браузер.',
+    title: 'Встанови LOSOS на свій телефон', lead: 'Без програм і команд: лише кабель і цей браузер.',
     preview: 'Рання версія: вона робить копію телефона й показує, чи він підійде. На телефон вона нічого не записує.',
     s1: 'Вимкни телефон, вийми батарею на 5 секунд і постав назад.', s2: 'Натисни «Підключити телефон». Відкриється маленьке вікно, воно чекатиме.',
     s3: 'Тримай клавішу, яка світиться на малюнку, і встав кабель. Коли у вікні з’явиться телефон, вибери його.', s3b: 'На це є близько 15 секунд, далі телефон вийде з режиму.',
@@ -11,26 +14,26 @@ const T = {
     file: 'Уже маю копію телефона', cable: 'USB-C у телефоні? Бери кабель USB-A – USB-C, з C–C деякі телефони не працюють.',
     working: 'Копіюю телефон', hold: 'Клавішу можна відпустити. Не виймай кабель.', hello: 'Знайомлюся з телефоном…', look: 'Дивлюся, що всередині…',
     saved: 'Копію збережено в «Завантаження»', savedwhy: 'Це єдиний спосіб повернути все як було. У ній можуть бути твої контакти та IMEI, тож нікому її не надсилай.',
-    yes: 'Цей телефон підходить', yestext: 'Усе потрібне для LOSOS′ знайдено. Встановлення з’явиться на цій сторінці, щойно ми перевіримо запис.',
+    yes: 'Цей телефон підходить', yestext: 'Усе потрібне для LOSOS знайдено. Встановлення з’явиться на цій сторінці, щойно ми перевіримо запис.',
     no: 'Цей телефон ще не підтримується', notext: 'Ми лише прочитали його будову й нічого не змінили. Ось що заважає:',
     m_start: 'не знайдено, звідки починається його програма', m_pins: 'не знайдено, як з’єднані деталі', m_keys: 'не знайдено розкладку клавіш', m_panel: 'не знайдено екран',
-    m_panel_commands: 'не вдалося зрозуміти, як вмикати екран', m_screen_size: 'LOSOS′ намальований для екранів 240×320, 128×160, 120×160 і 160×128, а тут може бути інший',
+    m_panel_commands: 'не вдалося зрозуміти, як вмикати екран', m_screen_size: 'LOSOS намальований для екранів 240×320, 128×160, 120×160 і 160×128, а тут може бути інший',
     flash: 'Пам’ять', screen: 'Екран', oneof: 'один із', keys: 'Клавіші', found: 'знайдено', extra: 'додаткових', boot: 'Клавіша для підключення', nokey: 'невідома', mb: 'МБ', call: 'зелена', ok: 'центральна', soft_left: 'ліва верхня', soft_right: 'права верхня',
     profile: 'Зберегти опис телефона', profilewhy: 'Допоможи додати свою модель: у цьому файлі лише будова телефона, без особистих даних.',
     end: 'Готово. Від’єднай кабель, вийми й постав батарею: телефон увімкнеться як завжди.',
-    try: 'Перевірити, чи запуститься', trywhy: 'LOSOS′ на хвилину ввімкне пам’ять, екран і клавіші цього телефона. У телефоні нічого не зміниться.',
+    try: 'Перевірити, чи запуститься', trywhy: 'LOSOS на хвилину ввімкне пам’ять, екран і клавіші цього телефона. У телефоні нічого не зміниться.',
     trial: 'Пробний запуск', t_ram: 'Оперативна пам’ять', t_panel: 'Екран', t_panel2: 'Другий екран', t_keys: 'Клавіші', t_sound: 'Звук', t_wait: 'перевіряю…', t_ok: 'працює',
     ram_bad: 'читається з помилками', ram_new: 'незнайома мікросхема', panel_new: 'не впізнано, тому ми його не вмикали', see: 'Що зараз на головному екрані телефона?', see2: 'А на другому, малому екрані? Він може бути зовні, на кришці.',
     see_yes: 'Кольорові смуги', see_odd: 'Щось, але не так', see_glow: 'Світиться, але порожній', see_no: 'Зовсім чорний', seeagain: 'Пробую ввімкнути світло інакше. А тепер?', glows: 'світиться, але без картинки', odd: 'вмикається, але картинка неправильна', dark: 'не ввімкнувся',
     press: 'Натисни на телефоні кожну клавішу, також бокові та ввімкнення (коротко). Натиснуті світяться на малюнку.', pressed: 'натиснуто', which: 'Цієї клавіші ми не знаємо. Що це?', volume_up: 'Гучність +', volume_down: 'Гучність −', camera: 'Камера', torch: 'Ліхтарик', lid: 'Кришка', another: 'Інша', enough: 'Це всі клавіші', hearing: 'Слухай телефон: він тихо пищить тричі. Чуєш?', hear_yes: 'Чую', hear_louder: 'Не чую, гучніше', hear_again: 'Повторити', hear_no: 'Пропустити звук', silent: 'не чути', skipped: 'пропущено', stop: 'завершено',
-    run: 'Запустити LOSOS′ зараз', runwhy: 'Без встановлення: система працює лише з оперативної пам’яті. Вийми батарею, і телефон стане таким, як був. Перед запуском вийми SIM-карту.',
-    sending: 'Передаю LOSOS′ у телефон', ran: 'LOSOS′ запускається', rantext: 'Подивися на телефон: за кілька секунд з’явиться заставка. Від’єднай кабель, якщо хочеш. Дзвінки, камера й Bluetooth на цій моделі поки вимкнені, а звук працює, якщо ти його почув під час перевірки.', ranend: 'Щоб повернути рідну систему, вийми й постав батарею.',
-    install: 'Встановити LOSOS′', installwhy: 'LOSOS′ замінить рідну систему. IMEI, калібрування та записи телефона лишаться на місці, а файл копії поверне все як було. Не виймай кабель і батарею кілька хвилин.',
+    run: 'Запустити LOSOS зараз', runwhy: 'Без встановлення: система працює лише з оперативної пам’яті. Вийми батарею, і телефон стане таким, як був. Перед запуском вийми SIM-карту.',
+    sending: 'Передаю LOSOS у телефон', ran: 'LOSOS запускається', rantext: 'Подивися на телефон: за кілька секунд з’явиться заставка. Від’єднай кабель, якщо хочеш. Дзвінки, камера й Bluetooth на цій моделі поки вимкнені, а звук працює, якщо ти його почув під час перевірки.', ranend: 'Щоб повернути рідну систему, вийми й постав батарею.',
+    install: 'Встановити LOSOS', installwhy: 'LOSOS замінить рідну систему. IMEI, калібрування та записи телефона лишаться на місці, а файл копії поверне все як було. Не виймай кабель і батарею кілька хвилин.',
     checking: 'Звіряю копію з телефоном…', writing: 'Записую в телефон', writenote: 'Не виймай кабель і батарею. Якщо зв’язок обірветься, нічого страшного: підключи телефон так само ще раз.', proving: 'Перевіряю записане…',
-    installed: 'LOSOS′ встановлено', installedtext: 'Від’єднай кабель, вийми й постав батарею та ввімкни телефон. Файл копії збережи: з ним ця сторінка поверне рідну систему.', back: 'Рідну систему повернуто', backtext: 'Телефон знову такий, як у копії. Від’єднай кабель, вийми й постав батарею.',
-    ours: 'На цьому телефоні вже є LOSOS′', ourstext: 'Можливо, запис не завершився. Щоб повернути рідну систему, вибери файл копії цього телефона: phone-backup-….bin у «Завантаженнях».', oldfile: 'Вибрати файл копії', restore: 'Повернути рідну систему', restorewhy: 'Налаштування й контакти, збережені в LOSOS′ у пам’яті телефона, зникнуть. Не виймай кабель і батарею кілька хвилин.',
+    installed: 'LOSOS встановлено', installedtext: 'Від’єднай кабель, вийми й постав батарею та ввімкни телефон. Файл копії збережи: з ним ця сторінка поверне рідну систему.', back: 'Рідну систему повернуто', backtext: 'Телефон знову такий, як у копії. Від’єднай кабель, вийми й постав батарею.',
+    ours: 'На цьому телефоні вже є LOSOS', ourstext: 'Можливо, запис не завершився. Щоб повернути рідну систему, вибери файл копії цього телефона: phone-backup-….bin у «Завантаженнях».', oldfile: 'Вибрати файл копії', restore: 'Повернути рідну систему', restorewhy: 'Налаштування й контакти, збережені в LOSOS у пам’яті телефона, зникнуть. Не виймай кабель і батарею кілька хвилин.',
     old_bad: 'Це не копія рідної системи.', old_other: 'Ця копія з іншого телефона. Записувати її сюди не можна.', old_ok: 'Копія від цього телефона.',
-    e_half: 'Запис обірвався', e_half_t: 'Телефон не зіпсовано: клавіша для підключення працює завжди. Вийми батарею на 5 секунд, підключи його так само й вибери файл копії.', e_locked: 'Пам’ять телефона не дає себе записати', e_locked_t: 'Ми зупинилися й нічого більше не робили. Збережи результат і надішли його нам.', e_worn: 'Одна з ділянок пам’яті не записується', e_worn_t: 'Підключи телефон ще раз і поверни рідну систему з файлу копії.', e_room: 'На цьому телефоні LOSOS′ не вміщується', e_room_t: 'Телефон не змінено.', e_moved: 'Телефон не збігається з копією', e_moved_t: 'Ми нічого не записали. Вийми батарею на 5 секунд і почни спочатку, щоб зробити нову копію.',
+    e_half: 'Запис обірвався', e_half_t: 'Телефон не зіпсовано: клавіша для підключення працює завжди. Вийми батарею на 5 секунд, підключи його так само й вибери файл копії.', e_locked: 'Пам’ять телефона не дає себе записати', e_locked_t: 'Ми зупинилися й нічого більше не робили. Збережи результат і надішли його нам.', e_worn: 'Одна з ділянок пам’яті не записується', e_worn_t: 'Підключи телефон ще раз і поверни рідну систему з файлу копії.', e_room: 'На цьому телефоні LOSOS не вміщується', e_room_t: 'Телефон не змінено.', e_moved: 'Телефон не збігається з копією', e_moved_t: 'Ми нічого не записали. Вийми батарею на 5 секунд і почни спочатку, щоб зробити нову копію.',
     m_own: 'не знайдено, де лежать його IMEI та калібрування',
     give: 'Допоможи додати свою модель', givewhy: 'Можеш надіслати нам прошивку цього телефона: з неї ми дізнаємося, як він побудований. Це необов’язково.', givepart: 'Контакти, повідомлення й файли сторінка відрізає ще тут, у браузері, а IMEI затирає. Надсилаються програма виробника, калібрування радіо, опис деталей і назва моделі. Копія у твоїх «Завантаженнях» лишається повною.', givepart_u: 'Ми не знайшли, де починаються особисті дані, тому відріжемо останню чверть пам’яті. На відомих нам телефонах усе особисте лежить там, але для цієї моделі певності немає.',
     imei: 'Зітремо твій IMEI', imeiwhy: 'Ось номери, які ми знайшли. Їх видно лише тобі. Порівняй перший із тим, що під батареєю або на коробці.', imeiwhy_u: 'Ми не знайшли, де цей телефон тримає свій IMEI. Впиши його з наліпки під батареєю: ми пошукаємо його в прошивці й зітремо. Він не залишить цієї сторінки. Можна й пропустити.', imeiyes: 'Збігається', imeino: 'Не збігається', imeitype: 'IMEI з наліпки, 15 цифр', imeibad: 'Це не схоже на IMEI: перевір цифри.', imeiaway: 'Такого номера в прошивці немає, тож стирати нічого. Можеш надсилати.', imeiasked: 'Спершу порівняй IMEI.',
@@ -42,11 +45,11 @@ const T = {
     e_gone: 'Зв’язок обірвався', e_gone_t: 'Кабель зрушив, або телефон увімкнувся. Вийми батарею на 5 секунд і спробуй ще раз.',
     e_busy: 'Телефон зайнятий іншою програмою', e_busy_t: 'Закрий інші програми й вкладки, які працюють з телефоном. На Windows може бракувати драйвера WinUSB.',
     e_unsteady: 'Пам’ять читається по-різному', e_unsteady_t: 'Копії не можна довіряти, тому ми її не зберегли. Заряди батарею, візьми інший кабель і спробуй ще раз.',
-    e_chip: 'У телефоні інший чип', e_chip_t: 'LOSOS′ працює на SC6531E, а тут щось інше. Телефон не змінено.',
+    e_chip: 'У телефоні інший чип', e_chip_t: 'LOSOS працює на SC6531E, а тут щось інше. Телефон не змінено.',
     e_strange: 'Це не схоже на прошивку телефона', e_strange_t: 'Копію прочитано, але ми її не впізнали.', e_other: 'Щось пішло не так', e_other_t: 'Телефон не змінено. Вийми батарею на 5 секунд і спробуй ще раз.',
   },
   en: {
-    title: 'Put LOSOS′ on your phone', lead: 'No programs, no commands: just a cable and this browser.',
+    title: 'Put LOSOS on your phone', lead: 'No programs, no commands: just a cable and this browser.',
     preview: 'Early version: it makes a copy of your phone and shows whether it will fit. It writes nothing to the phone.',
     s1: 'Switch the phone off, take the battery out for 5 seconds and put it back.', s2: 'Press “Connect phone”. A small window opens and waits.',
     s3: 'Hold the key that glows in the picture and plug in the cable. When the phone shows up in the window, choose it.', s3b: 'You have about 15 seconds before the phone leaves this mode.',
@@ -54,26 +57,26 @@ const T = {
     file: 'I already have a copy of my phone', cable: 'USB-C on the phone? Use a USB-A to USB-C cable; some phones do not work with C to C.',
     working: 'Copying your phone', hold: 'You can let go of the key. Leave the cable in.', hello: 'Meeting your phone…', look: 'Looking at what is inside…',
     saved: 'The copy is in your Downloads', savedwhy: 'It is the only way back to how things were. It may hold your contacts and IMEI, so send it to nobody.',
-    yes: 'This phone fits', yestext: 'Everything LOSOS′ needs was found. Installing will come to this page as soon as writing is tested.',
+    yes: 'This phone fits', yestext: 'Everything LOSOS needs was found. Installing will come to this page as soon as writing is tested.',
     no: 'This phone is not supported yet', notext: 'We read how it is built and changed nothing. This is what stands in the way:',
     m_start: 'where its software begins was not found', m_pins: 'how its parts are wired was not found', m_keys: 'its key layout was not found', m_panel: 'its screen was not found',
-    m_panel_commands: 'how to switch its screen on is unclear', m_screen_size: 'LOSOS′ is drawn for 240×320, 128×160, 120×160 and 160×128 screens, and this one may be different',
+    m_panel_commands: 'how to switch its screen on is unclear', m_screen_size: 'LOSOS is drawn for 240×320, 128×160, 120×160 and 160×128 screens, and this one may be different',
     flash: 'Memory', screen: 'Screen', oneof: 'one of', keys: 'Keys', found: 'found', extra: 'extra', boot: 'Key for connecting', nokey: 'unknown', mb: 'MB', call: 'green', ok: 'centre', soft_left: 'upper left', soft_right: 'upper right',
     profile: 'Save the phone’s description', profilewhy: 'Help us add your model: this file holds only how the phone is built, nothing personal.',
     end: 'Done. Unplug the cable, take the battery out and put it back: the phone starts as always.',
-    try: 'Check whether it will start', trywhy: 'For a minute LOSOS′ switches on this phone’s memory, screen and keys. Nothing in the phone changes.',
+    try: 'Check whether it will start', trywhy: 'For a minute LOSOS switches on this phone’s memory, screen and keys. Nothing in the phone changes.',
     trial: 'Trial start', t_ram: 'Working memory', t_panel: 'Screen', t_panel2: 'Second screen', t_keys: 'Keys', t_sound: 'Sound', t_wait: 'checking…', t_ok: 'works',
     ram_bad: 'reads with errors', ram_new: 'an unknown chip', panel_new: 'not recognised, so we did not switch it on', see: 'What is on the phone’s main screen now?', see2: 'And on the second, small screen? It may be outside, on the lid.',
     see_yes: 'Coloured bars', see_odd: 'Something, but wrong', see_glow: 'It glows, but is empty', see_no: 'All black', seeagain: 'Trying another way to switch the light on. And now?', glows: 'glows, but shows no picture', odd: 'comes on, but the picture is wrong', dark: 'did not come on',
     press: 'Press every key on the phone, those on the side and the power key (briefly) too. The ones you pressed glow in the picture.', pressed: 'pressed', which: 'We do not know this key. What is it?', volume_up: 'Volume +', volume_down: 'Volume −', camera: 'Camera', torch: 'Torch', lid: 'The lid', another: 'Another one', enough: 'That is all the keys', hearing: 'Listen to the phone: it beeps softly three times. Do you hear it?', hear_yes: 'I hear it', hear_louder: 'No, make it louder', hear_again: 'Play it again', hear_no: 'Skip the sound', silent: 'not heard', skipped: 'skipped', stop: 'finished',
-    run: 'Start LOSOS′ now', runwhy: 'Nothing is installed: the system runs from working memory only. Take the battery out and the phone is as it was. Take the SIM card out before you start.',
-    sending: 'Sending LOSOS′ to the phone', ran: 'LOSOS′ is starting', rantext: 'Look at the phone: the start picture comes in a few seconds. You may unplug the cable. Calls, camera and Bluetooth are off on this model for now; sound works if you heard it during the check.', ranend: 'To get the original system back, take the battery out and put it back.',
-    install: 'Install LOSOS′', installwhy: 'LOSOS′ takes the place of the original system. The IMEI, calibration and records of the phone stay where they are, and the backup file brings everything back. Leave cable and battery in for a few minutes.',
+    run: 'Start LOSOS now', runwhy: 'Nothing is installed: the system runs from working memory only. Take the battery out and the phone is as it was. Take the SIM card out before you start.',
+    sending: 'Sending LOSOS to the phone', ran: 'LOSOS is starting', rantext: 'Look at the phone: the start picture comes in a few seconds. You may unplug the cable. Calls, camera and Bluetooth are off on this model for now; sound works if you heard it during the check.', ranend: 'To get the original system back, take the battery out and put it back.',
+    install: 'Install LOSOS', installwhy: 'LOSOS takes the place of the original system. The IMEI, calibration and records of the phone stay where they are, and the backup file brings everything back. Leave cable and battery in for a few minutes.',
     checking: 'Comparing the copy with the phone…', writing: 'Writing to the phone', writenote: 'Leave the cable and the battery in. If the connection breaks, no harm is done: connect the phone the same way again.', proving: 'Checking what was written…',
-    installed: 'LOSOS′ is installed', installedtext: 'Unplug the cable, take the battery out and put it back, and switch the phone on. Keep the backup file: with it this page brings the original system back.', back: 'The original system is back', backtext: 'The phone is again as it is in the copy. Unplug the cable, take the battery out and put it back.',
-    ours: 'LOSOS′ is on this phone already', ourstext: 'Perhaps writing was not finished. To get the original system back, choose the backup file of this phone: phone-backup-….bin in your Downloads.', oldfile: 'Choose the backup file', restore: 'Bring the original system back', restorewhy: 'Settings and contacts that LOSOS′ keeps in the phone will be gone. Leave cable and battery in for a few minutes.',
+    installed: 'LOSOS is installed', installedtext: 'Unplug the cable, take the battery out and put it back, and switch the phone on. Keep the backup file: with it this page brings the original system back.', back: 'The original system is back', backtext: 'The phone is again as it is in the copy. Unplug the cable, take the battery out and put it back.',
+    ours: 'LOSOS is on this phone already', ourstext: 'Perhaps writing was not finished. To get the original system back, choose the backup file of this phone: phone-backup-….bin in your Downloads.', oldfile: 'Choose the backup file', restore: 'Bring the original system back', restorewhy: 'Settings and contacts that LOSOS keeps in the phone will be gone. Leave cable and battery in for a few minutes.',
     old_bad: 'This is not a copy of an original system.', old_other: 'This copy is of another phone. It must not be written to this one.', old_ok: 'The copy is of this phone.',
-    e_half: 'Writing broke off', e_half_t: 'The phone is not broken: the key for connecting always works. Take the battery out for 5 seconds, connect it the same way and choose the backup file.', e_locked: 'The phone’s memory cannot be written', e_locked_t: 'We stopped and did nothing more. Save the result and send it to us.', e_worn: 'One place in the memory cannot be written', e_worn_t: 'Connect the phone again and bring the original system back from the backup file.', e_room: 'LOSOS′ does not fit on this phone', e_room_t: 'The phone was not changed.', e_moved: 'The phone differs from the copy', e_moved_t: 'We wrote nothing. Take the battery out for 5 seconds and start again to make a new copy.',
+    e_half: 'Writing broke off', e_half_t: 'The phone is not broken: the key for connecting always works. Take the battery out for 5 seconds, connect it the same way and choose the backup file.', e_locked: 'The phone’s memory cannot be written', e_locked_t: 'We stopped and did nothing more. Save the result and send it to us.', e_worn: 'One place in the memory cannot be written', e_worn_t: 'Connect the phone again and bring the original system back from the backup file.', e_room: 'LOSOS does not fit on this phone', e_room_t: 'The phone was not changed.', e_moved: 'The phone differs from the copy', e_moved_t: 'We wrote nothing. Take the battery out for 5 seconds and start again to make a new copy.',
     m_own: 'where its IMEI and calibration lie was not found',
     give: 'Help us add your model', givewhy: 'You can send us the firmware of this phone: it tells us how the phone is built. This is up to you.', givepart: 'Contacts, messages and files are cut off here in your browser, and the IMEI is wiped. What is sent: the maker’s software, the radio calibration, the description of the parts and the name of the model. The copy in your Downloads stays whole.', givepart_u: 'We did not find where the personal data begins, so the last quarter of the memory is cut off. On the phones we know everything personal lies there, but for this model we cannot be sure.',
     imei: 'We wipe your IMEI', imeiwhy: 'These are the numbers we found. Only you see them. Compare the first one with that under the battery or on the box.', imeiwhy_u: 'We did not find where this phone keeps its IMEI. Type it from the label under the battery: we will look for it in the firmware and wipe it. It does not leave this page. You may also skip this.', imeiyes: 'It is the same', imeino: 'It is another one', imeitype: 'IMEI from the label, 15 digits', imeibad: 'This does not look like an IMEI: check the digits.', imeiaway: 'That number is not in the firmware, so there is nothing to wipe. You can send it.', imeiasked: 'Compare the IMEI first.',
@@ -85,19 +88,23 @@ const T = {
     e_gone: 'The connection broke', e_gone_t: 'The cable moved, or the phone started up. Take the battery out for 5 seconds and try again.',
     e_busy: 'Another program is using the phone', e_busy_t: 'Close other programs and tabs that work with the phone. On Windows the WinUSB driver may be missing.',
     e_unsteady: 'The memory reads differently each time', e_unsteady_t: 'Such a copy cannot be trusted, so it was not saved. Charge the battery, take another cable and try again.',
-    e_chip: 'This phone has another chip', e_chip_t: 'LOSOS′ runs on the SC6531E, and this is something else. The phone was not changed.',
+    e_chip: 'This phone has another chip', e_chip_t: 'LOSOS runs on the SC6531E, and this is something else. The phone was not changed.',
     e_strange: 'This does not look like a phone’s software', e_strange_t: 'The copy was read, but we do not recognise it.', e_other: 'Something went wrong', e_other_t: 'The phone was not changed. Take the battery out for 5 seconds and try again.',
   },
 };
 const $ = id => document.getElementById(id);
 const el = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text ?? ''; if (cls) e.className = cls; return e; };
-let lang = (navigator.languages ?? ['en']).some(l => /^uk/.test(l)) ? 'uk' : 'en';
-const t = k => T[lang][k] ?? k;
+Object.assign(T, { pl, de, es });
+// from the main page, or as chosen before, or as the browser speaks
+const spoken = l => !!l && Object.hasOwn(T, l) && l;
+const kept = () => { try { return localStorage.getItem('losos-lang'); } catch { return null; } };
+let lang = spoken(new URLSearchParams(location.search).get('lang')) || spoken(kept()) || (navigator.languages ?? []).map(l => l.slice(0, 2)).find(spoken) || 'en';
+const t = k => T[lang][k] ?? T.en[k] ?? k;
 
 // ---- the picture: the key to hold glows
 const TRY = ['call', 'ok', '*', '0', '#', 'soft_left', 'soft_right', '9', '1'];
 let key = 0;
-const label = k => T[lang][k] ?? k;
+const label = k => T[lang][k] ?? T.en[k] ?? k;
 function keys() {
   $('keys').replaceChildren(...TRY.map((k, i) => {
     const b = el('button', label(k));
@@ -418,10 +425,11 @@ $('back').onclick = async () => { await live?.close(); live = null; last = () =>
 function words() {
   document.documentElement.lang = lang;
   for (const e of document.querySelectorAll('[data-t]')) e.textContent = t(e.dataset.t);
-  $('lang').textContent = lang === 'uk' ? 'English' : 'Українська';
+  document.title = t('title');
+  $('lang').value = lang;
   keys();
 }
-$('lang').onclick = () => { lang = lang === 'uk' ? 'en' : 'uk'; words(); last(); };
+$('lang').onchange = () => { lang = $('lang').value; try { localStorage.setItem('losos-lang', lang); } catch { /* then not */ } words(); last(); };
 words();
 show('start');
 if (!navigator.usb) trouble('browser');

@@ -73,6 +73,47 @@ impl Host for Phone {
     }
 }
 
+/// With `DESIGN_EN` the people and their texts are English, for pictures without the Ukrainian pack.
+fn w(s: &'static str) -> &'static str {
+    const EN: [(&str, &str); 34] = [
+        ("Мама", "Mum"),
+        ("Оля", "Olivia"),
+        ("Будеш о 7?", "There at 7?"),
+        ("Катерина Шевчук", "Kate Sherwood"),
+        ("Кирило Мельник", "Kyle Miller"),
+        ("Леся Романюк", "Lucy Rowe"),
+        ("Максим Ткач", "Max Turner"),
+        ("Мирослава Онищенко", "Miranda Oakes"),
+        ("Назар Олійник", "Nathan Oliver"),
+        ("Галина Мороз", "Grace Moore"),
+        ("Петро Захарчук", "Peter Zane"),
+        ("Роман Морозюк", "Roman Morris"),
+        ("Ірина Бондар", "Irene Bond"),
+        ("Олег Лисенко", "Oliver Lee"),
+        ("Софія Гр", "Sophie Gr"),
+        ("Олег Савчук", "Owen Savage"),
+        ("Андрій", "Andrew"),
+        ("Ірина, робота", "Irene, work"),
+        ("Світлана", "Sylvia"),
+        ("Оператор", "Operator"),
+        ("Так, приїду в суботу зранку", "Yes, I will come on Saturday morning"),
+        ("Рахунок поповнено на 100 грн", "10 euros were added to your account"),
+        ("Біля головного входу", "At the main entrance"),
+        ("Я вже тут, у синій куртці", "I am here, in a blue jacket"),
+        ("Нарада завтра о 10:00 у малій залі", "Meeting tomorrow at 10:00, small room"),
+        ("Буду о сьомій, візьму торт", "I will be there at seven with a cake"),
+        ("Скинув файли, глянь", "I sent the files, have a look"),
+        ("Вечеря о 18:00?", "Dinner at 18:00?"),
+        ("Купи, будь ласка, хліб і молоко", "Please buy bread and milk"),
+        ("Добре, куплю. Буду о ", "OK, I will. Home at "),
+        ("Привіт! Як спра", "Hi! How are y"),
+        ("Тато", "Dad"),
+        ("Дмитро Савчук", "Daniel Savage"),
+        ("Богдана Ліс", "Bella Wood"),
+    ];
+    if std::env::var_os("DESIGN_EN").is_none() { s } else { EN.iter().find(|e| e.0 == s).map_or(s, |e| e.1) }
+}
+
 #[test]
 #[ignore = "takes the global widget tree"]
 fn design() {
@@ -80,7 +121,7 @@ fn design() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
     let mut ui = unsafe { Ui::init() };
     let mut fb = Fb(vec![0; sc_nui::W as usize * sc_nui::H as usize]);
-    assert!(crate::lang::set(std::fs::read(format!("{out}/uk.lng")).expect("mkapp lang lang/uk.txt -o $DESIGN_OUT/uk.lng").leak()));
+    assert!(std::env::var_os("DESIGN_EN").is_some() || crate::lang::set(std::fs::read(format!("{out}/uk.lng")).expect("mkapp lang lang/uk.txt -o $DESIGN_OUT/uk.lng").leak()));
     // Tuesday
     let now = clock::DateTime { year: 2026, month: 12, day: 22, hour: 20, minute: 36, ..clock::DEFAULT };
     clock::set(now, 0);
@@ -88,7 +129,7 @@ fn design() {
     let mut dir = Dir(format!("{root}build/apps"));
     apps.scan(&mut dir, &mut vec![0; 256 * 1024], &|name| Shell::new().rank(name));
     let mut phone = Phone { contacts: Box::new(Contacts::new()), calls: Box::new(Calls::new()), messages: Box::new(Messages::new()), apps, dir: RefCell::new(dir) };
-    for (name, number) in [("Мама", "0501112233"), ("Оля", "0671234567")] {
+    for (name, number) in [(w("Мама"), "0501112233"), (w("Оля"), "0671234567")] {
         phone.contacts.add(name, number);
     }
     for (number, minute) in [("0671234567", 2), ("0501112233", 14)] {
@@ -96,7 +137,7 @@ fn design() {
         call.number[..number.len()].copy_from_slice(number.as_bytes());
         phone.calls.add(crate::calls::Kind::New, &call, Some(clock::DateTime { minute, ..now }));
     }
-    let ucs: Vec<u8> = "Будеш о 7?".encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let ucs: Vec<u8> = w("Будеш о 7?").encode_utf16().flat_map(u16::to_be_bytes).collect();
     let head = [0x04, 10, 0x81, 0x60, 0x17, 0x32, 0x54, 0x76, 0, 8, 0x62, 0x21, 0x22, 0x02, 0x50, 0, 0x80, ucs.len() as u8];
     phone.messages.receive(&[&head[..], &ucs].concat()).unwrap();
     let mut sh = Shell::new();
@@ -180,26 +221,26 @@ fn design() {
     // the book of the contact pictures
     let mut book = Contacts::new();
     for (name, number) in [
-        ("Катерина Шевчук", "+380632874612"),
-        ("Кирило Мельник", "+380996140857"),
-        ("Леся Романюк", "+380957723106"),
-        ("Мама", "+380674011792"),
-        ("Максим Ткач", "+380731106428"),
-        ("Мирослава Онищенко", "+380505664012"),
-        ("Назар Олійник", "+380631125409"),
-        ("Галина Мороз", "+380661529044"),
-        ("Петро Захарчук", "+380983705661"),
-        ("Роман Морозюк", "+380639051288"),
-        ("Ірина Бондар", "+380685903371"),
-        ("Олег Лисенко", "+380503179264"),
+        (w("Катерина Шевчук"), "+380632874612"),
+        (w("Кирило Мельник"), "+380996140857"),
+        (w("Леся Романюк"), "+380957723106"),
+        (w("Мама"), "+380674011792"),
+        (w("Максим Ткач"), "+380731106428"),
+        (w("Мирослава Онищенко"), "+380505664012"),
+        (w("Назар Олійник"), "+380631125409"),
+        (w("Галина Мороз"), "+380661529044"),
+        (w("Петро Захарчук"), "+380983705661"),
+        (w("Роман Морозюк"), "+380639051288"),
+        (w("Ірина Бондар"), "+380685903371"),
+        (w("Олег Лисенко"), "+380503179264"),
     ] {
         book.put(None, name, number);
     }
     let at = |book: &Contacts, name: &str| (0..book.len()).find(|&i| book.name(i) == name).unwrap();
-    for (name, digit) in [("Мама", 2), ("Назар Олійник", 3), ("Леся Романюк", 4)] {
+    for (name, digit) in [(w("Мама"), 2), (w("Назар Олійник"), 3), (w("Леся Романюк"), 4)] {
         book.set_key(at(&book, name), digit);
     }
-    let (lesia, mama, oleh) = (at(&book, "Леся Романюк"), at(&book, "Мама"), at(&book, "Олег Лисенко"));
+    let (lesia, mama, oleh) = (at(&book, w("Леся Романюк")), at(&book, w("Мама")), at(&book, w("Олег Лисенко")));
     *phone.contacts = book;
     let digit = |d: u16| key::DIGIT0 + d;
     sh.lock_notices = false;
@@ -207,6 +248,9 @@ fn design() {
     snap(&mut ui, "contacts_top");
     sh.contacts_changed(&mut ui, &phone, lesia);
     snap(&mut ui, "contacts");
+    sh.key(&mut ui, &mut phone, key::OK);
+    snap(&mut ui, "contacts_card");
+    sh.key(&mut ui, &mut phone, key::SOFT_R);
     for _ in 0..3 {
         sh.key(&mut ui, &mut phone, key::DOWN);
     }
@@ -240,7 +284,7 @@ fn design() {
     sh.key(&mut ui, &mut phone, key::SOFT_L);
     sh.key(&mut ui, &mut phone, digit(4));
     snap(&mut ui, "newcontact_empty");
-    sh.editor.open(None, "Софія Гр", "+380503179264");
+    sh.editor.open(None, w("Софія Гр"), "+380503179264");
     sh.key(&mut ui, &mut phone, key::DOWN);
     sh.key(&mut ui, &mut phone, digit(4));
     snap(&mut ui, "newcontact");
@@ -295,19 +339,19 @@ fn messages(ui: &mut Ui, sh: &mut Shell, phone: &mut Phone, snap: &mut dyn FnMut
     const ANDRII: &str = "+380501112233";
     const WORK: &str = "+380441234567";
     const SVITLANA: &str = "+380930006412";
-    for (name, number) in [("Мама", MUM), ("Олег Савчук", OLEH), ("Андрій", ANDRII), ("Ірина, робота", WORK), ("Світлана", SVITLANA), ("Оператор", "466")] {
+    for (name, number) in [(w("Мама"), MUM), (w("Олег Савчук"), OLEH), (w("Андрій"), ANDRII), (w("Ірина, робота"), WORK), (w("Світлана"), SVITLANA), (w("Оператор"), "466")] {
         phone.contacts.put(None, name, number);
     }
     for (state, day, hour, minute, who, text) in [
-        (State::Sent, 21, 18, 52, MUM, "Так, приїду в суботу зранку"),
-        (State::Read, 22, 12, 11, "466", "Рахунок поповнено на 100 грн"),
-        (State::Sent, 22, 14, 35, SVITLANA, "Біля головного входу"),
-        (State::Failed, 22, 14, 40, SVITLANA, "Я вже тут, у синій куртці"),
-        (State::Read, 22, 16, 3, WORK, "Нарада завтра о 10:00 у малій залі"),
-        (State::Draft, 22, 18, 15, ANDRII, "Буду о сьомій, візьму торт"),
-        (State::Sent, 22, 19, 47, OLEH, "Скинув файли, глянь"),
-        (State::New, 22, 20, 21, MUM, "Вечеря о 18:00?"),
-        (State::New, 22, 20, 24, MUM, "Купи, будь ласка, хліб і молоко"),
+        (State::Sent, 21, 18, 52, MUM, w("Так, приїду в суботу зранку")),
+        (State::Read, 22, 12, 11, "466", w("Рахунок поповнено на 100 грн")),
+        (State::Sent, 22, 14, 35, SVITLANA, w("Біля головного входу")),
+        (State::Failed, 22, 14, 40, SVITLANA, w("Я вже тут, у синій куртці")),
+        (State::Read, 22, 16, 3, WORK, w("Нарада завтра о 10:00 у малій залі")),
+        (State::Draft, 22, 18, 15, ANDRII, w("Буду о сьомій, візьму торт")),
+        (State::Sent, 22, 19, 47, OLEH, w("Скинув файли, глянь")),
+        (State::New, 22, 20, 21, MUM, w("Вечеря о 18:00?")),
+        (State::New, 22, 20, 24, MUM, w("Купи, будь ласка, хліб і молоко")),
     ] {
         phone.messages.add(state, [26, 12, day, hour, minute], one, who, text).unwrap();
     }
@@ -321,14 +365,14 @@ fn messages(ui: &mut Ui, sh: &mut Shell, phone: &mut Phone, snap: &mut dyn FnMut
     snap(ui, "smsdel");
     sh.key(ui, phone, key::SOFT_R);
     sh.key(ui, phone, key::OK);
-    sh.written().text.set("Добре, куплю. Буду о ");
+    sh.written().text.set(w("Добре, куплю. Буду о "));
     sh.show(ui, phone, Screen::WriteMessage, 0);
     snap(ui, "reply_plain");
     for d in [6, 9, 6, 5, 4, 4] {
         sh.key(ui, phone, digit(d));
     }
     snap(ui, "reply");
-    sh.write_message(ui, phone, MUM, "Привіт! Як спра", false);
+    sh.write_message(ui, phone, MUM, w("Привіт! Як спра"), false);
     sh.key(ui, phone, digit(2));
     snap(ui, "newsms");
     sh.key(ui, phone, key::STAR);
@@ -403,18 +447,18 @@ fn journal(ui: &mut Ui, sh: &mut Shell, phone: &mut Phone, snap: &mut dyn FnMut(
     sh.open_calls(ui, phone, 1);
     snap(ui, "jnone");
     for (name, number) in [
-        ("Мама", MUM),
-        ("Тато", DAD),
-        ("Ірина Бондар", IRYNA),
-        ("Назар Олійник", "+380631112244"),
-        ("Катерина Шевчук", "+380631112255"),
-        ("Дмитро Савчук", "+380631112266"),
-        ("Олег Лисенко", "+380631112277"),
-        ("Богдана Ліс", "+380631112288"),
+        (w("Мама"), MUM),
+        (w("Тато"), DAD),
+        (w("Ірина Бондар"), IRYNA),
+        (w("Назар Олійник"), "+380631112244"),
+        (w("Катерина Шевчук"), "+380631112255"),
+        (w("Дмитро Савчук"), "+380631112266"),
+        (w("Олег Лисенко"), "+380631112277"),
+        (w("Богдана Ліс"), "+380631112288"),
     ] {
         phone.contacts.put(None, name, number);
     }
-    for (digit, name) in [(2, "Мама"), (3, "Тато"), (4, "Ірина Бондар"), (5, "Назар Олійник")] {
+    for (digit, name) in [(2, w("Мама")), (3, w("Тато")), (4, w("Ірина Бондар")), (5, w("Назар Олійник"))] {
         let who = (0..phone.contacts.len()).find(|&i| phone.contacts.name(i) == name);
         phone.contacts.set_key(who.unwrap(), digit);
     }

@@ -6,7 +6,8 @@
      the receiver of firmware (share.js), which gets only what the owner has agreed to -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://losos-firmware.losos.workers.dev; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Install LOSOS′</title>
+<title>Install LOSOS</title>
+<link rel="icon" href="../img/favicon.svg" type="image/svg+xml">
 <style>
 :root{color-scheme:dark;--bg:#0a1821;--deep:#071118;--card:#112634;--line:#1e3a4c;--ink:#f4f7f9;--soft:#a9bcc8;--red:#ff3d2e;--cyan:#00d8ff}
 *{box-sizing:border-box;min-width:0}
@@ -23,6 +24,7 @@ button,.pick{font:inherit;color:inherit;cursor:pointer;border-radius:12px;min-he
 :focus-visible{outline:3px solid var(--cyan);outline-offset:3px}
 .big{display:block;width:100%;max-width:440px;border:0;background:var(--red);color:#fff;font-size:21px;font-weight:750;padding:18px 24px;margin:26px 0 12px}
 .big:hover{background:#ff5547}
+select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:12px;min-height:44px;padding:0 12px;cursor:pointer}select:hover{border-color:var(--cyan)}
 .plain{border:1px solid var(--line);background:none;padding:8px 16px}
 .plain:hover,.pick:hover{border-color:var(--cyan)}
 .pick{display:inline-flex;align-items:center;color:var(--soft);text-decoration:underline;text-underline-offset:4px}
@@ -66,7 +68,7 @@ dt{color:var(--soft);padding-right:24px}dd{font-weight:650;text-align:right}
 </style>
 </head>
 <body data-page="start">
-<header><a href="../">LOSOS<b>′</b></a><button id="lang" class="plain" type="button"></button></header>
+<header><a href="../">LOS<b>OS</b></a><select id="lang" aria-label="Language"><option value="en">English</option><option value="uk">Українська</option><option value="pl">Polski</option><option value="de">Deutsch</option><option value="es">Español</option></select></header>
 <main>
   <div>
     <section id="start">
