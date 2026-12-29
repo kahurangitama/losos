@@ -47,7 +47,7 @@ installer:
 	python3 -m http.server 8765 --bind 127.0.0.1 --directory build/installer
 installer-test:
 	sh tools/installer/build.sh
-	node --test tools/installer/test/phone.test.mjs
+	node --test tools/installer/test/phone.test.mjs tools/installer/test/share.test.mjs
 
 sim:
 	mkdir -p build/sim build/sdcard/apps

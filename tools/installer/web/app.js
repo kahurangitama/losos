@@ -1,4 +1,5 @@
 import { IDS, Phone, Trouble, installed, ours, profile, ready, recognise, restored, same } from './phone.js';
+import { RECEIVER, firmware, share } from './share.js';
 
 const T = {
   uk: {
@@ -31,6 +32,8 @@ const T = {
     old_bad: 'Це не копія рідної системи.', old_other: 'Ця копія з іншого телефона. Записувати її сюди не можна.', old_ok: 'Копія від цього телефона.',
     e_half: 'Запис обірвався', e_half_t: 'Телефон не зіпсовано: клавіша для підключення працює завжди. Вийми батарею на 5 секунд, підключи його так само й вибери файл копії.', e_locked: 'Пам’ять телефона не дає себе записати', e_locked_t: 'Ми зупинилися й нічого більше не робили. Збережи результат і надішли його нам.', e_worn: 'Одна з ділянок пам’яті не записується', e_worn_t: 'Підключи телефон ще раз і поверни рідну систему з файлу копії.', e_room: 'На цьому телефоні LOSOS′ не вміщується', e_room_t: 'Телефон не змінено.', e_moved: 'Телефон не збігається з копією', e_moved_t: 'Ми нічого не записали. Вийми батарею на 5 секунд і почни спочатку, щоб зробити нову копію.',
     m_own: 'не знайдено, де лежать його IMEI та калібрування',
+    give: 'Допоможи додати свою модель', givewhy: 'Можеш надіслати нам прошивку цього телефона: з неї ми дізнаємося, як він побудований. Це необов’язково.', givepart: 'Контакти, повідомлення, файли, IMEI та калібрування сторінка відрізає ще тут, у браузері. Надсилаються програма виробника, опис деталей і назва моделі.', givepart_u: 'Ми не знайшли, де починаються особисті дані, тому відріжемо останню чверть пам’яті. На відомих нам телефонах усе особисте лежить там, але для цієї моделі певності немає.',
+    model: 'Марка й модель, як на коробці або під батареєю', givebtn: 'Надіслати прошивку', giving: 'Надсилаю…', given: 'Надіслано. Дякуємо!', notgiven: 'Не вдалося надіслати. Телефона це не стосується, спробуй пізніше.', giveresult: 'Надіслати результат',
     trialend: 'Перевірку закінчено', trialsave: 'Збережи результат і надішли його нам: за ним ми додамо цей телефон. Особистих даних у ньому немає.', trialbtn: 'Зберегти результат',
     e_browser: 'Цей браузер не вміє працювати з USB', e_browser_t: 'Відкрий сторінку в Chrome або Edge на комп’ютері.',
     e_none: 'Телефон не вибрано', e_none_t: 'Якщо він не з’явився у вікні, вийми батарею на 5 секунд і спробуй наступну клавішу: вона вже світиться на малюнку.',
@@ -71,6 +74,8 @@ const T = {
     old_bad: 'This is not a copy of an original system.', old_other: 'This copy is of another phone. It must not be written to this one.', old_ok: 'The copy is of this phone.',
     e_half: 'Writing broke off', e_half_t: 'The phone is not broken: the key for connecting always works. Take the battery out for 5 seconds, connect it the same way and choose the backup file.', e_locked: 'The phone’s memory cannot be written', e_locked_t: 'We stopped and did nothing more. Save the result and send it to us.', e_worn: 'One place in the memory cannot be written', e_worn_t: 'Connect the phone again and bring the original system back from the backup file.', e_room: 'LOSOS′ does not fit on this phone', e_room_t: 'The phone was not changed.', e_moved: 'The phone differs from the copy', e_moved_t: 'We wrote nothing. Take the battery out for 5 seconds and start again to make a new copy.',
     m_own: 'where its IMEI and calibration lie was not found',
+    give: 'Help us add your model', givewhy: 'You can send us the firmware of this phone: it tells us how the phone is built. This is up to you.', givepart: 'Contacts, messages, files, IMEI and calibration are cut off here in your browser. What is sent: the maker’s software, the description of the parts and the name of the model.', givepart_u: 'We did not find where the personal data begins, so the last quarter of the memory is cut off. On the phones we know everything personal lies there, but for this model we cannot be sure.',
+    model: 'Brand and model, as on the box or under the battery', givebtn: 'Send the firmware', giving: 'Sending…', given: 'Sent. Thank you!', notgiven: 'It could not be sent. This has nothing to do with the phone; try again later.', giveresult: 'Send the result',
     trialend: 'The check is finished', trialsave: 'Save the result and send it to us: with it we can add this phone. It holds nothing personal.', trialbtn: 'Save the result',
     e_browser: 'This browser cannot use USB', e_browser_t: 'Open the page in Chrome or Edge on a computer.',
     e_none: 'No phone was chosen', e_none_t: 'If it did not show up in the window, take the battery out for 5 seconds and try the next key: it glows in the picture already.',
@@ -144,9 +149,24 @@ function result(p, saved, dump) {
     [t('keys'), `${known.length - extra} ${t('found')}` + (extra ? `, ${extra} ${t('extra')}` : '')], [t('boot'), p.boot_key ? label(p.boot_key) : t('nokey')]];
   $('facts').replaceChildren(...rows.flatMap(([a, b]) => [el('dt', a), el('dd', b)]));
   $('saved').hidden = $('ended').hidden = !saved;
+  offer(p, dump);
   $('trying').hidden = !live;
   $('try').onclick = () => trial(p, dump);
   $('save').onclick = () => save('phone-profile.json', JSON.stringify({ ...p, pins: p.pins }, null, 1), 'application/json');
+}
+
+// ---- the firmware for us, only if the owner says so
+let model = '', gave = false; // the same person may send the result of the trial after it
+const offers = dump => !!RECEIVER && !!dump && !!firmware(dump, null);
+function offer(p, dump) {
+  $('giving').hidden = !offers(dump);
+  $('givepart').textContent = t(p.own ? 'givepart' : 'givepart_u');
+  $('model').value = model; $('given').textContent = ''; $('give').disabled = false; gave = false;
+  $('giving').onsubmit = async e => {
+    e.preventDefault();
+    model = $('model').value; $('give').disabled = true; $('given').textContent = t('giving');
+    try { await share(dump, p.own, model, { profile: p }); gave = true; $('given').textContent = t('given'); } catch (x) { console.error(x); $('give').disabled = false; $('given').textContent = t('notgiven'); }
+  };
 }
 
 const get = async f => { const r = await fetch(f); if (!r.ok) throw new Trouble('other', f); return new Uint8Array(await r.arrayBuffer()); };
@@ -265,6 +285,12 @@ async function trial(p, dump) {
     };
     note = 'trialsave'; done = true; draw(); marks();
     $('trialsave').onclick = () => save('phone-check.json', JSON.stringify(report, null, 1), 'application/json');
+    // who has sent the firmware may send this with one press
+    if (gave) ask(['giveresult']).then(async () => {
+      note = 'giving'; draw(); marks();
+      try { await share(dump, p.own, model, report); note = 'given'; } catch (x) { console.error(x); note = 'notgiven'; }
+      draw(); marks();
+    });
   } catch (e) { keep = false; live = null; told(e); } finally { if (!keep) await phone.close(); }
 }
 // From the quietest up, each step only when it is asked for; then the chip's other amplifier, from the quietest again.

@@ -41,7 +41,7 @@ jobs:
       - name: Installer and system, from the sources
         run: sh tools/installer/public.sh
       - name: The page against a played phone
-        run: BUILT=build/public/install node --test tools/installer/test/phone.test.mjs
+        run: BUILT=build/public/install node --test tools/installer/test/phone.test.mjs tools/installer/test/share.test.mjs
       - uses: actions/upload-pages-artifact@v5
         with:
           path: build/public

@@ -51,6 +51,7 @@ canon_ref: docs/guides/CANON.all.md
 
 - `build/installer/losos-*.bin` are the local images: they carry the Bluetooth and DSP parts extracted from the vendor's dump. Never publish them.
 - **Website**: `tools/installer/public.sh` makes `build/public` (site + `install/`) from the repository alone, without those parts and without a pin table; `.github/workflows/pages.yml` runs it and publishes. So calls and Bluetooth are missing in a system started from the website, on the E281 too.
+- **Firmware for us** (`web/share.js`, `receiver/worker.js`: a Cloudflare Worker with an R2 bucket): only when the owner presses the button. The page cuts the flash at the line (`own`), or the last quarter if the line is not known, and blanks the IMEI wherever else it stands; a flash with our system is never sent, its contacts lie before the line. The receiver takes firmware shorter than the chip, with a sum that R2 checks, 100 a day and 1000 in all; it gives nothing back and keeps no address. `RECEIVER` empty = not offered. What is collected is the vendors' software: never publish it.
 - The page has a Content-Security-Policy that lets it talk to its own files only: a dump cannot be sent anywhere.
 
 ## Open Hypotheses
