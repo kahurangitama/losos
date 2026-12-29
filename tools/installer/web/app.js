@@ -1,5 +1,7 @@
 import { IDS, Phone, Trouble, installed, ours, profile, ready, recognise, restored, same } from './phone.js';
-import { MORE } from './texts.js';
+import de from './lang-de.js';
+import es from './lang-es.js';
+import pl from './lang-pl.js';
 import { RECEIVER, firmware, imeis, isImei, knows, share } from './share.js';
 
 const T = {
@@ -92,7 +94,7 @@ const T = {
 };
 const $ = id => document.getElementById(id);
 const el = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text ?? ''; if (cls) e.className = cls; return e; };
-Object.assign(T, MORE);
+Object.assign(T, { pl, de, es });
 // from the main page, or as chosen before, or as the browser speaks
 const spoken = l => !!l && Object.hasOwn(T, l) && l;
 const kept = () => { try { return localStorage.getItem('losos-lang'); } catch { return null; } };

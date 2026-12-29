@@ -30,7 +30,7 @@
     <a href="#phones" data-t="n_phones">Phones</a>
     <a href="https://github.com/kahurangitama/losos">GitHub</a>
   </nav>
-  <select id="lang" aria-label="Language"><option value="en">English</option><option value="uk">Українська</option><option value="pl">Polski</option><option value="de">Deutsch</option><option value="es">Español</option></select>
+  <select id="lang" aria-label="Language"><option value="en" lang="en">English</option><option value="uk" lang="uk">Українська</option><option value="pl" lang="pl">Polski</option><option value="de" lang="de">Deutsch</option><option value="es" lang="es">Español</option><option value="fr" lang="fr">Français</option><option value="hi" lang="hi">हिन्दी</option><option value="bn" lang="bn">বাংলা</option><option value="ur" lang="ur">اردو</option><option value="sw" lang="sw">Kiswahili</option><option value="am" lang="am">አማርኛ</option></select>
 </header>
 <main>
   <section class="hero">
@@ -42,11 +42,32 @@
       <p class="note" data-t="early">This is an early version. It is not ready to be your only phone.</p>
     </div>
     <aside class="art">
-      <svg viewBox="0 0 240 488" role="group" aria-label="LOSOS">
-        <rect x="8" y="4" width="224" height="480" rx="34" class="body"/><rect x="98" y="17" width="44" height="4" rx="2" class="ear"/>
-        <rect x="28" y="34" width="184" height="244" rx="8" fill="#05050f"/>
-        <image id="screen" href="img/en/home.png" x="32" y="36" width="180" height="240" preserveAspectRatio="xMidYMid meet"/>
-        <g class="key" data-key="soft_left" role="button" tabindex="0" aria-label="left soft key"><rect x="26" y="296" width="52" height="22" rx="8"/><path d="M46 307h12"/></g><g class="key" data-key="soft_right" role="button" tabindex="0" aria-label="right soft key"><rect x="162" y="296" width="52" height="22" rx="8"/><path d="M182 307h12"/></g><g class="key" data-key="call" role="button" tabindex="0" aria-label="green key"><rect x="26" y="324" width="52" height="24" rx="8"/><path class="g" d="M42 339q10-8 20 0"/></g><g class="key" data-key="end" role="button" tabindex="0" aria-label="red key"><rect x="162" y="324" width="52" height="24" rx="8"/><path class="r" d="M178 339q10-8 20 0"/></g><rect class="ring" x="86" y="292" width="68" height="60" rx="18"/><g class="key" data-key="up" role="button" tabindex="0" aria-label="up"><rect x="104" y="294" width="32" height="15" rx="8"/><path d="m116 304 4-4 4 4"/></g><g class="key" data-key="down" role="button" tabindex="0" aria-label="down"><rect x="104" y="335" width="32" height="15" rx="8"/><path d="m116 340 4 4 4-4"/></g><g class="key" data-key="left" role="button" tabindex="0" aria-label="left"><rect x="88" y="308" width="15" height="28" rx="8"/><path d="m97 318-4 4 4 4"/></g><g class="key" data-key="right" role="button" tabindex="0" aria-label="right"><rect x="137" y="308" width="15" height="28" rx="8"/><path d="m143 318 4 4-4 4"/></g><g class="key" data-key="ok" role="button" tabindex="0" aria-label="OK"><rect x="106" y="311" width="28" height="22" rx="8"/></g><g class="key" data-key="1" role="button" tabindex="0" aria-label="1"><rect x="26" y="360" width="60" height="23" rx="8"/><text x="56" y="376.5">1</text></g><g class="key" data-key="2" role="button" tabindex="0" aria-label="2"><rect x="90" y="360" width="60" height="23" rx="8"/><text x="120" y="376.5">2</text></g><g class="key" data-key="3" role="button" tabindex="0" aria-label="3"><rect x="154" y="360" width="60" height="23" rx="8"/><text x="184" y="376.5">3</text></g><g class="key" data-key="4" role="button" tabindex="0" aria-label="4"><rect x="26" y="389" width="60" height="23" rx="8"/><text x="56" y="405.5">4</text></g><g class="key" data-key="5" role="button" tabindex="0" aria-label="5"><rect x="90" y="389" width="60" height="23" rx="8"/><text x="120" y="405.5">5</text></g><g class="key" data-key="6" role="button" tabindex="0" aria-label="6"><rect x="154" y="389" width="60" height="23" rx="8"/><text x="184" y="405.5">6</text></g><g class="key" data-key="7" role="button" tabindex="0" aria-label="7"><rect x="26" y="418" width="60" height="23" rx="8"/><text x="56" y="434.5">7</text></g><g class="key" data-key="8" role="button" tabindex="0" aria-label="8"><rect x="90" y="418" width="60" height="23" rx="8"/><text x="120" y="434.5">8</text></g><g class="key" data-key="9" role="button" tabindex="0" aria-label="9"><rect x="154" y="418" width="60" height="23" rx="8"/><text x="184" y="434.5">9</text></g><g class="key" data-key="*" role="button" tabindex="0" aria-label="*"><rect x="26" y="447" width="60" height="23" rx="8"/><text x="56" y="463.5">*</text></g><g class="key" data-key="0" role="button" tabindex="0" aria-label="0"><rect x="90" y="447" width="60" height="23" rx="8"/><text x="120" y="463.5">0</text></g><g class="key" data-key="#" role="button" tabindex="0" aria-label="#"><rect x="154" y="447" width="60" height="23" rx="8"/><text x="184" y="463.5">#</text></g>
+      <svg viewBox="0 0 415 1005" role="group" aria-label="LOSOS">
+        <clipPath id="case"><rect x="8" y="7" width="400" height="992" rx="66"/></clipPath><clipPath id="glass"><rect x="43" y="93" width="332" height="443" rx="12"/></clipPath>
+        <image href="img/phone.jpg" width="415" height="1005" clip-path="url(#case)"/>
+        <rect x="41" y="88" width="336" height="455" rx="14" fill="#040409"/>
+        <image id="screen" href="img/en/home.png" x="43" y="93" width="332" height="443" clip-path="url(#glass)"/>
+        <rect class="key" data-key="soft_left" role="button" tabindex="0" aria-label="left soft key" x="38" y="602" width="97" height="52" rx="22"/>
+        <rect class="key" data-key="soft_right" role="button" tabindex="0" aria-label="right soft key" x="291" y="602" width="95" height="52" rx="22"/>
+        <rect class="key" data-key="call" role="button" tabindex="0" aria-label="green key" x="38" y="667" width="97" height="56" rx="22"/>
+        <rect class="key" data-key="end" role="button" tabindex="0" aria-label="red key" x="291" y="667" width="95" height="56" rx="22"/>
+        <g class="key pad" data-key="up" role="button" tabindex="0" aria-label="up"><rect x="174" y="602" width="76" height="35" rx="12"/><path d="M203 624l9-8 9 8"/></g>
+        <g class="key pad" data-key="down" role="button" tabindex="0" aria-label="down"><rect x="174" y="690" width="76" height="30" rx="12"/><path d="M203 699l9 8 9-8"/></g>
+        <g class="key pad" data-key="left" role="button" tabindex="0" aria-label="left"><rect x="151" y="637" width="32" height="53" rx="12"/><path d="M170 654l-8 9 8 9"/></g>
+        <g class="key pad" data-key="right" role="button" tabindex="0" aria-label="right"><rect x="243" y="637" width="30" height="53" rx="12"/><path d="M255 654l8 9-8 9"/></g>
+        <rect class="key" data-key="ok" role="button" tabindex="0" aria-label="middle key" x="184" y="638" width="57" height="51" rx="14"/>
+        <rect class="key" data-key="1" role="button" tabindex="0" aria-label="1" x="37" y="739" width="112" height="47" rx="20"/>
+        <rect class="key" data-key="2" role="button" tabindex="0" aria-label="2" x="158" y="739" width="109" height="47" rx="20"/>
+        <rect class="key" data-key="3" role="button" tabindex="0" aria-label="3" x="278" y="739" width="108" height="47" rx="20"/>
+        <rect class="key" data-key="4" role="button" tabindex="0" aria-label="4" x="37" y="796" width="112" height="46" rx="20"/>
+        <rect class="key" data-key="5" role="button" tabindex="0" aria-label="5" x="158" y="796" width="109" height="46" rx="20"/>
+        <rect class="key" data-key="6" role="button" tabindex="0" aria-label="6" x="278" y="796" width="108" height="46" rx="20"/>
+        <rect class="key" data-key="7" role="button" tabindex="0" aria-label="7" x="37" y="852" width="112" height="46" rx="20"/>
+        <rect class="key" data-key="8" role="button" tabindex="0" aria-label="8" x="158" y="852" width="109" height="46" rx="20"/>
+        <rect class="key" data-key="9" role="button" tabindex="0" aria-label="9" x="278" y="852" width="108" height="46" rx="20"/>
+        <rect class="key" data-key="*" role="button" tabindex="0" aria-label="star" x="37" y="907" width="112" height="47" rx="20"/>
+        <rect class="key" data-key="0" role="button" tabindex="0" aria-label="0" x="158" y="907" width="109" height="47" rx="20"/>
+        <rect class="key" data-key="#" role="button" tabindex="0" aria-label="hash" x="278" y="907" width="108" height="47" rx="20"/>
       </svg>
       <p id="hint" aria-live="polite" data-t="hint">Press the keys. Those that glow lead somewhere.</p>
     </aside>
@@ -66,6 +87,7 @@
   <section id="works">
     <h2 data-t="w_h">What works today</h2>
     <p data-t="w_lead">On the Ergo E281, the phone LOSOS is developed on. On other models calls, camera and Bluetooth stay off until somebody has tried them.</p>
+    <p data-t="w_lang">The system itself speaks only English and Ukrainian for now.</p>
     <dl class="states">
       <dt data-t="w_music">Music, radio, video, voice recorder</dt><dd class="yes" data-t="yes">Works</dd>
       <dt data-t="w_bt">Bluetooth: music in headphones, files both ways</dt><dd class="yes" data-t="yes">Works</dd>
@@ -85,10 +107,10 @@
     <h2 data-t="s_h">Drawn for small screens</h2>
     <p data-t="s_lead">Each screen size has a layout of its own, landscape ones too. Only the one your phone needs goes into it, so memory stays free. The apps are drawn for the largest size so far.</p>
     <div class="screens">
-      <figure><img data-shot="menu" src="img/en/menu.png" width="240" height="320" alt="" loading="lazy"><figcaption>240 × 320</figcaption></figure>
-      <figure><img data-shot="home-128x160" src="img/en/home-128x160.png" width="128" height="160" alt="" loading="lazy"><figcaption>128 × 160</figcaption></figure>
-      <figure><img data-shot="menu-120x160" src="img/en/menu-120x160.png" width="120" height="160" alt="" loading="lazy"><figcaption>120 × 160</figcaption></figure>
-      <figure><img data-shot="menu-160x128" src="img/en/menu-160x128.png" width="160" height="128" alt="" loading="lazy"><figcaption>160 × 128</figcaption></figure>
+      <figure><img data-shot="menu" src="img/en/menu.png" width="240" height="320" alt="" loading="lazy"><figcaption dir="ltr">240 × 320</figcaption></figure>
+      <figure><img data-shot="home-128x160" src="img/en/home-128x160.png" width="128" height="160" alt="" loading="lazy"><figcaption dir="ltr">128 × 160</figcaption></figure>
+      <figure><img data-shot="menu-120x160" src="img/en/menu-120x160.png" width="120" height="160" alt="" loading="lazy"><figcaption dir="ltr">120 × 160</figcaption></figure>
+      <figure><img data-shot="menu-160x128" src="img/en/menu-160x128.png" width="160" height="128" alt="" loading="lazy"><figcaption dir="ltr">160 × 128</figcaption></figure>
     </div>
     <p class="note" data-t="s_note">Drawn by the system’s own code. The people in the pictures are made up.</p>
   </section>
@@ -128,6 +150,7 @@
       <li><h3 data-t="h2_">Write an app</h3><p data-t="h2t">In Rust, for keys and a small screen. The documentation covers drawing, sound, files and the network.</p><a href="https://github.com/kahurangitama/losos/blob/main/docs/dist/SYSTEM_API.ai.md" data-t="h2go">Read how</a></li>
       <li><h3 data-t="h3_">Work on the system</h3><p data-t="h3t">Rust and ARM assembly, from the interface down to the radio. The code is open to read.</p><a href="https://github.com/kahurangitama/losos" data-t="h3go">See the code</a></li>
       <li><h3 data-t="h4_">Tell us what breaks</h3><p data-t="h4t">Write which phone you have and what you saw. A photo of the screen helps.</p><a href="https://github.com/kahurangitama/losos/issues" data-t="h4go">Open an issue</a></li>
+      <li><h3 data-t="h5_">Help translate</h3><p data-t="h5t">A machine translated most languages of this page, and no native speaker has read them yet. Mend an awkward line, or add your language.</p><a id="mend" href="https://github.com/kahurangitama/losos/tree/main/site" data-t="h5go">Improve a translation</a></li>
     </ul>
   </section>
 </main>

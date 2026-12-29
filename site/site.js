@@ -1,8 +1,8 @@
-// The language, and the phone whose keys work. The texts of index.html are English; those of the other languages are in texts.js.
-import { TEXTS } from './texts.js';
+// The language, and the phone whose keys work. The texts of index.html are English; each other language is a file, loaded when asked for.
+const TEXTS = {};
 
 const $ = id => document.getElementById(id), all = q => document.querySelectorAll(q);
-const LANGS = ['en', 'uk', 'pl', 'de', 'es'], english = {};
+const LANGS = [...$('lang').options].map(o => o.value), english = {};
 for (const e of all('[data-t]')) english[e.dataset.t] ??= e.textContent;
 Object.assign(english, { title: document.title, closed: 'This app is not in the picture. Try 1, 2, 3 or #.', ends: 'No further from here. The red key leads home.' });
 const known = l => LANGS.includes(l) && l;
@@ -42,7 +42,11 @@ for (const k of all('.key')) {
 }
 for (const p of Object.keys(PAGES)) $('screen').addEventListener('load', () => { new Image().src = `img/${shots()}/${p}.png`; }, { once: true });
 
-function speak() {
+async function speak() {
+  const asked = lang;
+  if (lang !== 'en') try { TEXTS[lang] ??= (await import(`./lang-${lang}.js`)).default; } catch { /* no network: English */ }
+  if (asked !== lang) return; // another one was chosen meanwhile
+  document.documentElement.dir = lang === 'ur' ? 'rtl' : 'ltr';
   document.documentElement.lang = lang;
   document.title = t('title');
   $('lang').value = lang;
@@ -50,6 +54,7 @@ function speak() {
   for (const e of all('[data-shot]')) e.src = `img/${shots()}/${e.dataset.shot}.png`;
   // the checking page speaks the same language
   for (const e of all('a[href^="install/"]')) e.href = `install/?lang=${lang}`;
+  $('mend').href = 'https://github.com/kahurangitama/losos/' + (lang === 'en' ? 'tree/main/site' : `blob/main/site/lang-${lang}.js`);
   show(page);
 }
 $('lang').onchange = () => {
