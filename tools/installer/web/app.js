@@ -297,6 +297,7 @@ async function put(phone, line, what, now, done) {
     show('work'); progress(0, t('checking'), t('writenote'));
     await phone.writer(await files.writer, line, now.length);
     if (!await phone.holds(now)) throw new Trouble('moved');
+    await phone.rehearse(now, line);
     begun = true;
     await phone.write(what.image, line, what.order, x => progress(x * 0.98, t('writing'), t('writenote')));
     progress(0.99, t('proving'), t('writenote'));

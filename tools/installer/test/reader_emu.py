@@ -173,7 +173,7 @@ if part_ == "write":
     # the flash chip behind the controller, as in emu/sc6531/src/sfc.rs; what is mapped at 0 is its content
     ask(16, 0, 0, rounds=60)
     u.mem_unmap(0, 0x20000); u.mem_unmap(0x100000, 0x1000); u.mem_map(0, 4 << 20); u.mem_write(0, flash)
-    SFC, chip = 0x20A00000, dict(wel=False, status=0, id=b"\xc8\x40\x16", dead=False, did=[], busy=0)
+    SFC, chip = 0x20A00000, dict(wel=False, volatile=False, stiff=False, status=0, id=b"\xef\x40\x16", dead=False, did=[], busy=0)
     reg = lambda o: int.from_bytes(u.mem_read(SFC + o, 4), "little")
     def run_chip():
         tx, rx = b"", []
@@ -190,11 +190,16 @@ if part_ == "write":
             for i, k, first in rx:
                 b, d = d[:k], d[k:]; put(SFC + 0x40 + i * 4, int.from_bytes(b.ljust(4, b"\0"), "little" if first else "big"))
         elif c == 0x06: chip["wel"] = True
+        elif c == 0x50: chip["volatile"] = True
+        elif c == 0x01:
+            assert chip["volatile"] and not chip["wel"] and len(tx) == 2, "the lasting protection would change"
+            chip["volatile"] = False
+            if not chip["stiff"]: chip["status"] = tx[1]
         elif c in (0x20, 0x02):
             assert chip["wel"] and not chip["busy"], "written while busy or not enabled"
             assert c != 0x20 or a % 4096 == 0
             chip["did"].append((c, a)); chip.update(wel=False, busy=3)
-            if chip["dead"]: return
+            if chip["dead"] or chip["status"] & 0x7C and a < 2 << 20: return
             if c == 0x20: u.mem_write(a, b"\xff" * 4096)
             else:
                 assert a >> 8 == a + len(tx) - 5 >> 8, "over a page"
@@ -221,11 +226,12 @@ if part_ == "write":
     line = next(a for a in range(0x300000, 4 << 20, 4096) if flash[a + 4:a + 12] == flash[0x3C0004:0x3C000C] or flash[a + 4:a + 8] == struct.pack("<2H", 439, 4))
     tell = lambda at: words(ask(48, at, 4 << 20, rounds=60)[1])
     assert tell(line + 4096)[0] == 1 == tell(line - 4096)[0] and with_data(50, 0x100000, bytes(4096))[0][1] == 0xFFFFFFFF, "a wrong line"
-    chip["status"] = 0x1C; assert tell(line)[0] == 3; chip["status"] = 0
-    chip["id"] = b"\0\0\0"; assert tell(line)[0] == 2; chip["id"] = b"\xc8\x40\x16"
+    chip["status"] = 0xB8; assert tell(line)[0] == 3; chip["status"] = 0x38  # what the vendor leaves: the lower half is protected
+    chip["id"] = b"\0\0\0"; assert tell(line)[0] == 2; chip["id"] = b"\xef\x40\x16"
     assert not chip["did"], "asking has written"
-    a = tell(line); assert a[:3] == (0, 0x1640C8, 0) or a[0] == 0, [hex(x) for x in a]
+    a = tell(line); assert a[0] == 0 and a[2] == 0x38 == chip["status"], [hex(x) for x in a]  # told, and not touched by asking
     print("chip, status, battery:", [hex(x) for x in a])
+    chip["stiff"] = True; assert with_data(50, 0x100000, bytes(4096))[1][0] == 3 and not chip["did"]; chip["stiff"] = False
     fresh = lambda k: bytes((i * k ^ i >> 8) & 255 for i in range(4096)); now = bytearray(flash)
     for at, d in ((0x100000, fresh(7)), (line - 4096, fresh(11)), (0x200000, b"\xff" * 4096), (0, fresh(3)[:0x20] + b"\x32\x36\x35\x36" + fresh(5)[0x24:])):
         chip["did"].clear(); h, r = with_data(50, at, d); assert h[0] == total(d) and r == (0, 1), (hex(at), h, r); now[at:at + 4096] = d
@@ -236,6 +242,7 @@ if part_ == "write":
     for at in (line, 0x3FF000, 0x100004, 4 << 20): assert with_data(50, at, fresh(7))[1][0] == 9, hex(at)
     h, d = ask(49, 0x100000, 4096); assert d == now[0x100000:0x101000]
     h, d = ask(51, 0x100000, 0x4000, rounds=60); assert words(d)[0] == total(now[0x100000:0x104000])
+    assert chip["status"] == 0
     chip["dead"] = True; assert with_data(50, 0x101000, fresh(9))[1][0] == 10; chip["dead"] = False
     assert bytes(u.mem_read(0, 4 << 20)) == bytes(now)
     print("the writer writes what it is told, only below the line, and only where something is different; a wrong line, a protected or a dead chip are told")

@@ -237,6 +237,17 @@ export class Phone {
       told(++done / order.length);
     }
   }
+  /** One empty sector is written and emptied again, before anything that matters. `now`: the flash as it is. False = it has no empty one. */
+  async rehearse(now, line) {
+    let at = line - BLOCK;
+    while (at >= SETTINGS && !now.subarray(at, at + BLOCK).every(b => b === 255)) at -= BLOCK;
+    if (at < SETTINGS) return false;
+    const tried = now.slice();
+    for (let i = 0; i < BLOCK; i++) tried[at + i] = i * 7 ^ i >> 8;
+    await this.write(tried, line, [at]);
+    await this.write(now, line, [at]);
+    return true;
+  }
   async light(percent) { await this.#ask(21, percent, 0, 0); }
   /** `places`: those of the profile. Gives the place pressed last, or null, and how often one was pressed. */
   async keys(places) {

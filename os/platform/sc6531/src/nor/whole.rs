@@ -4,8 +4,11 @@
 //! a word, then `id, length, data` with the data padded to 4. The controller is checked against words behind the line, which never change.
 use super::*;
 
-/// Block protection bits of the status register: with one set, the chip would quietly not write.
+/// Block protection bits of the status register: with one set, the chip quietly does not write there. The vendor sets `0x38`, the lower 2 MiB
+/// (W25Q32FV datasheet, 7.1.15).
 const PROTECTED: u8 = 0x7c;
+/// The status register itself is locked by the WP pin.
+const LOCKED: u8 = 0x80;
 /// The phones looked at have 60.
 const RECORDS: usize = 40;
 const IDS: [u16; 3] = [1, 2, 5]; // two of the radio, the IMEI
@@ -41,10 +44,26 @@ impl Whole {
         }
         let w = Whole { line };
         let (id, status, r) = w.session(|| Ok(()));
-        (id, status, r.and(if status & PROTECTED != 0 { Err("write protected") } else { Ok(w) }))
+        (id, status, r.and(if status & LOCKED != 0 { Err("write protected") } else { Ok(w) }))
     }
     fn session(&self, f: impl FnOnce() -> Result<()>) -> (u32, u8, Result<()>) {
         crate::irq::masked(|| session_at([0, 4, 0x20, 0x104].map(|o| self.line + o), f))
+    }
+    /// Take the protection off until the power goes: the volatile copy of the bits is written (50h before 01h, datasheet 8.2.2 and 8.2.5), the
+    /// lasting one stays as the vendor left it and comes back by itself.
+    fn open() -> Result<()> {
+        let was = read_status()?;
+        if was & PROTECTED == 0 {
+            return Ok(());
+        }
+        begin(0x50);
+        run()?;
+        begin(0x01);
+        wr(CMD + 4, (was & !(PROTECTED | WIP | WEL)) as u32);
+        part(1, 1, false, false);
+        run()?;
+        wait_idle(1000)?;
+        if read_status()? & PROTECTED != 0 { Err("write protected") } else { Ok(()) }
     }
     /// Make a sector be `data`; only if it is not already. True = it was written. What it holds then was read back.
     pub fn sector(&self, at: usize, data: &[u8; SECTOR]) -> core::result::Result<bool, &'static str> {
@@ -60,6 +79,7 @@ impl Whole {
             return Ok(false);
         }
         self.session(|| {
+            Self::open()?;
             write_enable()?;
             begin(0x20);
             address(at);

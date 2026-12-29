@@ -199,6 +199,14 @@ test('wherever it breaks off, the phone is known as begun and comes back whole',
     assert.ok(Buffer.from(f).equals(Buffer.from(old)) && await p.holds(old));
   }
 });
+test('writing is rehearsed on an empty sector, which is empty again after it', async () => {
+  const f = old.slice(); f.fill(255, 0x3a2000, 0x3a3000); const was = f.slice(), p = await alive(f);
+  assert.equal(await p.rehearse(was, LINE), true);
+  assert.deepEqual(p.dev.written, [0x3a2000, 0x3a2000]);
+  assert.ok(Buffer.from(f).equals(Buffer.from(was)));
+  assert.equal(await (await alive(old.slice())).rehearse(old, LINE), false);
+  await assert.rejects((await alive(was.slice(), { worn: 0x3a2000 })).rehearse(was, LINE), fails('worn'));
+});
 test('what must not be written is refused', async () => {
   const { image, order } = installed(old, system, LINE);
   assert.throws(() => installed(image, system, LINE), fails('room'), 'over itself');
